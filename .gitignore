@@ -1,0 +1,34 @@
+# Segreti e dati personali utente
+.env
+memoria_atlas.json
+
+# Ambienti virtuali e cache Python
+venv/
+venv_linux/
+__pycache__/
+*.py[cod]
+
+# File generati a runtime
+logs/
+voices/
+build_win_tmp/
+build_linux_tmp/
+
+# IDE
+.idea/
+
+# Capacitor / Android generati automaticamente
+mobile_android/node_modules/
+mobile_android/www/
+mobile_android/android/.gradle/
+mobile_android/android/build/
+mobile_android/android/app/build/
+mobile_android/android/capacitor-cordova-android-plugins/build/
+mobile_android/android/local.properties
+
+# Binari di distribuzione (manteniamo LEGGIMI.txt e script di build)
+dists/windows/Atlas-v*/
+dists/windows/*.zip
+dists/android/*.apk
+dists/linux/Atlas/
+dists/linux/*.tar.gz
