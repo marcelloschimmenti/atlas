@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="52%">
+      <stop offset="0%" stop-color="#0b2239"/>
+      <stop offset="65%" stop-color="#04090f"/>
+      <stop offset="100%" stop-color="#02050a"/>
+    </radialGradient>
+    <radialGradient id="nebulaCyan" cx="42%" cy="44%" r="48%">
+      <stop offset="0%" stop-color="#00e5ff" stop-opacity="0.72"/>
+      <stop offset="48%" stop-color="#0284c7" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#0284c7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="nebulaAmber" cx="62%" cy="58%" r="42%">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.62"/>
+      <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="28%" stop-color="#e0faff"/>
+      <stop offset="60%" stop-color="#00e5ff" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#00e5ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="104" fill="url(#bgGlow)"/>
+  <circle cx="236" cy="238" r="198" fill="url(#nebulaCyan)"/>
+  <circle cx="288" cy="278" r="170" fill="url(#nebulaAmber)"/>
+
+  <!-- Filamenti nebulosa -->
+  <path d="M126 270 C168 158, 336 140, 386 244 C346 184, 198 192, 154 282 Z" fill="#38bdf8" fill-opacity="0.28"/>
+  <path d="M384 238 C346 352, 178 368, 128 264 C168 326, 316 316, 360 226 Z" fill="#f59e0b" fill-opacity="0.22"/>
+  <circle cx="256" cy="256" r="142" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="2.5" stroke-dasharray="18 12"/>
+
+  <!-- Pulviscolo stellare -->
+  <circle cx="164" cy="176" r="3" fill="#e0faff" fill-opacity="0.9"/>
+  <circle cx="348" cy="168" r="2.5" fill="#fde68a" fill-opacity="0.85"/>
+  <circle cx="362" cy="330" r="3" fill="#e0faff" fill-opacity="0.85"/>
+  <circle cx="152" cy="322" r="2.2" fill="#bae6fd" fill-opacity="0.8"/>
+  <circle cx="294" cy="144" r="2" fill="#ffffff" fill-opacity="0.8"/>
+  <circle cx="212" cy="364" r="2.4" fill="#fde68a" fill-opacity="0.75"/>
+
+  <!-- Nucleo centrale -->
+  <circle cx="256" cy="256" r="96" fill="url(#coreGlow)"/>
+  <circle cx="256" cy="256" r="34" fill="#ffffff" fill-opacity="0.95"/>
+</svg>

@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="it">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#04090f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ATLAS" />
+  <title>ATLAS — HUD</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Audiowide&family=Chakra+Petch:wght@400;500;600;700&family=Exo+2:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700&family=Nunito+Sans:wght@400;600;700&family=Orbitron:wght@500;700;900&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&family=Space+Grotesk:wght@500;700&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_v }}" />
+</head>
+
+<body>
+  <div class="hud-bg-grid"></div>
+
+  <!-- Barra superiore HUD -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">ATLAS</span>
+      <span class="status-pill online"><span class="dot"></span> ONLINE</span>
+    </div>
+
+    <div class="clock-pill" id="clock-display">--:--:-- | --/--/----</div>
+
+    <div class="top-actions">
+      <div class="weather-mini" id="weather-mini">🌡️ --°C</div>
+      <button class="icon-btn mobile-only" id="btn-toggle-panels" title="Stato PC e Memoria">📊</button>
+      <div class="top-menu-wrap" id="top-menu-wrap">
+        <button class="icon-btn top-menu-trigger" id="btn-top-menu" title="Menu azioni" aria-expanded="false" aria-haspopup="true">☰</button>
+        <div class="top-menu-dropdown hidden" id="top-menu-dropdown" role="menu">
+          <button type="button" class="top-menu-item" id="btn-open-themes" role="menuitem"><span class="menu-icon">🎨</span><span class="menu-label">Aspetto</span></button>
+          <button type="button" class="top-menu-item" id="btn-open-voices" role="menuitem"><span class="menu-icon">🎭</span><span class="menu-label">Voci</span></button>
+          <button type="button" class="top-menu-item" id="btn-open-settings" role="menuitem"><span class="menu-icon">🔑</span><span class="menu-label">Chiavi</span></button>
+          <div class="top-menu-divider"></div>
+          <button type="button" class="top-menu-item btn-restart" id="btn-restart" role="menuitem" aria-label="Riavvia server ATLAS">
+            <span class="menu-icon">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path d="M4.2 11.4A7.8 7.8 0 1 1 6.5 17.5" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="butt" />
+                <polygon points="3.5,13.2 10.4,13.2 2.8,20.4" fill="currentColor" />
+              </svg>
+            </span>
+            <span class="menu-label">Riavvia server</span>
+          </button>
+          <button type="button" class="top-menu-item btn-shutdown" id="btn-shutdown" role="menuitem"><span class="menu-icon">⏻</span><span class="menu-label">Spegni ATLAS</span></button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Layout principale 3 colonne -->
+  <main class="hud-grid">
+    <!-- Colonna Sinistra: Diagnostica PC, Meteo, Memoria -->
+    <section class="panel-col left-col" id="left-col">
+      <!-- Diagnostica Sistema -->
+      <div class="hud-card card-diag">
+        <div class="card-header">
+          <span>⚙️ DIAGNOSTICA SISTEMA</span>
+          <span class="uptime-badge" id="uptime-val">00:00:00</span>
+        </div>
+        <div class="stat-row">
+          <div class="stat-label"><span>🖥️ CPU</span><span id="cpu-val">--%</span></div>
+          <div class="progress-track">
+            <div class="progress-fill" id="cpu-bar" style="width: 0%"></div>
+          </div>
+        </div>
+        <div class="stat-row">
+          <div class="stat-label"><span>🧩 RAM</span><span id="ram-val">--%</span></div>
+          <div class="progress-track">
+            <div class="progress-fill" id="ram-bar" style="width: 0%"></div>
+          </div>
+        </div>
+        <div class="mini-metrics">
+          <div class="mini-box"><small>💾 DISCO</small><strong id="disk-val">--</strong></div>
+          <div class="mini-box"><small>🔋 BATTERIA</small><strong id="batt-val">--</strong></div>
+        </div>
+      </div>
+
+      <!-- Meteo -->
+      <div class="hud-card card-weather" id="weather-card">
+        <div class="card-header">
+          <span>🌤️ METEO LOCALE</span>
+          <div class="weather-header-actions">
+            <span id="weather-city">--</span>
+            <button class="small-btn" id="btn-weather-forecast" title="Previsioni prossimi giorni">📅</button>
+            <button class="small-btn" id="btn-weather-gps" title="Usa posizione GPS">📍</button>
+            <button class="small-btn" id="btn-toggle-weather-search" title="Cambia località">🔍</button>
+          </div>
+        </div>
+        <div class="weather-search-wrapper hidden" id="weather-search-wrapper">
+          <form class="weather-search-row" id="weather-search-form">
+            <input type="text" id="weather-city-input" placeholder="Cerca città (es. Milano)..." autocomplete="off" />
+            <button type="submit" class="small-btn">OK</button>
+          </form>
+          <ul class="weather-suggestions hidden" id="weather-suggestions"></ul>
+        </div>
+        <div class="weather-main">
+          <div class="weather-main-left">
+            <div class="weather-icon" id="weather-icon" aria-hidden="true"></div>
+            <div class="weather-temp" id="weather-temp">--°C</div>
+          </div>
+          <div class="weather-desc-wrap">
+            <div class="weather-desc" id="weather-desc">Caricamento...</div>
+            <div class="weather-phase-badge" id="weather-phase-badge">--</div>
+          </div>
+        </div>
+        <div class="mini-metrics">
+          <div class="mini-box"><small>🌡️ PERCEPITA</small><strong id="weather-feels">--°C</strong></div>
+          <div class="mini-box"><small>💧 UMIDITÀ</small><strong id="weather-hum">--%</strong></div>
+          <div class="mini-box"><small>💨 VENTO</small><strong id="weather-wind">-- km/h</strong></div>
+        </div>
+      </div>
+
+      <!-- Memoria a Lungo Termine -->
+      <div class="hud-card memory-card card-memory">
+        <div class="card-header">
+          <span>📝 ANNOTAZIONI</span>
+          <button class="small-btn" id="btn-add-memory">+ Aggiungi</button>
+        </div>
+        <ul class="memory-list" id="memory-list">
+          <li class="memory-empty">Nessun dato memorizzato.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Colonna Centrale: Nucleo Olografico ATLAS -->
+    <section class="center-col">
+      <div class="orb-wrapper" id="orb-wrapper">
+        <div class="ring ring-outer"></div>
+        <div class="ring ring-mid"></div>
+        <div class="ring ring-amber"></div>
+        <div class="ring ring-inner"></div>
+        <div class="orb-core" id="orb-core">
+          <div class="plasma-swirl"></div>
+          <div class="plasma-swirl plasma-swirl-2"></div>
+          <div class="wave-bars">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+      </div>
+
+      <h1 class="orb-title">ATLAS</h1>
+      <div class="orb-status" id="orb-status">
+        <span class="dot"></span> Sistema operativo — Pronto, {{ nome_utente }}
+      </div>
+
+      <div class="core-controls">
+        <button class="ctrl-btn primary" id="btn-mic" title="Parla con ATLAS">🎙️ Parla</button>
+        <button class="ctrl-btn" id="btn-clear-chat" title="Pulisci chat">🗑️ Pulisci</button>
+      </div>
+
+      <div class="core-model-wrap">
+        <select id="cfg-model" class="chat-model-select" title="Modello AI attivo" aria-label="Modello AI attivo">
+          <option value="gemini::gemini-flash-latest">Gemini Flash Latest (gemini-flash-latest)</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Colonna Destra: Conversazione -->
+    <section class="panel-col right-col">
+      <div class="hud-card chat-card">
+        <div class="card-header">
+          <span class="chat-title">💬 CHAT</span>
+          <div class="chat-header-actions">
+            <button type="button" class="small-btn" id="btn-new-chat" title="Salva la chat corrente e avvia una nuova chat">➕<span class="btn-label"> Nuova</span></button>
+            <button type="button" class="small-btn" id="btn-saved-chats" title="Apri elenco chat salvate">📂<span class="btn-label"> Salvate</span></button>
+            <button type="button" class="small-btn" id="btn-clear-chat-widget" title="Azzera chat corrente">🗑️<span class="btn-label"> Azzera</span></button>
+            <button type="button" class="small-btn" id="btn-toggle-voice" title="Voce attiva (clicca per disattivare)" aria-label="Attiva o disattiva voce di ATLAS">🔊<span class="btn-label"> Voce</span></button>
+          </div>
+        </div>
+
+        <div class="chat-messages" id="chat-messages"></div>
+
+        <form class="chat-input-bar" id="chat-form">
+          <input type="text" id="chat-input" placeholder="Scrivi o chiedi qualcosa ad ATLAS..." autocomplete="off" />
+          <button type="button" class="send-btn mic-inline" id="btn-mic-inline" title="Microfono">🎙️</button>
+          <button type="submit" class="send-btn" title="Invia">➤</button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <!-- Finestra Personalizzazione Separata: Layout + Colori -->
+  <div class="modal-backdrop hidden" id="theme-modal">
+    <div class="hud-card modal-card modal-wide">
+      <div class="card-header">
+        <span>🎨 PERSONALIZZA INTERFACCIA HUD</span>
+        <button class="small-btn" id="btn-close-themes">✕</button>
+      </div>
+
+      <div class="customizer-body">
+        <div class="customizer-section-title">1. MODALITÀ TEMA</div>
+        <div class="mode-grid" id="mode-grid"></div>
+
+        <div class="customizer-section-title">2. DISPOSIZIONE WIDGET (LAYOUT)</div>
+        <div class="theme-grid" id="layout-grid"></div>
+
+        <div class="customizer-section-title">3. COMBINAZIONE COLORI</div>
+        <div class="color-grid" id="color-grid"></div>
+
+        <div class="customizer-section-title">4. FONT DI VISUALIZZAZIONE</div>
+        <div class="font-grid" id="font-grid"></div>
+      </div>
+
+      <div class="customizer-footer">
+        <button class="ctrl-btn" id="btn-cancel-themes">Annulla</button>
+        <button class="ctrl-btn primary" id="btn-save-themes">✓ Salva e Applica</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Finestra Selezione e Prova Voci -->
+  <div class="modal-backdrop hidden" id="voice-modal">
+    <div class="hud-card modal-card">
+      <div class="card-header">
+        <span>🎭 SINTESI VOCALE — PROVA E SCEGLI VOCE</span>
+        <button class="small-btn" id="btn-close-voices">✕</button>
+      </div>
+      <ul class="voice-list" id="voice-list">
+        <li class="memory-empty">Caricamento voci in corso...</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Finestra Selezione Chat Salvate -->
+  <div class="modal-backdrop hidden" id="chats-modal">
+    <div class="hud-card modal-card">
+      <div class="card-header">
+        <span>📂 CHAT SALVATE</span>
+        <button class="small-btn" id="btn-close-chats">✕</button>
+      </div>
+      <ul class="voice-list" id="saved-chats-list">
+        <li class="memory-empty">Nessuna chat salvata.</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Finestra Previsioni Meteo Prossimi Giorni -->
+  <div class="modal-backdrop hidden" id="forecast-modal">
+    <div class="hud-card modal-card">
+      <div class="card-header">
+        <span>📅 PREVISIONI — <span id="forecast-city">--</span></span>
+        <button class="small-btn" id="btn-close-forecast">✕</button>
+      </div>
+      <ul class="voice-list" id="forecast-list">
+        <li class="memory-empty">Caricamento previsioni in corso...</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Finestra Chiavi API Provider AI -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="hud-card modal-card">
+      <div class="card-header">
+        <span>🔑 CHIAVI API ATLAS</span>
+        <button class="small-btn" id="btn-close-settings">✕</button>
+      </div>
+
+      <form class="settings-form" id="settings-form">
+        <div class="settings-field">
+          <label for="cfg-api-key">GEMINI_API_KEY</label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-api-key" placeholder="Usa chiave da .env" autocomplete="off" />
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-api-key" id="btn-toggle-apikey" title="Mostra/Nascondi chiave">👁️</button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-api-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+          </div>
+          <small class="settings-hint" id="hint-api-key">Lascia vuoto per usare il valore di fallback in .env</small>
+        </div>
+
+        <div class="settings-field">
+          <label for="cfg-groq-key">GROQ_API_KEY (Gratuito)</label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-groq-key" placeholder="gsk_... (opzionale)" autocomplete="off" />
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-groq-key" title="Mostra/Nascondi chiave">👁️</button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-groq-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+          </div>
+          <small class="settings-hint" id="hint-groq-key">Chiave gratuita su console.groq.com/keys (modelli Llama/Qwen ultra-rapidi)</small>
+        </div>
+
+        <div class="settings-field">
+          <label for="cfg-openrouter-key">OPENROUTER_API_KEY (Gratuito)</label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-openrouter-key" placeholder="sk-or-v1-... (opzionale)" autocomplete="off" />
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-openrouter-key" title="Mostra/Nascondi chiave">👁️</button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-openrouter-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+          </div>
+          <small class="settings-hint" id="hint-openrouter-key">Chiave gratuita su openrouter.ai/keys (mostra automaticamente i modelli :free)</small>
+        </div>
+
+        <div class="settings-field">
+          <label for="cfg-openai-key">OPENAI_API_KEY (ChatGPT)</label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-openai-key" placeholder="sk-... (opzionale)" autocomplete="off" />
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-openai-key" title="Mostra/Nascondi chiave">👁️</button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-openai-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+          </div>
+          <small class="settings-hint" id="hint-openai-key">Chiave su platform.openai.com/api-keys</small>
+        </div>
+
+        <div class="settings-field">
+          <label for="cfg-anthropic-key">ANTHROPIC_API_KEY (Claude)</label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-anthropic-key" placeholder="sk-ant-... (opzionale)" autocomplete="off" />
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-anthropic-key" title="Mostra/Nascondi chiave">👁️</button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-anthropic-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+          </div>
+          <small class="settings-hint" id="hint-anthropic-key">Chiave su console.anthropic.com/settings/keys</small>
+        </div>
+
+        <div class="settings-field">
+          <label for="cfg-perplexity-key">PERPLEXITY_API_KEY (Perplexity)</label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-perplexity-key" placeholder="pplx-... (opzionale)" autocomplete="off" />
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-perplexity-key" title="Mostra/Nascondi chiave">👁️</button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-perplexity-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+          </div>
+          <small class="settings-hint" id="hint-perplexity-key">Chiave su perplexity.ai/settings/api</small>
+        </div>
+
+        <div class="settings-field">
+          <label for="cfg-ollama-url">OLLAMA_URL (Locale Offline)</label>
+          <div class="settings-input-row">
+            <input type="text" id="cfg-ollama-url" placeholder="http://localhost:11434" autocomplete="off" />
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-ollama-url" title="Azzera e usa valore predefinito (.env)">↩️</button>
+          </div>
+          <small class="settings-hint" id="hint-ollama-url">Opzionale: rileva automaticamente eventuali modelli Ollama attivi in locale</small>
+        </div>
+
+        <div class="customizer-footer settings-footer">
+          <button type="button" class="ctrl-btn" id="btn-reset-settings" title="Svuota i campi per tornare ai valori automatici / .env">Reset</button>
+          <button type="button" class="ctrl-btn" id="btn-cancel-settings">Annulla</button>
+          <button type="submit" class="ctrl-btn primary">✓ Salva</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Finestra Conferma Spegnimento -->
+  <div class="modal-backdrop hidden" id="shutdown-modal">
+    <div class="hud-card modal-card modal-compact">
+      <div class="card-header">
+        <span>⏻ CONFERMA SPEGNIMENTO</span>
+        <button type="button" class="small-btn" id="btn-close-shutdown">✕</button>
+      </div>
+      <p class="confirm-modal-text">Vuoi spegnere ATLAS?</p>
+      <div class="customizer-footer">
+        <button type="button" class="ctrl-btn" id="btn-cancel-shutdown">Annulla</button>
+        <button type="button" class="ctrl-btn btn-danger" id="btn-confirm-shutdown">⏻ Spegni</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    window.NOME_UTENTE = {{ nome_utente | tojson }};
+  </script>
+  <script src="/static/app.js?v={{ asset_v }}"></script>
+</body>
+
+</html>

@@ -1,0 +1,1647 @@
+const chatMessages = document.getElementById("chat-messages");
+const chatForm = document.getElementById("chat-form");
+const chatInput = document.getElementById("chat-input");
+const orbWrapper = document.getElementById("orb-wrapper");
+const orbStatus = document.getElementById("orb-status");
+const btnMic = document.getElementById("btn-mic");
+const btnMicInline = document.getElementById("btn-mic-inline");
+const btnToggleVoice = document.getElementById("btn-toggle-voice");
+const btnClearChat = document.getElementById("btn-clear-chat");
+const btnClearChatWidget = document.getElementById("btn-clear-chat-widget");
+const btnNewChat = document.getElementById("btn-new-chat");
+const btnSavedChats = document.getElementById("btn-saved-chats");
+const chatsModal = document.getElementById("chats-modal");
+const btnCloseChats = document.getElementById("btn-close-chats");
+const savedChatsList = document.getElementById("saved-chats-list");
+const btnAddMemory = document.getElementById("btn-add-memory");
+const btnTogglePanels = document.getElementById("btn-toggle-panels");
+const leftCol = document.getElementById("left-col");
+const btnOpenVoices = document.getElementById("btn-open-voices");
+const btnCloseVoices = document.getElementById("btn-close-voices");
+const voiceModal = document.getElementById("voice-modal");
+const voiceList = document.getElementById("voice-list");
+const btnOpenThemes = document.getElementById("btn-open-themes");
+const btnCloseThemes = document.getElementById("btn-close-themes");
+const btnCancelThemes = document.getElementById("btn-cancel-themes");
+const btnSaveThemes = document.getElementById("btn-save-themes");
+const themeModal = document.getElementById("theme-modal");
+const modeGrid = document.getElementById("mode-grid");
+const layoutGrid = document.getElementById("layout-grid");
+const colorGrid = document.getElementById("color-grid");
+const fontGrid = document.getElementById("font-grid");
+const btnOpenSettings = document.getElementById("btn-open-settings");
+const btnCloseSettings = document.getElementById("btn-close-settings");
+const btnCancelSettings = document.getElementById("btn-cancel-settings");
+const btnResetSettings = document.getElementById("btn-reset-settings");
+const settingsModal = document.getElementById("settings-modal");
+const settingsForm = document.getElementById("settings-form");
+const cfgApiKey = document.getElementById("cfg-api-key");
+const cfgGroqKey = document.getElementById("cfg-groq-key");
+const cfgOpenRouterKey = document.getElementById("cfg-openrouter-key");
+const cfgOllamaUrl = document.getElementById("cfg-ollama-url");
+const cfgOpenAiKey = document.getElementById("cfg-openai-key");
+const cfgAnthropicKey = document.getElementById("cfg-anthropic-key");
+const cfgPerplexityKey = document.getElementById("cfg-perplexity-key");
+const cfgModel = document.getElementById("cfg-model");
+const hintApiKey = document.getElementById("hint-api-key");
+const hintGroqKey = document.getElementById("hint-groq-key");
+const hintOpenRouterKey = document.getElementById("hint-openrouter-key");
+const hintOllamaUrl = document.getElementById("hint-ollama-url");
+const hintOpenAiKey = document.getElementById("hint-openai-key");
+const hintAnthropicKey = document.getElementById("hint-anthropic-key");
+const hintPerplexityKey = document.getElementById("hint-perplexity-key");
+const btnRestart = document.getElementById("btn-restart");
+const btnShutdown = document.getElementById("btn-shutdown");
+const shutdownModal = document.getElementById("shutdown-modal");
+const btnCloseShutdown = document.getElementById("btn-close-shutdown");
+const btnCancelShutdown = document.getElementById("btn-cancel-shutdown");
+const btnConfirmShutdown = document.getElementById("btn-confirm-shutdown");
+const topMenuWrap = document.getElementById("top-menu-wrap");
+const btnTopMenu = document.getElementById("btn-top-menu");
+const topMenuDropdown = document.getElementById("top-menu-dropdown");
+
+function closeTopMenu() {
+  if (!topMenuDropdown || !btnTopMenu) return;
+  topMenuDropdown.classList.add("hidden");
+  btnTopMenu.setAttribute("aria-expanded", "false");
+}
+
+if (btnTopMenu && topMenuDropdown) {
+  btnTopMenu.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const isHidden = topMenuDropdown.classList.toggle("hidden");
+    btnTopMenu.setAttribute("aria-expanded", String(!isHidden));
+  });
+
+  topMenuDropdown.querySelectorAll(".top-menu-item").forEach((item) => {
+    item.addEventListener("click", () => closeTopMenu());
+  });
+
+  document.addEventListener("click", (e) => {
+    if (topMenuWrap && !topMenuWrap.contains(e.target)) {
+      closeTopMenu();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeTopMenu();
+  });
+}
+
+function updateVoiceToggleUI() {
+  if (!btnToggleVoice) return;
+  btnToggleVoice.innerHTML = `${voiceEnabled ? "🔊" : "🔇"}<span class="btn-label"> ${voiceEnabled ? "Voce" : "Muto"}</span>`;
+  btnToggleVoice.title = voiceEnabled ? "Voce attiva (clicca per disattivare)" : "Voce disattivata (clicca per attivare)";
+  btnToggleVoice.classList.toggle("muted", !voiceEnabled);
+}
+
+let voiceEnabled = true;
+let currentAudio = null;
+let userNameRequired = false;
+
+function updateClock() {
+  const now = new Date();
+  const time = now.toLocaleTimeString("it-IT");
+  const date = now.toLocaleDateString("it-IT", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+  document.getElementById("clock-display").textContent = `${time} | ${date}`;
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+function setOrbState(state, label) {
+  orbWrapper.classList.remove("active", "thinking");
+  if (state === "active") orbWrapper.classList.add("active");
+  if (state === "thinking") orbWrapper.classList.add("thinking", "active");
+  orbStatus.innerHTML = `<span class="dot"></span> ${label}`;
+}
+
+function appendMessage(role, text, timeStr = null, fonti = []) {
+  const div = document.createElement("div");
+  div.className = `msg ${role === "user" ? "user" : "atlas"}`;
+  const ora = timeStr || new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+
+  const p = document.createElement("div");
+  p.textContent = text;
+  div.appendChild(p);
+
+  if (fonti && fonti.length > 0) {
+    const srcBox = document.createElement("div");
+    srcBox.className = "msg-sources";
+    srcBox.innerHTML = "<strong>Fonti web:</strong>";
+    fonti.forEach((f) => {
+      const a = document.createElement("a");
+      a.href = f.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = `🔗 ${f.title}`;
+      srcBox.appendChild(a);
+    });
+    div.appendChild(srcBox);
+  }
+
+  const timeEl = document.createElement("span");
+  timeEl.className = "msg-time";
+  timeEl.textContent = ora;
+  div.appendChild(timeEl);
+
+  chatMessages.appendChild(div);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+async function speakText(text, isStartupGreeting = false, voiceId = null) {
+  if (!voiceEnabled || !text) return;
+  if (typeof window.ATLAS_SPEAK_STANDALONE === "function") {
+    window.ATLAS_SPEAK_STANDALONE(
+      text,
+      () => setOrbState("active", "ATLAS sta parlando..."),
+      () => setOrbState("idle", "Sistema operativo")
+    );
+    return;
+  }
+  let blob = null;
+  let url = null;
+  try {
+    if (currentAudio) {
+      currentAudio.pause();
+      currentAudio = null;
+    }
+    setOrbState("active", "ATLAS sta parlando...");
+    const payload = voiceId ? { text, voice: voiceId } : { text };
+    const resp = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      setOrbState("idle", "Sistema operativo");
+      return;
+    }
+    blob = await resp.blob();
+    url = URL.createObjectURL(blob);
+    currentAudio = new Audio(url);
+    currentAudio.preload = "auto";
+    currentAudio.onended = () => {
+      URL.revokeObjectURL(url);
+      setOrbState("idle", "Sistema operativo");
+    };
+
+    // Attende che il buffer audio sia pronto per evitare rallentamenti sulle prime parole
+    await new Promise((resolve) => {
+      currentAudio.addEventListener("canplaythrough", resolve, { once: true });
+      setTimeout(resolve, 400);
+    });
+    if (isStartupGreeting) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    await currentAudio.play();
+  } catch (err) {
+    // I browser bloccano l'audio automatico prima del primo clic dell'utente
+    if (isStartupGreeting && err && err.name === "NotAllowedError") {
+      const isLocalHost = ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+      if (isLocalHost && blob) {
+        currentAudio = null;
+        if (url) URL.revokeObjectURL(url);
+        try {
+          setOrbState("active", "ATLAS sta parlando...");
+          await fetch("/api/tts/local", {
+            method: "POST",
+            headers: { "Content-Type": blob.type || "audio/mpeg" },
+            body: blob,
+          });
+        } catch { }
+        setOrbState("idle", "Sistema operativo");
+        return;
+      }
+
+      setOrbState("idle", "Clicca ovunque per attivare la voce di ATLAS");
+      const attivaAlPrimoClic = () => {
+        document.removeEventListener("click", attivaAlPrimoClic);
+        if (currentAudio && voiceEnabled) {
+          setOrbState("active", "ATLAS sta parlando...");
+          currentAudio.play().catch(() => setOrbState("idle", "Sistema operativo"));
+        }
+      };
+      document.addEventListener("click", attivaAlPrimoClic, { once: true });
+    } else {
+      setOrbState("idle", "Sistema operativo");
+    }
+  }
+}
+
+async function sendMessage(text) {
+  const msg = text.trim();
+  if (!msg) return;
+
+  appendMessage("user", msg);
+  chatInput.value = "";
+  setOrbState("thinking", "Ragionamento e ricerca in corso...");
+
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: msg }),
+    });
+    const data = await resp.json();
+    if (data.nome_utente) {
+      window.NOME_UTENTE = data.nome_utente;
+      userNameRequired = false;
+    }
+    const reply = data.risposta || "Nessuna risposta ricevuta.";
+    appendMessage("atlas", reply, null, data.fonti || []);
+    loadMemory();
+    await speakText(reply);
+    if (window.NOME_UTENTE) {
+      setOrbState("idle", `Sistema operativo — Pronto, ${window.NOME_UTENTE}`);
+    }
+  } catch (err) {
+    appendMessage("atlas", "Errore di connessione con il server di ATLAS.");
+    setOrbState("idle", "Errore di connessione");
+  }
+}
+
+chatForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  sendMessage(chatInput.value);
+});
+
+btnToggleVoice.addEventListener("click", async () => {
+  voiceEnabled = !voiceEnabled;
+  updateVoiceToggleUI();
+  if (!voiceEnabled && currentAudio) {
+    currentAudio.pause();
+    setOrbState("idle", "Voce disattivata");
+  }
+  try {
+    await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voce_attiva: voiceEnabled }),
+    });
+  } catch { }
+});
+
+async function clearCurrentChat() {
+  try {
+    const resp = await fetch("/api/chat/clear", { method: "POST" });
+    if (!resp.ok) throw new Error("Errore HTTP");
+    chatMessages.innerHTML = "";
+    appendMessage("atlas", "Cronologia conversazione azzerata. La memoria a lungo termine è intatta.");
+  } catch {
+    appendMessage("atlas", "Impossibile azzerare la chat in questo momento.");
+  }
+}
+
+if (btnClearChat) {
+  btnClearChat.addEventListener("click", clearCurrentChat);
+}
+
+if (btnClearChatWidget) {
+  btnClearChatWidget.addEventListener("click", clearCurrentChat);
+}
+
+async function startNewChat() {
+  if (btnNewChat) btnNewChat.disabled = true;
+  try {
+    const resp = await fetch("/api/chats/new", { method: "POST" });
+    if (!resp.ok) throw new Error("Errore HTTP");
+    chatMessages.innerHTML = "";
+    appendMessage("atlas", "Nuova chat avviata. Come posso aiutarti?");
+  } catch {
+    appendMessage("atlas", "Impossibile avviare una nuova chat in questo momento.");
+  } finally {
+    if (btnNewChat) btnNewChat.disabled = false;
+  }
+}
+
+async function openSavedChat(chatId) {
+  try {
+    const resp = await fetch(`/api/chats/${encodeURIComponent(chatId)}/open`, { method: "POST" });
+    if (!resp.ok) throw new Error("Errore HTTP");
+    const data = await resp.json();
+    const messaggi = (data.chat && data.chat.messaggi) || [];
+    chatMessages.innerHTML = "";
+    if (messaggi.length > 0) {
+      messaggi.forEach((m) => appendMessage(m.role, m.text, m.time));
+    } else {
+      appendMessage("atlas", "Chat caricata. Come posso aiutarti?");
+    }
+    chatsModal.classList.add("hidden");
+  } catch {
+    appendMessage("atlas", "Impossibile aprire la chat selezionata.");
+  }
+}
+
+async function loadSavedChats() {
+  savedChatsList.innerHTML = `<li class="memory-empty">Caricamento chat salvate...</li>`;
+  try {
+    const r = await fetch("/api/chats");
+    const data = await r.json();
+    const chats = data.chats || [];
+    savedChatsList.innerHTML = "";
+    if (chats.length === 0) {
+      savedChatsList.innerHTML = `<li class="memory-empty">Nessuna chat salvata.</li>`;
+      return;
+    }
+    chats.forEach((c) => {
+      const li = document.createElement("li");
+      const isCurrent = c.id === data.active_id;
+      li.className = `voice-item saved-chat-item${isCurrent ? " active" : ""}`;
+
+      const info = document.createElement("div");
+      info.className = "saved-chat-info";
+
+      const title = document.createElement("span");
+      title.className = "saved-chat-title";
+      title.textContent = c.titolo || "Conversazione";
+
+      const meta = document.createElement("small");
+      meta.className = "saved-chat-meta";
+      meta.textContent = `${c.aggiornata_il || c.creata_il || ""} · ${c.count || 0} msg${isCurrent ? " · Aperta" : ""}`;
+
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "voice-actions";
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "memory-del";
+      delBtn.title = "Elimina chat salvata";
+      delBtn.textContent = "×";
+      delBtn.onclick = async (e) => {
+        e.stopPropagation();
+        await fetch(`/api/chats/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+        loadSavedChats();
+      };
+
+      actions.appendChild(delBtn);
+      li.appendChild(info);
+      li.appendChild(actions);
+      li.onclick = () => openSavedChat(c.id);
+      savedChatsList.appendChild(li);
+    });
+  } catch {
+    savedChatsList.innerHTML = `<li class="memory-empty">Errore durante il caricamento delle chat salvate.</li>`;
+  }
+}
+
+if (btnNewChat) {
+  btnNewChat.addEventListener("click", startNewChat);
+}
+
+if (btnSavedChats) {
+  btnSavedChats.addEventListener("click", () => {
+    chatsModal.classList.remove("hidden");
+    loadSavedChats();
+  });
+}
+
+if (btnCloseChats) {
+  btnCloseChats.addEventListener("click", () => chatsModal.classList.add("hidden"));
+}
+
+if (chatsModal) {
+  chatsModal.addEventListener("click", (e) => {
+    if (e.target === chatsModal) chatsModal.classList.add("hidden");
+  });
+}
+
+if (btnTogglePanels) {
+  btnTogglePanels.addEventListener("click", () => {
+    leftCol.classList.toggle("open");
+  });
+}
+
+// Riconoscimento vocale dal browser (PC & Smartphone supportati)
+function startVoiceInput() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    alert("Il riconoscimento vocale da browser non è supportato su questo dispositivo/connessione. Usa la tastiera!");
+    return;
+  }
+  const recognition = new SpeechRecognition();
+  recognition.lang = "it-IT";
+  recognition.interimResults = false;
+
+  setOrbState("active", "In ascolto...");
+  btnMic.classList.add("listening");
+
+  recognition.onresult = (event) => {
+    const transcript = event.results[0][0].transcript;
+    btnMic.classList.remove("listening");
+    sendMessage(transcript);
+  };
+  recognition.onerror = () => {
+    btnMic.classList.remove("listening");
+    setOrbState("idle", "Microfono non disponibile (usa la tastiera)");
+  };
+  recognition.onend = () => {
+    btnMic.classList.remove("listening");
+  };
+  recognition.start();
+}
+
+btnMic.addEventListener("click", startVoiceInput);
+btnMicInline.addEventListener("click", startVoiceInput);
+
+function updateDiagBar(id, pct) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const val = Math.max(0, Math.min(100, Number(pct) || 0));
+  el.style.width = `${val}%`;
+  el.style.backgroundSize = val > 0 ? `${(10000 / val).toFixed(1)}% 100%` : "100% 100%";
+}
+
+// Caricamento stato PC
+async function loadStats() {
+  try {
+    const r = await fetch("/api/status");
+    const s = await r.json();
+    document.getElementById("cpu-val").textContent = `${s.cpu}%`;
+    updateDiagBar("cpu-bar", s.cpu);
+    document.getElementById("ram-val").textContent = `${s.ram_percent}% (${s.ram_used_gb}/${s.ram_total_gb} GB)`;
+    updateDiagBar("ram-bar", s.ram_percent);
+    document.getElementById("disk-val").textContent = `${s.disk_used_gb}/${s.disk_total_gb} GB`;
+    document.getElementById("batt-val").textContent =
+      s.battery_percent !== null ? `${s.battery_percent}%${s.battery_plugged ? " ⚡" : ""}` : "AC";
+
+    const hrs = String(Math.floor(s.uptime_seconds / 3600)).padStart(2, "0");
+    const mins = String(Math.floor((s.uptime_seconds % 3600) / 60)).padStart(2, "0");
+    const secs = String(s.uptime_seconds % 60).padStart(2, "0");
+    document.getElementById("uptime-val").textContent = `${hrs}:${mins}:${secs}`;
+  } catch { }
+}
+
+// Caricamento Meteo con ricerca full-text, GPS automatico e fallback su CITTA_DEFAULT
+const weatherSearchWrapper = document.getElementById("weather-search-wrapper");
+const weatherSearchForm = document.getElementById("weather-search-form");
+const weatherCityInput = document.getElementById("weather-city-input");
+const weatherSuggestions = document.getElementById("weather-suggestions");
+const btnToggleWeatherSearch = document.getElementById("btn-toggle-weather-search");
+const btnWeatherGps = document.getElementById("btn-weather-gps");
+let suggestTimer = null;
+
+function getTimePhase() {
+  const now = new Date();
+  const mins = now.getHours() * 60 + now.getMinutes();
+  if (mins >= 330 && mins < 510) return { id: "alba", label: "Alba", isNight: false };
+  if (mins >= 510 && mins < 750) return { id: "mattina", label: "Mattina", isNight: false };
+  if (mins >= 750 && mins < 1050) return { id: "pomeriggio", label: "Pomeriggio", isNight: false };
+  if (mins >= 1050 && mins < 1230) return { id: "sera", label: "Sera", isNight: true };
+  return { id: "notte", label: "Notte", isNight: true };
+}
+
+function classifyWeatherCondition(weatherCode, desc = "") {
+  const code = Number(weatherCode);
+  const d = (desc || "").toLowerCase();
+  if ([200, 386, 389, 392, 395].includes(code) || d.includes("temporal") || d.includes("thunder")) {
+    return "storm";
+  }
+  if ([179, 227, 230, 323, 326, 329, 332, 335, 338, 368, 371, 374, 377].includes(code) || d.includes("neve") || d.includes("snow")) {
+    return "snow";
+  }
+  if ([176, 263, 266, 281, 284, 293, 296, 299, 302, 305, 308, 311, 314, 317, 320, 353, 356, 359, 362, 365].includes(code) || d.includes("piogg") || d.includes("rovesc") || d.includes("rain") || d.includes("drizzle")) {
+    return "rain";
+  }
+  if ([143, 248, 260].includes(code) || d.includes("nebbi") || d.includes("foschi") || d.includes("fog") || d.includes("mist")) {
+    return "fog";
+  }
+  if ([119, 122].includes(code) || d.includes("nuvolos") || d.includes("copert") || d.includes("overcast")) {
+    return "cloudy";
+  }
+  if (code === 116 || d.includes("poco nuvol") || d.includes("parzial") || d.includes("partly")) {
+    return "partly-cloudy";
+  }
+  return "clear";
+}
+
+function getWeatherIconSvg(condition, isNight) {
+  const sun = `
+    <defs>
+      <radialGradient id="sunG" cx="40%" cy="35%">
+        <stop offset="0%" stop-color="#fef08a"/>
+        <stop offset="60%" stop-color="#f59e0b"/>
+        <stop offset="100%" stop-color="#d97706"/>
+      </radialGradient>
+      <linearGradient id="cloudG" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#f8fafc"/>
+        <stop offset="100%" stop-color="#94a3b8"/>
+      </linearGradient>
+      <linearGradient id="darkCloudG" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#94a3b8"/>
+        <stop offset="100%" stop-color="#475569"/>
+      </linearGradient>
+    </defs>`;
+  const moonShape = `<path d="M36 14a16 16 0 1 0 18 22 13 13 0 0 1-18-22z" fill="#e2e8f0" stroke="#bae6fd" stroke-width="1"/>`;
+  const sunDisc = `<circle cx="32" cy="32" r="13" fill="url(#sunG)"/>`;
+  const sunRays = `<g stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round">
+    <line x1="32" y1="9" x2="32" y2="14"/><line x1="32" y1="50" x2="32" y2="55"/>
+    <line x1="9" y1="32" x2="14" y2="32"/><line x1="50" y1="32" x2="55" y2="32"/>
+    <line x1="16" y1="16" x2="20" y2="20"/><line x1="44" y1="44" x2="48" y2="48"/>
+    <line x1="48" y1="16" x2="44" y2="20"/><line x1="20" y1="44" x2="16" y2="48"/>
+  </g>`;
+  const cloudShape = (fill = "url(#cloudG)") =>
+    `<path d="M18 46h28a10 10 0 0 0 1-20 13 13 0 0 0-25-3 9 9 0 0 0-4 23z" fill="${fill}"/>`;
+
+  if (condition === "clear") {
+    return isNight
+      ? `<svg viewBox="0 0 64 64">${sun}${moonShape}<circle cx="48" cy="16" r="1.6" fill="#fff"/><circle cx="16" cy="20" r="1.2" fill="#bae6fd"/></svg>`
+      : `<svg viewBox="0 0 64 64">${sun}${sunRays}${sunDisc}</svg>`;
+  }
+  if (condition === "partly-cloudy") {
+    const astro = isNight
+      ? `<path d="M40 10a11 11 0 1 0 12 15 9 9 0 0 1-12-15z" fill="#e2e8f0"/>`
+      : `<circle cx="42" cy="22" r="9.5" fill="url(#sunG)"/>`;
+    return `<svg viewBox="0 0 64 64">${sun}${astro}${cloudShape()}</svg>`;
+  }
+  if (condition === "cloudy") {
+    return `<svg viewBox="0 0 64 64">${sun}${cloudShape("url(#darkCloudG)")}<g transform="translate(4,4)">${cloudShape()}</g></svg>`;
+  }
+  if (condition === "rain") {
+    return `<svg viewBox="0 0 64 64">${sun}${cloudShape("url(#darkCloudG)")}<g stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round"><line x1="22" y1="49" x2="19" y2="57"/><line x1="32" y1="49" x2="29" y2="57"/><line x1="42" y1="49" x2="39" y2="57"/></g></svg>`;
+  }
+  if (condition === "storm") {
+    return `<svg viewBox="0 0 64 64">${sun}${cloudShape("url(#darkCloudG)")}<polygon points="33,44 25,54 31,54 28,62 39,50 33,50" fill="#facc15"/></svg>`;
+  }
+  if (condition === "snow") {
+    return `<svg viewBox="0 0 64 64">${sun}${cloudShape()}<g fill="#e0f2fe"><circle cx="22" cy="52" r="2.3"/><circle cx="32" cy="55" r="2.5"/><circle cx="42" cy="52" r="2.3"/></g></svg>`;
+  }
+  // fog
+  return `<svg viewBox="0 0 64 64">${sun}${cloudShape("url(#darkCloudG)")}<g stroke="#cbd5e1" stroke-width="2.4" stroke-linecap="round"><line x1="14" y1="51" x2="50" y2="51"/><line x1="18" y1="57" x2="46" y2="57"/></g></svg>`;
+}
+
+function getWeatherMiniEmoji(condition, isNight) {
+  if (condition === "clear") return isNight ? "🌙" : "☀️";
+  if (condition === "partly-cloudy") return isNight ? "☁️" : "⛅";
+  if (condition === "cloudy") return "☁️";
+  if (condition === "rain") return "🌧️";
+  if (condition === "storm") return "⛈️";
+  if (condition === "snow") return "❄️";
+  return "🌫️";
+}
+
+function updateWeatherAtmosphere(weatherCode, desc) {
+  const iconEl = document.getElementById("weather-icon");
+  const badgeEl = document.getElementById("weather-phase-badge");
+  const phase = getTimePhase();
+  const condition = classifyWeatherCondition(weatherCode, desc);
+
+  badgeEl.textContent = phase.label;
+  iconEl.innerHTML = getWeatherIconSvg(condition, phase.isNight);
+
+  return getWeatherMiniEmoji(condition, phase.isNight);
+}
+
+let latestWeatherData = null;
+
+async function fetchWeather(params = "") {
+  try {
+    const url = params ? `/api/weather?${params}` : "/api/weather";
+    const r = await fetch(url);
+    const w = await r.json();
+    latestWeatherData = w;
+    const labelCitta = w.gps ? `📍 ${w.citta}` : w.citta;
+    const miniEmoji = updateWeatherAtmosphere(w.weather_code, w.desc);
+    document.getElementById("weather-city").textContent = labelCitta;
+    document.getElementById("weather-temp").textContent = `${w.temp_c}°C`;
+    document.getElementById("weather-desc").textContent = w.desc;
+    document.getElementById("weather-feels").textContent = `${w.feels_like_c}°C`;
+    document.getElementById("weather-hum").textContent = `${w.humidity}%`;
+    document.getElementById("weather-wind").textContent = `${w.wind_kmph} km/h`;
+    document.getElementById("weather-mini").textContent = `${miniEmoji} ${w.temp_c}°C ${w.citta}`;
+  } catch { }
+}
+
+const btnWeatherForecast = document.getElementById("btn-weather-forecast");
+const forecastModal = document.getElementById("forecast-modal");
+const btnCloseForecast = document.getElementById("btn-close-forecast");
+const forecastList = document.getElementById("forecast-list");
+const forecastCityEl = document.getElementById("forecast-city");
+
+function formatForecastDate(dateStr, idx) {
+  if (!dateStr) return `Giorno ${idx + 1}`;
+  const parts = dateStr.split("-");
+  if (parts.length !== 3) return dateStr;
+  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  const ddmm = `${parts[2]}/${parts[1]}`;
+  if (idx === 0) return `Oggi · ${ddmm}`;
+  if (idx === 1) return `Domani · ${ddmm}`;
+  const giorni = ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"];
+  return `${giorni[d.getDay()] || ""} · ${ddmm}`;
+}
+
+function renderForecastModal(weatherData) {
+  forecastCityEl.textContent = (weatherData && weatherData.citta) || "--";
+  const forecast = (weatherData && weatherData.forecast) || [];
+  forecastList.innerHTML = "";
+  if (forecast.length === 0) {
+    forecastList.innerHTML = `<li class="memory-empty">Previsioni non disponibili al momento.</li>`;
+    return;
+  }
+  forecast.forEach((day, idx) => {
+    const li = document.createElement("li");
+    li.className = "voice-item forecast-item";
+
+    const iconWrap = document.createElement("div");
+    iconWrap.className = "forecast-icon";
+    iconWrap.innerHTML = getWeatherIconSvg(day.weather_code, false);
+
+    const info = document.createElement("div");
+    info.className = "saved-chat-info";
+
+    const title = document.createElement("span");
+    title.className = "saved-chat-title";
+    title.textContent = formatForecastDate(day.date, idx);
+
+    const meta = document.createElement("small");
+    meta.className = "saved-chat-meta";
+    meta.textContent = `${day.desc || "--"} · 💧 ${day.rain_chance || 0}% · 💨 ${day.wind_kmph || "--"} km/h`;
+
+    info.appendChild(title);
+    info.appendChild(meta);
+
+    const temps = document.createElement("div");
+    temps.className = "forecast-temps";
+    temps.textContent = `${day.min_c}° / ${day.max_c}°`;
+
+    li.appendChild(iconWrap);
+    li.appendChild(info);
+    li.appendChild(temps);
+    forecastList.appendChild(li);
+  });
+}
+
+if (btnWeatherForecast) {
+  btnWeatherForecast.addEventListener("click", async () => {
+    forecastModal.classList.remove("hidden");
+    if (latestWeatherData && latestWeatherData.ok) {
+      renderForecastModal(latestWeatherData);
+      return;
+    }
+    forecastList.innerHTML = `<li class="memory-empty">Caricamento previsioni in corso...</li>`;
+    await fetchWeather();
+    renderForecastModal(latestWeatherData);
+  });
+}
+
+if (btnCloseForecast) {
+  btnCloseForecast.addEventListener("click", () => forecastModal.classList.add("hidden"));
+}
+
+if (forecastModal) {
+  forecastModal.addEventListener("click", (e) => {
+    if (e.target === forecastModal) forecastModal.classList.add("hidden");
+  });
+}
+
+function tryNativeAndroidGpsFallback() {
+  try {
+    if (window.AtlasNative && typeof window.AtlasNative.getLocation === "function") {
+      const loc = JSON.parse(window.AtlasNative.getLocation() || "{}");
+      if (loc.lat !== undefined && loc.lon !== undefined) {
+        fetchWeather(`lat=${encodeURIComponent(Number(loc.lat).toFixed(4))}&lon=${encodeURIComponent(Number(loc.lon).toFixed(4))}`);
+        return true;
+      }
+    }
+  } catch { }
+  return false;
+}
+
+function loadWeatherByGpsOrDefault() {
+  // Mostra subito il meteo predefinito (o ultimo noto dal bridge nativo) e aggiorna con il GPS
+  if (!tryNativeAndroidGpsFallback()) {
+    fetchWeather();
+  }
+  if ("geolocation" in navigator) {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude.toFixed(4);
+        const lon = pos.coords.longitude.toFixed(4);
+        fetchWeather(`lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+      },
+      () => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const lat = pos.coords.latitude.toFixed(4);
+            const lon = pos.coords.longitude.toFixed(4);
+            fetchWeather(`lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+          },
+          () => { tryNativeAndroidGpsFallback(); },
+          { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 300000 }
+    );
+  }
+}
+
+async function salvaImpostazioneMeteo(meteoObj) {
+  try {
+    await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ meteo: meteoObj }),
+    });
+  } catch { }
+}
+
+function isValidMeteoNode(m) {
+  if (!m || typeof m !== "object") return false;
+  const modo = String(m.modo || "").trim().toLowerCase();
+  if (modo === "auto") return true;
+  if (modo === "manuale") {
+    const hasCoords = m.lat !== null && m.lat !== undefined && m.lon !== null && m.lon !== undefined
+      && !Number.isNaN(Number(m.lat)) && !Number.isNaN(Number(m.lon));
+    const hasCity = Boolean(String(m.citta || "").trim());
+    return hasCoords || hasCity;
+  }
+  return false;
+}
+
+function loadWeather(meteoSalvato = null) {
+  if (!isValidMeteoNode(meteoSalvato)) {
+    fetchWeather("citta=Palermo");
+    return;
+  }
+  if (meteoSalvato.modo === "manuale") {
+    if (meteoSalvato.lat !== null && meteoSalvato.lat !== undefined && meteoSalvato.lon !== null && meteoSalvato.lon !== undefined) {
+      fetchWeather(
+        `lat=${encodeURIComponent(meteoSalvato.lat)}&lon=${encodeURIComponent(meteoSalvato.lon)}&nome=${encodeURIComponent(meteoSalvato.nome || meteoSalvato.citta || "")}`
+      );
+      return;
+    }
+    if (meteoSalvato.citta) {
+      fetchWeather(`citta=${encodeURIComponent(meteoSalvato.citta)}`);
+      return;
+    }
+  }
+  loadWeatherByGpsOrDefault();
+}
+
+btnToggleWeatherSearch.addEventListener("click", () => {
+  weatherSearchWrapper.classList.toggle("hidden");
+  weatherSuggestions.classList.add("hidden");
+  if (!weatherSearchWrapper.classList.contains("hidden")) {
+    weatherCityInput.focus();
+  }
+});
+
+function attachCityAutocomplete(inputEl, listEl, onSelect) {
+  let timer = null;
+  inputEl.addEventListener("input", () => {
+    clearTimeout(timer);
+    const q = inputEl.value.trim();
+    if (q.length < 2) {
+      listEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+    timer = setTimeout(async () => {
+      try {
+        const r = await fetch(`/api/weather/suggest?q=${encodeURIComponent(q)}`);
+        const items = await r.json();
+        listEl.innerHTML = "";
+        if (!items.length) {
+          listEl.classList.add("hidden");
+          return;
+        }
+        items.forEach((item) => {
+          const li = document.createElement("li");
+          const dettagli = [item.admin1, item.country].filter(Boolean).join(", ");
+          li.innerHTML = `<strong>${item.name}</strong>${dettagli ? `<small>${dettagli}</small>` : ""}`;
+          li.onclick = () => {
+            listEl.classList.add("hidden");
+            onSelect(item);
+          };
+          listEl.appendChild(li);
+        });
+        listEl.classList.remove("hidden");
+      } catch { }
+    }, 280);
+  });
+}
+
+attachCityAutocomplete(weatherCityInput, weatherSuggestions, (item) => {
+  salvaImpostazioneMeteo({
+    modo: "manuale",
+    citta: item.name,
+    lat: item.lat,
+    lon: item.lon,
+    nome: item.name,
+  });
+  fetchWeather(
+    `lat=${encodeURIComponent(item.lat)}&lon=${encodeURIComponent(item.lon)}&nome=${encodeURIComponent(item.name)}`
+  );
+  weatherCityInput.value = "";
+  weatherSearchWrapper.classList.add("hidden");
+});
+
+weatherSearchForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const city = weatherCityInput.value.trim();
+  if (!city) return;
+  salvaImpostazioneMeteo({
+    modo: "manuale",
+    citta: city,
+    lat: null,
+    lon: null,
+    nome: city,
+  });
+  fetchWeather(`citta=${encodeURIComponent(city)}`);
+  weatherCityInput.value = "";
+  weatherSuggestions.classList.add("hidden");
+  weatherSearchWrapper.classList.add("hidden");
+});
+
+btnWeatherGps.addEventListener("click", () => {
+  salvaImpostazioneMeteo({
+    modo: "auto",
+    citta: "",
+    lat: null,
+    lon: null,
+    nome: "",
+  });
+  weatherSuggestions.classList.add("hidden");
+  weatherSearchWrapper.classList.add("hidden");
+  loadWeatherByGpsOrDefault();
+});
+
+// Caricamento Memoria e Cronologia
+async function loadMemory(renderChat = false) {
+  try {
+    const r = await fetch("/api/memory");
+    const data = await r.json();
+    const list = document.getElementById("memory-list");
+    list.innerHTML = "";
+
+    if (!data.fatti || data.fatti.length === 0) {
+      list.innerHTML = `<li class="memory-empty">Nessun dato memorizzato. Chiedi ad ATLAS "Ricorda che..."</li>`;
+    } else {
+      data.fatti.forEach((f) => {
+        const li = document.createElement("li");
+        li.className = "memory-item";
+        li.innerHTML = `<span>${f.testo}</span><button class="memory-del" title="Elimina">×</button>`;
+        li.querySelector(".memory-del").onclick = async () => {
+          await fetch(`/api/memory/${f.id}`, { method: "DELETE" });
+          loadMemory(false);
+        };
+        list.appendChild(li);
+      });
+    }
+
+    if (renderChat) {
+      chatMessages.innerHTML = "";
+      const saluto = userNameRequired
+        ? "Ciao, sono Atlas, il tuo assistente digitale personale! Non ho ancora il piacere di conoscere il tuo nome: come posso chiamarti?"
+        : "Ciao, sono Atlas, il tuo assistente digitale personale! Come posso aiutarti?";
+      if (data.conversazione && data.conversazione.length > 0) {
+        data.conversazione.forEach((m) => appendMessage(m.role, m.text, m.time));
+      } else {
+        appendMessage("atlas", saluto);
+      }
+      speakText(saluto, true);
+    }
+  } catch { }
+}
+
+btnAddMemory.addEventListener("click", async () => {
+  const testo = prompt("Cosa vuoi che ATLAS ricordi per sempre?");
+  if (testo && testo.trim()) {
+    await fetch("/api/memory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ testo: testo.trim() }),
+    });
+    loadMemory(false);
+  }
+});
+
+// Gestione Finestra Voci
+async function loadVoices() {
+  voiceList.innerHTML = `<li class="memory-empty">Caricamento voci in corso...</li>`;
+  try {
+    const r = await fetch("/api/voices");
+    const data = await r.json();
+    voiceList.innerHTML = "";
+    data.voices.forEach((v) => {
+      const li = document.createElement("li");
+      const isCurrent = v.id === data.current;
+      li.className = `voice-item${isCurrent ? " active" : ""}`;
+      li.innerHTML = `
+        <span>${v.label}</span>
+        <div class="voice-actions">
+          <button class="small-btn btn-preview">▶ Prova</button>
+          <button class="small-btn btn-apply">${isCurrent ? "✓ Attiva" : "Applica"}</button>
+        </div>
+      `;
+      li.querySelector(".btn-preview").onclick = () => {
+        const frase = v.id.startsWith("en-")
+          ? "Hello, I am ATLAS, your digital personal assistant."
+          : "Ciao, sono Atlas, il tuo assistente digitale personale!";
+        speakText(frase, false, v.id);
+      };
+      li.querySelector(".btn-apply").onclick = async () => {
+        await fetch("/api/voices/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ voice: v.id }),
+        });
+        loadVoices();
+      };
+      voiceList.appendChild(li);
+    });
+  } catch {
+    voiceList.innerHTML = `<li class="memory-empty">Impossibile caricare le voci.</li>`;
+  }
+}
+
+btnOpenVoices.addEventListener("click", () => {
+  voiceModal.classList.remove("hidden");
+  loadVoices();
+});
+
+btnCloseVoices.addEventListener("click", () => {
+  voiceModal.classList.add("hidden");
+});
+
+voiceModal.addEventListener("click", (e) => {
+  if (e.target === voiceModal) {
+    voiceModal.classList.add("hidden");
+  }
+});
+
+// Gestione Separata di Layout e Combinazione Colori con Anteprima Live
+const LAYOUTS_HUD = [
+  {
+    id: "classic",
+    nome: "Classico 3 Colonne",
+    desc: "Widget a sinistra, Nucleo al centro",
+    wfClass: "wf-classic",
+    blocks: [
+      { area: "w1", label: "PC" },
+      { area: "w2", label: "MEM" },
+      { area: "core", isCore: true },
+      { area: "chat", label: "CHAT" },
+    ],
+  },
+  {
+    id: "command",
+    nome: "Plancia Orizzontale",
+    desc: "Nucleo + Chat sopra, 3 widget sotto",
+    wfClass: "wf-gold",
+    blocks: [
+      { area: "core", isCore: true },
+      { area: "chat", label: "CHAT" },
+      { area: "w1", label: "PC" },
+      { area: "w2", label: "MET" },
+      { area: "w3", label: "MEM" },
+    ],
+  },
+  {
+    id: "terminal",
+    nome: "Terminale Centrale",
+    desc: "Chat al centro, widget ai lati",
+    wfClass: "wf-quantum",
+    blocks: [
+      { area: "core", isCore: true },
+      { area: "w1", label: "PC" },
+      { area: "chat", label: "CHAT" },
+      { area: "w2", label: "MET" },
+      { area: "w3", label: "MEM" },
+    ],
+  },
+  {
+    id: "tower",
+    nome: "Torre Bicolonna",
+    desc: "Nucleo+Chat a sinistra, dati a destra",
+    wfClass: "wf-ultron",
+    blocks: [
+      { area: "core", isCore: true },
+      { area: "chat", label: "CHAT" },
+      { area: "w1", label: "PC" },
+      { area: "w2", label: "MEM" },
+    ],
+  },
+  {
+    id: "overview",
+    nome: "Dashboard Top",
+    desc: "3 widget in alto, Nucleo+Chat sotto",
+    wfClass: "wf-aether",
+    blocks: [
+      { area: "w1", label: "PC" },
+      { area: "w2", label: "MET" },
+      { area: "w3", label: "MEM" },
+      { area: "core", isCore: true },
+      { area: "chat", label: "CHAT" },
+    ],
+  },
+];
+
+const COLORI_HUD = [
+  {
+    id: "holo-cyan",
+    nome: "Holo Cyan",
+    desc: "Ologramma classico blu & ambra",
+    bg: "#04090f",
+    accent: "#00e5ff",
+    secondary: "#f59e0b",
+    lightBg: "#eef4fb",
+    lightAccent: "#0284c7",
+    lightSecondary: "#d97706",
+  },
+  {
+    id: "mark-gold",
+    nome: "Mark LXXXV Gold",
+    desc: "Oro titanio e rosso reattore",
+    bg: "#0b0607",
+    accent: "#fbbf24",
+    secondary: "#ef4444",
+    lightBg: "#fdf8f3",
+    lightAccent: "#b45309",
+    lightSecondary: "#dc2626",
+  },
+  {
+    id: "quantum-green",
+    nome: "Quantum Green",
+    desc: "Verde smeraldo cyber-radar",
+    bg: "#020a06",
+    accent: "#10b981",
+    secondary: "#a3e635",
+    lightBg: "#f0fdf4",
+    lightAccent: "#059669",
+    lightSecondary: "#65a30d",
+  },
+  {
+    id: "ultron-crimson",
+    nome: "Ultron Crimson",
+    desc: "Rosso cremisi e arancio plasma",
+    bg: "#0a0305",
+    accent: "#f43f5e",
+    secondary: "#fb923c",
+    lightBg: "#fff1f2",
+    lightAccent: "#e11d48",
+    lightSecondary: "#ea580c",
+  },
+  {
+    id: "aether-minimal",
+    nome: "Aether Vision",
+    desc: "Vetro satinato indaco e ghiaccio",
+    bg: "#0b1020",
+    accent: "#a5b4fc",
+    secondary: "#38bdf8",
+    lightBg: "#f8fafc",
+    lightAccent: "#4f46e5",
+    lightSecondary: "#0284c7",
+  },
+];
+
+const FONT_HUD = [
+  {
+    id: "holo-hud",
+    nome: "Holo HUD",
+    desc: "Orbitron & Rajdhani (Predefinito)",
+    displayFont: '"Orbitron", sans-serif',
+    bodyFont: '"Rajdhani", sans-serif',
+  },
+  {
+    id: "cyber-tech",
+    nome: "Cyber Terminal",
+    desc: "Share Tech Mono & Exo 2",
+    displayFont: '"Share Tech Mono", monospace',
+    bodyFont: '"Exo 2", sans-serif',
+  },
+  {
+    id: "minimal-modern",
+    nome: "Minimal Modern",
+    desc: "Space Grotesk & Inter",
+    displayFont: '"Space Grotesk", sans-serif',
+    bodyFont: '"Inter", sans-serif',
+  },
+  {
+    id: "tactical-sci",
+    nome: "Tactical Sci-Fi",
+    desc: "Audiowide & Chakra Petch",
+    displayFont: '"Audiowide", sans-serif',
+    bodyFont: '"Chakra Petch", sans-serif',
+  },
+  {
+    id: "high-readability",
+    nome: "Alta Leggibilità",
+    desc: "Montserrat & Nunito Sans",
+    displayFont: '"Montserrat", sans-serif',
+    bodyFont: '"Nunito Sans", sans-serif',
+  },
+];
+
+const MODI_TEMA_HUD = [
+  { id: "chiaro", nome: "Chiaro", desc: "Interfaccia luminosa diurna", icon: "☀️" },
+  { id: "scuro", nome: "Scuro", desc: "HUD notturno ad alto contrasto", icon: "🌙" },
+  { id: "sistema", nome: "Sistema", desc: "Segue il tema di Windows", icon: "💻" },
+];
+
+let savedModeId = "scuro";
+let savedLayoutId = "classic";
+let savedColorId = "holo-cyan";
+let savedFontId = "holo-hud";
+let previewModeId = "scuro";
+let previewLayoutId = "classic";
+let previewColorId = "holo-cyan";
+let previewFontId = "holo-hud";
+
+const osLightMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+
+function isLightModeActive(modeId) {
+  if (modeId === "chiaro") return true;
+  if (modeId === "sistema") return Boolean(osLightMedia && osLightMedia.matches);
+  return false;
+}
+
+function applyAppearance(layoutId, colorId, fontId = savedFontId, modeId = savedModeId) {
+  document.body.classList.toggle("mode-light", isLightModeActive(modeId));
+  LAYOUTS_HUD.forEach((l) => document.body.classList.remove(`layout-${l.id}`));
+  COLORI_HUD.forEach((c) => document.body.classList.remove(`color-${c.id}`));
+  FONT_HUD.forEach((f) => document.body.classList.remove(`font-${f.id}`));
+  if (layoutId && layoutId !== "classic") {
+    document.body.classList.add(`layout-${layoutId}`);
+  }
+  if (colorId && colorId !== "holo-cyan") {
+    document.body.classList.add(`color-${colorId}`);
+  }
+  if (fontId && fontId !== "holo-hud") {
+    document.body.classList.add(`font-${fontId}`);
+  }
+}
+
+if (osLightMedia && osLightMedia.addEventListener) {
+  osLightMedia.addEventListener("change", () => {
+    const activeMode = themeModal.classList.contains("hidden") ? savedModeId : previewModeId;
+    if (activeMode === "sistema") {
+      const l = themeModal.classList.contains("hidden") ? savedLayoutId : previewLayoutId;
+      const c = themeModal.classList.contains("hidden") ? savedColorId : previewColorId;
+      const f = themeModal.classList.contains("hidden") ? savedFontId : previewFontId;
+      applyAppearance(l, c, f, activeMode);
+    }
+  });
+}
+
+function renderCustomizer() {
+  const activeColorObj = COLORI_HUD.find((c) => c.id === previewColorId) || COLORI_HUD[0];
+  const isLight = isLightModeActive(previewModeId);
+  const previewBg = isLight ? activeColorObj.lightBg : activeColorObj.bg;
+  const previewAccent = isLight ? activeColorObj.lightAccent : activeColorObj.accent;
+  const previewSecondary = isLight ? activeColorObj.lightSecondary : activeColorObj.secondary;
+  const previewBorder = isLight ? "rgba(15, 23, 42, 0.16)" : "rgba(255, 255, 255, 0.14)";
+
+  modeGrid.innerHTML = "";
+  MODI_TEMA_HUD.forEach((m) => {
+    const isSelected = m.id === previewModeId;
+    const card = document.createElement("div");
+    card.className = `mode-card${isSelected ? " active" : ""}`;
+    card.innerHTML = `
+      <span class="mode-card-icon">${m.icon}</span>
+      <div class="theme-info">
+        <strong>${m.nome}</strong>
+        <small>${m.desc}</small>
+      </div>
+    `;
+    card.onclick = () => {
+      previewModeId = m.id;
+      applyAppearance(previewLayoutId, previewColorId, previewFontId, previewModeId);
+      renderCustomizer();
+    };
+    modeGrid.appendChild(card);
+  });
+
+  layoutGrid.innerHTML = "";
+  LAYOUTS_HUD.forEach((l) => {
+    const isSelected = l.id === previewLayoutId;
+    const card = document.createElement("div");
+    card.className = `theme-card${isSelected ? " active" : ""}`;
+    const blocksHtml = l.blocks
+      .map((b) =>
+        b.isCore
+          ? `<div style="grid-area: core; display:flex; align-items:center;"><div class="wf-core" style="color:${previewAccent};"></div></div>`
+          : `<div class="wf-block" style="grid-area:${b.area}; color:${b.area === "chat" ? previewSecondary : previewAccent};">${b.label}</div>`
+      )
+      .join("");
+    card.innerHTML = `
+      <div class="theme-preview-box ${l.wfClass}" style="background: ${previewBg}; border-color: ${previewBorder};">
+        ${blocksHtml}
+      </div>
+      <div class="theme-info">
+        <strong>${l.nome}</strong>
+        <small>${l.desc}</small>
+      </div>
+    `;
+    card.onclick = () => {
+      previewLayoutId = l.id;
+      applyAppearance(previewLayoutId, previewColorId, previewFontId, previewModeId);
+      renderCustomizer();
+    };
+    layoutGrid.appendChild(card);
+  });
+
+  colorGrid.innerHTML = "";
+  COLORI_HUD.forEach((c) => {
+    const isSelected = c.id === previewColorId;
+    const swBg = isLight ? c.lightBg : c.bg;
+    const swAccent = isLight ? c.lightAccent : c.accent;
+    const swSecondary = isLight ? c.lightSecondary : c.secondary;
+    const card = document.createElement("div");
+    card.className = `color-card${isSelected ? " active" : ""}`;
+    card.innerHTML = `
+      <div class="color-swatches">
+        <span style="background: ${swBg}; border-color: ${previewBorder};"></span>
+        <span style="background: ${swAccent}; box-shadow: 0 0 8px ${swAccent};"></span>
+        <span style="background: ${swSecondary};"></span>
+      </div>
+      <div class="theme-info">
+        <strong>${c.nome}</strong>
+        <small>${c.desc}</small>
+      </div>
+    `;
+    card.onclick = () => {
+      previewColorId = c.id;
+      applyAppearance(previewLayoutId, previewColorId, previewFontId, previewModeId);
+      renderCustomizer();
+    };
+    colorGrid.appendChild(card);
+  });
+
+  fontGrid.innerHTML = "";
+  FONT_HUD.forEach((f) => {
+    const isSelected = f.id === previewFontId;
+    const card = document.createElement("div");
+    card.className = `font-card${isSelected ? " active" : ""}`;
+    card.innerHTML = `
+      <div class="font-sample">
+        <strong style="font-family: ${f.displayFont};">ATLAS 24°C</strong>
+        <span style="font-family: ${f.bodyFont};">Sistema operativo pronto</span>
+      </div>
+      <div class="theme-info">
+        <strong>${f.nome}</strong>
+        <small>${f.desc}</small>
+      </div>
+    `;
+    card.onclick = () => {
+      previewFontId = f.id;
+      applyAppearance(previewLayoutId, previewColorId, previewFontId, previewModeId);
+      renderCustomizer();
+    };
+    fontGrid.appendChild(card);
+  });
+}
+
+btnOpenThemes.addEventListener("click", () => {
+  previewModeId = savedModeId;
+  previewLayoutId = savedLayoutId;
+  previewColorId = savedColorId;
+  previewFontId = savedFontId;
+  renderCustomizer();
+  themeModal.classList.remove("hidden");
+});
+
+function cancelThemeModal() {
+  applyAppearance(savedLayoutId, savedColorId, savedFontId, savedModeId);
+  themeModal.classList.add("hidden");
+}
+
+btnCloseThemes.addEventListener("click", cancelThemeModal);
+btnCancelThemes.addEventListener("click", cancelThemeModal);
+themeModal.addEventListener("click", (e) => {
+  if (e.target === themeModal) cancelThemeModal();
+});
+
+btnSaveThemes.addEventListener("click", async () => {
+  savedModeId = previewModeId;
+  savedLayoutId = previewLayoutId;
+  savedColorId = previewColorId;
+  savedFontId = previewFontId;
+  applyAppearance(savedLayoutId, savedColorId, savedFontId, savedModeId);
+  await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      modo_tema: savedModeId,
+      layout: savedLayoutId,
+      colore: savedColorId,
+      font: savedFontId,
+    }),
+  });
+  themeModal.classList.add("hidden");
+});
+
+// Modale Impostazioni Sistema & Preferenze (con fallback automatico su SO / .env)
+function closeSettingsModal() {
+  [cfgApiKey, cfgGroqKey, cfgOpenRouterKey, cfgOpenAiKey, cfgAnthropicKey, cfgPerplexityKey].forEach((el) => {
+    if (el) el.type = "password";
+  });
+  settingsModal.classList.add("hidden");
+}
+
+const DEFAULT_AI_UID = "gemini::gemini-flash-latest";
+
+async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = false) {
+  if (!cfgModel) return;
+  cfgModel.disabled = true;
+  try {
+    const payload = { ...(customKeys || {}), force_refresh: forceRefresh };
+    const r = await fetch("/api/ai/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json();
+    const models = data.models || [];
+    cfgModel.innerHTML = "";
+
+    const gruppi = new Map();
+    const seen = new Set();
+    models.forEach((m) => {
+      const uid = m.uid || `gemini::${m.id}`;
+      if (seen.has(uid)) return;
+      seen.add(uid);
+      const prov = m.provider || "gemini";
+      const provLabel = m.provider_label || prov;
+      if (!gruppi.has(prov)) {
+        const og = document.createElement("optgroup");
+        og.label = provLabel;
+        gruppi.set(prov, og);
+        cfgModel.appendChild(og);
+      }
+      const opt = document.createElement("option");
+      opt.value = uid;
+      opt.textContent = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id;
+      gruppi.get(prov).appendChild(opt);
+    });
+
+    const normalizedSelected = selectedUid && !selectedUid.includes("::")
+      ? `gemini::${selectedUid}`
+      : selectedUid;
+
+    const targetUid = normalizedSelected && seen.has(normalizedSelected)
+      ? normalizedSelected
+      : (seen.has(DEFAULT_AI_UID) ? DEFAULT_AI_UID : (models[0] ? (models[0].uid || `gemini::${models[0].id}`) : ""));
+    cfgModel.value = targetUid;
+
+    if (data.source === "api") {
+      cfgModel.title = `Modello AI attivo (${models.length} modelli disponibili)`;
+    } else {
+      cfgModel.title = "Modello AI attivo (lista di fallback)";
+    }
+  } catch {
+    cfgModel.title = "Modello AI attivo (impossibile aggiornare la lista online)";
+  } finally {
+    cfgModel.disabled = false;
+  }
+}
+
+btnOpenSettings.addEventListener("click", async () => {
+  settingsModal.classList.remove("hidden");
+  try {
+    const r = await fetch("/api/settings");
+    const imp = await r.json();
+    cfgApiKey.value = imp.gemini_api_key || "";
+    if (cfgGroqKey) cfgGroqKey.value = imp.groq_api_key || "";
+    if (cfgOpenRouterKey) cfgOpenRouterKey.value = imp.openrouter_api_key || "";
+    if (cfgOllamaUrl) cfgOllamaUrl.value = imp.ollama_url || "";
+    if (cfgOpenAiKey) cfgOpenAiKey.value = imp.openai_api_key || "";
+    if (cfgAnthropicKey) cfgAnthropicKey.value = imp.anthropic_api_key || "";
+    if (cfgPerplexityKey) cfgPerplexityKey.value = imp.perplexity_api_key || "";
+
+    const res = imp.resolved || {};
+    const fb = imp.env_fallback || {};
+    hintApiKey.textContent = fb.has_env_api_key
+      ? "Lascia vuoto per usare la chiave presente in .env"
+      : "Chiave gratuita su aistudio.google.com/apikey";
+    if (hintGroqKey) {
+      hintGroqKey.textContent = fb.has_env_groq_key
+        ? "Lascia vuoto per usare GROQ_API_KEY in .env"
+        : "Chiave gratuita su console.groq.com/keys (modelli Llama/Qwen ultra-rapidi)";
+    }
+    if (hintOpenRouterKey) {
+      hintOpenRouterKey.textContent = fb.has_env_openrouter_key
+        ? "Lascia vuoto per usare OPENROUTER_API_KEY in .env"
+        : "Chiave gratuita su openrouter.ai/keys (mostra automaticamente i modelli :free)";
+    }
+    if (hintOllamaUrl && fb.ollama_url) {
+      cfgOllamaUrl.placeholder = fb.ollama_url;
+    }
+    if (hintOpenAiKey) {
+      hintOpenAiKey.textContent = fb.has_env_openai_key
+        ? "Lascia vuoto per usare OPENAI_API_KEY in .env"
+        : "Chiave su platform.openai.com/api-keys";
+    }
+    if (hintAnthropicKey) {
+      hintAnthropicKey.textContent = fb.has_env_anthropic_key
+        ? "Lascia vuoto per usare ANTHROPIC_API_KEY in .env"
+        : "Chiave su console.anthropic.com/settings/keys";
+    }
+    if (hintPerplexityKey) {
+      hintPerplexityKey.textContent = fb.has_env_perplexity_key
+        ? "Lascia vuoto per usare PERPLEXITY_API_KEY in .env"
+        : "Chiave su perplexity.ai/settings/api";
+    }
+  } catch { }
+});
+
+if (cfgModel) {
+  cfgModel.addEventListener("change", async () => {
+    const raw = cfgModel.value.trim();
+    const sepIdx = raw.indexOf("::");
+    const provider = sepIdx !== -1 ? raw.slice(0, sepIdx) : "gemini";
+    const model = sepIdx !== -1 ? raw.slice(sepIdx + 2) : raw;
+    try {
+      await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ai_provider: provider, ai_model: model }),
+      });
+    } catch { }
+  });
+}
+
+document.querySelectorAll(".btn-toggle-secret").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const el = document.getElementById(btn.dataset.target);
+    if (el) el.type = el.type === "password" ? "text" : "password";
+  });
+});
+
+btnCloseSettings.addEventListener("click", closeSettingsModal);
+btnCancelSettings.addEventListener("click", closeSettingsModal);
+settingsModal.addEventListener("click", (e) => {
+  if (e.target === settingsModal) closeSettingsModal();
+});
+
+document.querySelectorAll(".btn-reset-field").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const el = document.getElementById(btn.dataset.target);
+    if (el) el.value = "";
+  });
+});
+
+btnResetSettings.addEventListener("click", () => {
+  cfgApiKey.value = "";
+  if (cfgGroqKey) cfgGroqKey.value = "";
+  if (cfgOpenRouterKey) cfgOpenRouterKey.value = "";
+  if (cfgOllamaUrl) cfgOllamaUrl.value = "";
+  if (cfgOpenAiKey) cfgOpenAiKey.value = "";
+  if (cfgAnthropicKey) cfgAnthropicKey.value = "";
+  if (cfgPerplexityKey) cfgPerplexityKey.value = "";
+});
+
+settingsForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const r = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        gemini_api_key: cfgApiKey.value.trim(),
+        groq_api_key: cfgGroqKey ? cfgGroqKey.value.trim() : "",
+        openrouter_api_key: cfgOpenRouterKey ? cfgOpenRouterKey.value.trim() : "",
+        ollama_url: cfgOllamaUrl ? cfgOllamaUrl.value.trim() : "",
+        openai_api_key: cfgOpenAiKey ? cfgOpenAiKey.value.trim() : "",
+        anthropic_api_key: cfgAnthropicKey ? cfgAnthropicKey.value.trim() : "",
+        perplexity_api_key: cfgPerplexityKey ? cfgPerplexityKey.value.trim() : "",
+      }),
+    });
+    const imp = await r.json();
+    if (imp.resolved && imp.resolved.nome_utente) {
+      window.NOME_UTENTE = imp.resolved.nome_utente;
+      setOrbState("idle", `Sistema operativo — Pronto, ${window.NOME_UTENTE}`);
+    }
+    const nextUid = (imp.resolved && imp.resolved.ai_uid) || cfgModel.value || DEFAULT_AI_UID;
+    loadAiModels(nextUid, null, true);
+    closeSettingsModal();
+  } catch {
+    alert("Errore durante il salvataggio delle impostazioni.");
+  }
+});
+
+if (btnRestart) {
+  btnRestart.addEventListener("click", async () => {
+    btnRestart.disabled = true;
+    btnRestart.classList.add("restarting");
+    setOrbState("thinking", "Riavvio server ATLAS in corso...");
+    try {
+      await fetch("/api/restart", { method: "POST" });
+    } catch { }
+    await new Promise((res) => setTimeout(res, 1000));
+    const ready = await fetchSettingsWithRetry(75, 400);
+    if (ready) {
+      window.location.reload();
+      return;
+    }
+    btnRestart.disabled = false;
+    btnRestart.classList.remove("restarting");
+    setOrbState("idle", "Riavvio non riuscito: controlla il server.");
+  });
+}
+
+function closeShutdownModal() {
+  if (shutdownModal) shutdownModal.classList.add("hidden");
+}
+
+if (btnShutdown && shutdownModal) {
+  btnShutdown.addEventListener("click", () => {
+    shutdownModal.classList.remove("hidden");
+  });
+}
+
+if (btnCloseShutdown) {
+  btnCloseShutdown.addEventListener("click", closeShutdownModal);
+}
+
+if (btnCancelShutdown) {
+  btnCancelShutdown.addEventListener("click", closeShutdownModal);
+}
+
+if (shutdownModal) {
+  shutdownModal.addEventListener("click", (e) => {
+    if (e.target === shutdownModal) closeShutdownModal();
+  });
+}
+
+if (btnConfirmShutdown) {
+  btnConfirmShutdown.addEventListener("click", async () => {
+    closeShutdownModal();
+    setOrbState("idle", "Spegnimento sistemi...");
+    try {
+      await fetch("/api/shutdown", { method: "POST" });
+    } catch { }
+    window.open("", "_self");
+    window.close();
+    document.body.innerHTML = `
+      <div class="offline-screen">
+        <div class="brand-title">ATLAS</div>
+        <p style="color: var(--text-dim); font-size: 1.1rem;">Sistemi spenti correttamente. Puoi chiudere questa scheda.</p>
+      </div>
+    `;
+  });
+}
+
+// Avvio iniziale: carica le impostazioni salvate sul server (con retry se il server sta finendo di avviarsi)
+async function fetchSettingsWithRetry(retries = 5, delayMs = 400) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      const r = await fetch("/api/settings", { cache: "no-store" });
+      if (r.ok) return await r.json();
+    } catch { }
+    if (i < retries - 1) {
+      await new Promise((res) => setTimeout(res, delayMs));
+    }
+  }
+  return null;
+}
+
+async function initAtlas() {
+  updateWeatherAtmosphere("", "");
+  const imp = await fetchSettingsWithRetry();
+  if (imp) {
+    if (imp.resolved) {
+      window.NOME_UTENTE = imp.resolved.nome_utente || "";
+      userNameRequired = Boolean(imp.resolved.nome_richiesto);
+    }
+    voiceEnabled = imp.voce_attiva !== false;
+    updateVoiceToggleUI();
+    savedModeId = imp.modo_tema || "scuro";
+    savedLayoutId = imp.layout || "classic";
+    savedColorId = imp.colore || imp.tema || "holo-cyan";
+    savedFontId = imp.font || "holo-hud";
+    applyAppearance(savedLayoutId, savedColorId, savedFontId, savedModeId);
+    loadWeather(imp.meteo || null);
+    const activeUid = (imp.resolved && imp.resolved.ai_uid)
+      || (imp.ai_provider && imp.ai_model ? `${imp.ai_provider}::${imp.ai_model}` : "")
+      || (imp.gemini_model ? `gemini::${imp.gemini_model}` : DEFAULT_AI_UID);
+    loadAiModels(activeUid);
+  } else {
+    loadWeather();
+    loadAiModels(DEFAULT_AI_UID);
+  }
+  loadStats();
+  loadMemory(true);
+  setInterval(loadStats, 4000);
+  setInterval(() => loadWeather(), 600000);
+}
+
+initAtlas();
+
+if ("serviceWorker" in navigator && (location.protocol === "http:" || location.protocol === "https:")) {
+  const isLocal = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
+  if (isLocal) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((reg) => reg.unregister());
+    }).catch(() => {});
+  } else {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+}
