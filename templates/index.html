@@ -34,24 +34,23 @@
 
     <div class="top-actions">
       <div class="weather-mini" id="weather-mini">🌡️ --°C</div>
-      <button class="icon-btn mobile-only" id="btn-toggle-panels" title="Stato PC e Memoria">📊</button>
+      <button class="icon-btn mobile-only" id="btn-toggle-panels" title="Stato PC e Memoria"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>
       <div class="top-menu-wrap" id="top-menu-wrap">
-        <button class="icon-btn top-menu-trigger" id="btn-top-menu" title="Menu azioni" aria-expanded="false" aria-haspopup="true">☰</button>
+        <button class="icon-btn top-menu-trigger" id="btn-top-menu" title="Menu azioni" aria-expanded="false" aria-haspopup="true"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg></button>
         <div class="top-menu-dropdown hidden" id="top-menu-dropdown" role="menu">
-          <button type="button" class="top-menu-item" id="btn-open-themes" role="menuitem"><span class="menu-icon">🎨</span><span class="menu-label">Aspetto</span></button>
-          <button type="button" class="top-menu-item" id="btn-open-voices" role="menuitem"><span class="menu-icon">🎭</span><span class="menu-label">Voci</span></button>
-          <button type="button" class="top-menu-item" id="btn-open-settings" role="menuitem"><span class="menu-icon">🔑</span><span class="menu-label">Chiavi</span></button>
+          <button type="button" class="top-menu-item" id="btn-open-themes" role="menuitem"><span class="menu-icon"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg></span><span class="menu-label">Aspetto</span></button>
+          <button type="button" class="top-menu-item" id="btn-open-voices" role="menuitem"><span class="menu-icon"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></span><span class="menu-label">Voci</span></button>
+          <button type="button" class="top-menu-item" id="btn-open-settings" role="menuitem"><span class="menu-icon"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg></span><span class="menu-label">Chiavi</span></button>
           <div class="top-menu-divider"></div>
           <button type="button" class="top-menu-item btn-restart" id="btn-restart" role="menuitem" aria-label="Riavvia server ATLAS">
             <span class="menu-icon">
-              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                <path d="M4.2 11.4A7.8 7.8 0 1 1 6.5 17.5" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="butt" />
-                <polygon points="3.5,13.2 10.4,13.2 2.8,20.4" fill="currentColor" />
+              <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
               </svg>
             </span>
             <span class="menu-label">Riavvia server</span>
           </button>
-          <button type="button" class="top-menu-item btn-shutdown" id="btn-shutdown" role="menuitem"><span class="menu-icon">⏻</span><span class="menu-label">Spegni ATLAS</span></button>
+          <button type="button" class="top-menu-item btn-shutdown" id="btn-shutdown" role="menuitem"><span class="menu-icon"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></span><span class="menu-label">Spegni ATLAS</span></button>
         </div>
       </div>
     </div>
@@ -64,36 +63,36 @@
       <!-- Diagnostica Sistema -->
       <div class="hud-card card-diag">
         <div class="card-header">
-          <span>⚙️ DIAGNOSTICA SISTEMA</span>
+          <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>DIAGNOSTICA SISTEMA</span>
           <span class="uptime-badge" id="uptime-val">00:00:00</span>
         </div>
         <div class="stat-row">
-          <div class="stat-label"><span id="cpu-label">🖥️ CPU</span><span id="cpu-val">--%</span></div>
+          <div class="stat-label"><span class="stat-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg><span id="cpu-label">CPU</span></span><span id="cpu-val">--%</span></div>
           <div class="progress-track">
             <div class="progress-fill" id="cpu-bar" style="width: 0%"></div>
           </div>
         </div>
         <div class="stat-row">
-          <div class="stat-label"><span>🧩 RAM</span><span id="ram-val">--%</span></div>
+          <div class="stat-label"><span class="stat-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 19v-3M10 19v-3M14 19v-3M18 19v-3M8 11V9M16 11V9M12 11V9M2 15h20M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/></svg>RAM</span><span id="ram-val">--%</span></div>
           <div class="progress-track">
             <div class="progress-fill" id="ram-bar" style="width: 0%"></div>
           </div>
         </div>
         <div class="mini-metrics">
-          <div class="mini-box"><small>💾 DISCO</small><strong id="disk-val">--</strong></div>
-          <div class="mini-box"><small>🔋 BATTERIA</small><strong id="batt-val">--</strong></div>
+          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>DISCO</small><strong id="disk-val">--</strong></div>
+          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>BATTERIA</small><strong id="batt-val">--</strong></div>
         </div>
       </div>
 
       <!-- Meteo -->
       <div class="hud-card card-weather" id="weather-card">
         <div class="card-header">
-          <span>🌤️ METEO LOCALE</span>
+          <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M19.07 4.93l-1.41 1.41M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></svg>METEO LOCALE</span>
           <div class="weather-header-actions">
             <span id="weather-city">--</span>
-            <button class="small-btn" id="btn-weather-forecast" title="Previsioni prossimi giorni">📅</button>
-            <button class="small-btn" id="btn-weather-gps" title="Usa posizione GPS">📍</button>
-            <button class="small-btn" id="btn-toggle-weather-search" title="Cambia località">🔍</button>
+            <button class="small-btn" id="btn-weather-forecast" title="Previsioni prossimi giorni"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></button>
+            <button class="small-btn" id="btn-weather-gps" title="Usa posizione GPS"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></button>
+            <button class="small-btn" id="btn-toggle-weather-search" title="Cambia località"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
           </div>
         </div>
         <div class="weather-search-wrapper hidden" id="weather-search-wrapper">
@@ -114,17 +113,17 @@
           </div>
         </div>
         <div class="mini-metrics">
-          <div class="mini-box"><small>🌡️ PERCEPITA</small><strong id="weather-feels">--°C</strong></div>
-          <div class="mini-box"><small>💧 UMIDITÀ</small><strong id="weather-hum">--%</strong></div>
-          <div class="mini-box"><small>💨 VENTO</small><strong id="weather-wind">-- km/h</strong></div>
+          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/></svg>PERCEPITA</small><strong id="weather-feels">--°C</strong></div>
+          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>UMIDITÀ</small><strong id="weather-hum">--%</strong></div>
+          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/></svg>VENTO</small><strong id="weather-wind">-- km/h</strong></div>
         </div>
       </div>
 
       <!-- Memoria a Lungo Termine -->
       <div class="hud-card memory-card card-memory">
         <div class="card-header">
-          <span>📝 ANNOTAZIONI</span>
-          <button class="small-btn" id="btn-add-memory">+ Aggiungi</button>
+          <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>ANNOTAZIONI</span>
+          <button class="small-btn" id="btn-add-memory"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Aggiungi</button>
         </div>
         <ul class="memory-list" id="memory-list">
           <li class="memory-empty">Nessun dato memorizzato.</li>
@@ -154,8 +153,8 @@
       </div>
 
       <div class="core-controls">
-        <button class="ctrl-btn primary" id="btn-mic" title="Parla con ATLAS">🎙️ Parla</button>
-        <button class="ctrl-btn" id="btn-clear-chat" title="Pulisci chat">🗑️ Pulisci</button>
+        <button class="ctrl-btn primary" id="btn-mic" title="Parla con ATLAS"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>Parla</button>
+        <button class="ctrl-btn" id="btn-clear-chat" title="Pulisci chat"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>Pulisci</button>
       </div>
 
       <div class="core-model-wrap">
@@ -169,12 +168,12 @@
     <section class="panel-col right-col">
       <div class="hud-card chat-card">
         <div class="card-header">
-          <span class="chat-title">💬 CHAT</span>
+          <span class="chat-title card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>CHAT</span>
           <div class="chat-header-actions">
-            <button type="button" class="small-btn" id="btn-new-chat" title="Salva la chat corrente e avvia una nuova chat">➕<span class="btn-label"> Nuova</span></button>
-            <button type="button" class="small-btn" id="btn-saved-chats" title="Apri elenco chat salvate">📂<span class="btn-label"> Salvate</span></button>
-            <button type="button" class="small-btn" id="btn-clear-chat-widget" title="Azzera chat corrente">🗑️<span class="btn-label"> Azzera</span></button>
-            <button type="button" class="small-btn" id="btn-toggle-voice" title="Voce attiva (clicca per disattivare)" aria-label="Attiva o disattiva voce di ATLAS">🔊<span class="btn-label"> Voce</span></button>
+            <button type="button" class="small-btn" id="btn-new-chat" title="Salva la chat corrente e avvia una nuova chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="btn-label">Nuova</span></button>
+            <button type="button" class="small-btn" id="btn-saved-chats" title="Apri elenco chat salvate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span class="btn-label">Salvate</span></button>
+            <button type="button" class="small-btn" id="btn-clear-chat-widget" title="Azzera chat corrente"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span class="btn-label">Azzera</span></button>
+            <button type="button" class="small-btn" id="btn-toggle-voice" title="Voce attiva (clicca per disattivare)" aria-label="Attiva o disattiva voce di ATLAS"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg><span class="btn-label">Voce</span></button>
           </div>
         </div>
 
@@ -182,8 +181,8 @@
 
         <form class="chat-input-bar" id="chat-form">
           <input type="text" id="chat-input" placeholder="Scrivi o chiedi qualcosa ad ATLAS..." autocomplete="off" />
-          <button type="button" class="send-btn mic-inline" id="btn-mic-inline" title="Microfono">🎙️</button>
-          <button type="submit" class="send-btn" title="Invia">➤</button>
+          <button type="button" class="send-btn mic-inline" id="btn-mic-inline" title="Microfono"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
+          <button type="submit" class="send-btn" title="Invia"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>
         </form>
       </div>
     </section>
@@ -193,8 +192,8 @@
   <div class="modal-backdrop hidden" id="theme-modal">
     <div class="hud-card modal-card modal-wide">
       <div class="card-header">
-        <span>🎨 PERSONALIZZA INTERFACCIA HUD</span>
-        <button class="small-btn" id="btn-close-themes">✕</button>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>PERSONALIZZA INTERFACCIA HUD</span>
+        <button class="small-btn" id="btn-close-themes"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
 
       <div class="customizer-body">
@@ -222,8 +221,8 @@
   <div class="modal-backdrop hidden" id="voice-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
-        <span>🎭 SINTESI VOCALE — PROVA E SCEGLI VOCE</span>
-        <button class="small-btn" id="btn-close-voices">✕</button>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>SINTESI VOCALE — PROVA E SCEGLI VOCE</span>
+        <button class="small-btn" id="btn-close-voices"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <ul class="voice-list" id="voice-list">
         <li class="memory-empty">Caricamento voci in corso...</li>
@@ -235,8 +234,8 @@
   <div class="modal-backdrop hidden" id="chats-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
-        <span>📂 CHAT SALVATE</span>
-        <button class="small-btn" id="btn-close-chats">✕</button>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>CHAT SALVATE</span>
+        <button class="small-btn" id="btn-close-chats"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <ul class="voice-list" id="saved-chats-list">
         <li class="memory-empty">Nessuna chat salvata.</li>
@@ -248,8 +247,8 @@
   <div class="modal-backdrop hidden" id="forecast-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
-        <span>📅 PREVISIONI — <span id="forecast-city">--</span></span>
-        <button class="small-btn" id="btn-close-forecast">✕</button>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>PREVISIONI — <span id="forecast-city">--</span></span>
+        <button class="small-btn" id="btn-close-forecast"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <ul class="voice-list" id="forecast-list">
         <li class="memory-empty">Caricamento previsioni in corso...</li>
@@ -261,8 +260,8 @@
   <div class="modal-backdrop hidden" id="settings-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
-        <span>🔑 CHIAVI API ATLAS</span>
-        <button class="small-btn" id="btn-close-settings">✕</button>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>CHIAVI API ATLAS</span>
+        <button class="small-btn" id="btn-close-settings"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
 
       <form class="settings-form" id="settings-form">
@@ -270,8 +269,8 @@
           <label for="cfg-api-key">GEMINI_API_KEY</label>
           <div class="settings-input-row">
             <input type="password" id="cfg-api-key" placeholder="Usa chiave da .env" autocomplete="off" />
-            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-api-key" id="btn-toggle-apikey" title="Mostra/Nascondi chiave">👁️</button>
-            <button type="button" class="small-btn btn-reset-field" data-target="cfg-api-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-api-key" id="btn-toggle-apikey" title="Mostra/Nascondi chiave"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-api-key" title="Azzera e usa valore predefinito (.env)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg></button>
           </div>
           <small class="settings-hint" id="hint-api-key">Lascia vuoto per usare il valore di fallback in .env</small>
         </div>
@@ -280,8 +279,8 @@
           <label for="cfg-groq-key">GROQ_API_KEY (Gratuito)</label>
           <div class="settings-input-row">
             <input type="password" id="cfg-groq-key" placeholder="gsk_... (opzionale)" autocomplete="off" />
-            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-groq-key" title="Mostra/Nascondi chiave">👁️</button>
-            <button type="button" class="small-btn btn-reset-field" data-target="cfg-groq-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-groq-key" title="Mostra/Nascondi chiave"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-groq-key" title="Azzera e usa valore predefinito (.env)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg></button>
           </div>
           <small class="settings-hint" id="hint-groq-key">Chiave gratuita su console.groq.com/keys (modelli Llama/Qwen ultra-rapidi)</small>
         </div>
@@ -290,8 +289,8 @@
           <label for="cfg-openai-key">OPENAI_API_KEY (ChatGPT)</label>
           <div class="settings-input-row">
             <input type="password" id="cfg-openai-key" placeholder="sk-... (opzionale)" autocomplete="off" />
-            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-openai-key" title="Mostra/Nascondi chiave">👁️</button>
-            <button type="button" class="small-btn btn-reset-field" data-target="cfg-openai-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-openai-key" title="Mostra/Nascondi chiave"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-openai-key" title="Azzera e usa valore predefinito (.env)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg></button>
           </div>
           <small class="settings-hint" id="hint-openai-key">Chiave su platform.openai.com/api-keys</small>
         </div>
@@ -300,8 +299,8 @@
           <label for="cfg-anthropic-key">ANTHROPIC_API_KEY (Claude)</label>
           <div class="settings-input-row">
             <input type="password" id="cfg-anthropic-key" placeholder="sk-ant-... (opzionale)" autocomplete="off" />
-            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-anthropic-key" title="Mostra/Nascondi chiave">👁️</button>
-            <button type="button" class="small-btn btn-reset-field" data-target="cfg-anthropic-key" title="Azzera e usa valore predefinito (.env)">↩️</button>
+            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-anthropic-key" title="Mostra/Nascondi chiave"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            <button type="button" class="small-btn btn-reset-field" data-target="cfg-anthropic-key" title="Azzera e usa valore predefinito (.env)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg></button>
           </div>
           <small class="settings-hint" id="hint-anthropic-key">Chiave su console.anthropic.com/settings/keys</small>
         </div>
@@ -319,13 +318,13 @@
   <div class="modal-backdrop hidden" id="shutdown-modal">
     <div class="hud-card modal-card modal-compact">
       <div class="card-header">
-        <span>⏻ CONFERMA SPEGNIMENTO</span>
-        <button type="button" class="small-btn" id="btn-close-shutdown">✕</button>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>CONFERMA SPEGNIMENTO</span>
+        <button type="button" class="small-btn" id="btn-close-shutdown"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <p class="confirm-modal-text">Vuoi spegnere ATLAS?</p>
       <div class="customizer-footer">
         <button type="button" class="ctrl-btn" id="btn-cancel-shutdown">Annulla</button>
-        <button type="button" class="ctrl-btn btn-danger" id="btn-confirm-shutdown">⏻ Spegni</button>
+        <button type="button" class="ctrl-btn btn-danger" id="btn-confirm-shutdown"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Spegni</button>
       </div>
     </div>
   </div>

@@ -506,6 +506,35 @@
       return jsonResp({ ok: true });
     }
 
+    if (path === "/api/chat/truncate") {
+      const mem = loadMem();
+      const n = Math.max(0, Number(body.keep_count || 0));
+      mem.conversazione = (mem.conversazione || []).slice(0, n);
+      saveMem(mem);
+      return jsonResp({ ok: true, count: mem.conversazione.length });
+    }
+
+    if (path === "/api/chat/fork") {
+      const mem = loadMem();
+      const conv = mem.conversazione || [];
+      if (conv.length > 0) {
+        const firstUser = conv.find((m) => m.role === "user");
+        const salvata = {
+          id: String(Date.now()),
+          titolo: firstUser ? firstUser.text.slice(0, 40) : "Chat salvata",
+          data: new Date().toLocaleString("it-IT"),
+          messaggi: [...conv],
+        };
+        mem.chat_salvate.unshift(salvata);
+        mem.chat_salvate = mem.chat_salvate.slice(0, 30);
+      }
+      const n = Math.max(0, Number(body.keep_count || 0));
+      mem.conversazione = conv.slice(0, n);
+      mem.chat_attiva_id = null;
+      saveMem(mem);
+      return jsonResp({ ok: true, messaggi: mem.conversazione });
+    }
+
     if (path === "/api/chats") {
       const mem = loadMem();
       return jsonResp({ chats: mem.chat_salvate || [] });

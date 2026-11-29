@@ -84,7 +84,10 @@ if (btnTopMenu && topMenuDropdown) {
 
 function updateVoiceToggleUI() {
   if (!btnToggleVoice) return;
-  btnToggleVoice.innerHTML = `${voiceEnabled ? "🔊" : "🔇"}<span class="btn-label"> ${voiceEnabled ? "Voce" : "Muto"}</span>`;
+  const ico = voiceEnabled
+    ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`
+    : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
+  btnToggleVoice.innerHTML = `${ico}<span class="btn-label">${voiceEnabled ? "Voce" : "Muto"}</span>`;
   btnToggleVoice.title = voiceEnabled ? "Voce attiva (clicca per disattivare)" : "Voce disattivata (clicca per attivare)";
   btnToggleVoice.classList.toggle("muted", !voiceEnabled);
 }
@@ -113,17 +116,218 @@ function setOrbState(state, label) {
   orbStatus.innerHTML = `<span class="dot"></span> ${label}`;
 }
 
-function appendMessage(role, text, timeStr = null, fonti = []) {
+const MSG_ICONS = {
+  copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  edit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
+  thumbUp: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>`,
+  thumbDown: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>`,
+  refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>`,
+  more: `<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`,
+  branch: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="9" r="3"/><path d="M6 9v6"/><path d="M9 18c4.5 0 6-2 9-6"/></svg>`,
+  speaker: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
+  note: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+  mail: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
+  link: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
+  download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  pdf: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>`,
+};
+
+function closeAllMsgMenus() {
+  document.querySelectorAll(".msg-more-menu").forEach((m) => m.classList.add("hidden"));
+}
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".msg-more-wrap")) {
+    closeAllMsgMenus();
+  }
+});
+
+async function copyTextToClipboard(text, btnEl = null) {
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch { }
+  if (!ok) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch { }
+  }
+  if (btnEl && ok) {
+    const prev = btnEl.innerHTML;
+    btnEl.innerHTML = MSG_ICONS.check;
+    btnEl.classList.add("copied");
+    setTimeout(() => {
+      btnEl.innerHTML = prev;
+      btnEl.classList.remove("copied");
+    }, 1400);
+  }
+  return ok;
+}
+
+function downloadMessageMarkdown(text, fonti = []) {
+  let md = `# Risposta ATLAS\n\n${text}\n`;
+  if (fonti && fonti.length) {
+    md += `\n## Fonti\n` + fonti.map((f) => `- [${f.title || f.url}](${f.url})`).join("\n") + "\n";
+  }
+  const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `atlas-risposta-${new Date().toISOString().slice(0, 10)}.md`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportMessagePdf(text, fonti = []) {
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const srcHtml = (fonti && fonti.length)
+    ? `<h3>Fonti</h3><ul>${fonti.map((f) => `<li><a href="${esc(f.url)}">${esc(f.title || f.url)}</a></li>`).join("")}</ul>`
+    : "";
+  const w = window.open("", "_blank", "width=780,height=640");
+  if (!w) {
+    window.print();
+    return;
+  }
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>ATLAS - Risposta</title>
+    <style>body{font-family:Segoe UI,Arial,sans-serif;padding:32px;color:#0f172a;line-height:1.55;}
+    h1{font-size:1.2rem;color:#0284c7;border-bottom:1px solid #cbd5e1;padding-bottom:8px;}
+    pre{white-space:pre-wrap;font-family:inherit;font-size:1rem;margin-top:16px;}
+    ul{font-size:0.9rem;color:#334155;}</style></head><body>
+    <h1>ATLAS — Risposta esportata</h1><pre>${esc(text)}</pre>${srcHtml}</body></html>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => { w.print(); }, 250);
+}
+
+function getConversationKeepCount(targetEl, includeTarget = false) {
+  const all = Array.from(chatMessages.querySelectorAll(".msg:not(.msg-system)"));
+  const idx = all.indexOf(targetEl);
+  if (idx === -1) return 0;
+  return includeTarget ? idx + 1 : idx;
+}
+
+function removeMessagesFrom(startEl) {
+  const all = Array.from(chatMessages.children);
+  const idx = all.indexOf(startEl);
+  if (idx === -1) return;
+  for (let i = all.length - 1; i >= idx; i--) {
+    all[i].remove();
+  }
+}
+
+async function editAndResendUserMessage(msgDiv, bodyEl, oldText) {
+  if (msgDiv.querySelector(".msg-edit-box")) return;
+  const editBox = document.createElement("div");
+  editBox.className = "msg-edit-box";
+  const ta = document.createElement("textarea");
+  ta.value = oldText;
+  ta.rows = Math.min(6, Math.max(2, Math.ceil(oldText.length / 42)));
+  const actions = document.createElement("div");
+  actions.className = "msg-edit-actions";
+  const btnCancel = document.createElement("button");
+  btnCancel.type = "button";
+  btnCancel.className = "small-btn";
+  btnCancel.textContent = "Annulla";
+  const btnSave = document.createElement("button");
+  btnSave.type = "button";
+  btnSave.className = "small-btn primary-mini";
+  btnSave.textContent = "✓ Invia";
+
+  actions.appendChild(btnCancel);
+  actions.appendChild(btnSave);
+  editBox.appendChild(ta);
+  editBox.appendChild(actions);
+
+  bodyEl.classList.add("hidden");
+  msgDiv.insertBefore(editBox, bodyEl.nextSibling);
+  ta.focus();
+
+  btnCancel.onclick = () => {
+    editBox.remove();
+    bodyEl.classList.remove("hidden");
+  };
+
+  btnSave.onclick = async () => {
+    const newText = ta.value.trim();
+    if (!newText) return;
+    const keepCount = getConversationKeepCount(msgDiv, false);
+    removeMessagesFrom(msgDiv);
+    try {
+      await fetch("/api/chat/truncate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keep_count: keepCount }),
+      });
+    } catch { }
+    await sendMessage(newText);
+  };
+}
+
+async function regenerateFromAtlasMessage(atlasDiv) {
+  let prev = atlasDiv.previousElementSibling;
+  while (prev && !prev.classList.contains("user")) {
+    prev = prev.previousElementSibling;
+  }
+  if (!prev) return;
+  const promptText = prev.dataset.rawText || "";
+  if (!promptText) return;
+  const keepCount = getConversationKeepCount(prev, false);
+  removeMessagesFrom(prev);
+  try {
+    await fetch("/api/chat/truncate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keep_count: keepCount }),
+    });
+  } catch { }
+  await sendMessage(promptText);
+}
+
+async function forkNewChatFromMessage(atlasDiv) {
+  const keepCount = getConversationKeepCount(atlasDiv, true);
+  try {
+    const r = await fetch("/api/chat/fork", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keep_count: keepCount }),
+    });
+    const d = await r.json();
+    const msgs = d.messaggi || [];
+    chatMessages.innerHTML = "";
+    msgs.forEach((m) => appendMessage(m.role, m.text, m.time));
+    appendMessage("atlas", "Nuova chat creata da questo punto. Puoi continuare la conversazione qui.", null, [], { isSystem: true });
+  } catch { }
+}
+
+function appendMessage(role, text, timeStr = null, fonti = [], opts = {}) {
   const div = document.createElement("div");
-  div.className = `msg ${role === "user" ? "user" : "atlas"}`;
+  const isUser = role === "user";
+  const isSystem = Boolean(opts.isSystem);
+  div.className = `msg ${isUser ? "user" : "atlas"}${isSystem ? " msg-system" : ""}`;
+  div.dataset.rawText = text;
   const ora = timeStr || new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
 
   const p = document.createElement("div");
+  p.className = "msg-body";
   p.textContent = text;
   div.appendChild(p);
 
+  let srcBox = null;
   if (fonti && fonti.length > 0) {
-    const srcBox = document.createElement("div");
+    srcBox = document.createElement("div");
     srcBox.className = "msg-sources";
     srcBox.innerHTML = "<strong>Fonti web:</strong>";
     fonti.forEach((f) => {
@@ -137,17 +341,155 @@ function appendMessage(role, text, timeStr = null, fonti = []) {
     div.appendChild(srcBox);
   }
 
+  const footer = document.createElement("div");
+  footer.className = "msg-footer";
+
   const timeEl = document.createElement("span");
   timeEl.className = "msg-time";
   timeEl.textContent = ora;
-  div.appendChild(timeEl);
+  footer.appendChild(timeEl);
 
+  if (!isSystem) {
+    const actionsBar = document.createElement("div");
+    actionsBar.className = "msg-actions";
+
+    if (isUser) {
+      const btnCopy = document.createElement("button");
+      btnCopy.type = "button";
+      btnCopy.className = "msg-act-btn";
+      btnCopy.title = "Copia prompt";
+      btnCopy.innerHTML = `${MSG_ICONS.copy}<span class="msg-act-label">Copia</span>`;
+      btnCopy.onclick = () => copyTextToClipboard(div.dataset.rawText, btnCopy);
+
+      const btnEdit = document.createElement("button");
+      btnEdit.type = "button";
+      btnEdit.className = "msg-act-btn";
+      btnEdit.title = "Modifica e reinvia prompt";
+      btnEdit.innerHTML = `${MSG_ICONS.edit}<span class="msg-act-label">Modifica</span>`;
+      btnEdit.onclick = () => editAndResendUserMessage(div, p, div.dataset.rawText);
+
+      actionsBar.appendChild(btnCopy);
+      actionsBar.appendChild(btnEdit);
+    } else {
+      const btnUp = document.createElement("button");
+      btnUp.type = "button";
+      btnUp.className = "msg-act-btn";
+      btnUp.title = "Risposta utile";
+      btnUp.innerHTML = MSG_ICONS.thumbUp;
+
+      const btnDown = document.createElement("button");
+      btnDown.type = "button";
+      btnDown.className = "msg-act-btn";
+      btnDown.title = "Risposta migliorabile";
+      btnDown.innerHTML = MSG_ICONS.thumbDown;
+
+      btnUp.onclick = () => {
+        btnUp.classList.toggle("active");
+        btnDown.classList.remove("active");
+      };
+      btnDown.onclick = () => {
+        btnDown.classList.toggle("active");
+        btnUp.classList.remove("active");
+      };
+
+      const btnRegen = document.createElement("button");
+      btnRegen.type = "button";
+      btnRegen.className = "msg-act-btn";
+      btnRegen.title = "Rigenera risposta";
+      btnRegen.innerHTML = `${MSG_ICONS.refresh}<span class="msg-act-label">Rigenera</span>`;
+      btnRegen.onclick = () => regenerateFromAtlasMessage(div);
+
+      const btnCopy = document.createElement("button");
+      btnCopy.type = "button";
+      btnCopy.className = "msg-act-btn";
+      btnCopy.title = "Copia negli appunti";
+      btnCopy.innerHTML = `${MSG_ICONS.copy}<span class="msg-act-label">Copia</span>`;
+      btnCopy.onclick = () => copyTextToClipboard(div.dataset.rawText, btnCopy);
+
+      const moreWrap = document.createElement("div");
+      moreWrap.className = "msg-more-wrap";
+
+      const btnMore = document.createElement("button");
+      btnMore.type = "button";
+      btnMore.className = "msg-act-btn";
+      btnMore.title = "Altre azioni";
+      btnMore.innerHTML = MSG_ICONS.more;
+
+      const menu = document.createElement("div");
+      menu.className = "msg-more-menu hidden";
+
+      const addItem = (iconSvg, label, handler) => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "msg-more-item";
+        item.innerHTML = `<span class="msg-more-ico">${iconSvg}</span><span>${label}</span>`;
+        item.onclick = async (e) => {
+          e.stopPropagation();
+          closeAllMsgMenus();
+          await handler();
+        };
+        menu.appendChild(item);
+      };
+
+      addItem(MSG_ICONS.branch, "Crea una nuova chat da qui", () => forkNewChatFromMessage(div));
+      addItem(MSG_ICONS.speaker, "Ascolta", () => speakText(div.dataset.rawText, false, null, true));
+      addItem(MSG_ICONS.note, "Salva in Annotazioni", async () => {
+        try {
+          await fetch("/api/memory", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ testo: div.dataset.rawText.slice(0, 280) }),
+          });
+          loadMemory();
+        } catch { }
+      });
+      addItem(MSG_ICONS.mail, "Condividi / Bozza Email", async () => {
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: "Risposta ATLAS", text: div.dataset.rawText });
+            return;
+          } catch { }
+        }
+        const subject = encodeURIComponent("Risposta da ATLAS");
+        const body = encodeURIComponent(div.dataset.rawText);
+        window.location.href = `mailto:?subject=${subject}&body=${body}`;
+      });
+      if (srcBox) {
+        addItem(MSG_ICONS.link, "Visualizza fonti", () => {
+          srcBox.classList.toggle("hidden");
+          srcBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      }
+      addItem(MSG_ICONS.download, "Scarica (.md)", () => downloadMessageMarkdown(div.dataset.rawText, fonti));
+      addItem(MSG_ICONS.pdf, "Converti in PDF", () => exportMessagePdf(div.dataset.rawText, fonti));
+
+      btnMore.onclick = (e) => {
+        e.stopPropagation();
+        const wasHidden = menu.classList.contains("hidden");
+        closeAllMsgMenus();
+        if (wasHidden) menu.classList.remove("hidden");
+      };
+
+      moreWrap.appendChild(btnMore);
+      moreWrap.appendChild(menu);
+
+      actionsBar.appendChild(btnUp);
+      actionsBar.appendChild(btnDown);
+      actionsBar.appendChild(btnRegen);
+      actionsBar.appendChild(btnCopy);
+      actionsBar.appendChild(moreWrap);
+    }
+
+    footer.appendChild(actionsBar);
+  }
+
+  div.appendChild(footer);
   chatMessages.appendChild(div);
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-async function speakText(text, isStartupGreeting = false, voiceId = null) {
-  if (!voiceEnabled || !text) return;
+async function speakText(text, isStartupGreeting = false, voiceId = null, forceSpeak = false) {
+  if ((!voiceEnabled && !forceSpeak) || !text) return;
   if (typeof window.ATLAS_SPEAK_STANDALONE === "function") {
     window.ATLAS_SPEAK_STANDALONE(
       text,
@@ -288,9 +630,9 @@ async function clearCurrentChat() {
     const resp = await fetch("/api/chat/clear", { method: "POST" });
     if (!resp.ok) throw new Error("Errore HTTP");
     chatMessages.innerHTML = "";
-    appendMessage("atlas", "Cronologia conversazione azzerata. La memoria a lungo termine è intatta.");
+    appendMessage("atlas", "Cronologia conversazione azzerata. La memoria a lungo termine è intatta.", null, [], { isSystem: true });
   } catch {
-    appendMessage("atlas", "Impossibile azzerare la chat in questo momento.");
+    appendMessage("atlas", "Impossibile azzerare la chat in questo momento.", null, [], { isSystem: true });
   }
 }
 
@@ -308,7 +650,7 @@ async function startNewChat() {
     const resp = await fetch("/api/chats/new", { method: "POST" });
     if (!resp.ok) throw new Error("Errore HTTP");
     chatMessages.innerHTML = "";
-    appendMessage("atlas", "Nuova chat avviata. Come posso aiutarti?");
+    appendMessage("atlas", "Nuova chat avviata. Come posso aiutarti?", null, [], { isSystem: true });
   } catch {
     appendMessage("atlas", "Impossibile avviare una nuova chat in questo momento.");
   } finally {
@@ -463,9 +805,9 @@ async function loadStats() {
     const s = await r.json();
     const cpuLabel = document.getElementById("cpu-label");
     if (cpuLabel) {
-      if (s.cpu_mode === "freq") cpuLabel.textContent = "🖥️ CPU (Freq)";
-      else if (s.cpu_mode === "app") cpuLabel.textContent = "🖥️ CPU (App)";
-      else cpuLabel.textContent = "🖥️ CPU";
+      if (s.cpu_mode === "freq") cpuLabel.textContent = "CPU (Freq)";
+      else if (s.cpu_mode === "app") cpuLabel.textContent = "CPU (App)";
+      else cpuLabel.textContent = "CPU";
     }
     document.getElementById("cpu-val").textContent = `${s.cpu}%`;
     updateDiagBar("cpu-bar", s.cpu);
@@ -910,7 +1252,7 @@ async function loadMemory(renderChat = false) {
       if (data.conversazione && data.conversazione.length > 0) {
         data.conversazione.forEach((m) => appendMessage(m.role, m.text, m.time));
       } else {
-        appendMessage("atlas", saluto);
+        appendMessage("atlas", saluto, null, [], { isSystem: true });
       }
       speakText(saluto, true);
     }
@@ -943,7 +1285,7 @@ async function loadVoices() {
       li.innerHTML = `
         <span>${v.label}</span>
         <div class="voice-actions">
-          <button class="small-btn btn-preview">▶ Prova</button>
+          <button class="small-btn btn-preview"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>Prova</button>
           <button class="small-btn btn-apply">${isCurrent ? "✓ Attiva" : "Applica"}</button>
         </div>
       `;

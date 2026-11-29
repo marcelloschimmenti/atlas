@@ -126,6 +126,22 @@ def api_clear_chat():
     return jsonify({"ok": True})
 
 
+@app.route("/api/chat/truncate", methods=["POST"])
+def api_truncate_chat():
+    dati = request.get_json(silent=True) or {}
+    keep_count = int(dati.get("keep_count", 0) or 0)
+    msgs = brain.tronca_conversazione(keep_count)
+    return jsonify({"ok": True, "count": len(msgs)})
+
+
+@app.route("/api/chat/fork", methods=["POST"])
+def api_fork_chat():
+    dati = request.get_json(silent=True) or {}
+    keep_count = int(dati.get("keep_count", 0) or 0)
+    msgs = brain.biforca_chat(keep_count)
+    return jsonify({"ok": True, "messaggi": msgs})
+
+
 @app.route("/api/chats", methods=["GET"])
 def api_chats():
     return jsonify(brain.ottieni_chat_salvate())

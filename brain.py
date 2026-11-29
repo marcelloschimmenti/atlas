@@ -882,6 +882,27 @@ def cancella_conversazione() -> None:
     salva_memoria(memoria)
 
 
+def tronca_conversazione(keep_count: int) -> list[dict]:
+    """Mantiene solo i primi `keep_count` messaggi della conversazione corrente."""
+    memoria = carica_memoria()
+    n = max(0, int(keep_count))
+    memoria["conversazione"] = list((memoria.get("conversazione") or [])[:n])
+    salva_memoria(memoria)
+    return memoria["conversazione"]
+
+
+def biforca_chat(keep_count: int) -> list[dict]:
+    """Salva la chat corrente e ne avvia una nuova mantenendo i messaggi fino a `keep_count`."""
+    memoria = carica_memoria()
+    conv = list(memoria.get("conversazione") or [])
+    _salva_chat_corrente_in_memoria(memoria)
+    n = max(0, int(keep_count))
+    memoria["conversazione"] = conv[:n]
+    memoria["chat_attiva_id"] = None
+    salva_memoria(memoria)
+    return memoria["conversazione"]
+
+
 def _titolo_fallback(messaggi: list[dict]) -> str:
     """Genera un titolo sintetico locale dal primo messaggio utente."""
     for msg in messaggi:
