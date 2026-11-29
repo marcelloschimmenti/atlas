@@ -239,7 +239,10 @@ async function sendMessage(text) {
     const resp = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: msg }),
+      body: JSON.stringify({
+        message: msg,
+        weather_context: latestWeatherData && latestWeatherData.ok ? latestWeatherData : null,
+      }),
     });
     const data = await resp.json();
     if (data.nome_utente) {
@@ -600,6 +603,9 @@ async function fetchWeather(params = "") {
     const url = params ? `/api/weather?${params}` : "/api/weather";
     const r = await fetch(url);
     const w = await r.json();
+    if (params.includes("nome=") && !w.gps) {
+      w.manual = true;
+    }
     latestWeatherData = w;
     const labelCitta = w.gps ? `📍 ${w.citta}` : w.citta;
     const miniEmoji = updateWeatherAtmosphere(w.weather_code, w.desc);

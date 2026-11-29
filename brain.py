@@ -1118,6 +1118,58 @@ def suggerisci_localita(query: str) -> list[dict]:
     return []
 
 
+_REVERSE_GEO_CACHE: dict[tuple[str, str], str] = {}
+
+
+def _reverse_geocode_nome(lat: str, lon: str) -> str:
+    """Risolve lat/lon nel nome reale della località (Nominatim + fallback BigDataCloud)."""
+    try:
+        key = (f"{float(lat):.3f}", f"{float(lon):.3f}")
+    except Exception:
+        key = (lat.strip(), lon.strip())
+    if key in _REVERSE_GEO_CACHE:
+        return _REVERSE_GEO_CACHE[key]
+
+    nome = ""
+    try:
+        r = requests.get(
+            "https://nominatim.openstreetmap.org/reverse",
+            params={"format": "jsonv2", "lat": lat, "lon": lon, "accept-language": "it"},
+            headers={"User-Agent": "ATLAS-Assistant/1.1"},
+            timeout=4,
+        )
+        if r.status_code == 200:
+            addr = r.json().get("address") or {}
+            nome = (
+                addr.get("village")
+                or addr.get("hamlet")
+                or addr.get("suburb")
+                or addr.get("town")
+                or addr.get("city")
+                or addr.get("municipality")
+                or ""
+            ).strip()
+    except Exception:
+        pass
+
+    if not nome:
+        try:
+            r = requests.get(
+                "https://api.bigdatacloud.net/data/reverse-geocode-client",
+                params={"latitude": lat, "longitude": lon, "localityLanguage": "it"},
+                timeout=4,
+            )
+            if r.status_code == 200:
+                d = r.json()
+                nome = (d.get("locality") or d.get("city") or d.get("principalSubdivision") or "").strip()
+        except Exception:
+            pass
+
+    if nome:
+        _REVERSE_GEO_CACHE[key] = nome
+    return nome
+
+
 def ottieni_meteo_dettagliato(
     citta: str | None = None,
     lat: str | None = None,
@@ -1157,8 +1209,8 @@ def ottieni_meteo_dettagliato(
             )
             if nome_label:
                 nome_citta = nome_label
-            elif lat and lon and area:
-                nome_citta = area
+            elif lat and lon:
+                nome_citta = _reverse_geocode_nome(lat, lon) or area or fallback_label
             else:
                 nome_citta = fallback_label
 
@@ -1423,7 +1475,32 @@ def _chiama_gemini(system_instruction: str, contents: list[dict]) -> str:
     return _chiama_ai(system_instruction, contents)
 
 
-def ragiona_e_rispondi(messaggio_utente: str) -> dict:
+def _formatta_contesto_meteo(weather_context: dict | None) -> str:
+    """Formatta i dati meteo GPS/manuali correnti per il system prompt di ATLAS."""
+    if not isinstance(weather_context, dict) or not weather_context.get("ok"):
+        return "Località GPS non disponibile al momento."
+    if not (weather_context.get("gps") or weather_context.get("manual")):
+        return "Località GPS non ancora rilevata."
+    citta = weather_context.get("citta") or "Località attuale"
+    origine = "GPS" if weather_context.get("gps") else "impostazione manuale"
+    righe = [
+        f"Località attuale ({origine}): {citta}.",
+        f"Meteo attuale: {weather_context.get('temp_c', '--')}°C (percepita {weather_context.get('feels_like_c', '--')}°C), "
+        f"{weather_context.get('desc', '--')}, umidità {weather_context.get('humidity', '--')}%, "
+        f"vento {weather_context.get('wind_kmph', '--')} km/h.",
+    ]
+    forecast = weather_context.get("forecast") or []
+    if forecast:
+        prev = [
+            f"{d.get('date', '')}: {d.get('desc', '--')} ({d.get('min_c', '--')}°/{d.get('max_c', '--')}°C, "
+            f"pioggia {d.get('rain_chance', 0)}%, vento {d.get('wind_kmph', '--')} km/h)"
+            for d in forecast[:3]
+        ]
+        righe.append("Previsioni prossimi giorni: " + "; ".join(prev))
+    return "\n".join(righe)
+
+
+def ragiona_e_rispondi(messaggio_utente: str, weather_context: dict | None = None) -> dict:
     """
     Cervello di ATLAS:
     1. Carica memoria a lungo termine e cronologia.
@@ -1469,14 +1546,18 @@ def ragiona_e_rispondi(messaggio_utente: str) -> dict:
         )
     )
 
+    contesto_meteo = _formatta_contesto_meteo(weather_context)
+
     istruzioni_sistema = (
         f"Sei ATLAS, un assistente personale AI elegante, brillante e preciso. "
         f"Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre utile. "
         f"{istruzione_nome} Data e ora attuali: {ora_attuale}.\n\n"
+        f"POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n"
         f"MEMORIA A LUNGO TERMINE (fatti e preferenze dell'utente):\n{fatti_testo}\n\n"
         f"REGOLE DI RAGIONAMENTO:\n"
         f"- Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).\n"
-        f"- Se la domanda richiede informazioni aggiornate, notizie, dati reali dal web o fatti che non conosci con certezza, "
+        f"- Se l'utente chiede che tempo fa o le previsioni senza specificare una città: se in POSIZIONE E METEO LOCALE hai i dati della località attuale, usali direttamente per rispondere; se invece la località GPS non è disponibile, chiedi gentilmente di quale località desidera le previsioni.\n"
+        f"- Se la domanda richiede altre informazioni aggiornate, notizie, meteo di una città diversa o dati reali dal web che non conosci con certezza, "
         f"rispondi SOLO con: [RICERCA:query ottimizzata per Google/DuckDuckGo]\n"
         f"- Se l'utente ti chiede di ricordare qualcosa di personale, preferenze o appunti, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]\n"
         f"- Se l'utente chiede di eseguire un comando sul PC, aggiungi alla fine uno di questi tag:\n"

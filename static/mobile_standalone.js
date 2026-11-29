@@ -248,7 +248,25 @@
     return d.choices[0].message.content.trim();
   }
 
-  async function handleChat(msg) {
+  function formatWeatherContext(wx) {
+    if (!wx || !wx.ok || !(wx.gps || wx.manual)) {
+      return "Località GPS non disponibile al momento.";
+    }
+    const origine = wx.gps ? "GPS" : "impostazione manuale";
+    const lines = [
+      `Località attuale (${origine}): ${wx.citta || "Località attuale"}.`,
+      `Meteo attuale: ${wx.temp_c ?? "--"}°C (percepita ${wx.feels_like_c ?? "--"}°C), ${wx.desc || "--"}, umidità ${wx.humidity ?? "--"}%, vento ${wx.wind_kmph ?? "--"} km/h.`,
+    ];
+    if (Array.isArray(wx.forecast) && wx.forecast.length) {
+      const prev = wx.forecast.slice(0, 3).map((d) =>
+        `${d.date || ""}: ${d.desc || "--"} (${d.min_c ?? "--"}°/${d.max_c ?? "--"}°C, pioggia ${d.rain_chance ?? 0}%, vento ${d.wind_kmph ?? "--"} km/h)`
+      );
+      lines.push(`Previsioni prossimi giorni: ${prev.join("; ")}`);
+    }
+    return lines.join("\n");
+  }
+
+  async function handleChat(msg, weatherContext = null) {
     const mem = loadMem();
     const imp = mem.impostazioni;
     const prov = imp.ai_provider || "gemini";
@@ -275,7 +293,8 @@
       ? `L'utente si chiama '${nome}'. Conosci il suo nome, ma NON pronunciarlo né scriverlo mai nelle risposte, a meno che non te lo chieda esplicitamente.`
       : "Non conosci ancora il nome dell'utente. Se si presenta o dice come chiamarlo, aggiungi alla fine: [AZIONE:IMPOSTA_NOME:NomeUtente]";
 
-    const sysPrompt = `Sei ATLAS, un assistente personale digitale elegante, chiaro e preciso in stile italiano naturale (2-4 frasi, senza markdown pesante come ** o #). ${istrNome} Data e ora attuali: ${ora}.\nANNOTAZIONI:\n${fatti}\nSe l'utente chiede di ricordare qualcosa, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]`;
+    const meteoCtx = formatWeatherContext(weatherContext);
+    const sysPrompt = `Sei ATLAS, un assistente personale digitale elegante, chiaro e preciso in stile italiano naturale (2-4 frasi, senza markdown pesante come ** o #). ${istrNome} Data e ora attuali: ${ora}.\nPOSIZIONE E METEO LOCALE:\n${meteoCtx}\nSe l'utente chiede che tempo fa o le previsioni senza specificare una località: usa i dati in POSIZIONE E METEO LOCALE se disponibili, altrimenti chiedi gentilmente di quale località desidera le previsioni.\nANNOTAZIONI:\n${fatti}\nSe l'utente chiede di ricordare qualcosa, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]`;
 
     const contents = mem.conversazione.slice(-14).map((m) => ({
       role: m.role === "user" ? "user" : "model",
@@ -323,22 +342,22 @@
   async function reverseGeocode(lat, lon) {
     try {
       const r = await realFetch(
-        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&localityLanguage=it`
-      );
-      if (r.ok) {
-        const d = await r.json();
-        const city = d.city || d.locality || d.principalSubdivision || "";
-        if (city) return city;
-      }
-    } catch { }
-    try {
-      const r = await realFetch(
         `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&accept-language=it`
       );
       if (r.ok) {
         const d = await r.json();
         const addr = d.address || {};
-        const city = addr.city || addr.town || addr.village || addr.municipality || addr.county || "";
+        const city = addr.village || addr.hamlet || addr.suburb || addr.town || addr.city || addr.municipality || addr.county || "";
+        if (city) return city;
+      }
+    } catch { }
+    try {
+      const r = await realFetch(
+        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&localityLanguage=it`
+      );
+      if (r.ok) {
+        const d = await r.json();
+        const city = d.locality || d.city || d.principalSubdivision || "";
         if (city) return city;
       }
     } catch { }
@@ -477,7 +496,7 @@
     }
 
     if (path === "/api/chat") {
-      return jsonResp(await handleChat(body.message || ""));
+      return jsonResp(await handleChat(body.message || "", body.weather_context || null));
     }
 
     if (path === "/api/chat/clear") {

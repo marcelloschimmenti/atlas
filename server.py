@@ -116,7 +116,7 @@ def api_chat():
     messaggio = (dati.get("message") or "").strip()
     if not messaggio:
         return jsonify({"errore": "Messaggio vuoto"}), 400
-    risultato = brain.ragiona_e_rispondi(messaggio)
+    risultato = brain.ragiona_e_rispondi(messaggio, weather_context=dati.get("weather_context"))
     return jsonify(risultato)
 
 
