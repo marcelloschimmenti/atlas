@@ -1,0 +1,636 @@
+(function () {
+  if (!window.ATLAS_STANDALONE) return;
+
+  const STORAGE_KEY = "atlas_standalone_v1";
+  const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
+  const DEFAULT_CITTA_METEO = "Palermo";
+  const NON_CHAT_KW = ["tts", "image", "transcribe", "lyria", "robotics", "computer-use", "nano-banana", "deep-research", "antigravity", "omni", "gemma"];
+  const DEPRECATED_PREFIXES = ["gemini-1.", "gemini-2.0-", "gemini-2.5-", "gemini-pro-latest", "gemini-3.1-pro", "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon"];
+
+  const PROVIDER_LABELS = {
+    gemini: "Google Gemini",
+    groq: "Groq (Gratuito)",
+    openrouter: "OpenRouter (Gratuito)",
+    openai: "ChatGPT (OpenAI)",
+    anthropic: "Claude (Anthropic)",
+    perplexity: "Perplexity",
+    ollama: "Ollama (Locale)",
+  };
+
+  const PERPLEXITY_MODELS = [
+    { id: "sonar", label: "Sonar" },
+    { id: "sonar-pro", label: "Sonar Pro" },
+    { id: "sonar-reasoning", label: "Sonar Reasoning" },
+    { id: "sonar-reasoning-pro", label: "Sonar Reasoning Pro" },
+    { id: "sonar-deep-research", label: "Sonar Deep Research" },
+  ];
+
+  const CLAUDE_FALLBACK = [
+    { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
+    { id: "claude-3-7-sonnet-latest", label: "Claude 3.7 Sonnet" },
+    { id: "claude-3-5-haiku-latest", label: "Claude 3.5 Haiku" },
+  ];
+
+  const GEMINI_FALLBACK = [
+    { id: "gemini-flash-latest", label: "Gemini Flash Latest" },
+    { id: "gemini-flash-lite-latest", label: "Gemini Flash-Lite Latest" },
+    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+    { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash" },
+    { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
+  ];
+
+  const START_TS = Date.now();
+  const realFetch = window.fetch.bind(window);
+
+  function jsonResp(data, status = 200) {
+    return new Response(JSON.stringify(data), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  function loadMem() {
+    const def = {
+      fatti: [],
+      conversazione: [],
+      chat_salvate: [],
+      chat_attiva_id: null,
+      impostazioni: {
+        voce: "sistema",
+        voce_attiva: true,
+        modo_tema: "scuro",
+        layout: "classic",
+        colore: "holo-cyan",
+        font: "holo-hud",
+        ai_provider: "gemini",
+        ai_model: "",
+        gemini_api_key: "",
+        gemini_model: "",
+        groq_api_key: "",
+        openrouter_api_key: "",
+        openai_api_key: "",
+        anthropic_api_key: "",
+        perplexity_api_key: "",
+        ollama_url: "",
+        nome_utente: "",
+        meteo: { modo: "auto", citta: "", lat: null, lon: null, nome: "" },
+      },
+    };
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return def;
+      const parsed = JSON.parse(raw);
+      return {
+        ...def,
+        ...parsed,
+        impostazioni: { ...def.impostazioni, ...(parsed.impostazioni || {}) },
+      };
+    } catch {
+      return def;
+    }
+  }
+
+  function saveMem(mem) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(mem));
+    } catch { }
+  }
+
+  function validKey(v) {
+    const s = String(v || "").trim();
+    return Boolean(s && !s.startsWith("INCOLLA_QUI"));
+  }
+
+  function isValidGeminiId(id) {
+    const low = String(id || "").toLowerCase().trim();
+    if (!low.startsWith("gemini-")) return false;
+    if (NON_CHAT_KW.some((k) => low.includes(k))) return false;
+    if (DEPRECATED_PREFIXES.some((p) => low.startsWith(p))) return false;
+    return true;
+  }
+
+  function buildSettingsResponse(mem) {
+    const imp = { ...mem.impostazioni };
+    const nome = String(imp.nome_utente || "").trim();
+    const prov = String(imp.ai_provider || "gemini").trim() || "gemini";
+    const mod = String(imp.ai_model || imp.gemini_model || DEFAULT_GEMINI_MODEL).trim();
+    imp.resolved = {
+      nome_utente: nome,
+      nome_sistema: "",
+      nome_richiesto: !nome,
+      ai_provider: prov,
+      ai_model: mod,
+      ai_uid: `${prov}::${mod}`,
+      gemini_model: prov === "gemini" ? mod : DEFAULT_GEMINI_MODEL,
+      citta_default: (imp.meteo && imp.meteo.modo === "manuale" && (imp.meteo.nome || imp.meteo.citta)) || DEFAULT_CITTA_METEO,
+      meteo_valido: true,
+      has_api_key: [
+        imp.gemini_api_key,
+        imp.groq_api_key,
+        imp.openrouter_api_key,
+        imp.openai_api_key,
+        imp.anthropic_api_key,
+        imp.perplexity_api_key,
+      ].some(validKey),
+    };
+    imp.env_fallback = { ollama_url: "http://localhost:11434" };
+    return imp;
+  }
+
+  async function fetchModels(bodyObj = {}) {
+    const mem = loadMem();
+    const imp = mem.impostazioni;
+    const gKey = ("gemini_api_key" in bodyObj ? bodyObj.gemini_api_key : imp.gemini_api_key) || "";
+    const grKey = ("groq_api_key" in bodyObj ? bodyObj.groq_api_key : imp.groq_api_key) || "";
+    const orKey = ("openrouter_api_key" in bodyObj ? bodyObj.openrouter_api_key : imp.openrouter_api_key) || "";
+    const oaKey = ("openai_api_key" in bodyObj ? bodyObj.openai_api_key : imp.openai_api_key) || "";
+    const anKey = ("anthropic_api_key" in bodyObj ? bodyObj.anthropic_api_key : imp.anthropic_api_key) || "";
+    const pxKey = ("perplexity_api_key" in bodyObj ? bodyObj.perplexity_api_key : imp.perplexity_api_key) || "";
+
+    const models = [];
+
+    if (validKey(gKey)) {
+      try {
+        const r = await realFetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(gKey.trim())}&pageSize=100`);
+        if (r.ok) {
+          const d = await r.json();
+          (d.models || []).forEach((m) => {
+            if (!(m.supportedGenerationMethods || []).includes("generateContent")) return;
+            const id = String(m.name || "").replace(/^models\//, "").trim();
+            if (!isValidGeminiId(id)) return;
+            models.push({ uid: `gemini::${id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, id, label: m.displayName || id });
+          });
+        }
+      } catch { }
+      if (!models.some((m) => m.provider === "gemini")) {
+        GEMINI_FALLBACK.forEach((m) => models.push({ uid: `gemini::${m.id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, ...m }));
+      }
+    }
+
+    if (validKey(grKey)) {
+      try {
+        const r = await realFetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${grKey.trim()}` } });
+        if (r.ok) {
+          const d = await r.json();
+          (d.data || []).forEach((m) => {
+            const id = (m.id || "").trim();
+            if (!id || /whisper|tts|guard|playai|safeguard/i.test(id)) return;
+            models.push({ uid: `groq::${id}`, provider: "groq", provider_label: PROVIDER_LABELS.groq, id, label: id });
+          });
+        }
+      } catch { }
+    }
+
+    if (validKey(orKey)) {
+      try {
+        const r = await realFetch("https://openrouter.ai/api/v1/models", { headers: { Authorization: `Bearer ${orKey.trim()}` } });
+        if (r.ok) {
+          const d = await r.json();
+          (d.data || []).filter((m) => {
+            const id = m.id || "";
+            const p = m.pricing || {};
+            return id.endsWith(":free") || (String(p.prompt) === "0" && String(p.completion) === "0");
+          }).slice(0, 40).forEach((m) => {
+            models.push({ uid: `openrouter::${m.id}`, provider: "openrouter", provider_label: PROVIDER_LABELS.openrouter, id: m.id, label: m.name || m.id });
+          });
+        }
+      } catch { }
+    }
+
+    if (validKey(oaKey)) {
+      try {
+        const r = await realFetch("https://api.openai.com/v1/models", { headers: { Authorization: `Bearer ${oaKey.trim()}` } });
+        if (r.ok) {
+          const d = await r.json();
+          (d.data || []).forEach((m) => {
+            const id = (m.id || "").trim();
+            const low = id.toLowerCase();
+            if (!id || /audio|realtime|transcribe|tts|image|dall-e|whisper|embedding|moderation|sora/.test(low)) return;
+            if (!/^(gpt-|o1|o3|o4|chatgpt-)/.test(low)) return;
+            models.push({ uid: `openai::${id}`, provider: "openai", provider_label: PROVIDER_LABELS.openai, id, label: id });
+          });
+        }
+      } catch { }
+    }
+
+    if (validKey(anKey)) {
+      CLAUDE_FALLBACK.forEach((m) => models.push({ uid: `anthropic::${m.id}`, provider: "anthropic", provider_label: PROVIDER_LABELS.anthropic, ...m }));
+    }
+
+    if (validKey(pxKey)) {
+      PERPLEXITY_MODELS.forEach((m) => models.push({ uid: `perplexity::${m.id}`, provider: "perplexity", provider_label: PROVIDER_LABELS.perplexity, ...m }));
+    }
+
+    const source = models.length > 0 ? "api" : "fallback";
+    if (!models.length) {
+      GEMINI_FALLBACK.forEach((m) => models.push({ uid: `gemini::${m.id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, ...m }));
+    }
+    return { models, source };
+  }
+
+  async function callProvider(provider, model, imp, sysPrompt, contents) {
+    if (provider === "gemini") {
+      const r = await realFetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(imp.gemini_api_key.trim())}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ system_instruction: { parts: [{ text: sysPrompt }] }, contents }),
+        }
+      );
+      const d = await r.json();
+      if (!r.ok) throw new Error((d.error && d.error.message) || r.statusText);
+      return d.candidates[0].content.parts[0].text.trim();
+    }
+
+    const messages = [{ role: "system", content: sysPrompt }];
+    contents.forEach((c) => {
+      const txt = (c.parts || []).map((p) => p.text || "").join("\n");
+      if (txt) messages.push({ role: c.role === "model" ? "assistant" : "user", content: txt });
+    });
+
+    if (provider === "anthropic") {
+      const r = await realFetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "x-api-key": imp.anthropic_api_key.trim(),
+          "anthropic-version": "2023-06-01",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 2048,
+          system: sysPrompt,
+          messages: messages.slice(1),
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error((d.error && d.error.message) || r.statusText);
+      return (d.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+    }
+
+    const endpoints = {
+      groq: ["https://api.groq.com/openai/v1/chat/completions", imp.groq_api_key],
+      openrouter: ["https://openrouter.ai/api/v1/chat/completions", imp.openrouter_api_key],
+      openai: ["https://api.openai.com/v1/chat/completions", imp.openai_api_key],
+      perplexity: ["https://api.perplexity.ai/chat/completions", imp.perplexity_api_key],
+    };
+    const [url, key] = endpoints[provider] || [];
+    if (!url || !validKey(key)) throw new Error(`Chiave mancante per ${provider}`);
+    const r = await realFetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key.trim()}` },
+      body: JSON.stringify({ model, messages }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error((d.error && d.error.message) || r.statusText);
+    return d.choices[0].message.content.trim();
+  }
+
+  async function handleChat(msg) {
+    const mem = loadMem();
+    const imp = mem.impostazioni;
+    const prov = imp.ai_provider || "gemini";
+    const mod = imp.ai_model || imp.gemini_model || DEFAULT_GEMINI_MODEL;
+
+    const hasAny = [
+      imp.gemini_api_key,
+      imp.groq_api_key,
+      imp.openrouter_api_key,
+      imp.openai_api_key,
+      imp.anthropic_api_key,
+      imp.perplexity_api_key,
+    ].some(validKey);
+    if (!hasAny) {
+      return {
+        risposta: "Non risulta configurata nessuna API Key. Apri il menu ☰ → 🔑 Chiavi e inserisci una chiave gratuita (es. Gemini o Groq).",
+        fonti: [],
+        azione: null,
+      };
+    }
+
+    const ora = new Date().toLocaleString("it-IT");
+    const fatti = mem.fatti.length ? mem.fatti.map((f) => `- ${f.testo}`).join("\n") : "Nessuna annotazione.";
+    const nome = String(imp.nome_utente || "").trim();
+    const istrNome = nome
+      ? `L'utente si chiama '${nome}'. Conosci il suo nome, ma NON pronunciarlo né scriverlo mai nelle risposte, a meno che non te lo chieda esplicitamente.`
+      : "Non conosci ancora il nome dell'utente. Se si presenta o dice come chiamarlo, aggiungi alla fine: [AZIONE:IMPOSTA_NOME:NomeUtente]";
+
+    const sysPrompt = `Sei ATLAS, un assistente personale digitale elegante, chiaro e preciso in stile italiano naturale (2-4 frasi, senza markdown pesante come ** o #). ${istrNome} Data e ora attuali: ${ora}.\nANNOTAZIONI:\n${fatti}\nSe l'utente chiede di ricordare qualcosa, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]`;
+
+    const contents = mem.conversazione.slice(-14).map((m) => ({
+      role: m.role === "user" ? "user" : "model",
+      parts: [{ text: m.text }],
+    }));
+    contents.push({ role: "user", parts: [{ text: msg }] });
+
+    try {
+      let reply = await callProvider(prov, mod, imp, sysPrompt, contents);
+      const actMatch = reply.match(/\[AZIONE:([^\]]+)\]/);
+      reply = reply.replace(/\[AZIONE:[^\]]+\]/g, "").trim();
+      if (actMatch) {
+        const parts = actMatch[1].split(":");
+        const kind = (parts[0] || "").trim().toUpperCase();
+        const arg = parts.slice(1).join(":").trim();
+        if (kind === "MEMORIZZA" && arg) {
+          mem.fatti.push({ id: Date.now(), data: ora, testo: arg });
+        } else if (kind === "IMPOSTA_NOME" && arg) {
+          mem.impostazioni.nome_utente = arg;
+        }
+      }
+      const timeStr = new Date().toTimeString().slice(0, 5);
+      mem.conversazione.push({ role: "user", text: msg, time: timeStr });
+      mem.conversazione.push({ role: "model", text: reply, time: timeStr });
+      mem.conversazione = mem.conversazione.slice(-60);
+      saveMem(mem);
+      return { risposta: reply, fonti: [], azione: actMatch ? actMatch[1] : null, nome_utente: mem.impostazioni.nome_utente || "" };
+    } catch (e) {
+      return { risposta: `Mi dispiace, si è verificato un errore: ${e.message}`, fonti: [], azione: null };
+    }
+  }
+
+  function wmoToInfo(code) {
+    const c = Number(code);
+    if (c === 0) return { desc: "Sereno", wwo: "113" };
+    if (c === 1 || c === 2) return { desc: "Parzialmente nuvoloso", wwo: "116" };
+    if (c === 3) return { desc: "Nuvoloso", wwo: "122" };
+    if (c === 45 || c === 48) return { desc: "Nebbia", wwo: "248" };
+    if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82)) return { desc: "Pioggia", wwo: "296" };
+    if ((c >= 71 && c <= 77) || c === 85 || c === 86) return { desc: "Neve", wwo: "332" };
+    if (c >= 95) return { desc: "Temporale", wwo: "200" };
+    return { desc: "Variabile", wwo: "116" };
+  }
+
+  async function reverseGeocode(lat, lon) {
+    try {
+      const r = await realFetch(
+        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&localityLanguage=it`
+      );
+      if (r.ok) {
+        const d = await r.json();
+        const city = d.city || d.locality || d.principalSubdivision || "";
+        if (city) return city;
+      }
+    } catch { }
+    try {
+      const r = await realFetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&accept-language=it`
+      );
+      if (r.ok) {
+        const d = await r.json();
+        const addr = d.address || {};
+        const city = addr.city || addr.town || addr.village || addr.municipality || addr.county || "";
+        if (city) return city;
+      }
+    } catch { }
+    return "";
+  }
+
+  async function handleWeather(urlObj) {
+    let lat = urlObj.searchParams.get("lat");
+    let lon = urlObj.searchParams.get("lon");
+    let nome = urlObj.searchParams.get("nome") || "";
+    const citta = urlObj.searchParams.get("citta") || "";
+
+    if (!lat || !lon) {
+      const q = citta || DEFAULT_CITTA_METEO;
+      try {
+        const gr = await realFetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=1&language=it&format=json`);
+        const gd = await gr.json();
+        if (gd.results && gd.results[0]) {
+          lat = gd.results[0].latitude;
+          lon = gd.results[0].longitude;
+          nome = nome || gd.results[0].name;
+        }
+      } catch { }
+    }
+    if (!lat || !lon) {
+      lat = 38.1157;
+      lon = 13.3615;
+      nome = nome || DEFAULT_CITTA_METEO;
+    }
+
+    if (!nome) {
+      nome = await reverseGeocode(lat, lon);
+    }
+
+    try {
+      const wr = await realFetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max&timezone=auto&forecast_days=4`
+      );
+      const wd = await wr.json();
+      const cur = wd.current || {};
+      const info = wmoToInfo(cur.weather_code);
+      const daily = wd.daily || {};
+      const forecast = (daily.time || []).slice(0, 3).map((d, i) => ({
+        date: d,
+        min_c: Math.round(daily.temperature_2m_min[i]),
+        max_c: Math.round(daily.temperature_2m_max[i]),
+        rain_chance: daily.precipitation_probability_max ? Math.round(daily.precipitation_probability_max[i] || 0) : 0,
+        wind_kmph: daily.wind_speed_10m_max ? Math.round(daily.wind_speed_10m_max[i] || 0) : "--",
+        desc: wmoToInfo(daily.weather_code[i]).desc,
+        weather_code: wmoToInfo(daily.weather_code[i]).wwo,
+      }));
+      return {
+        citta: nome || "Posizione GPS",
+        temp_c: Math.round(cur.temperature_2m ?? 0),
+        feels_like_c: Math.round(cur.apparent_temperature ?? cur.temperature_2m ?? 0),
+        humidity: Math.round(cur.relative_humidity_2m ?? 0),
+        wind_kmph: Math.round(cur.wind_speed_10m ?? 0),
+        desc: info.desc,
+        weather_code: info.wwo,
+        gps: Boolean(urlObj.searchParams.get("lat")) && !urlObj.searchParams.get("nome"),
+        forecast,
+        ok: true,
+      };
+    } catch {
+      return { citta: nome || DEFAULT_CITTA_METEO, temp_c: "--", feels_like_c: "--", humidity: "--", wind_kmph: "--", desc: "Non disponibile", forecast: [], ok: false };
+    }
+  }
+
+  window.ATLAS_SPEAK_STANDALONE = function (text, onStart, onEnd) {
+    if (!("speechSynthesis" in window) || !text) {
+      if (onEnd) onEnd();
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = "it-IT";
+      u.onstart = () => { if (onStart) onStart(); };
+      u.onend = () => { if (onEnd) onEnd(); };
+      u.onerror = () => { if (onEnd) onEnd(); };
+      window.speechSynthesis.speak(u);
+    } catch {
+      if (onEnd) onEnd();
+    }
+  };
+
+  window.fetch = async function (input, init = {}) {
+    const rawUrl = typeof input === "string" ? input : (input && input.url) || "";
+    if (!rawUrl.startsWith("/api/")) {
+      return realFetch(input, init);
+    }
+    const urlObj = new URL(rawUrl, location.origin);
+    const path = urlObj.pathname;
+    const method = (init.method || "GET").toUpperCase();
+    let body = {};
+    if (init.body && typeof init.body === "string") {
+      try { body = JSON.parse(init.body); } catch { }
+    }
+
+    if (path === "/api/settings") {
+      const mem = loadMem();
+      if (method === "POST") {
+        Object.assign(mem.impostazioni, body);
+        if (body.ai_model !== undefined && mem.impostazioni.ai_provider === "gemini") {
+          mem.impostazioni.gemini_model = mem.impostazioni.ai_model;
+        }
+        saveMem(mem);
+      }
+      return jsonResp(buildSettingsResponse(mem));
+    }
+
+    if (path === "/api/ai/models" || path === "/api/gemini/models") {
+      return jsonResp(await fetchModels(body));
+    }
+
+    if (path === "/api/chat") {
+      return jsonResp(await handleChat(body.message || ""));
+    }
+
+    if (path === "/api/chat/clear") {
+      const mem = loadMem();
+      mem.conversazione = [];
+      saveMem(mem);
+      return jsonResp({ ok: true });
+    }
+
+    if (path === "/api/chats") {
+      const mem = loadMem();
+      return jsonResp({ chats: mem.chat_salvate || [] });
+    }
+
+    if (path === "/api/chats/new") {
+      const mem = loadMem();
+      let salvata = null;
+      if (mem.conversazione.length > 0) {
+        const firstUser = mem.conversazione.find((m) => m.role === "user");
+        salvata = {
+          id: String(Date.now()),
+          titolo: firstUser ? firstUser.text.slice(0, 40) : "Chat salvata",
+          data: new Date().toLocaleString("it-IT"),
+          messaggi: mem.conversazione,
+        };
+        mem.chat_salvate.unshift(salvata);
+        mem.chat_salvate = mem.chat_salvate.slice(0, 30);
+      }
+      mem.conversazione = [];
+      saveMem(mem);
+      return jsonResp({ ok: true, salvata });
+    }
+
+    if (path.startsWith("/api/chats/") && path.endsWith("/open")) {
+      const id = decodeURIComponent(path.split("/")[3]);
+      const mem = loadMem();
+      const chat = (mem.chat_salvate || []).find((c) => c.id === id);
+      if (!chat) return jsonResp({ errore: "Non trovata" }, 404);
+      mem.conversazione = chat.messaggi || [];
+      saveMem(mem);
+      return jsonResp({ ok: true, chat });
+    }
+
+    if (path.startsWith("/api/chats/") && method === "DELETE") {
+      const id = decodeURIComponent(path.split("/")[3]);
+      const mem = loadMem();
+      mem.chat_salvate = (mem.chat_salvate || []).filter((c) => c.id !== id);
+      saveMem(mem);
+      return jsonResp({ eliminata: true });
+    }
+
+    if (path === "/api/memory") {
+      const mem = loadMem();
+      if (method === "POST") {
+        const item = { id: Date.now(), data: new Date().toLocaleDateString("it-IT"), testo: body.testo || "" };
+        mem.fatti.push(item);
+        saveMem(mem);
+        return jsonResp(item, 201);
+      }
+      return jsonResp(mem);
+    }
+
+    if (path.startsWith("/api/memory/") && method === "DELETE") {
+      const id = Number(path.split("/")[3]);
+      const mem = loadMem();
+      mem.fatti = mem.fatti.filter((f) => f.id !== id);
+      saveMem(mem);
+      return jsonResp({ eliminato: true });
+    }
+
+    if (path === "/api/weather") {
+      return jsonResp(await handleWeather(urlObj));
+    }
+
+    if (path === "/api/weather/suggest") {
+      const q = (urlObj.searchParams.get("q") || "").trim();
+      if (q.length < 2) return jsonResp([]);
+      try {
+        const r = await realFetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=it&format=json`);
+        const d = await r.json();
+        return jsonResp((d.results || []).map((x) => ({ name: x.name, admin1: x.admin1 || "", country: x.country || "", lat: x.latitude, lon: x.longitude })));
+      } catch {
+        return jsonResp([]);
+      }
+    }
+
+    if (path === "/api/status") {
+      let nativeStats = null;
+      try {
+        if (window.AtlasNative && typeof window.AtlasNative.getSystemStats === "function") {
+          nativeStats = JSON.parse(window.AtlasNative.getSystemStats() || "{}");
+        }
+      } catch { }
+
+      let batt = nativeStats && nativeStats.battery_percent !== undefined ? nativeStats.battery_percent : null;
+      let plugged = nativeStats && nativeStats.battery_plugged !== undefined ? Boolean(nativeStats.battery_plugged) : false;
+      if (batt === null) {
+        try {
+          if (navigator.getBattery) {
+            const b = await navigator.getBattery();
+            batt = Math.round(b.level * 100);
+            plugged = b.charging;
+          }
+        } catch { }
+      }
+      return jsonResp({
+        cpu: nativeStats && nativeStats.cpu !== undefined ? nativeStats.cpu : 0,
+        ram_percent: nativeStats && nativeStats.ram_percent !== undefined ? nativeStats.ram_percent : 0,
+        ram_used_gb: nativeStats && nativeStats.ram_used_gb !== undefined ? nativeStats.ram_used_gb : (navigator.deviceMemory || 0),
+        ram_total_gb: nativeStats && nativeStats.ram_total_gb !== undefined ? nativeStats.ram_total_gb : (navigator.deviceMemory || 0),
+        disk_used_gb: nativeStats && nativeStats.disk_used_gb !== undefined ? nativeStats.disk_used_gb : 0,
+        disk_total_gb: nativeStats && nativeStats.disk_total_gb !== undefined ? nativeStats.disk_total_gb : 0,
+        battery_percent: batt,
+        battery_plugged: plugged,
+        uptime_seconds: Math.floor((Date.now() - START_TS) / 1000),
+      });
+    }
+
+    if (path === "/api/voices") {
+      return jsonResp({
+        voices: [{ id: "sistema", label: "Voce di sistema Android (Locale)" }],
+        current: "sistema",
+      });
+    }
+
+    if (path === "/api/voices/select") {
+      return jsonResp({ ok: true, current: "sistema" });
+    }
+
+    if (path === "/api/shutdown" || path === "/api/restart") {
+      return jsonResp({ ok: true });
+    }
+
+    return jsonResp({ errore: "Endpoint non supportato offline" }, 404);
+  };
+})();
