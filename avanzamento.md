@@ -116,6 +116,15 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Provider AI, Meteo e Voce su Android:** su app standalone ATLAS chiama direttamente dal telefono tutti i 7 provider AI (Gemini, Groq, OpenRouter, ChatGPT/OpenAI, Claude/Anthropic, Perplexity, oltre a un eventuale Ollama in rete locale), legge meteo e previsioni via Open-Meteo, monitora la batteria del dispositivo e usa la sintesi vocale nativa Android (`speechSynthesis` tramite `window.ATLAS_SPEAK_STANDALONE` in `static/app.js`).
 - **Ambiente Capacitor & Build APK (`build_android.ps1`):** configurato `ANDROID_HOME` (`C:\Users\marce\AppData\Local\Android\Sdk`), OpenJDK 21 LTS (Temurin) e Node.js `v26.13.1`; inizializzato il progetto Capacitor in `mobile_android/` (`com.atlas.assistant`) e compilato con successo l'APK debug standalone `dists/android/Atlas-Android-debug.apk`.
 
+## 3.7 Aggiornamenti Successivi (29/11/2026 — Mattina / v1.1.0 & Repository GitHub)
+- **Fix App Android (`MainActivity.java`, `build_android.ps1`, `static/mobile_standalone.js`, `static/app.js`, `static/style.css`):**
+  - Icona adattiva Android aggiornata con sfondo `#050a14` (`ic_launcher_background.xml`) e `ic_launcher_foreground.png` generato da `static/icon-512.png`.
+  - Risolto l'overflow laterale dei widget su schermi stretti e al cambio preset font (`min-width: 0`, `max-width: 100%`, `overflow-x: hidden`, `minmax(0, 1fr)`).
+  - Aggiunto bridge nativo Java `AtlasNative` in `MainActivity.java` per diagnostica reale su Android (`getSystemStats()` con CPU, RAM, disco e batteria) e fallback GPS (`getLocation()`), collegati a `/api/status` e `loadWeatherByGpsOrDefault()`.
+  - Aggiunto reverse geocoding automatico (`BigDataCloud` + fallback `Nominatim`) in `handleWeather()` per mostrare il nome reale della località GPS invece di `Posizione GPS`.
+- **UI & Build `v1.1.0`:** spostato il selettore modello `#cfg-model` sotto il nucleo olografico (`templates/index.html`, `static/style.css`), introdotto il versionamento unificato SemVer `Atlas-vMAJOR.MINOR.PATCH` per Android (`build_android.ps1`) e Windows (`build_windows.ps1`), e rigenerati `Atlas-v1.1.0.apk`, `Atlas-v1.1.0.exe` e `Atlas-Windows-v1.1.0-x64.zip`.
+- **Repository Git & GitHub:** inizializzato repository Git (`main`) con `.gitignore` (esclusi `.env`, `memoria_atlas.json`, `venv/`, `logs/`, `node_modules/` e binari di distribuzione), ricostruita la cronologia dei commit con tag `v1.1.0` e pubblicato su `https://github.com/marcelloschimmenti/atlas.git`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
