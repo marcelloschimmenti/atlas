@@ -125,6 +125,13 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **UI & Build `v1.1.0`:** spostato il selettore modello `#cfg-model` sotto il nucleo olografico (`templates/index.html`, `static/style.css`), introdotto il versionamento unificato SemVer `Atlas-vMAJOR.MINOR.PATCH` per Android (`build_android.ps1`) e Windows (`build_windows.ps1`), e rigenerati `Atlas-v1.1.0.apk`, `Atlas-v1.1.0.exe` e `Atlas-Windows-v1.1.0-x64.zip`.
 - **Repository Git & GitHub:** inizializzato repository Git (`main`) con `.gitignore` (esclusi `.env`, `memoria_atlas.json`, `venv/`, `logs/`, `node_modules/` e binari di distribuzione), ricostruita la cronologia dei commit con tag `v1.1.0` e pubblicato su `https://github.com/marcelloschimmenti/atlas.git`.
 
+## 3.8 Aggiornamenti Successivi (29–30/11/2026 — v1.2.0)
+- **Pulizia provider AI (4 principali):** rimosso il supporto per OpenRouter, Perplexity e Ollama da `brain.py`, `server.py`, `templates/index.html`, `static/app.js`, `static/mobile_standalone.js` e `.env.example`, mantenendo **Google Gemini**, **Groq**, **ChatGPT (OpenAI)** e **Claude (Anthropic)**.
+- **Sintesi vocale nativa Android (`MainActivity.java`, `static/mobile_standalone.js`, `build_android.ps1`):** integrato `android.speech.tts.TextToSpeech` in italiano tramite `AtlasNative.speak()` / `stopSpeak()` e query `TTS_SERVICE` nel manifest per Android 11+.
+- **Meteo GPS in chat & Reverse Geocoding (`brain.py`, `server.py`, `static/app.js`, `static/mobile_standalone.js`):** collegato `weather_context` alla chat (risponde alle richieste meteo generiche usando la località GPS attiva, o chiede la città se assente) e aggiunto `_reverse_geocode_nome()` con **Nominatim** + fallback **BigDataCloud** per evitare troncamenti di `wttr.in` (es. *Villagrazia di Carini*).
+- **Diagnostica CPU Android (`MainActivity.java`, `templates/index.html`, `static/app.js`):** implementato il calcolo CPU a 3 livelli (`/proc/stat` → frequenza normalizzata `(cur - min)/(max - min)` sui core online → `Process.getElapsedCpuTime()`) con etichetta dinamica `CPU` / `CPU (Freq)` / `CPU (App)`.
+- **Azioni Chat & Icone SVG Outline Minimal (`brain.py`, `server.py`, `templates/index.html`, `static/app.js`, `static/style.css`, `static/mobile_standalone.js`):** aggiunti `/api/chat/truncate` e `/api/chat/fork`, azioni per messaggio (Copia, Modifica e reinvia, `👍`/`👎`, Rigenera, Nuova chat da qui, Ascolta, Salva in Annotazioni, Condividi/Email, Visualizza fonti, Scarica `.md`, Converti in PDF) e uniformate tutte le icone dell'interfaccia con il set **Outline Minimal (SVG)** (solo icona su mobile `<= 1024px`).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -132,8 +139,8 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Regola sulle build:** non rigenerare automaticamente i pacchetti in `dists/` dopo ogni modifica; sarà l'utente a indicare quando aggiornare le build di distribuzione.
 - **Versionamento Build Windows & Android (SemVer `MAJOR.MINOR.PATCH`):** i pacchetti in `dists/android/` (`Atlas-vMAJOR.MINOR.PATCH.apk`) e `dists/windows/` (`Atlas-vMAJOR.MINOR.PATCH/Atlas-vMAJOR.MINOR.PATCH.exe` e `Atlas-Windows-vMAJOR.MINOR.PATCH-x64.zip`) seguono entrambi lo stesso versionamento semantico tramite `build_android.ps1 -Version X.Y.Z` e `build_windows.ps1 -Version X.Y.Z`. Ad ogni nuova build verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio.
 - **Porting Multipiattaforma (in corso):**
-  - **Desktop Windows (`dists/windows/`):** build standalone aggiornata alla `v1.1.0` (`Atlas-v1.1.0\Atlas-v1.1.0.exe` + `Atlas-Windows-v1.1.0-x64.zip`, compilata con `build_windows.ps1` su Python 3.15.2 + PyInstaller).
+  - **Desktop Windows (`dists/windows/`):** build standalone aggiornata alla `v1.2.0` (`Atlas-v1.2.0\Atlas-v1.2.0.exe` + `Atlas-Windows-v1.2.0-x64.zip`, compilata con `build_windows.ps1` su Python 3.15.2 + PyInstaller).
   - **Desktop Linux (`dists/linux/`):** aggiunti `LEGGIMI.txt` e `build_linux.sh` per generare `Atlas` + `Atlas-Linux-x64.tar.gz` direttamente su Linux/WSL2 (in alternativa all'avvio diretto tramite `avvia_atlas.sh`).
-  - **Mobile Android (`dists/android/`):** APK standalone aggiornato alla `v1.1.0` (`Atlas-v1.1.0.apk`) con icona adattiva Nebulosa, layout mobile fixato, diagnostica nativa `AtlasNative`, meteo GPS con reverse geocoding e selettore modello sotto il nucleo.
+  - **Mobile Android (`dists/android/`):** APK standalone aggiornato alla `v1.2.0` (`Atlas-v1.2.0.apk`, `versionName "1.2.0"` / `versionCode 3`).
   - **Mobile iOS (`dists/ios/`):** supporto **PWA** integrato (`manifest.json`, `sw.js`, icone) per installazione da Safari; un pacchetto nativo `.ipa` Capacitor richiede macOS con Xcode.
   - **Desktop Mac (`dists/mac/`):** richiede macOS (o GitHub Actions `macos-latest`) per generare `.app` / `.dmg`.
