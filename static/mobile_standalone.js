@@ -408,7 +408,29 @@
   }
 
   window.ATLAS_SPEAK_STANDALONE = function (text, onStart, onEnd) {
-    if (!("speechSynthesis" in window) || !text) {
+    if (!text) {
+      if (onEnd) onEnd();
+      return;
+    }
+    if (window.AtlasNative && typeof window.AtlasNative.speak === "function") {
+      try {
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          if (onEnd) onEnd();
+        };
+        window.__atlasTtsEvent = (evt) => {
+          if (evt === "start" && onStart) onStart();
+          if (evt === "done") finish();
+        };
+        if (onStart) onStart();
+        const ok = window.AtlasNative.speak(String(text));
+        if (!ok) finish();
+        return;
+      } catch { }
+    }
+    if (!("speechSynthesis" in window)) {
       if (onEnd) onEnd();
       return;
     }

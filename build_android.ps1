@@ -86,6 +86,10 @@ foreach ($p in $perms) {
         $manifest = $manifest.Replace("<application", "    $p`n    <application")
     }
 }
+if ($manifest -notmatch "android.intent.action.TTS_SERVICE") {
+    $ttsQuery = "    <queries>`n        <intent>`n            <action android:name=`"android.intent.action.TTS_SERVICE`" />`n        </intent>`n    </queries>`n    <application"
+    $manifest = $manifest.Replace("<application", $ttsQuery)
+}
 Set-Content -Path $manifestPath -Value $manifest -Encoding UTF8
 
 # 5. Gestione versione SemVer (build.gradle)

@@ -12,8 +12,11 @@ import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.StatFs;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
+import android.webkit.WebView;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.BufferedReader;
@@ -23,9 +26,14 @@ import java.util.Locale;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    private TextToSpeech tts;
+    private volatile boolean ttsReady = false;
+    private String pendingSpeakText = null;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        initTts();
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings ws = this.bridge.getWebView().getSettings();
             ws.setGeolocationEnabled(true);
@@ -33,11 +41,90 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    public static class AtlasNative {
+    private void initTts() {
+        tts = new TextToSpeech(getApplicationContext(), status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                int res = tts.setLanguage(Locale.ITALIAN);
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.getDefault());
+                }
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String utteranceId) {
+                        notifyTtsJs("start");
+                    }
+
+                    @Override
+                    public void onDone(String utteranceId) {
+                        notifyTtsJs("done");
+                    }
+
+                    @Override
+                    public void onError(String utteranceId) {
+                        notifyTtsJs("done");
+                    }
+                });
+                ttsReady = true;
+                if (pendingSpeakText != null) {
+                    String txt = pendingSpeakText;
+                    pendingSpeakText = null;
+                    speakInternal(txt);
+                }
+            }
+        });
+    }
+
+    private void notifyTtsJs(String evt) {
+        runOnUiThread(() -> {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                WebView wv = this.bridge.getWebView();
+                wv.evaluateJavascript("window.__atlasTtsEvent && window.__atlasTtsEvent('" + evt + "');", null);
+            }
+        });
+    }
+
+    private boolean speakInternal(String text) {
+        if (text == null || text.trim().isEmpty()) return false;
+        if (!ttsReady || tts == null) {
+            pendingSpeakText = text;
+            return true;
+        }
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "atlas_utt_" + System.currentTimeMillis());
+        return true;
+    }
+
+    private void stopSpeakInternal() {
+        pendingSpeakText = null;
+        if (tts != null && ttsReady) {
+            tts.stop();
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+            tts = null;
+        }
+        super.onDestroy();
+    }
+
+    public class AtlasNative {
         private final Context ctx;
 
         AtlasNative(Context ctx) {
             this.ctx = ctx.getApplicationContext();
+        }
+
+        @JavascriptInterface
+        public boolean speak(String text) {
+            return speakInternal(text);
+        }
+
+        @JavascriptInterface
+        public void stopSpeak() {
+            stopSpeakInternal();
         }
 
         private long readLongFile(String path) {
@@ -76,7 +163,6 @@ public class MainActivity extends BridgeActivity {
         public String getSystemStats() {
             JSONObject obj = new JSONObject();
             try {
-                // RAM
                 ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
                 ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                 if (am != null) {
@@ -89,7 +175,6 @@ public class MainActivity extends BridgeActivity {
                     obj.put("ram_percent", ramPct);
                 }
 
-                // Storage
                 StatFs sf = new StatFs(Environment.getDataDirectory().getPath());
                 long totalBytes = sf.getTotalBytes();
                 long availBytes = sf.getAvailableBytes();
@@ -98,10 +183,8 @@ public class MainActivity extends BridgeActivity {
                 obj.put("disk_total_gb", Double.parseDouble(String.format(Locale.US, "%.1f", diskTotalGb)));
                 obj.put("disk_used_gb", Double.parseDouble(String.format(Locale.US, "%.1f", diskUsedGb)));
 
-                // CPU
                 obj.put("cpu", readCpuPercent());
 
-                // Battery
                 Intent battIntent = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                 if (battIntent != null) {
                     int level = battIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
