@@ -37,19 +37,13 @@ const settingsModal = document.getElementById("settings-modal");
 const settingsForm = document.getElementById("settings-form");
 const cfgApiKey = document.getElementById("cfg-api-key");
 const cfgGroqKey = document.getElementById("cfg-groq-key");
-const cfgOpenRouterKey = document.getElementById("cfg-openrouter-key");
-const cfgOllamaUrl = document.getElementById("cfg-ollama-url");
 const cfgOpenAiKey = document.getElementById("cfg-openai-key");
 const cfgAnthropicKey = document.getElementById("cfg-anthropic-key");
-const cfgPerplexityKey = document.getElementById("cfg-perplexity-key");
 const cfgModel = document.getElementById("cfg-model");
 const hintApiKey = document.getElementById("hint-api-key");
 const hintGroqKey = document.getElementById("hint-groq-key");
-const hintOpenRouterKey = document.getElementById("hint-openrouter-key");
-const hintOllamaUrl = document.getElementById("hint-ollama-url");
 const hintOpenAiKey = document.getElementById("hint-openai-key");
 const hintAnthropicKey = document.getElementById("hint-anthropic-key");
-const hintPerplexityKey = document.getElementById("hint-perplexity-key");
 const btnRestart = document.getElementById("btn-restart");
 const btnShutdown = document.getElementById("btn-shutdown");
 const shutdownModal = document.getElementById("shutdown-modal");
@@ -1340,7 +1334,7 @@ btnSaveThemes.addEventListener("click", async () => {
 
 // Modale Impostazioni Sistema & Preferenze (con fallback automatico su SO / .env)
 function closeSettingsModal() {
-  [cfgApiKey, cfgGroqKey, cfgOpenRouterKey, cfgOpenAiKey, cfgAnthropicKey, cfgPerplexityKey].forEach((el) => {
+  [cfgApiKey, cfgGroqKey, cfgOpenAiKey, cfgAnthropicKey].forEach((el) => {
     if (el) el.type = "password";
   });
   settingsModal.classList.add("hidden");
@@ -1410,11 +1404,8 @@ btnOpenSettings.addEventListener("click", async () => {
     const imp = await r.json();
     cfgApiKey.value = imp.gemini_api_key || "";
     if (cfgGroqKey) cfgGroqKey.value = imp.groq_api_key || "";
-    if (cfgOpenRouterKey) cfgOpenRouterKey.value = imp.openrouter_api_key || "";
-    if (cfgOllamaUrl) cfgOllamaUrl.value = imp.ollama_url || "";
     if (cfgOpenAiKey) cfgOpenAiKey.value = imp.openai_api_key || "";
     if (cfgAnthropicKey) cfgAnthropicKey.value = imp.anthropic_api_key || "";
-    if (cfgPerplexityKey) cfgPerplexityKey.value = imp.perplexity_api_key || "";
 
     const res = imp.resolved || {};
     const fb = imp.env_fallback || {};
@@ -1426,14 +1417,6 @@ btnOpenSettings.addEventListener("click", async () => {
         ? "Lascia vuoto per usare GROQ_API_KEY in .env"
         : "Chiave gratuita su console.groq.com/keys (modelli Llama/Qwen ultra-rapidi)";
     }
-    if (hintOpenRouterKey) {
-      hintOpenRouterKey.textContent = fb.has_env_openrouter_key
-        ? "Lascia vuoto per usare OPENROUTER_API_KEY in .env"
-        : "Chiave gratuita su openrouter.ai/keys (mostra automaticamente i modelli :free)";
-    }
-    if (hintOllamaUrl && fb.ollama_url) {
-      cfgOllamaUrl.placeholder = fb.ollama_url;
-    }
     if (hintOpenAiKey) {
       hintOpenAiKey.textContent = fb.has_env_openai_key
         ? "Lascia vuoto per usare OPENAI_API_KEY in .env"
@@ -1443,11 +1426,6 @@ btnOpenSettings.addEventListener("click", async () => {
       hintAnthropicKey.textContent = fb.has_env_anthropic_key
         ? "Lascia vuoto per usare ANTHROPIC_API_KEY in .env"
         : "Chiave su console.anthropic.com/settings/keys";
-    }
-    if (hintPerplexityKey) {
-      hintPerplexityKey.textContent = fb.has_env_perplexity_key
-        ? "Lascia vuoto per usare PERPLEXITY_API_KEY in .env"
-        : "Chiave su perplexity.ai/settings/api";
     }
   } catch { }
 });
@@ -1491,11 +1469,8 @@ document.querySelectorAll(".btn-reset-field").forEach((btn) => {
 btnResetSettings.addEventListener("click", () => {
   cfgApiKey.value = "";
   if (cfgGroqKey) cfgGroqKey.value = "";
-  if (cfgOpenRouterKey) cfgOpenRouterKey.value = "";
-  if (cfgOllamaUrl) cfgOllamaUrl.value = "";
   if (cfgOpenAiKey) cfgOpenAiKey.value = "";
   if (cfgAnthropicKey) cfgAnthropicKey.value = "";
-  if (cfgPerplexityKey) cfgPerplexityKey.value = "";
 });
 
 settingsForm.addEventListener("submit", async (e) => {
@@ -1507,11 +1482,8 @@ settingsForm.addEventListener("submit", async (e) => {
       body: JSON.stringify({
         gemini_api_key: cfgApiKey.value.trim(),
         groq_api_key: cfgGroqKey ? cfgGroqKey.value.trim() : "",
-        openrouter_api_key: cfgOpenRouterKey ? cfgOpenRouterKey.value.trim() : "",
-        ollama_url: cfgOllamaUrl ? cfgOllamaUrl.value.trim() : "",
         openai_api_key: cfgOpenAiKey ? cfgOpenAiKey.value.trim() : "",
         anthropic_api_key: cfgAnthropicKey ? cfgAnthropicKey.value.trim() : "",
-        perplexity_api_key: cfgPerplexityKey ? cfgPerplexityKey.value.trim() : "",
       }),
     });
     const imp = await r.json();

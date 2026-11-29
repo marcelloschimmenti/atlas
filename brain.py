@@ -37,11 +37,8 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 ENV_GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 ENV_GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-ENV_OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
-ENV_OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").strip() or "http://localhost:11434"
 ENV_OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 ENV_ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-ENV_PERPLEXITY_API_KEY = os.getenv("PERPLEXITY_API_KEY", "").strip()
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 DEFAULT_CITTA_METEO = "Palermo"
 
@@ -171,11 +168,8 @@ def carica_memoria() -> dict:
         "gemini_api_key": "",
         "gemini_model": "",
         "groq_api_key": "",
-        "openrouter_api_key": "",
-        "ollama_url": "",
         "openai_api_key": "",
         "anthropic_api_key": "",
-        "perplexity_api_key": "",
         "nome_utente": "",
         "citta_default": "",
         "meteo": {
@@ -228,11 +222,8 @@ def carica_memoria() -> dict:
         imp.setdefault("gemini_api_key", "")
         imp.setdefault("gemini_model", "")
         imp.setdefault("groq_api_key", "")
-        imp.setdefault("openrouter_api_key", "")
-        imp.setdefault("ollama_url", "")
         imp.setdefault("openai_api_key", "")
         imp.setdefault("anthropic_api_key", "")
-        imp.setdefault("perplexity_api_key", "")
         imp.setdefault("nome_utente", "")
         imp.setdefault("citta_default", "")
         meteo = imp.setdefault("meteo", {})
@@ -393,18 +384,6 @@ def ottieni_groq_api_key() -> str:
     return salvata or ENV_GROQ_API_KEY
 
 
-def ottieni_openrouter_api_key() -> str:
-    """Restituisce la chiave API OpenRouter salvata o il fallback da .env."""
-    salvata = (ottieni_impostazioni().get("openrouter_api_key") or "").strip()
-    return salvata or ENV_OPENROUTER_API_KEY
-
-
-def ottieni_ollama_url() -> str:
-    """Restituisce l'URL di Ollama locale configurato o il default localhost:11434."""
-    salvato = (ottieni_impostazioni().get("ollama_url") or "").strip().rstrip("/")
-    return salvato or ENV_OLLAMA_URL.rstrip("/")
-
-
 def ottieni_openai_api_key() -> str:
     """Restituisce la chiave API OpenAI (ChatGPT) salvata o il fallback da .env."""
     salvata = (ottieni_impostazioni().get("openai_api_key") or "").strip()
@@ -417,21 +396,12 @@ def ottieni_anthropic_api_key() -> str:
     return salvata or ENV_ANTHROPIC_API_KEY
 
 
-def ottieni_perplexity_api_key() -> str:
-    """Restituisce la chiave API Perplexity salvata o il fallback da .env."""
-    salvata = (ottieni_impostazioni().get("perplexity_api_key") or "").strip()
-    return salvata or ENV_PERPLEXITY_API_KEY
-
-
 _MULTI_MODELLI_CACHE: dict = {"sig": "", "ts": 0.0, "data": None}
 _PROVIDER_LABELS = {
     "gemini": "Google Gemini",
     "groq": "Groq (Gratuito)",
-    "openrouter": "OpenRouter (Gratuito)",
-    "ollama": "Ollama (Locale)",
     "openai": "ChatGPT (OpenAI)",
     "anthropic": "Claude (Anthropic)",
-    "perplexity": "Perplexity",
 }
 
 
@@ -464,72 +434,6 @@ def _ottieni_modelli_groq(api_key: str) -> tuple[list[dict], str | None]:
             )
         modelli.sort(key=lambda x: x["id"])
         return modelli, None
-    except Exception as e:
-        return [], str(e)
-
-
-def _ottieni_modelli_openrouter(api_key: str) -> tuple[list[dict], str | None]:
-    if not _chiave_valida(api_key):
-        return [], "Chiave OpenRouter non configurata"
-    try:
-        resp = requests.get(
-            "https://openrouter.ai/api/v1/models",
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=10,
-        )
-        dati = resp.json()
-        if resp.status_code != 200:
-            return [], dati.get("error", {}).get("message", resp.text)
-        modelli = []
-        for m in dati.get("data", []):
-            mid = (m.get("id") or "").strip()
-            if not mid:
-                continue
-            pricing = m.get("pricing") or {}
-            is_free = mid.endswith(":free") or (
-                str(pricing.get("prompt", "")) in ("0", "0.0")
-                and str(pricing.get("completion", "")) in ("0", "0.0")
-            )
-            if not is_free:
-                continue
-            label = (m.get("name") or mid).strip()
-            modelli.append(
-                {
-                    "uid": f"openrouter::{mid}",
-                    "provider": "openrouter",
-                    "provider_label": _PROVIDER_LABELS["openrouter"],
-                    "id": mid,
-                    "label": label,
-                }
-            )
-        modelli.sort(key=lambda x: x["id"])
-        return modelli[:40], None
-    except Exception as e:
-        return [], str(e)
-
-
-def _ottieni_modelli_ollama(base_url: str) -> tuple[list[dict], str | None]:
-    try:
-        resp = requests.get(f"{base_url}/api/tags", timeout=1.5)
-        if resp.status_code != 200:
-            return [], f"HTTP {resp.status_code}"
-        dati = resp.json()
-        modelli = []
-        for m in dati.get("models", []):
-            mid = (m.get("name") or "").strip()
-            if not mid:
-                continue
-            modelli.append(
-                {
-                    "uid": f"ollama::{mid}",
-                    "provider": "ollama",
-                    "provider_label": _PROVIDER_LABELS["ollama"],
-                    "id": mid,
-                    "label": mid,
-                }
-            )
-        modelli.sort(key=lambda x: x["id"])
-        return modelli, None if modelli else "Nessun modello installato in Ollama"
     except Exception as e:
         return [], str(e)
 
@@ -633,36 +537,11 @@ def _ottieni_modelli_anthropic(api_key: str) -> tuple[list[dict], str | None]:
         return fb, str(e)
 
 
-_MODELLI_PERPLEXITY = [
-    {"id": "sonar", "label": "Sonar"},
-    {"id": "sonar-pro", "label": "Sonar Pro"},
-    {"id": "sonar-reasoning", "label": "Sonar Reasoning"},
-    {"id": "sonar-reasoning-pro", "label": "Sonar Reasoning Pro"},
-    {"id": "sonar-deep-research", "label": "Sonar Deep Research"},
-]
-
-
-def _ottieni_modelli_perplexity(api_key: str) -> tuple[list[dict], str | None]:
-    if not _chiave_valida(api_key):
-        return [], "Chiave Perplexity non configurata"
-    modelli = [
-        {
-            "uid": f"perplexity::{m['id']}",
-            "provider": "perplexity",
-            "provider_label": _PROVIDER_LABELS["perplexity"],
-            "id": m["id"],
-            "label": m["label"],
-        }
-        for m in _MODELLI_PERPLEXITY
-    ]
-    return modelli, None
-
-
 def ottieni_tutti_modelli_ai(
     custom_keys: dict | None = None,
     force_refresh: bool = False,
 ) -> dict:
-    """Raccoglie dinamicamente i modelli utilizzabili da Gemini, Groq, OpenRouter, Ollama, ChatGPT, Claude e Perplexity."""
+    """Raccoglie dinamicamente i modelli utilizzabili da Gemini, Groq, ChatGPT e Claude."""
     ck = custom_keys or {}
     g_key = (ck.get("gemini_api_key") if "gemini_api_key" in ck else None)
     if g_key is None:
@@ -670,24 +549,14 @@ def ottieni_tutti_modelli_ai(
     gr_key = (ck.get("groq_api_key") if "groq_api_key" in ck else None)
     if gr_key is None:
         gr_key = ottieni_groq_api_key()
-    or_key = (ck.get("openrouter_api_key") if "openrouter_api_key" in ck else None)
-    if or_key is None:
-        or_key = ottieni_openrouter_api_key()
-    ol_url = (ck.get("ollama_url") if "ollama_url" in ck else None)
-    if ol_url is None:
-        ol_url = ottieni_ollama_url()
-    ol_url = (ol_url or "http://localhost:11434").strip().rstrip("/")
     oa_key = (ck.get("openai_api_key") if "openai_api_key" in ck else None)
     if oa_key is None:
         oa_key = ottieni_openai_api_key()
     an_key = (ck.get("anthropic_api_key") if "anthropic_api_key" in ck else None)
     if an_key is None:
         an_key = ottieni_anthropic_api_key()
-    px_key = (ck.get("perplexity_api_key") if "perplexity_api_key" in ck else None)
-    if px_key is None:
-        px_key = ottieni_perplexity_api_key()
 
-    sig = f"{g_key}|{gr_key}|{or_key}|{ol_url}|{oa_key}|{an_key}|{px_key}"
+    sig = f"{g_key}|{gr_key}|{oa_key}|{an_key}"
     ora = time.time()
     if (
         not force_refresh
@@ -736,30 +605,7 @@ def ottieni_tutti_modelli_ai(
     else:
         providers_status["groq"] = {"configured": False, "count": 0, "error": "Chiave non configurata"}
 
-    # 3. OpenRouter
-    if _chiave_valida(or_key):
-        or_models, or_err = _ottieni_modelli_openrouter(or_key)
-        tutti.extend(or_models)
-        providers_status["openrouter"] = {
-            "configured": True,
-            "source": "api" if not or_err else "error",
-            "count": len(or_models),
-            "error": or_err,
-        }
-    else:
-        providers_status["openrouter"] = {"configured": False, "count": 0, "error": "Chiave non configurata"}
-
-    # 4. Ollama locale
-    ol_models, ol_err = _ottieni_modelli_ollama(ol_url)
-    tutti.extend(ol_models)
-    providers_status["ollama"] = {
-        "configured": bool(ol_models),
-        "source": "local" if ol_models else "offline",
-        "count": len(ol_models),
-        "error": ol_err,
-    }
-
-    # 5. ChatGPT (OpenAI)
+    # 3. ChatGPT (OpenAI)
     if _chiave_valida(oa_key):
         oa_models, oa_err = _ottieni_modelli_openai(oa_key)
         tutti.extend(oa_models)
@@ -772,7 +618,7 @@ def ottieni_tutti_modelli_ai(
     else:
         providers_status["openai"] = {"configured": False, "count": 0, "error": "Chiave non configurata"}
 
-    # 6. Claude (Anthropic)
+    # 4. Claude (Anthropic)
     if _chiave_valida(an_key):
         an_models, an_err = _ottieni_modelli_anthropic(an_key)
         tutti.extend(an_models)
@@ -784,19 +630,6 @@ def ottieni_tutti_modelli_ai(
         }
     else:
         providers_status["anthropic"] = {"configured": False, "count": 0, "error": "Chiave non configurata"}
-
-    # 7. Perplexity
-    if _chiave_valida(px_key):
-        px_models, px_err = _ottieni_modelli_perplexity(px_key)
-        tutti.extend(px_models)
-        providers_status["perplexity"] = {
-            "configured": True,
-            "source": "preset",
-            "count": len(px_models),
-            "error": px_err,
-        }
-    else:
-        providers_status["perplexity"] = {"configured": False, "count": 0, "error": "Chiave non configurata"}
 
     # Se nessun provider ha modelli disponibili, mostra la lista fallback Gemini
     source = "api"
@@ -936,30 +769,22 @@ def ottieni_impostazioni_complete() -> dict:
             (
                 _chiave_valida(ottieni_gemini_api_key()),
                 _chiave_valida(ottieni_groq_api_key()),
-                _chiave_valida(ottieni_openrouter_api_key()),
                 _chiave_valida(ottieni_openai_api_key()),
                 _chiave_valida(ottieni_anthropic_api_key()),
-                _chiave_valida(ottieni_perplexity_api_key()),
             )
         ),
         "providers": {
             "gemini": _chiave_valida(ottieni_gemini_api_key()),
             "groq": _chiave_valida(ottieni_groq_api_key()),
-            "openrouter": _chiave_valida(ottieni_openrouter_api_key()),
-            "ollama": ottieni_ollama_url(),
             "openai": _chiave_valida(ottieni_openai_api_key()),
             "anthropic": _chiave_valida(ottieni_anthropic_api_key()),
-            "perplexity": _chiave_valida(ottieni_perplexity_api_key()),
         },
     }
     imp["env_fallback"] = {
         "has_env_api_key": _chiave_valida(ENV_GEMINI_API_KEY),
         "has_env_groq_key": _chiave_valida(ENV_GROQ_API_KEY),
-        "has_env_openrouter_key": _chiave_valida(ENV_OPENROUTER_API_KEY),
         "has_env_openai_key": _chiave_valida(ENV_OPENAI_API_KEY),
         "has_env_anthropic_key": _chiave_valida(ENV_ANTHROPIC_API_KEY),
-        "has_env_perplexity_key": _chiave_valida(ENV_PERPLEXITY_API_KEY),
-        "ollama_url": ENV_OLLAMA_URL,
     }
     return imp
 
@@ -987,11 +812,8 @@ def aggiorna_impostazioni(nuove: dict) -> dict:
         "gemini_api_key",
         "gemini_model",
         "groq_api_key",
-        "openrouter_api_key",
-        "ollama_url",
         "openai_api_key",
         "anthropic_api_key",
-        "perplexity_api_key",
         "nome_utente",
         "citta_default",
     ):
@@ -1461,7 +1283,7 @@ def _chiama_openai_compatible(
     extra_headers: dict[str, str] | None = None,
     timeout: int = 25,
 ) -> str:
-    """Connettore standard OpenAI-compatible per Groq, OpenRouter e Ollama."""
+    """Connettore standard OpenAI-compatible per Groq e ChatGPT (OpenAI)."""
     messages = [{"role": "system", "content": system_instruction}]
     for item in contents:
         role = "assistant" if item.get("role") == "model" else "user"
@@ -1549,11 +1371,8 @@ def _chiama_ai(system_instruction: str, contents: list[dict]) -> str:
     provider, modello = ottieni_modello_ai_attivo()
     g_key = ottieni_gemini_api_key()
     gr_key = ottieni_groq_api_key()
-    or_key = ottieni_openrouter_api_key()
-    ol_url = ottieni_ollama_url()
     oa_key = ottieni_openai_api_key()
     an_key = ottieni_anthropic_api_key()
-    px_key = ottieni_perplexity_api_key()
 
     tentativi: list[tuple[str, str]] = [(provider, modello)]
     if provider == "gemini":
@@ -1582,21 +1401,6 @@ def _chiama_ai(system_instruction: str, contents: list[dict]) -> str:
                 return _chiama_openai_compatible(
                     "https://api.groq.com/openai/v1", gr_key, mod, system_instruction, contents
                 )
-            if prov == "openrouter":
-                if not _chiave_valida(or_key):
-                    continue
-                return _chiama_openai_compatible(
-                    "https://openrouter.ai/api/v1",
-                    or_key,
-                    mod,
-                    system_instruction,
-                    contents,
-                    extra_headers={"X-Title": "ATLAS"},
-                )
-            if prov == "ollama":
-                return _chiama_openai_compatible(
-                    f"{ol_url}/v1", "", mod, system_instruction, contents, timeout=45
-                )
             if prov == "openai":
                 if not _chiave_valida(oa_key):
                     continue
@@ -1607,12 +1411,6 @@ def _chiama_ai(system_instruction: str, contents: list[dict]) -> str:
                 if not _chiave_valida(an_key):
                     continue
                 return _chiama_anthropic(an_key, mod, system_instruction, contents)
-            if prov == "perplexity":
-                if not _chiave_valida(px_key):
-                    continue
-                return _chiama_openai_compatible(
-                    "https://api.perplexity.ai", px_key, mod, system_instruction, contents
-                )
         except Exception as exc:
             ultimo_errore = str(exc)
             continue
@@ -1635,22 +1433,19 @@ def ragiona_e_rispondi(messaggio_utente: str) -> dict:
     """
     nome_utente = ottieni_nome_utente()
     nome_per_prompt = nome_utente or "utente"
-    stato_modelli = ottieni_tutti_modelli_ai()
     has_provider = any(
         _chiave_valida(k)
         for k in (
             ottieni_gemini_api_key(),
             ottieni_groq_api_key(),
-            ottieni_openrouter_api_key(),
             ottieni_openai_api_key(),
             ottieni_anthropic_api_key(),
-            ottieni_perplexity_api_key(),
         )
-    ) or bool(stato_modelli.get("providers_status", {}).get("ollama", {}).get("configured"))
+    )
     if not has_provider:
         return {
             "risposta": (
-                "Mi dispiace, non risulta configurata nessuna API Key (Gemini, Groq, OpenRouter, OpenAI, Claude, Perplexity) né un server Ollama locale attivo. Puoi inserirle in Chiavi (🔑) o nel file .env."
+                "Mi dispiace, non risulta configurata nessuna API Key (Gemini, Groq, OpenAI, Claude). Puoi inserirle in Chiavi (🔑) o nel file .env."
             ),
             "fonti": [],
             "azione": None,

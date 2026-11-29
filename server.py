@@ -198,7 +198,7 @@ def api_settings():
 @app.route("/api/ai/models", methods=["GET", "POST"])
 @app.route("/api/gemini/models", methods=["GET", "POST"])
 def api_ai_models():
-    """Restituisce i modelli utilizzabili per tutti i provider configurati (Gemini, Groq, OpenRouter, Ollama)."""
+    """Restituisce i modelli utilizzabili per tutti i provider configurati (Gemini, Groq, ChatGPT, Claude)."""
     custom_keys = None
     force_refresh = False
     if request.method == "POST":
@@ -208,11 +208,8 @@ def api_ai_models():
         for k in (
             "gemini_api_key",
             "groq_api_key",
-            "openrouter_api_key",
-            "ollama_url",
             "openai_api_key",
             "anthropic_api_key",
-            "perplexity_api_key",
         ):
             if k in dati and dati[k] is not None:
                 custom_keys[k] = str(dati[k]).strip()

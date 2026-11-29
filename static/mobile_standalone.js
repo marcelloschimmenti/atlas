@@ -10,20 +10,9 @@
   const PROVIDER_LABELS = {
     gemini: "Google Gemini",
     groq: "Groq (Gratuito)",
-    openrouter: "OpenRouter (Gratuito)",
     openai: "ChatGPT (OpenAI)",
     anthropic: "Claude (Anthropic)",
-    perplexity: "Perplexity",
-    ollama: "Ollama (Locale)",
   };
-
-  const PERPLEXITY_MODELS = [
-    { id: "sonar", label: "Sonar" },
-    { id: "sonar-pro", label: "Sonar Pro" },
-    { id: "sonar-reasoning", label: "Sonar Reasoning" },
-    { id: "sonar-reasoning-pro", label: "Sonar Reasoning Pro" },
-    { id: "sonar-deep-research", label: "Sonar Deep Research" },
-  ];
 
   const CLAUDE_FALLBACK = [
     { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
@@ -67,11 +56,8 @@
         gemini_api_key: "",
         gemini_model: "",
         groq_api_key: "",
-        openrouter_api_key: "",
         openai_api_key: "",
         anthropic_api_key: "",
-        perplexity_api_key: "",
-        ollama_url: "",
         nome_utente: "",
         meteo: { modo: "auto", citta: "", lat: null, lon: null, nome: "" },
       },
@@ -127,13 +113,11 @@
       has_api_key: [
         imp.gemini_api_key,
         imp.groq_api_key,
-        imp.openrouter_api_key,
         imp.openai_api_key,
         imp.anthropic_api_key,
-        imp.perplexity_api_key,
       ].some(validKey),
     };
-    imp.env_fallback = { ollama_url: "http://localhost:11434" };
+    imp.env_fallback = {};
     return imp;
   }
 
@@ -142,10 +126,8 @@
     const imp = mem.impostazioni;
     const gKey = ("gemini_api_key" in bodyObj ? bodyObj.gemini_api_key : imp.gemini_api_key) || "";
     const grKey = ("groq_api_key" in bodyObj ? bodyObj.groq_api_key : imp.groq_api_key) || "";
-    const orKey = ("openrouter_api_key" in bodyObj ? bodyObj.openrouter_api_key : imp.openrouter_api_key) || "";
     const oaKey = ("openai_api_key" in bodyObj ? bodyObj.openai_api_key : imp.openai_api_key) || "";
     const anKey = ("anthropic_api_key" in bodyObj ? bodyObj.anthropic_api_key : imp.anthropic_api_key) || "";
-    const pxKey = ("perplexity_api_key" in bodyObj ? bodyObj.perplexity_api_key : imp.perplexity_api_key) || "";
 
     const models = [];
 
@@ -181,22 +163,6 @@
       } catch { }
     }
 
-    if (validKey(orKey)) {
-      try {
-        const r = await realFetch("https://openrouter.ai/api/v1/models", { headers: { Authorization: `Bearer ${orKey.trim()}` } });
-        if (r.ok) {
-          const d = await r.json();
-          (d.data || []).filter((m) => {
-            const id = m.id || "";
-            const p = m.pricing || {};
-            return id.endsWith(":free") || (String(p.prompt) === "0" && String(p.completion) === "0");
-          }).slice(0, 40).forEach((m) => {
-            models.push({ uid: `openrouter::${m.id}`, provider: "openrouter", provider_label: PROVIDER_LABELS.openrouter, id: m.id, label: m.name || m.id });
-          });
-        }
-      } catch { }
-    }
-
     if (validKey(oaKey)) {
       try {
         const r = await realFetch("https://api.openai.com/v1/models", { headers: { Authorization: `Bearer ${oaKey.trim()}` } });
@@ -215,10 +181,6 @@
 
     if (validKey(anKey)) {
       CLAUDE_FALLBACK.forEach((m) => models.push({ uid: `anthropic::${m.id}`, provider: "anthropic", provider_label: PROVIDER_LABELS.anthropic, ...m }));
-    }
-
-    if (validKey(pxKey)) {
-      PERPLEXITY_MODELS.forEach((m) => models.push({ uid: `perplexity::${m.id}`, provider: "perplexity", provider_label: PROVIDER_LABELS.perplexity, ...m }));
     }
 
     const source = models.length > 0 ? "api" : "fallback";
@@ -272,9 +234,7 @@
 
     const endpoints = {
       groq: ["https://api.groq.com/openai/v1/chat/completions", imp.groq_api_key],
-      openrouter: ["https://openrouter.ai/api/v1/chat/completions", imp.openrouter_api_key],
       openai: ["https://api.openai.com/v1/chat/completions", imp.openai_api_key],
-      perplexity: ["https://api.perplexity.ai/chat/completions", imp.perplexity_api_key],
     };
     const [url, key] = endpoints[provider] || [];
     if (!url || !validKey(key)) throw new Error(`Chiave mancante per ${provider}`);
@@ -297,10 +257,8 @@
     const hasAny = [
       imp.gemini_api_key,
       imp.groq_api_key,
-      imp.openrouter_api_key,
       imp.openai_api_key,
       imp.anthropic_api_key,
-      imp.perplexity_api_key,
     ].some(validKey);
     if (!hasAny) {
       return {
