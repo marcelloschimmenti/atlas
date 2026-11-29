@@ -461,6 +461,12 @@ async function loadStats() {
   try {
     const r = await fetch("/api/status");
     const s = await r.json();
+    const cpuLabel = document.getElementById("cpu-label");
+    if (cpuLabel) {
+      if (s.cpu_mode === "freq") cpuLabel.textContent = "🖥️ CPU (Freq)";
+      else if (s.cpu_mode === "app") cpuLabel.textContent = "🖥️ CPU (App)";
+      else cpuLabel.textContent = "🖥️ CPU";
+    }
     document.getElementById("cpu-val").textContent = `${s.cpu}%`;
     updateDiagBar("cpu-bar", s.cpu);
     document.getElementById("ram-val").textContent = `${s.ram_percent}% (${s.ram_used_gb}/${s.ram_total_gb} GB)`;

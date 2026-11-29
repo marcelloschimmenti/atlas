@@ -604,6 +604,7 @@
       }
       return jsonResp({
         cpu: nativeStats && nativeStats.cpu !== undefined ? nativeStats.cpu : 0,
+        cpu_mode: nativeStats && nativeStats.cpu_mode ? nativeStats.cpu_mode : "system",
         ram_percent: nativeStats && nativeStats.ram_percent !== undefined ? nativeStats.ram_percent : 0,
         ram_used_gb: nativeStats && nativeStats.ram_used_gb !== undefined ? nativeStats.ram_used_gb : (navigator.deviceMemory || 0),
         ram_total_gb: nativeStats && nativeStats.ram_total_gb !== undefined ? nativeStats.ram_total_gb : (navigator.deviceMemory || 0),

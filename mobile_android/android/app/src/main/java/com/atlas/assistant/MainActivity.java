@@ -112,6 +112,10 @@ public class MainActivity extends BridgeActivity {
 
     public class AtlasNative {
         private final Context ctx;
+        private long prevProcTotal = -1;
+        private long prevProcIdle = -1;
+        private long prevAppCpuMs = -1;
+        private long prevWallMs = -1;
 
         AtlasNative(Context ctx) {
             this.ctx = ctx.getApplicationContext();
@@ -135,28 +139,85 @@ public class MainActivity extends BridgeActivity {
             return -1;
         }
 
-        private int readCpuPercent() {
+        private int readProcStatCpu() {
+            try (BufferedReader br = new BufferedReader(new FileReader("/proc/stat"))) {
+                String line = br.readLine();
+                if (line != null && line.startsWith("cpu ")) {
+                    String[] parts = line.trim().split("\\s+");
+                    if (parts.length >= 5) {
+                        long user = Long.parseLong(parts[1]);
+                        long nice = Long.parseLong(parts[2]);
+                        long sys = Long.parseLong(parts[3]);
+                        long idle = Long.parseLong(parts[4]);
+                        long iowait = parts.length > 5 ? Long.parseLong(parts[5]) : 0;
+                        long irq = parts.length > 6 ? Long.parseLong(parts[6]) : 0;
+                        long softirq = parts.length > 7 ? Long.parseLong(parts[7]) : 0;
+                        long steal = parts.length > 8 ? Long.parseLong(parts[8]) : 0;
+                        long idleAll = idle + iowait;
+                        long total = user + nice + sys + idleAll + irq + softirq + steal;
+                        if (prevProcTotal >= 0 && total > prevProcTotal) {
+                            long dTotal = total - prevProcTotal;
+                            long dIdle = Math.max(0, idleAll - prevProcIdle);
+                            prevProcTotal = total;
+                            prevProcIdle = idleAll;
+                            int pct = (int) Math.round(((dTotal - dIdle) * 100.0) / dTotal);
+                            return Math.max(0, Math.min(100, pct));
+                        }
+                        prevProcTotal = total;
+                        prevProcIdle = idleAll;
+                        return 0;
+                    }
+                }
+            } catch (Exception ignored) {}
+            return -1;
+        }
+
+        private int readNormalizedFreqCpu() {
             int cores = Runtime.getRuntime().availableProcessors();
-            long curSum = 0;
-            long maxSum = 0;
+            double ratioSum = 0.0;
             int valid = 0;
             for (int i = 0; i < Math.max(cores, 8); i++) {
+                File onlineFile = new File("/sys/devices/system/cpu/cpu" + i + "/online");
+                if (onlineFile.exists() && readLongFile(onlineFile.getPath()) == 0) {
+                    continue;
+                }
                 String base = "/sys/devices/system/cpu/cpu" + i + "/cpufreq/";
                 if (!new File(base).exists()) continue;
                 long cur = readLongFile(base + "scaling_cur_freq");
                 long max = readLongFile(base + "cpuinfo_max_freq");
                 if (max <= 0) max = readLongFile(base + "scaling_max_freq");
-                if (cur > 0 && max > 0) {
-                    curSum += cur;
-                    maxSum += max;
+                long min = readLongFile(base + "cpuinfo_min_freq");
+                if (min < 0) min = readLongFile(base + "scaling_min_freq");
+                if (min < 0) min = 0;
+                if (cur > 0 && max > min) {
+                    double norm = (double) (cur - min) / (double) (max - min);
+                    norm = Math.max(0.0, Math.min(1.0, norm));
+                    ratioSum += norm;
                     valid++;
                 }
             }
-            if (valid > 0 && maxSum > 0) {
-                int pct = (int) Math.round((curSum * 100.0) / maxSum);
+            if (valid > 0) {
+                int pct = (int) Math.round((ratioSum / valid) * 100.0);
                 return Math.max(1, Math.min(100, pct));
             }
-            return 0;
+            return -1;
+        }
+
+        private int readAppProcessCpu() {
+            long nowWall = System.currentTimeMillis();
+            long nowCpu = android.os.Process.getElapsedCpuTime();
+            int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
+            if (prevWallMs > 0 && nowWall > prevWallMs && nowCpu >= prevAppCpuMs) {
+                long dWall = nowWall - prevWallMs;
+                long dCpu = nowCpu - prevAppCpuMs;
+                prevWallMs = nowWall;
+                prevAppCpuMs = nowCpu;
+                int pct = (int) Math.round((dCpu * 100.0) / (dWall * cores));
+                return Math.max(1, Math.min(100, pct));
+            }
+            prevWallMs = nowWall;
+            prevAppCpuMs = nowCpu;
+            return 1;
         }
 
         @JavascriptInterface
@@ -183,7 +244,20 @@ public class MainActivity extends BridgeActivity {
                 obj.put("disk_total_gb", Double.parseDouble(String.format(Locale.US, "%.1f", diskTotalGb)));
                 obj.put("disk_used_gb", Double.parseDouble(String.format(Locale.US, "%.1f", diskUsedGb)));
 
-                obj.put("cpu", readCpuPercent());
+                int sysCpu = readProcStatCpu();
+                if (sysCpu >= 0) {
+                    obj.put("cpu", sysCpu);
+                    obj.put("cpu_mode", "system");
+                } else {
+                    int freqCpu = readNormalizedFreqCpu();
+                    if (freqCpu >= 0) {
+                        obj.put("cpu", freqCpu);
+                        obj.put("cpu_mode", "freq");
+                    } else {
+                        obj.put("cpu", readAppProcessCpu());
+                        obj.put("cpu_mode", "app");
+                    }
+                }
 
                 Intent battIntent = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                 if (battIntent != null) {
