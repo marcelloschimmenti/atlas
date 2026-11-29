@@ -1,0 +1,17 @@
+# ATLAS — Build macOS
+
+Non è possibile compilare un pacchetto macOS (`.app` / `.dmg`) direttamente da Windows.
+
+Per creare l'app desktop su Mac:
+1. Copia la cartella del progetto su un Mac (escludendo `venv/` e `dists/`).
+2. Apri il Terminale nella cartella e crea l'ambiente virtuale:
+   ```bash
+   python3 -m venv venv
+   source venv/bin/activate
+   pip install -r requirements.txt -r requirements-build.txt
+   ```
+3. Compila l'app macOS:
+   ```bash
+   pyinstaller --noconfirm --clean --windowed --onedir --name Atlas --add-data "templates:templates" --add-data "static:static" --add-data ".env.example:." --collect-all piper --collect-all edge_tts --collect-all webview desktop_app.py
+   ```
+In alternativa, si può configurare un workflow gratuito su GitHub Actions (`macos-latest`) per generare automaticamente il `.dmg` nel cloud.

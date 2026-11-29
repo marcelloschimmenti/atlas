@@ -1,0 +1,10 @@
+# ATLAS — iOS (PWA subito disponibile)
+
+Apple non consente di compilare file `.ipa` da Windows (serve macOS + Xcode) e senza un account Apple Developer a pagamento (99€/anno) le app installate via `.ipa` scadono dopo 7 giorni.
+
+## Soluzione consigliata (Attiva ora, 100% gratuita, senza scadenza)
+ATLAS include già il supporto **PWA (Progressive Web App)**:
+1. Avvia ATLAS sul PC (`avvia_atlas.bat` o `dists\windows\Atlas\Atlas.exe`).
+2. Apri **Safari** su iPhone/iPad collegato allo stesso Wi-Fi e vai su `http://<IP-DEL-PC>:5000`.
+3. Tocca l'icona **Condividi** -> **"Aggiungi alla schermata Home"**.
+4. ATLAS si aprirà come una vera app a schermo intero con la sua icona.
