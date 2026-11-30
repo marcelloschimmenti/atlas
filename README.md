@@ -25,7 +25,7 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - `build_android.ps1` — Script PowerShell per sincronizzare gli asset web in `mobile_android/` (iniettando `mobile_standalone.js`) e compilare l'APK Android con Gradle/Capacitor in `dists/android/`.
 - `mobile_android/` — Progetto Capacitor Android (`com.atlas.assistant`) per generare l'app Android standalone.
 - `static/manifest.json`, `static/sw.js`, `static/icon.svg`, `static/icon-192.png`, `static/icon-512.png`, `static/atlas.ico` — Supporto PWA per Android/iOS e icona desktop Windows con design **Nebulosa**.
-- `dists/` — Cartella delle build e dei pacchetti (`windows/`, `linux/`, `mac/`, `android/`, `ios/`).
+- `dists/` — Cartella delle build e dei pacchetti (`windows/`, `linux/`, `macos/`, `android/`, `ios/`).
 - `.vscode/settings.json` — Imposta `python.defaultInterpreterPath` su `${workspaceFolder}\venv\Scripts\python.exe` così l'editor riconosce subito le librerie del `venv`.
 - `atlas.py` — Vecchia versione solo da terminale (mantenuta come riferimento, il progetto principale ora usa `server.py`).
 
@@ -149,4 +149,4 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
   - **Desktop Linux (`dists/linux/`):** aggiunti `LEGGIMI.txt` e `build_linux.sh` per generare `Atlas` + `Atlas-Linux-x64.tar.gz` direttamente su Linux/WSL2 (in alternativa all'avvio diretto tramite `avvia_atlas.sh`).
   - **Mobile Android (`dists/android/`):** APK standalone aggiornato alla `v1.2.0` (`Atlas-v1.2.0.apk`, `versionName "1.2.0"` / `versionCode 3`).
   - **Mobile iOS (`dists/ios/`):** supporto **PWA** integrato (`manifest.json`, `sw.js`, icone) per installazione da Safari; un pacchetto nativo `.ipa` Capacitor richiede macOS con Xcode.
-  - **Desktop Mac (`dists/mac/`):** richiede macOS (o GitHub Actions `macos-latest`) per generare `.app` / `.dmg`.
+  - **Desktop macOS (`dists/macos/`):** richiede macOS (o GitHub Actions `macos-latest`) per generare `.app` / `.dmg`.
