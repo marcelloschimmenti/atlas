@@ -1,0 +1,175 @@
+name: Release macOS & iOS
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versione SemVer (es. 1.2.0)"
+        required: true
+        default: "1.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (.app / .dmg)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Determina versione SemVer
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Installa dipendenze Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Compila Atlas.app con PyInstaller
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          mkdir -p dists/macos
+          EXTRA_ARGS=""
+          if python -c "import piper" 2>/dev/null; then
+            EXTRA_ARGS="--collect-all piper"
+          fi
+          pyinstaller --noconfirm --clean --windowed --onedir \
+            --name "Atlas-v${VER}" \
+            --osx-bundle-identifier "com.atlas.assistant" \
+            --add-data "templates:templates" \
+            --add-data "static:static" \
+            --add-data ".env.example:." \
+            $EXTRA_ARGS \
+            --collect-all edge_tts \
+            --collect-all webview \
+            --distpath "dists/macos" \
+            desktop_app.py
+
+      - name: Crea immagine disco .dmg
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          hdiutil create -volname "ATLAS v${VER}" \
+            -srcfolder "dists/macos/Atlas-v${VER}.app" \
+            -ov -format UDZO \
+            "dists/macos/Atlas-macOS-v${VER}.dmg"
+
+      - name: Carica artefatto macOS
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-macos
+          path: dists/macos/Atlas-macOS-v*.dmg
+
+  build-ios:
+    name: Build iOS (.ipa non firmato)
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Determina versione SemVer
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Prepara asset web standalone
+        run: |
+          mkdir -p mobile_android/www/static
+          cp -R static/* mobile_android/www/static/
+          python3 - <<'PY'
+          from pathlib import Path
+          tpl = Path("templates/index.html").read_text(encoding="utf-8")
+          tpl = tpl.replace("{{ asset_v }}", "1")
+          tpl = tpl.replace("{{ nome_utente | tojson }}", '""')
+          tpl = tpl.replace("{{ nome_utente }}", "Utente")
+          tpl = tpl.replace('href="/static/', 'href="static/')
+          tpl = tpl.replace('src="/static/', 'src="static/')
+          tpl = tpl.replace('href="/manifest.json"', 'href="static/manifest.json"')
+          tpl = tpl.replace(
+              '<script src="static/app.js?v=1"></script>',
+              '<script>window.ATLAS_STANDALONE = true;</script>\n  <script src="static/mobile_standalone.js?v=1"></script>\n  <script src="static/app.js?v=1"></script>'
+          )
+          Path("mobile_android/www/index.html").write_text(tpl, encoding="utf-8")
+          PY
+
+      - name: Inizializza Capacitor iOS e compila archivio Xcode
+        working-directory: mobile_android
+        run: |
+          npm ci
+          npm install --no-save @capacitor/ios@^8.6.3
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -archivePath build/Atlas.xcarchive \
+            archive || xcodebuild -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -archivePath build/Atlas.xcarchive \
+            archive
+
+      - name: Impacchetta .ipa non firmato
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          mkdir -p dists/ios build_ipa/Payload
+          cp -R mobile_android/build/Atlas.xcarchive/Products/Applications/App.app build_ipa/Payload/
+          (cd build_ipa && zip -r "../dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" Payload)
+
+      - name: Carica artefatto iOS
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-ios
+          path: dists/ios/Atlas-iOS-unsigned-v*.ipa
+
+  release:
+    name: Pubblica GitHub Release
+    needs: [build-macos, build-ios]
+    if: startsWith(github.ref, 'refs/tags/v') && (needs.build-macos.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scarica artefatti
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Crea/Aggiorna GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release_assets/*

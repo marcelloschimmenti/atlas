@@ -148,5 +148,5 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
   - **Desktop Windows (`dists/windows/`):** build standalone aggiornata alla `v1.2.0` (`Atlas-v1.2.0\Atlas-v1.2.0.exe` + `Atlas-Windows-v1.2.0-x64.zip`, compilata con `build_windows.ps1` su Python 3.15.2 + PyInstaller).
   - **Desktop Linux (`dists/linux/`):** aggiunti `LEGGIMI.txt` e `build_linux.sh` per generare `Atlas` + `Atlas-Linux-x64.tar.gz` direttamente su Linux/WSL2 (in alternativa all'avvio diretto tramite `avvia_atlas.sh`).
   - **Mobile Android (`dists/android/`):** APK standalone aggiornato alla `v1.2.0` (`Atlas-v1.2.0.apk`, `versionName "1.2.0"` / `versionCode 3`).
-  - **Mobile iOS (`dists/ios/`):** supporto **PWA** integrato (`manifest.json`, `sw.js`, icone) per installazione da Safari; un pacchetto nativo `.ipa` Capacitor richiede macOS con Xcode.
-  - **Desktop macOS (`dists/macos/`):** richiede macOS (o GitHub Actions `macos-latest`) per generare `.app` / `.dmg`.
+  - **Mobile iOS (`dists/ios/`):** supporto **PWA** integrato (`manifest.json`, `sw.js`, icone) per installazione da Safari; pacchetto `.ipa` non firmato automatizzato tramite [release-apple.yml](.github/workflows/release-apple.yml) su GitHub Actions (`macos-latest`).
+  - **Desktop macOS (`dists/macos/`):** build `.app` / `.dmg` automatizzata gratuitamente ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`) tramite [release-apple.yml](.github/workflows/release-apple.yml) su runner `macos-latest` con pubblicazione nelle GitHub Releases.
