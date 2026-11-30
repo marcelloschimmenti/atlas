@@ -145,8 +145,9 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Regola sulle build:** non rigenerare automaticamente i pacchetti in `dists/` dopo ogni modifica; sarà l'utente a indicare quando aggiornare le build di distribuzione.
 - **Versionamento Build Windows & Android (SemVer `MAJOR.MINOR.PATCH`):** i pacchetti in `dists/android/` (`Atlas-vMAJOR.MINOR.PATCH.apk`) e `dists/windows/` (`Atlas-vMAJOR.MINOR.PATCH/Atlas-vMAJOR.MINOR.PATCH.exe` e `Atlas-Windows-vMAJOR.MINOR.PATCH-x64.zip`) seguono entrambi lo stesso versionamento semantico tramite `build_android.ps1 -Version X.Y.Z` e `build_windows.ps1 -Version X.Y.Z`. Ad ogni nuova build verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio.
 - **Porting Multipiattaforma (in corso):**
-  - **Desktop Windows (`dists/windows/`):** build standalone aggiornata alla `v1.2.0` (`Atlas-v1.2.0\Atlas-v1.2.0.exe` + `Atlas-Windows-v1.2.0-x64.zip`, compilata con `build_windows.ps1` su Python 3.15.2 + PyInstaller).
-  - **Desktop Linux (`dists/linux/`):** aggiunti `LEGGIMI.txt` e `build_linux.sh` per generare `Atlas` + `Atlas-Linux-x64.tar.gz` direttamente su Linux/WSL2 (in alternativa all'avvio diretto tramite `avvia_atlas.sh`).
-  - **Mobile Android (`dists/android/`):** APK standalone aggiornato alla `v1.2.0` (`Atlas-v1.2.0.apk`, `versionName "1.2.0"` / `versionCode 3`).
-  - **Mobile iOS (`dists/ios/`):** supporto **PWA** integrato (`manifest.json`, `sw.js`, icone) per installazione da Safari; pacchetto `.ipa` non firmato automatizzato tramite [release-apple.yml](.github/workflows/release-apple.yml) su GitHub Actions (`macos-latest`).
-  - **Desktop macOS (`dists/macos/`):** build `.app` / `.dmg` automatizzata gratuitamente ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`) tramite [release-apple.yml](.github/workflows/release-apple.yml) su runner `macos-latest` con pubblicazione nelle GitHub Releases.
+  - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
+    - **Desktop Windows (`dists/windows/`):** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1` su Python 3.15.2 + PyInstaller, ultima locale `v1.2.0`).
+    - **Desktop Linux (`dists/linux/`):** `Atlas-Linux-vX.Y.Z-x64.tar.gz` (anche in locale su Linux/WSL2 con `build_linux.sh`).
+    - **Mobile Android (`dists/android/`):** `Atlas-vX.Y.Z.apk` (anche in locale con `build_android.ps1`, ultima locale `v1.2.0`).
+    - **Mobile iOS (`dists/ios/`):** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest`.
+    - **Desktop macOS (`dists/macos/`):** `Atlas-macOS-vX.Y.Z.dmg` via `macos-latest`.
