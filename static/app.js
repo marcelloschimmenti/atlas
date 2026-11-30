@@ -84,19 +84,6 @@ if (btnTopMenu && topMenuDropdown) {
 let currentAudio = null;
 let userNameRequired = false;
 
-function updateClock() {
-  const now = new Date();
-  const time = now.toLocaleTimeString("it-IT");
-  const date = now.toLocaleDateString("it-IT", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
-  document.getElementById("clock-display").textContent = `${time} | ${date}`;
-}
-setInterval(updateClock, 1000);
-updateClock();
-
 function setOrbState(state, label) {
   orbWrapper.classList.remove("active", "thinking");
   if (state === "active") orbWrapper.classList.add("active");
@@ -654,7 +641,8 @@ async function loadSavedChats() {
       delBtn.type = "button";
       delBtn.className = "memory-del";
       delBtn.title = "Elimina chat salvata";
-      delBtn.textContent = "×";
+      delBtn.setAttribute("aria-label", "Elimina chat salvata");
+      delBtn.innerHTML = `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
       delBtn.onclick = async (e) => {
         e.stopPropagation();
         await fetch(`/api/chats/${encodeURIComponent(c.id)}`, { method: "DELETE" });
