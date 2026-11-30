@@ -36,6 +36,31 @@ body.font-high-readability {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cyan-dim) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--cyan-dim);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--cyan);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 html,
@@ -1154,15 +1179,17 @@ body.mode-light .ctrl-btn.btn-danger {
   flex-direction: column;
   height: calc(100vh - 105px);
   min-height: 420px;
+  overflow: hidden;
 }
 
 .chat-messages {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-right: 4px;
+  padding-right: 6px;
   margin-bottom: 12px;
 }
 
@@ -1595,24 +1622,28 @@ body.mode-light .msg-edit-box textarea {
   .chat-card {
     grid-area: chat;
     height: 100%;
+    max-height: 100%;
     min-height: 0;
+    overflow: hidden;
   }
 
   /* 1. Classic: 3 colonne classiche */
   .hud-grid {
     grid-template-columns: 310px 1fr 390px;
-    grid-template-rows: auto auto 1fr;
+    grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-areas:
       "diag core chat"
       "weather core chat"
       "memory core chat";
     height: calc(100vh - 64px);
+    max-height: calc(100vh - 64px);
+    overflow: hidden;
   }
 
   /* 2. Command: Plancia Orizzontale (Core + Chat sopra, 3 widget sotto) */
   body.layout-command .hud-grid {
     grid-template-columns: 1fr 1fr 1.2fr;
-    grid-template-rows: 1fr auto;
+    grid-template-rows: minmax(0, 1fr) auto;
     grid-template-areas:
       "core chat chat"
       "diag weather memory";
@@ -1625,7 +1656,7 @@ body.mode-light .msg-edit-box textarea {
   /* 3. Terminal: Chat al centro, Core+Diag a sinistra, Meteo+Memoria a destra */
   body.layout-terminal .hud-grid {
     grid-template-columns: 300px 1fr 300px;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas:
       "core chat weather"
       "diag chat memory";
@@ -1664,7 +1695,7 @@ body.mode-light .msg-edit-box textarea {
   /* 4. Tower: Torre Bicolonna (Core+Chat a sinistra, Widget a destra) */
   body.layout-tower .hud-grid {
     grid-template-columns: 1.45fr 340px;
-    grid-template-rows: auto auto 1fr;
+    grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-areas:
       "core diag"
       "chat weather"
@@ -1714,7 +1745,7 @@ body.mode-light .msg-edit-box textarea {
   /* 5. Overview: Dashboard Panoramica (3 Widget in alto, Core + Chat in basso) */
   body.layout-overview .hud-grid {
     grid-template-columns: 1fr 1fr 1fr;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas:
       "diag weather memory"
       "core chat chat";

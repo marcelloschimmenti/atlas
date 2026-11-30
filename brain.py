@@ -1191,88 +1191,168 @@ def _reverse_geocode_nome(lat: str, lon: str) -> str:
     return nome
 
 
+def _wmo_to_info(code) -> tuple[str, str]:
+    """Converte il codice WMO di Open-Meteo in (descrizione_it, codice_wwo)."""
+    try:
+        c = int(code)
+    except (TypeError, ValueError):
+        return ("Variabile", "116")
+    if c == 0:
+        return ("Sereno", "113")
+    if c == 1:
+        return ("Prevalentemente sereno", "116")
+    if c == 2:
+        return ("Parzialmente nuvoloso", "116")
+    if c == 3:
+        return ("Nuvoloso", "122")
+    if c in (45, 48):
+        return ("Nebbia", "248")
+    if c in (51, 53, 55, 56, 57):
+        return ("Pioviggine", "266")
+    if c in (61, 63, 65, 66, 67, 80, 81, 82):
+        return ("Pioggia", "296")
+    if c in (71, 73, 75, 77, 85, 86):
+        return ("Neve", "332")
+    if c >= 95:
+        return ("Temporale", "200")
+    return ("Variabile", "116")
+
+
+def _geocode_citta_open_meteo(query: str) -> tuple[float, float, str] | None:
+    """Risolve il nome di una città in (lat, lon, nome) tramite Open-Meteo Geocoding."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    try:
+        r = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": q, "count": 1, "language": "it", "format": "json"},
+            timeout=5,
+        )
+        if r.status_code == 200:
+            risultati = r.json().get("results") or []
+            if risultati:
+                item = risultati[0]
+                return (
+                    float(item["latitude"]),
+                    float(item["longitude"]),
+                    str(item.get("name") or q).strip(),
+                )
+    except Exception:
+        pass
+    return None
+
+
 def ottieni_meteo_dettagliato(
     citta: str | None = None,
     lat: str | None = None,
     lon: str | None = None,
     nome_label: str | None = None,
 ) -> dict:
-    """Recupera meteo dettagliato gratuito da wttr.in usando GPS (lat/lon) o CITTA_DEFAULT."""
+    """Recupera meteo dettagliato gratuito da Open-Meteo usando GPS (lat/lon) o località configurata."""
     global ULTIMA_CITTA_GPS
 
+    target_lat: float | None = None
+    target_lon: float | None = None
+    fallback_label = "Posizione GPS"
+
     if lat and lon:
-        query_target = f"{lat.strip()},{lon.strip()}"
+        try:
+            target_lat = float(str(lat).strip())
+            target_lon = float(str(lon).strip())
+        except ValueError:
+            target_lat = None
+            target_lon = None
         fallback_label = nome_label or "Posizione GPS"
     else:
         citta_default = ottieni_citta_default()
         meteo_salvato = valida_nodo_meteo(ottieni_impostazioni().get("meteo"))
         if not citta and meteo_salvato and meteo_salvato["modo"] == "manuale":
             if meteo_salvato["lat"] is not None and meteo_salvato["lon"] is not None:
-                query_target = f"{meteo_salvato['lat']},{meteo_salvato['lon']}"
+                target_lat = float(meteo_salvato["lat"])
+                target_lon = float(meteo_salvato["lon"])
                 fallback_label = meteo_salvato["nome"] or meteo_salvato["citta"] or citta_default
             else:
                 query_target = (meteo_salvato["citta"] or ULTIMA_CITTA_GPS or citta_default).strip()
                 fallback_label = query_target
+                geo = _geocode_citta_open_meteo(query_target)
+                if geo:
+                    target_lat, target_lon, fallback_label = geo
         else:
             query_target = (citta or ULTIMA_CITTA_GPS or citta_default).strip()
             fallback_label = query_target
+            geo = _geocode_citta_open_meteo(query_target)
+            if geo:
+                target_lat, target_lon, fallback_label = geo
 
-    try:
-        url = f"https://wttr.in/{urllib.parse.quote(query_target)}?format=j1&lang=it"
-        r = requests.get(url, timeout=8)
-        if r.status_code == 200:
-            data = r.json()
-            curr = data["current_condition"][0]
-            area = (
-                data.get("nearest_area", [{}])[0]
-                .get("areaName", [{}])[0]
-                .get("value")
+    if target_lat is not None and target_lon is not None:
+        try:
+            r = requests.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": target_lat,
+                    "longitude": target_lon,
+                    "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code",
+                    "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max",
+                    "timezone": "auto",
+                    "forecast_days": 4,
+                },
+                timeout=8,
             )
-            if nome_label:
-                nome_citta = nome_label
-            elif lat and lon:
-                nome_citta = _reverse_geocode_nome(lat, lon) or area or fallback_label
-            else:
-                nome_citta = fallback_label
+            if r.status_code == 200:
+                data = r.json()
+                curr = data.get("current") or {}
+                if nome_label:
+                    nome_citta = nome_label
+                elif lat and lon:
+                    nome_citta = _reverse_geocode_nome(str(target_lat), str(target_lon)) or fallback_label
+                else:
+                    nome_citta = fallback_label
 
-            if lat and lon and nome_citta:
-                ULTIMA_CITTA_GPS = nome_citta
+                if lat and lon and nome_citta:
+                    ULTIMA_CITTA_GPS = nome_citta
 
-            desc = (
-                curr.get("lang_it", [{}])[0].get("value")
-                or curr.get("weatherDesc", [{}])[0].get("value", "")
-            )
-            previsioni = []
-            for giorno in data.get("weather", []):
-                hourly = giorno.get("hourly") or []
-                slot = hourly[len(hourly) // 2] if hourly else {}
-                desc_g = (
-                    slot.get("lang_it", [{}])[0].get("value")
-                    or slot.get("weatherDesc", [{}])[0].get("value", "")
-                )
-                previsioni.append({
-                    "date": giorno.get("date", ""),
-                    "min_c": giorno.get("mintempC", "--"),
-                    "max_c": giorno.get("maxtempC", "--"),
-                    "desc": desc_g,
-                    "weather_code": str(slot.get("weatherCode", "")).strip(),
-                    "rain_chance": slot.get("chanceofrain", "0"),
-                    "wind_kmph": slot.get("windspeedKmph", "--"),
-                })
-            return {
-                "citta": nome_citta,
-                "temp_c": curr.get("temp_C", "--"),
-                "feels_like_c": curr.get("FeelsLikeC", "--"),
-                "humidity": curr.get("humidity", "--"),
-                "wind_kmph": curr.get("windspeedKmph", "--"),
-                "desc": desc,
-                "weather_code": str(curr.get("weatherCode", "")).strip(),
-                "gps": bool(lat and lon),
-                "forecast": previsioni,
-                "ok": True,
-            }
-    except Exception:
-        pass
+                desc, wwo_code = _wmo_to_info(curr.get("weather_code"))
+                daily = data.get("daily") or {}
+                times = daily.get("time") or []
+                t_min = daily.get("temperature_2m_min") or []
+                t_max = daily.get("temperature_2m_max") or []
+                d_codes = daily.get("weather_code") or []
+                d_rain = daily.get("precipitation_probability_max") or []
+                d_wind = daily.get("wind_speed_10m_max") or []
+
+                previsioni = []
+                for i, d_str in enumerate(times[:3]):
+                    d_desc, d_wwo = _wmo_to_info(d_codes[i] if i < len(d_codes) else None)
+                    previsioni.append({
+                        "date": d_str,
+                        "min_c": round(t_min[i]) if i < len(t_min) and t_min[i] is not None else "--",
+                        "max_c": round(t_max[i]) if i < len(t_max) and t_max[i] is not None else "--",
+                        "desc": d_desc,
+                        "weather_code": d_wwo,
+                        "rain_chance": round(d_rain[i]) if i < len(d_rain) and d_rain[i] is not None else 0,
+                        "wind_kmph": round(d_wind[i]) if i < len(d_wind) and d_wind[i] is not None else "--",
+                    })
+
+                temp_val = curr.get("temperature_2m")
+                feels_val = curr.get("apparent_temperature")
+                hum_val = curr.get("relative_humidity_2m")
+                wind_val = curr.get("wind_speed_10m")
+
+                return {
+                    "citta": nome_citta,
+                    "temp_c": round(temp_val) if temp_val is not None else "--",
+                    "feels_like_c": round(feels_val) if feels_val is not None else (round(temp_val) if temp_val is not None else "--"),
+                    "humidity": round(hum_val) if hum_val is not None else "--",
+                    "wind_kmph": round(wind_val) if wind_val is not None else "--",
+                    "desc": desc,
+                    "weather_code": wwo_code,
+                    "gps": bool(lat and lon),
+                    "forecast": previsioni,
+                    "ok": True,
+                }
+        except Exception:
+            pass
 
     # Se fallisce con GPS, riprova con la città predefinita
     if lat and lon:
