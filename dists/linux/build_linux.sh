@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+ROOT_DIR="$(pwd)"
 
 if [ ! -d "venv_linux" ]; then
   python3 -m venv venv_linux
@@ -13,16 +14,16 @@ pip install -r requirements.txt -r requirements-build.txt
 
 pyinstaller --noconfirm --clean --windowed --onedir \
   --name Atlas \
-  --add-data "templates:templates" \
-  --add-data "static:static" \
-  --add-data ".env.example:." \
+  --add-data "$ROOT_DIR/templates:templates" \
+  --add-data "$ROOT_DIR/static:static" \
+  --add-data "$ROOT_DIR/.env.example:." \
   --collect-all piper \
   --collect-all edge_tts \
   --collect-all webview \
-  --distpath "dists/linux" \
-  --workpath "build_linux_tmp" \
-  --specpath "build_linux_tmp" \
-  desktop_app.py
+  --distpath "$ROOT_DIR/dists/linux" \
+  --workpath "$ROOT_DIR/build_linux_tmp" \
+  --specpath "$ROOT_DIR/build_linux_tmp" \
+  "$ROOT_DIR/desktop_app.py"
 
 rm -rf build_linux_tmp
 tar -czf "dists/linux/Atlas-Linux-x64.tar.gz" -C "dists/linux" "Atlas"
