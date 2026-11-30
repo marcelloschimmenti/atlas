@@ -122,7 +122,9 @@ if ($LASTEXITCODE -ne 0) {
 Pop-Location
 
 $apkSrc = Join-Path $PSScriptRoot "mobile_android\android\app\build\outputs\apk\debug\app-debug.apk"
-$apkDst = Join-Path $PSScriptRoot "dists\android\Atlas-v$Version.apk"
+$apkDir = Join-Path $PSScriptRoot "dists\android"
+New-Item -ItemType Directory -Force -Path $apkDir | Out-Null
+$apkDst = Join-Path $apkDir "Atlas-v$Version.apk"
 if (-not (Test-Path $apkSrc)) {
     throw "APK non trovato in $apkSrc"
 }

@@ -25,7 +25,7 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - `build_windows.ps1`, `build_linux.sh`, `build_android.ps1` — Script di build locali per Windows, Linux e Android nella root del progetto.
 - `mobile_android/` — Progetto Capacitor Android (`com.atlas.assistant`) per generare l'app Android standalone.
 - `static/manifest.json`, `static/sw.js`, `static/icon.svg`, `static/icon-192.png`, `static/icon-512.png`, `static/atlas.ico` — Supporto PWA per Android/iOS e icona desktop Windows con design **Nebulosa**.
-- `dists/` — Cartella delle build locali (`windows/`, `macos/`, `android/`, `ios/`; mantenuta pulita su GitHub, i pacchetti ufficiali sono nelle GitHub Releases).
+- `dists/` — Cartella temporanea opzionale (esclusa da Git) creata al volo solo in caso di build locali; i pacchetti ufficiali sono pubblicati nelle GitHub Releases.
 - `.vscode/settings.json` — Imposta `python.defaultInterpreterPath` su `${workspaceFolder}\venv\Scripts\python.exe` così l'editor riconosce subito le librerie del `venv`.
 - `atlas.py` — Vecchia versione solo da terminale (mantenuta come riferimento, il progetto principale ora usa `server.py`).
 

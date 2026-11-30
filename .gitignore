@@ -26,9 +26,5 @@ mobile_android/android/app/build/
 mobile_android/android/capacitor-cordova-android-plugins/build/
 mobile_android/android/local.properties
 
-# Binari di distribuzione (manteniamo LEGGIMI.txt e script di build)
-dists/windows/Atlas-v*/
-dists/windows/*.zip
-dists/android/*.apk
-dists/linux/Atlas/
-dists/linux/*.tar.gz
+# Build locali di distribuzione (create al volo dagli script; ufficiali su GitHub Releases)
+dists/
