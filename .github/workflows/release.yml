@@ -81,8 +81,8 @@ jobs:
       - name: Compila Linux con build_linux.sh
         run: |
           VER="${{ steps.ver.outputs.version }}"
-          chmod +x dists/linux/build_linux.sh
-          ./dists/linux/build_linux.sh
+          chmod +x build_linux.sh
+          ./build_linux.sh
           mv dists/linux/Atlas-Linux-x64.tar.gz "dists/linux/Atlas-Linux-v${VER}-x64.tar.gz"
 
       - name: Carica artefatto Linux

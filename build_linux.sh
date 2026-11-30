@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")"
 ROOT_DIR="$(pwd)"
+mkdir -p "$ROOT_DIR/dists/linux"
 
 if [ ! -d "venv_linux" ]; then
   python3 -m venv venv_linux

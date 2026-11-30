@@ -22,10 +22,10 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - `memoria_atlas.json` — Salva fatti a lungo termine (`fatti`), cronologia recente (`conversazione`) e tutte le impostazioni utente (`impostazioni`: `voce`, `voce_attiva`, `modo_tema`, `layout`, `colore`, `font`, `meteo`, `ai_provider`, `ai_model`, `gemini_api_key`, `gemini_model`, `groq_api_key`, `openrouter_api_key`, `openai_api_key`, `anthropic_api_key`, `perplexity_api_key`, `ollama_url`, `nome_utente`).
 - `desktop_app.py` — Launcher desktop standalone con `pywebview` (finestra nativa senza browser né console visibile).
 - `requirements-build.txt` — Dipendenze aggiuntive per la compilazione desktop (`pywebview`, `pyinstaller`).
-- `build_android.ps1` — Script PowerShell per sincronizzare gli asset web in `mobile_android/` (iniettando `mobile_standalone.js`) e compilare l'APK Android con Gradle/Capacitor in `dists/android/`.
+- `build_windows.ps1`, `build_linux.sh`, `build_android.ps1` — Script di build locali per Windows, Linux e Android nella root del progetto.
 - `mobile_android/` — Progetto Capacitor Android (`com.atlas.assistant`) per generare l'app Android standalone.
 - `static/manifest.json`, `static/sw.js`, `static/icon.svg`, `static/icon-192.png`, `static/icon-512.png`, `static/atlas.ico` — Supporto PWA per Android/iOS e icona desktop Windows con design **Nebulosa**.
-- `dists/` — Cartella delle build e dei pacchetti (`windows/`, `linux/`, `macos/`, `android/`, `ios/`).
+- `dists/` — Cartella delle build locali (`windows/`, `macos/`, `android/`, `ios/`; mantenuta pulita su GitHub, i pacchetti ufficiali sono nelle GitHub Releases).
 - `.vscode/settings.json` — Imposta `python.defaultInterpreterPath` su `${workspaceFolder}\venv\Scripts\python.exe` così l'editor riconosce subito le librerie del `venv`.
 - `atlas.py` — Vecchia versione solo da terminale (mantenuta come riferimento, il progetto principale ora usa `server.py`).
 
@@ -147,7 +147,7 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Porting Multipiattaforma (in corso):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
     - **Desktop Windows (`dists/windows/`):** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1` su Python 3.15.2 + PyInstaller, ultima locale `v1.2.0`).
-    - **Desktop Linux (`dists/linux/`):** `Atlas-Linux-vX.Y.Z-x64.tar.gz` (anche in locale su Linux/WSL2 con `build_linux.sh`).
+    - **Desktop Linux:** `Atlas-Linux-vX.Y.Z-x64.tar.gz` (anche in locale su Linux/WSL2 con `build_linux.sh`).
     - **Mobile Android (`dists/android/`):** `Atlas-vX.Y.Z.apk` (anche in locale con `build_android.ps1`, ultima locale `v1.2.0`).
     - **Mobile iOS (`dists/ios/`):** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest`.
     - **Desktop macOS (`dists/macos/`):** `Atlas-macOS-vX.Y.Z.dmg` via `macos-latest`.
