@@ -5,7 +5,6 @@ const orbWrapper = document.getElementById("orb-wrapper");
 const orbStatus = document.getElementById("orb-status");
 const btnMic = document.getElementById("btn-mic");
 const btnMicInline = document.getElementById("btn-mic-inline");
-const btnToggleVoice = document.getElementById("btn-toggle-voice");
 const btnClearChat = document.getElementById("btn-clear-chat");
 const btnClearChatWidget = document.getElementById("btn-clear-chat-widget");
 const btnNewChat = document.getElementById("btn-new-chat");
@@ -82,17 +81,6 @@ if (btnTopMenu && topMenuDropdown) {
   });
 }
 
-function updateVoiceToggleUI() {
-  if (!btnToggleVoice) return;
-  const ico = voiceEnabled
-    ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`
-    : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
-  btnToggleVoice.innerHTML = `${ico}<span class="btn-label">${voiceEnabled ? "Voce" : "Muto"}</span>`;
-  btnToggleVoice.title = voiceEnabled ? "Voce attiva (clicca per disattivare)" : "Voce disattivata (clicca per attivare)";
-  btnToggleVoice.classList.toggle("muted", !voiceEnabled);
-}
-
-let voiceEnabled = true;
 let currentAudio = null;
 let userNameRequired = false;
 
@@ -432,7 +420,7 @@ function appendMessage(role, text, timeStr = null, fonti = [], opts = {}) {
       };
 
       addItem(MSG_ICONS.branch, "Crea una nuova chat da qui", () => forkNewChatFromMessage(div));
-      addItem(MSG_ICONS.speaker, "Ascolta", () => speakText(div.dataset.rawText, false, null, true));
+      addItem(MSG_ICONS.speaker, "Ascolta", () => speakText(div.dataset.rawText));
       addItem(MSG_ICONS.note, "Salva in Annotazioni", async () => {
         try {
           await fetch("/api/memory", {
@@ -488,8 +476,8 @@ function appendMessage(role, text, timeStr = null, fonti = [], opts = {}) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-async function speakText(text, isStartupGreeting = false, voiceId = null, forceSpeak = false) {
-  if ((!voiceEnabled && !forceSpeak) || !text) return;
+async function speakText(text, voiceId = null) {
+  if (!text) return;
   if (typeof window.ATLAS_SPEAK_STANDALONE === "function") {
     window.ATLAS_SPEAK_STANDALONE(
       text,
@@ -530,42 +518,10 @@ async function speakText(text, isStartupGreeting = false, voiceId = null, forceS
       currentAudio.addEventListener("canplaythrough", resolve, { once: true });
       setTimeout(resolve, 400);
     });
-    if (isStartupGreeting) {
-      await new Promise((r) => setTimeout(r, 250));
-    }
 
     await currentAudio.play();
   } catch (err) {
-    // I browser bloccano l'audio automatico prima del primo clic dell'utente
-    if (isStartupGreeting && err && err.name === "NotAllowedError") {
-      const isLocalHost = ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
-      if (isLocalHost && blob) {
-        currentAudio = null;
-        if (url) URL.revokeObjectURL(url);
-        try {
-          setOrbState("active", "ATLAS sta parlando...");
-          await fetch("/api/tts/local", {
-            method: "POST",
-            headers: { "Content-Type": blob.type || "audio/mpeg" },
-            body: blob,
-          });
-        } catch { }
-        setOrbState("idle", "Sistema operativo");
-        return;
-      }
-
-      setOrbState("idle", "Clicca ovunque per attivare la voce di ATLAS");
-      const attivaAlPrimoClic = () => {
-        document.removeEventListener("click", attivaAlPrimoClic);
-        if (currentAudio && voiceEnabled) {
-          setOrbState("active", "ATLAS sta parlando...");
-          currentAudio.play().catch(() => setOrbState("idle", "Sistema operativo"));
-        }
-      };
-      document.addEventListener("click", attivaAlPrimoClic, { once: true });
-    } else {
-      setOrbState("idle", "Sistema operativo");
-    }
+    setOrbState("idle", "Sistema operativo");
   }
 }
 
@@ -594,9 +550,10 @@ async function sendMessage(text) {
     const reply = data.risposta || "Nessuna risposta ricevuta.";
     appendMessage("atlas", reply, null, data.fonti || []);
     loadMemory();
-    await speakText(reply);
     if (window.NOME_UTENTE) {
       setOrbState("idle", `Sistema operativo — Pronto, ${window.NOME_UTENTE}`);
+    } else {
+      setOrbState("idle", "Sistema operativo");
     }
   } catch (err) {
     appendMessage("atlas", "Errore di connessione con il server di ATLAS.");
@@ -607,22 +564,6 @@ async function sendMessage(text) {
 chatForm.addEventListener("submit", (e) => {
   e.preventDefault();
   sendMessage(chatInput.value);
-});
-
-btnToggleVoice.addEventListener("click", async () => {
-  voiceEnabled = !voiceEnabled;
-  updateVoiceToggleUI();
-  if (!voiceEnabled && currentAudio) {
-    currentAudio.pause();
-    setOrbState("idle", "Voce disattivata");
-  }
-  try {
-    await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ voce_attiva: voiceEnabled }),
-    });
-  } catch { }
 });
 
 async function clearCurrentChat() {
@@ -1254,7 +1195,6 @@ async function loadMemory(renderChat = false) {
       } else {
         appendMessage("atlas", saluto, null, [], { isSystem: true });
       }
-      speakText(saluto, true);
     }
   } catch { }
 }
@@ -1293,7 +1233,7 @@ async function loadVoices() {
         const frase = v.id.startsWith("en-")
           ? "Hello, I am ATLAS, your digital personal assistant."
           : "Ciao, sono Atlas, il tuo assistente digitale personale!";
-        speakText(frase, false, v.id);
+        speakText(frase, v.id);
       };
       li.querySelector(".btn-apply").onclick = async () => {
         await fetch("/api/voices/select", {
@@ -1937,8 +1877,6 @@ async function initAtlas() {
       window.NOME_UTENTE = imp.resolved.nome_utente || "";
       userNameRequired = Boolean(imp.resolved.nome_richiesto);
     }
-    voiceEnabled = imp.voce_attiva !== false;
-    updateVoiceToggleUI();
     savedModeId = imp.modo_tema || "scuro";
     savedLayoutId = imp.layout || "classic";
     savedColorId = imp.colore || imp.tema || "holo-cyan";
