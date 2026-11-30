@@ -138,16 +138,23 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Scroll interno chat & Scrollbar HUD (`static/style.css`):** bloccata l'altezza della griglia e di `.chat-card` su tutti e 5 i layout desktop (`minmax(0, 1fr)`, `min-height: 0` su `.chat-messages`) per mantenere lo scrolling confinato nella sola chat; aggiunta scrollbar HUD sottile (`6px`) coerente con i temi (`--cyan-dim` / `--cyan`).
 - **Topbar, Status Mobile & Icona Elimina Chat (`templates/index.html`, `static/style.css`, `static/app.js`):** rimosso l'orologio dalla topbar; centrato il titolo `ATLAS` con lo status `● ONLINE` a sinistra (`grid-template-columns: 1fr auto 1fr`); reso visibile `.status-pill` anche su mobile (`<= 600px`); sostituita l'icona `×` di eliminazione delle chat salvate con l'icona SVG Outline Minimal.
 
+## 3.10 Aggiornamenti Successivi (30/11/2026 — CI/CD Cloud v1.3.1 & Pulizia Progetto)
+- **Pipeline Cloud Multipiattaforma ([release.yml](.github/workflows/release.yml)):** configurata e verificata con successo su tutte e 5 le piattaforme (`v1.3.1` verde su **Windows**, **Linux**, **Android**, **macOS** e **iOS** con Python `3.14` e Node `22` LTS). Risolti i path assoluti PyInstaller in `build_linux.sh` e rimosso `android-actions/setup-android` obsoleto sfruttando l'SDK preinstallato sui runner Ubuntu.
+- **Ordine Repository & Ambiente Locale:**
+  - Spostato `build_linux.sh` nella root accanto a `build_windows.ps1` e `build_android.ps1`.
+  - Rimossa la cartella `dists/` dal repository e ignorata interamente in `.gitignore` (le distribuzioni ufficiali vivono ora nelle **GitHub Releases**).
+  - Rimosse le cartelle locali non necessarie (`venv_linux/`, `mobile_android/node_modules/`, `mobile_android/www/`, cache Gradle/build, `.idea/`) e riallineato l'ambiente virtuale Python locale in `venv/`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
-- **Regola sulle build:** non rigenerare automaticamente i pacchetti in `dists/` dopo ogni modifica; sarà l'utente a indicare quando aggiornare le build di distribuzione.
-- **Versionamento Build Windows & Android (SemVer `MAJOR.MINOR.PATCH`):** i pacchetti in `dists/android/` (`Atlas-vMAJOR.MINOR.PATCH.apk`) e `dists/windows/` (`Atlas-vMAJOR.MINOR.PATCH/Atlas-vMAJOR.MINOR.PATCH.exe` e `Atlas-Windows-vMAJOR.MINOR.PATCH-x64.zip`) seguono entrambi lo stesso versionamento semantico tramite `build_android.ps1 -Version X.Y.Z` e `build_windows.ps1 -Version X.Y.Z`. Ad ogni nuova build verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio.
-- **Porting Multipiattaforma (in corso):**
+- **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v1.3.1`).
+- **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
-    - **Desktop Windows (`dists/windows/`):** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1` su Python 3.15.2 + PyInstaller, ultima locale `v1.2.0`).
+    - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).
     - **Desktop Linux:** `Atlas-Linux-vX.Y.Z-x64.tar.gz` (anche in locale su Linux/WSL2 con `build_linux.sh`).
-    - **Mobile Android (`dists/android/`):** `Atlas-vX.Y.Z.apk` (anche in locale con `build_android.ps1`, ultima locale `v1.2.0`).
-    - **Mobile iOS (`dists/ios/`):** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest`.
-    - **Desktop macOS (`dists/macos/`):** `Atlas-macOS-vX.Y.Z.dmg` via `macos-latest`.
+    - **Mobile Android:** `Atlas-vX.Y.Z.apk` (anche in locale con `build_android.ps1`).
+    - **Mobile iOS:** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest`.
+    - **Desktop macOS:** `Atlas-macOS-vX.Y.Z.dmg` via `macos-latest`.
