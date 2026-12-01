@@ -154,12 +154,17 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Firma APK persistente & `versionCode` automatico (`mobile_android/android/app/build.gradle`, `.github/workflows/release.yml`, `build_android.ps1`, `.gitignore`):** configurata la firma release (`signingConfigs.release`) con keystore persistente (`atlas-release.jks` + `keystore.properties` in locale, esclusi da Git; `ATLAS_KEYSTORE_BASE64`, `ATLAS_KEYSTORE_PASSWORD`, `ATLAS_KEY_ALIAS`, `ATLAS_KEY_PASSWORD` nei GitHub Secrets) e calcolo automatico del `versionCode` dal tag SemVer (`MAJOR * 10000 + MINOR * 100 + PATCH`), consentendo aggiornamenti Android in-place senza conflitti di firma né perdita di dati.
 - **Distribuzione iOS gratuita confermata:** mantenuta la build `.ipa` non firmata (`Atlas-iOS-unsigned-vX.Y.Z.ipa`) per sideloading gratuito (AltStore / Sideloadly con Apple ID gratuito) oltre alla PWA integrata, senza account Apple Developer a pagamento.
 
+## 3.13 Aggiornamenti Successivi (01/12/2026 — v1.5.0)
+- **Header Widget Meteo (`templates/index.html`, `static/style.css`):** spostato `#weather-city` sotto il titolo `METEO LOCALE` (`.weather-title-group`), mantenendo titolo e pulsanti sempre allineati su una sola riga (`white-space: nowrap`, `flex-wrap: nowrap`) sia su desktop che su mobile.
+- **Refresh Meteo Manuale & Orario (`templates/index.html`, `static/style.css`, `static/app.js`):** aggiunto il pulsante `#btn-weather-refresh` (con animazione `.is-refreshing`) e un timer automatico ogni ora (`setInterval` 60 min); in modalità GPS riesegue la localizzazione prima di aggiornare il meteo, mentre in modalità manuale aggiorna solo i dati meteo della località visualizzata.
+- **Adattamento Altezza, Larghezza & Proiezione Nucleo (`templates/index.html`, `static/style.css`):** impostato `align-self: start` su `.card-diag` e `.card-weather` nei layout desktop, ottimizzata la griglia `layout-terminal` a 3 righe (`auto minmax(0, 1fr) auto`) per eliminare gli spazi vuoti tra i widget, aggiunto `.orb-brand-group` + `.core-info-group` per mantenere `ATLAS` centrato sotto il nucleo in tutti i layout (incluso `tower`) e rimosso il limite `max-width: 1600px` su `.hud-grid` (`max-width: 100%`) per sfruttare l'intera larghezza della finestra.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v1.4.1`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v1.5.0`).
 - **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
     - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).

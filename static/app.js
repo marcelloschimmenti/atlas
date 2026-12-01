@@ -851,7 +851,11 @@ const weatherCityInput = document.getElementById("weather-city-input");
 const weatherSuggestions = document.getElementById("weather-suggestions");
 const btnToggleWeatherSearch = document.getElementById("btn-toggle-weather-search");
 const btnWeatherGps = document.getElementById("btn-weather-gps");
+const btnWeatherRefresh = document.getElementById("btn-weather-refresh");
 let suggestTimer = null;
+let currentWeatherMode = "auto";
+let lastWeatherParams = "";
+let isRefreshingWeather = false;
 
 function getTimePhase() {
   const now = new Date();
@@ -967,6 +971,9 @@ function updateWeatherAtmosphere(weatherCode, desc) {
 let latestWeatherData = null;
 
 async function fetchWeather(params = "") {
+  if (params) {
+    lastWeatherParams = params;
+  }
   try {
     const url = params ? `/api/weather?${params}` : "/api/weather";
     const r = await fetch(url);
@@ -1074,40 +1081,58 @@ function tryNativeAndroidGpsFallback() {
     if (window.AtlasNative && typeof window.AtlasNative.getLocation === "function") {
       const loc = JSON.parse(window.AtlasNative.getLocation() || "{}");
       if (loc.lat !== undefined && loc.lon !== undefined) {
-        fetchWeather(`lat=${encodeURIComponent(Number(loc.lat).toFixed(4))}&lon=${encodeURIComponent(Number(loc.lon).toFixed(4))}`);
-        return true;
+        return fetchWeather(`lat=${encodeURIComponent(Number(loc.lat).toFixed(4))}&lon=${encodeURIComponent(Number(loc.lon).toFixed(4))}`)
+          .then(() => true);
       }
     }
   } catch { }
   return false;
 }
 
-function loadWeatherByGpsOrDefault() {
-  // Mostra subito il meteo predefinito (o ultimo noto dal bridge nativo) e aggiorna con il GPS
-  if (!tryNativeAndroidGpsFallback()) {
-    fetchWeather();
+function loadWeatherByGpsOrDefault(isRefresh = false) {
+  if (!isRefresh) {
+    // Mostra subito il meteo predefinito (o ultimo noto dal bridge nativo) e aggiorna con il GPS
+    if (!tryNativeAndroidGpsFallback()) {
+      fetchWeather();
+    }
   }
   if ("geolocation" in navigator) {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = pos.coords.latitude.toFixed(4);
-        const lon = pos.coords.longitude.toFixed(4);
-        fetchWeather(`lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
-      },
-      () => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            const lat = pos.coords.latitude.toFixed(4);
-            const lon = pos.coords.longitude.toFixed(4);
-            fetchWeather(`lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
-          },
-          () => { tryNativeAndroidGpsFallback(); },
-          { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 }
-        );
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 300000 }
-    );
+    return new Promise((resolve) => {
+      const maxAge = isRefresh ? 60000 : 300000;
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = pos.coords.latitude.toFixed(4);
+          const lon = pos.coords.longitude.toFixed(4);
+          await fetchWeather(`lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+          resolve();
+        },
+        () => {
+          navigator.geolocation.getCurrentPosition(
+            async (pos) => {
+              const lat = pos.coords.latitude.toFixed(4);
+              const lon = pos.coords.longitude.toFixed(4);
+              await fetchWeather(`lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+              resolve();
+            },
+            async () => {
+              const nativePromise = tryNativeAndroidGpsFallback();
+              if (nativePromise) {
+                await nativePromise;
+              } else if (isRefresh) {
+                await fetchWeather(lastWeatherParams);
+              }
+              resolve();
+            },
+            { enableHighAccuracy: false, timeout: 15000, maximumAge: isRefresh ? 60000 : 600000 }
+          );
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: maxAge }
+      );
+    });
   }
+  const nativePromise = isRefresh ? tryNativeAndroidGpsFallback() : false;
+  if (nativePromise) return nativePromise;
+  return isRefresh ? fetchWeather(lastWeatherParams) : Promise.resolve();
 }
 
 async function salvaImpostazioneMeteo(meteoObj) {
@@ -1135,10 +1160,12 @@ function isValidMeteoNode(m) {
 
 function loadWeather(meteoSalvato = null) {
   if (!isValidMeteoNode(meteoSalvato)) {
+    currentWeatherMode = "manual";
     fetchWeather("citta=Palermo");
     return;
   }
   if (meteoSalvato.modo === "manuale") {
+    currentWeatherMode = "manual";
     if (meteoSalvato.lat !== null && meteoSalvato.lat !== undefined && meteoSalvato.lon !== null && meteoSalvato.lon !== undefined) {
       fetchWeather(
         `lat=${encodeURIComponent(meteoSalvato.lat)}&lon=${encodeURIComponent(meteoSalvato.lon)}&nome=${encodeURIComponent(meteoSalvato.nome || meteoSalvato.citta || "")}`
@@ -1150,8 +1177,39 @@ function loadWeather(meteoSalvato = null) {
       return;
     }
   }
+  currentWeatherMode = "auto";
   loadWeatherByGpsOrDefault();
 }
+
+async function refreshCurrentWeather() {
+  if (isRefreshingWeather) return;
+  isRefreshingWeather = true;
+  if (btnWeatherRefresh) btnWeatherRefresh.classList.add("is-refreshing");
+  try {
+    const isGpsActive = currentWeatherMode === "auto" || Boolean(latestWeatherData && latestWeatherData.gps);
+    if (isGpsActive) {
+      await loadWeatherByGpsOrDefault(true);
+    } else {
+      const manualParams = lastWeatherParams
+        || (latestWeatherData && latestWeatherData.citta ? `citta=${encodeURIComponent(latestWeatherData.citta)}` : "citta=Palermo");
+      await fetchWeather(manualParams);
+    }
+  } finally {
+    isRefreshingWeather = false;
+    if (btnWeatherRefresh) btnWeatherRefresh.classList.remove("is-refreshing");
+  }
+}
+
+if (btnWeatherRefresh) {
+  btnWeatherRefresh.addEventListener("click", () => {
+    refreshCurrentWeather();
+  });
+}
+
+// Refresh automatico meteo ogni ora
+setInterval(() => {
+  refreshCurrentWeather();
+}, 60 * 60 * 1000);
 
 btnToggleWeatherSearch.addEventListener("click", () => {
   weatherSearchWrapper.classList.toggle("hidden");
@@ -1197,6 +1255,7 @@ function attachCityAutocomplete(inputEl, listEl, onSelect) {
 }
 
 attachCityAutocomplete(weatherCityInput, weatherSuggestions, (item) => {
+  currentWeatherMode = "manual";
   salvaImpostazioneMeteo({
     modo: "manuale",
     citta: item.name,
@@ -1215,6 +1274,7 @@ weatherSearchForm.addEventListener("submit", (e) => {
   e.preventDefault();
   const city = weatherCityInput.value.trim();
   if (!city) return;
+  currentWeatherMode = "manual";
   salvaImpostazioneMeteo({
     modo: "manuale",
     citta: city,
@@ -1229,6 +1289,7 @@ weatherSearchForm.addEventListener("submit", (e) => {
 });
 
 btnWeatherGps.addEventListener("click", () => {
+  currentWeatherMode = "auto";
   salvaImpostazioneMeteo({
     modo: "auto",
     citta: "",
