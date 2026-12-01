@@ -39,6 +39,7 @@ const cfgGroqKey = document.getElementById("cfg-groq-key");
 const cfgOpenAiKey = document.getElementById("cfg-openai-key");
 const cfgAnthropicKey = document.getElementById("cfg-anthropic-key");
 const cfgModel = document.getElementById("cfg-model");
+const btnThinkingMode = document.getElementById("btn-thinking-mode");
 const hintApiKey = document.getElementById("hint-api-key");
 const hintGroqKey = document.getElementById("hint-groq-key");
 const hintOpenAiKey = document.getElementById("hint-openai-key");
@@ -83,6 +84,32 @@ if (btnTopMenu && topMenuDropdown) {
 
 let currentAudio = null;
 let userNameRequired = false;
+let fastThinkingMode = true;
+
+function updateThinkingModeUI() {
+  if (!btnThinkingMode) return;
+  const icoBolt = `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
+  const icoBrain = `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="m4.93 4.93 2.12 2.12"/><path d="m16.95 16.95 2.12 2.12"/><path d="M2 12h3"/><path d="M19 12h3"/><path d="m4.93 19.07 2.12-2.12"/><path d="m16.95 7.05 2.12-2.12"/></svg>`;
+  btnThinkingMode.innerHTML = `${fastThinkingMode ? icoBolt : icoBrain}<span class="btn-label">${fastThinkingMode ? "Rapido" : "Profondo"}</span>`;
+  btnThinkingMode.title = fastThinkingMode
+    ? "Modalità Gemini: Rapida (clicca per Ragionamento profondo)"
+    : "Modalità Gemini: Ragionamento profondo (clicca per Rapida)";
+  btnThinkingMode.classList.toggle("deep", !fastThinkingMode);
+}
+
+if (btnThinkingMode) {
+  btnThinkingMode.addEventListener("click", async () => {
+    fastThinkingMode = !fastThinkingMode;
+    updateThinkingModeUI();
+    try {
+      await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ragionamento_rapido: fastThinkingMode }),
+      });
+    } catch { }
+  });
+}
 
 function setOrbState(state, label) {
   orbWrapper.classList.remove("active", "thinking");
@@ -518,18 +545,85 @@ async function sendMessage(text) {
 
   appendMessage("user", msg);
   chatInput.value = "";
-  setOrbState("thinking", "Ragionamento e ricerca in corso...");
+  setOrbState("thinking", "Ragionamento in corso...");
+
+  const payload = JSON.stringify({
+    message: msg,
+    weather_context: latestWeatherData && latestWeatherData.ok ? latestWeatherData : null,
+  });
+
+  let streamDiv = null;
+  let streamBody = null;
+  const ensureStreamBubble = () => {
+    if (streamDiv) return;
+    streamDiv = document.createElement("div");
+    streamDiv.className = "msg atlas";
+    streamBody = document.createElement("div");
+    streamBody.className = "msg-body";
+    streamDiv.appendChild(streamBody);
+    chatMessages.appendChild(streamDiv);
+  };
 
   try {
-    const resp = await fetch("/api/chat", {
+    const resp = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: msg,
-        weather_context: latestWeatherData && latestWeatherData.ok ? latestWeatherData : null,
-      }),
+      body: payload,
     });
-    const data = await resp.json();
+
+    if (resp.ok && resp.body && typeof resp.body.getReader === "function") {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuf = "";
+      let doneData = null;
+
+      const processLine = (line) => {
+        if (!line.startsWith("data:")) return;
+        const raw = line.slice(5).trim();
+        if (!raw) return;
+        let evt = null;
+        try { evt = JSON.parse(raw); } catch { return; }
+        if (evt.type === "status" && evt.text) {
+          setOrbState("thinking", evt.text);
+        } else if (evt.type === "delta" && evt.text) {
+          ensureStreamBubble();
+          streamBody.textContent += evt.text;
+          chatMessages.scrollTop = chatMessages.scrollHeight;
+        } else if (evt.type === "done") {
+          doneData = evt;
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        sseBuf += decoder.decode(value, { stream: true });
+        const lines = sseBuf.split(/\r?\n/);
+        sseBuf = lines.pop() || "";
+        lines.forEach(processLine);
+      }
+      if (sseBuf.trim()) processLine(sseBuf.trim());
+
+      if (streamDiv) streamDiv.remove();
+      const data = doneData || {};
+      if (data.nome_utente) {
+        window.NOME_UTENTE = data.nome_utente;
+        userNameRequired = false;
+      }
+      const reply = data.risposta || (streamBody && streamBody.textContent) || "Nessuna risposta ricevuta.";
+      appendMessage("atlas", reply, null, data.fonti || []);
+      loadMemory();
+      setOrbState("idle", window.NOME_UTENTE ? `Sistema operativo — Pronto, ${window.NOME_UTENTE}` : "Sistema operativo");
+      return;
+    }
+
+    // Fallback al endpoint sincrono classico
+    const fallbackResp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+    });
+    const data = await fallbackResp.json();
     if (data.nome_utente) {
       window.NOME_UTENTE = data.nome_utente;
       userNameRequired = false;
@@ -537,12 +631,9 @@ async function sendMessage(text) {
     const reply = data.risposta || "Nessuna risposta ricevuta.";
     appendMessage("atlas", reply, null, data.fonti || []);
     loadMemory();
-    if (window.NOME_UTENTE) {
-      setOrbState("idle", `Sistema operativo — Pronto, ${window.NOME_UTENTE}`);
-    } else {
-      setOrbState("idle", "Sistema operativo");
-    }
+    setOrbState("idle", window.NOME_UTENTE ? `Sistema operativo — Pronto, ${window.NOME_UTENTE}` : "Sistema operativo");
   } catch (err) {
+    if (streamDiv) streamDiv.remove();
     appendMessage("atlas", "Errore di connessione con il server di ATLAS.");
     setOrbState("idle", "Errore di connessione");
   }
@@ -1865,6 +1956,8 @@ async function initAtlas() {
       window.NOME_UTENTE = imp.resolved.nome_utente || "";
       userNameRequired = Boolean(imp.resolved.nome_richiesto);
     }
+    fastThinkingMode = imp.ragionamento_rapido !== false;
+    updateThinkingModeUI();
     savedModeId = imp.modo_tema || "scuro";
     savedLayoutId = imp.layout || "classic";
     savedColorId = imp.colore || imp.tema || "holo-cyan";
@@ -1874,10 +1967,10 @@ async function initAtlas() {
     const activeUid = (imp.resolved && imp.resolved.ai_uid)
       || (imp.ai_provider && imp.ai_model ? `${imp.ai_provider}::${imp.ai_model}` : "")
       || (imp.gemini_model ? `gemini::${imp.gemini_model}` : DEFAULT_AI_UID);
-    loadAiModels(activeUid);
+    loadAiModels(activeUid, null, true);
   } else {
     loadWeather();
-    loadAiModels(DEFAULT_AI_UID);
+    loadAiModels(DEFAULT_AI_UID, null, true);
   }
   loadStats();
   loadMemory(true);

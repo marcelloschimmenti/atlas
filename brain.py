@@ -23,6 +23,8 @@ import psutil
 import requests
 from dotenv import load_dotenv
 
+_HTTP_SESSION = requests.Session()
+
 try:
     from piper import PiperVoice
 except ImportError:
@@ -159,6 +161,7 @@ def carica_memoria() -> dict:
     default_impostazioni = {
         "voce": VOCE_ATLAS,
         "voce_attiva": True,
+        "ragionamento_rapido": True,
         "modo_tema": "scuro",
         "layout": "classic",
         "colore": "holo-cyan",
@@ -209,6 +212,7 @@ def carica_memoria() -> dict:
         if "voce" not in imp:
             imp["voce"] = data.get("voce") or VOCE_ATLAS
         imp.setdefault("voce_attiva", True)
+        imp.setdefault("ragionamento_rapido", True)
         imp.setdefault("modo_tema", "scuro")
         imp.setdefault("layout", "classic")
         imp.setdefault("colore", imp.get("tema") or "holo-cyan")
@@ -417,7 +421,17 @@ def _ottieni_modelli_groq(api_key: str) -> tuple[list[dict], str | None]:
         dati = resp.json()
         if resp.status_code != 200:
             return [], dati.get("error", {}).get("message", resp.text)
-        skip = ("whisper", "tts", "guard", "playai", "safeguard", "distil-whisper")
+        skip = (
+            "whisper",
+            "tts",
+            "guard",
+            "playai",
+            "safeguard",
+            "distil-whisper",
+            "compound",
+            "qwen3.6",
+            "llama3-",
+        )
         modelli = []
         for m in dati.get("data", []):
             mid = (m.get("id") or "").strip()
@@ -450,14 +464,30 @@ def _ottieni_modelli_openai(api_key: str) -> tuple[list[dict], str | None]:
         dati = resp.json()
         if resp.status_code != 200:
             return [], dati.get("error", {}).get("message", resp.text)
-        skip = ("audio", "realtime", "transcribe", "tts", "image", "dall-e", "whisper", "embedding", "moderation", "sora", "search-api")
+        skip = (
+            "audio",
+            "realtime",
+            "transcribe",
+            "tts",
+            "image",
+            "dall-e",
+            "whisper",
+            "embedding",
+            "moderation",
+            "sora",
+            "search-api",
+            "codex",
+        )
+        deprecated_prefixes = ("gpt-3.5", "gpt-4-", "gpt-4o", "gpt-4.1", "o1", "o3-mini", "o4-mini")
         modelli = []
         for m in dati.get("data", []):
             mid = (m.get("id") or "").strip()
             low = mid.lower()
             if not mid or any(k in low for k in skip):
                 continue
-            if not (low.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-"))):
+            if low.startswith(deprecated_prefixes):
+                continue
+            if not low.startswith(("gpt-", "o3", "chatgpt-")):
                 continue
             modelli.append(
                 {
@@ -475,9 +505,10 @@ def _ottieni_modelli_openai(api_key: str) -> tuple[list[dict], str | None]:
 
 
 _FALLBACK_MODELLI_CLAUDE = [
-    {"id": "claude-sonnet-4-20250514", "label": "Claude Sonnet 4"},
-    {"id": "claude-3-7-sonnet-latest", "label": "Claude 3.7 Sonnet"},
-    {"id": "claude-3-5-haiku-latest", "label": "Claude 3.5 Haiku"},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"},
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5"},
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
+    {"id": "claude-fable-5-2", "label": "Claude Fable 5.2"},
 ]
 
 
@@ -507,9 +538,10 @@ def _ottieni_modelli_anthropic(api_key: str) -> tuple[list[dict], str | None]:
             ]
             return fb, dati.get("error", {}).get("message", resp.text)
         modelli = []
+        deprecated_claude = ("claude-3-", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4")
         for m in dati.get("data", []):
             mid = (m.get("id") or "").strip()
-            if not mid:
+            if not mid or mid.lower().startswith(deprecated_claude):
                 continue
             label = (m.get("display_name") or mid).strip()
             modelli.append(
@@ -798,6 +830,8 @@ def aggiorna_impostazioni(nuove: dict) -> dict:
         memoria["voce"] = imp["voce"]
     if "voce_attiva" in nuove:
         imp["voce_attiva"] = bool(nuove["voce_attiva"])
+    if "ragionamento_rapido" in nuove:
+        imp["ragionamento_rapido"] = bool(nuove["ragionamento_rapido"])
     if "modo_tema" in nuove and nuove["modo_tema"]:
         imp["modo_tema"] = str(nuove["modo_tema"]).strip()
     if "layout" in nuove and nuove["layout"]:
@@ -829,6 +863,9 @@ def aggiorna_impostazioni(nuove: dict) -> dict:
         for k in ("modo", "citta", "lat", "lon", "nome"):
             if k in nuove["meteo"]:
                 m[k] = nuove["meteo"][k]
+    if any(k in nuove for k in ("gemini_api_key", "groq_api_key", "openai_api_key", "anthropic_api_key")):
+        _MODELLI_CACHE["ts"] = 0.0
+        _MULTI_MODELLI_CACHE["ts"] = 0.0
     salva_memoria(memoria)
     sincronizza_variabili_modulo()
     return imp
@@ -1452,7 +1489,7 @@ def _chiama_openai_compatible(
         headers.update(extra_headers)
 
     url = f"{base_url.rstrip('/')}/chat/completions"
-    risposta = requests.post(
+    risposta = _HTTP_SESSION.post(
         url,
         headers=headers,
         json={"model": model_id, "messages": messages},
@@ -1465,17 +1502,43 @@ def _chiama_openai_compatible(
     return dati["choices"][0]["message"]["content"].strip()
 
 
-def _chiama_gemini_modello(modello: str, api_key: str, system_instruction: str, contents: list[dict]) -> str:
-    """Esegue una singola chiamata HTTP a Google Gemini."""
+def ottieni_ragionamento_rapido() -> bool:
+    """Restituisce True se è attiva la modalità rapida (thinkingBudget=0 per Gemini)."""
+    return bool(ottieni_impostazioni().get("ragionamento_rapido", True))
+
+
+_NO_THINKING_BUDGET_MODELS: set[str] = set()
+
+
+def _chiama_gemini_modello(
+    modello: str,
+    api_key: str,
+    system_instruction: str,
+    contents: list[dict],
+    fast_mode: bool = True,
+) -> str:
+    """Esegue una singola chiamata HTTP a Google Gemini (con thinkingBudget=0 in modalità rapida)."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{modello}:generateContent?key={api_key}"
-    payload = {
+    payload: dict = {
         "system_instruction": {"parts": [{"text": system_instruction}]},
         "contents": contents,
     }
-    risposta = requests.post(url, json=payload, timeout=25)
+    use_fast = fast_mode and modello not in _NO_THINKING_BUDGET_MODELS
+    if use_fast:
+        payload["generationConfig"] = {"thinkingConfig": {"thinkingBudget": 0}}
+
+    risposta = _HTTP_SESSION.post(url, json=payload, timeout=25)
     dati = risposta.json()
     if risposta.status_code != 200:
         errore = dati.get("error", {}).get("message", risposta.text)
+        if use_fast and risposta.status_code == 400:
+            _NO_THINKING_BUDGET_MODELS.add(modello)
+            payload.pop("generationConfig", None)
+            risposta = _HTTP_SESSION.post(url, json=payload, timeout=25)
+            dati = risposta.json()
+            if risposta.status_code == 200:
+                return dati["candidates"][0]["content"]["parts"][0]["text"].strip()
+            errore = dati.get("error", {}).get("message", risposta.text)
         raise RuntimeError(f"[{risposta.status_code}] {errore}")
     return dati["candidates"][0]["content"]["parts"][0]["text"].strip()
 
@@ -1496,7 +1559,7 @@ def _chiama_anthropic(
         if text:
             messages.append({"role": role, "content": text})
 
-    risposta = requests.post(
+    risposta = _HTTP_SESSION.post(
         "https://api.anthropic.com/v1/messages",
         headers={
             "x-api-key": api_key,
@@ -1520,8 +1583,9 @@ def _chiama_anthropic(
 
 
 def _chiama_ai(system_instruction: str, contents: list[dict]) -> str:
-    """Instrada la richiesta al provider/modello attivo con fallback automatico."""
+    """Instrada la richiesta al provider/modello attivo con fallback lazy automatico."""
     provider, modello = ottieni_modello_ai_attivo()
+    fast_mode = ottieni_ragionamento_rapido()
     g_key = ottieni_gemini_api_key()
     gr_key = ottieni_groq_api_key()
     oa_key = ottieni_openai_api_key()
@@ -1533,40 +1597,281 @@ def _chiama_ai(system_instruction: str, contents: list[dict]) -> str:
             if ("gemini", fb) not in tentativi:
                 tentativi.append(("gemini", fb))
 
-    # Fallback cross-provider se il primario è sovraccarico o in timeout
-    tutti_modelli = ottieni_tutti_modelli_ai().get("models") or []
-    for m in tutti_modelli:
-        pair = (m["provider"], m["id"])
-        if m["provider"] != provider and pair not in tentativi:
-            tentativi.append(pair)
-            break
+    def _esegui_tentativo(prov: str, mod: str) -> str | None:
+        if prov == "gemini":
+            if not _chiave_valida(g_key):
+                return None
+            return _chiama_gemini_modello(mod, g_key, system_instruction, contents, fast_mode=fast_mode)
+        if prov == "groq":
+            if not _chiave_valida(gr_key):
+                return None
+            return _chiama_openai_compatible(
+                "https://api.groq.com/openai/v1", gr_key, mod, system_instruction, contents
+            )
+        if prov == "openai":
+            if not _chiave_valida(oa_key):
+                return None
+            return _chiama_openai_compatible(
+                "https://api.openai.com/v1", oa_key, mod, system_instruction, contents
+            )
+        if prov == "anthropic":
+            if not _chiave_valida(an_key):
+                return None
+            return _chiama_anthropic(an_key, mod, system_instruction, contents)
+        return None
 
     ultimo_errore = "Nessun provider AI disponibile"
     for prov, mod in tentativi:
         try:
-            if prov == "gemini":
-                if not _chiave_valida(g_key):
-                    continue
-                return _chiama_gemini_modello(mod, g_key, system_instruction, contents)
-            if prov == "groq":
-                if not _chiave_valida(gr_key):
-                    continue
-                return _chiama_openai_compatible(
-                    "https://api.groq.com/openai/v1", gr_key, mod, system_instruction, contents
-                )
-            if prov == "openai":
-                if not _chiave_valida(oa_key):
-                    continue
-                return _chiama_openai_compatible(
-                    "https://api.openai.com/v1", oa_key, mod, system_instruction, contents
-                )
-            if prov == "anthropic":
-                if not _chiave_valida(an_key):
-                    continue
-                return _chiama_anthropic(an_key, mod, system_instruction, contents)
+            res = _esegui_tentativo(prov, mod)
+            if res is not None:
+                return res
         except Exception as exc:
             ultimo_errore = str(exc)
             continue
+
+    # Fallback cross-provider lazy: eseguito solo se i tentativi primari falliscono
+    tutti_modelli = ottieni_tutti_modelli_ai().get("models") or []
+    for m in tutti_modelli:
+        pair = (m["provider"], m["id"])
+        if m["provider"] != provider and pair not in tentativi:
+            try:
+                res = _esegui_tentativo(pair[0], pair[1])
+                if res is not None:
+                    return res
+            except Exception as exc:
+                ultimo_errore = str(exc)
+            break
+
+    raise RuntimeError(ultimo_errore)
+
+
+def _stream_gemini_modello(
+    modello: str,
+    api_key: str,
+    system_instruction: str,
+    contents: list[dict],
+    fast_mode: bool = True,
+):
+    """Stream SSE da Google Gemini (yield chunk di testo)."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{modello}:streamGenerateContent?alt=sse&key={api_key}"
+    payload: dict = {
+        "system_instruction": {"parts": [{"text": system_instruction}]},
+        "contents": contents,
+    }
+    use_fast = fast_mode and modello not in _NO_THINKING_BUDGET_MODELS
+    if use_fast:
+        payload["generationConfig"] = {"thinkingConfig": {"thinkingBudget": 0}}
+
+    risposta = _HTTP_SESSION.post(url, json=payload, stream=True, timeout=30)
+    if risposta.status_code != 200:
+        try:
+            errore = risposta.json().get("error", {}).get("message", risposta.text)
+        except Exception:
+            errore = risposta.text
+        if use_fast and risposta.status_code == 400:
+            _NO_THINKING_BUDGET_MODELS.add(modello)
+            payload.pop("generationConfig", None)
+            risposta = _HTTP_SESSION.post(url, json=payload, stream=True, timeout=30)
+            if risposta.status_code != 200:
+                try:
+                    errore = risposta.json().get("error", {}).get("message", risposta.text)
+                except Exception:
+                    errore = risposta.text
+                raise RuntimeError(f"[{risposta.status_code}] {errore}")
+        else:
+            raise RuntimeError(f"[{risposta.status_code}] {errore}")
+
+    risposta.encoding = "utf-8"
+    for raw_line in risposta.iter_lines(decode_unicode=True):
+        if not raw_line or not raw_line.startswith("data:"):
+            continue
+        data_str = raw_line[5:].strip()
+        if not data_str or data_str == "[DONE]":
+            continue
+        try:
+            obj = json.loads(data_str)
+            parts = obj.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            for p in parts:
+                txt = p.get("text")
+                if txt:
+                    yield txt
+        except Exception:
+            continue
+
+
+def _stream_openai_compatible(
+    base_url: str,
+    api_key: str,
+    model_id: str,
+    system_instruction: str,
+    contents: list[dict],
+    timeout: int = 30,
+):
+    """Stream SSE da endpoint OpenAI-compatible (Groq, OpenAI)."""
+    messages = [{"role": "system", "content": system_instruction}]
+    for item in contents:
+        role = "assistant" if item.get("role") == "model" else "user"
+        parts = item.get("parts") or []
+        text = "\n".join(p.get("text", "") for p in parts if p.get("text"))
+        if text:
+            messages.append({"role": role, "content": text})
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    risposta = _HTTP_SESSION.post(
+        url,
+        headers=headers,
+        json={"model": model_id, "messages": messages, "stream": True},
+        stream=True,
+        timeout=timeout,
+    )
+    if risposta.status_code != 200:
+        try:
+            errore = risposta.json().get("error", {}).get("message", risposta.text)
+        except Exception:
+            errore = risposta.text
+        raise RuntimeError(f"[{risposta.status_code}] {errore}")
+
+    risposta.encoding = "utf-8"
+    for raw_line in risposta.iter_lines(decode_unicode=True):
+        if not raw_line or not raw_line.startswith("data:"):
+            continue
+        data_str = raw_line[5:].strip()
+        if not data_str or data_str == "[DONE]":
+            continue
+        try:
+            obj = json.loads(data_str)
+            delta = obj.get("choices", [{}])[0].get("delta", {}).get("content")
+            if delta:
+                yield delta
+        except Exception:
+            continue
+
+
+def _stream_anthropic(
+    api_key: str,
+    model_id: str,
+    system_instruction: str,
+    contents: list[dict],
+    timeout: int = 30,
+):
+    """Stream SSE da Anthropic Messages API."""
+    messages = []
+    for item in contents:
+        role = "assistant" if item.get("role") == "model" else "user"
+        parts = item.get("parts") or []
+        text = "\n".join(p.get("text", "") for p in parts if p.get("text"))
+        if text:
+            messages.append({"role": role, "content": text})
+
+    risposta = _HTTP_SESSION.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": model_id,
+            "max_tokens": 2048,
+            "system": system_instruction,
+            "messages": messages,
+            "stream": True,
+        },
+        stream=True,
+        timeout=timeout,
+    )
+    if risposta.status_code != 200:
+        try:
+            errore = risposta.json().get("error", {}).get("message", risposta.text)
+        except Exception:
+            errore = risposta.text
+        raise RuntimeError(f"[{risposta.status_code}] {errore}")
+
+    risposta.encoding = "utf-8"
+    for raw_line in risposta.iter_lines(decode_unicode=True):
+        if not raw_line or not raw_line.startswith("data:"):
+            continue
+        data_str = raw_line[5:].strip()
+        if not data_str:
+            continue
+        try:
+            obj = json.loads(data_str)
+            if obj.get("type") == "content_block_delta":
+                txt = obj.get("delta", {}).get("text")
+                if txt:
+                    yield txt
+        except Exception:
+            continue
+
+
+def _stream_ai(system_instruction: str, contents: list[dict]):
+    """Instrada la richiesta in streaming con fallback lazy se il primario fallisce prima di emettere."""
+    provider, modello = ottieni_modello_ai_attivo()
+    fast_mode = ottieni_ragionamento_rapido()
+    g_key = ottieni_gemini_api_key()
+    gr_key = ottieni_groq_api_key()
+    oa_key = ottieni_openai_api_key()
+    an_key = ottieni_anthropic_api_key()
+
+    tentativi: list[tuple[str, str]] = [(provider, modello)]
+    if provider == "gemini":
+        for fb in ("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-flash-lite-latest"):
+            if ("gemini", fb) not in tentativi:
+                tentativi.append(("gemini", fb))
+
+    def _apri_stream(prov: str, mod: str):
+        if prov == "gemini" and _chiave_valida(g_key):
+            return _stream_gemini_modello(mod, g_key, system_instruction, contents, fast_mode=fast_mode)
+        if prov == "groq" and _chiave_valida(gr_key):
+            return _stream_openai_compatible("https://api.groq.com/openai/v1", gr_key, mod, system_instruction, contents)
+        if prov == "openai" and _chiave_valida(oa_key):
+            return _stream_openai_compatible("https://api.openai.com/v1", oa_key, mod, system_instruction, contents)
+        if prov == "anthropic" and _chiave_valida(an_key):
+            return _stream_anthropic(an_key, mod, system_instruction, contents)
+        return None
+
+    ultimo_errore = "Nessun provider AI disponibile"
+    for prov, mod in tentativi:
+        emitted = False
+        try:
+            gen = _apri_stream(prov, mod)
+            if gen is None:
+                continue
+            for chunk in gen:
+                emitted = True
+                yield chunk
+            if emitted:
+                return
+        except Exception as exc:
+            ultimo_errore = str(exc)
+            if emitted:
+                raise
+            continue
+
+    tutti_modelli = ottieni_tutti_modelli_ai().get("models") or []
+    for m in tutti_modelli:
+        pair = (m["provider"], m["id"])
+        if m["provider"] != provider and pair not in tentativi:
+            emitted = False
+            try:
+                gen = _apri_stream(pair[0], pair[1])
+                if gen is None:
+                    continue
+                for chunk in gen:
+                    emitted = True
+                    yield chunk
+                if emitted:
+                    return
+            except Exception as exc:
+                ultimo_errore = str(exc)
+                if emitted:
+                    raise
+            break
 
     raise RuntimeError(ultimo_errore)
 
@@ -1745,6 +2050,186 @@ def ragiona_e_rispondi(messaggio_utente: str, weather_context: dict | None = Non
             "risposta": f"Mi dispiace, si è verificato un errore nei sistemi: {e}",
             "fonti": [],
             "azione": None,
+        }
+
+
+def _safe_visible_len(buf: str, check_ricerca: bool = True) -> int:
+    """Restituisce l'indice fino a cui è sicuro mostrare il testo senza esporre tag [RICERCA:...] o [AZIONE:...]."""
+    stripped = buf.lstrip()
+    if check_ricerca:
+        up = stripped.upper()
+        if len(up) < 10 and "[RICERCA:".startswith(up):
+            return 0
+        if up.startswith("[RICERCA:"):
+            return 0
+    idx = buf.rfind("[")
+    if idx != -1 and "]" not in buf[idx:]:
+        tail = buf[idx:].upper()
+        if (
+            "[AZIONE:".startswith(tail)
+            or tail.startswith("[AZIONE:")
+            or "[RICERCA:".startswith(tail)
+            or tail.startswith("[RICERCA:")
+        ):
+            return idx
+    return len(buf)
+
+
+def ragiona_e_rispondi_stream(messaggio_utente: str, weather_context: dict | None = None):
+    """Generatore SSE per risposte in tempo reale con supporto a ricerca web e azioni."""
+    has_provider = any(
+        _chiave_valida(k)
+        for k in (
+            ottieni_gemini_api_key(),
+            ottieni_groq_api_key(),
+            ottieni_openai_api_key(),
+            ottieni_anthropic_api_key(),
+        )
+    )
+    if not has_provider:
+        yield {
+            "type": "done",
+            "risposta": "Mi dispiace, non risulta configurata nessuna API Key (Gemini, Groq, OpenAI, Claude). Puoi inserirle in Chiavi (🔑) o nel file .env.",
+            "fonti": [],
+            "azione": None,
+            "nome_utente": ottieni_nome_utente(),
+        }
+        return
+
+    memoria = carica_memoria()
+    nome_utente = ottieni_nome_utente()
+    ora_attuale = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
+    fatti_testo = (
+        "\n".join(f"- {f['testo']}" for f in memoria["fatti"][-20:])
+        if memoria["fatti"]
+        else "Nessun fatto memorizzato al momento."
+    )
+    istruzione_nome = (
+        f"L'utente si chiama '{nome_utente}'. Conosci il suo nome, ma NON pronunciarlo né scrivere mai il suo nome "
+        f"nelle risposte (nemmeno nei saluti), a meno che non te lo chieda esplicitamente."
+        if nome_utente
+        else (
+            "Non conosci ancora il nome dell'utente. Se l'utente si presenta o dice come chiamarlo, "
+            "rispondi chiamandolo con quel nome e aggiungi alla fine della risposta: [AZIONE:IMPOSTA_NOME:NomeUtente]"
+        )
+    )
+    contesto_meteo = _formatta_contesto_meteo(weather_context)
+    istruzioni_sistema = (
+        f"Sei ATLAS, un assistente personale AI elegante, brillante e preciso. "
+        f"Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre utile. "
+        f"{istruzione_nome} Data e ora attuali: {ora_attuale}.\n\n"
+        f"POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n"
+        f"MEMORIA A LUNGO TERMINE (fatti e preferenze dell'utente):\n{fatti_testo}\n\n"
+        f"REGOLE DI RAGIONAMENTO:\n"
+        f"- Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).\n"
+        f"- Se l'utente chiede che tempo fa o le previsioni senza specificare una città: se in POSIZIONE E METEO LOCALE hai i dati della località attuale, usali direttamente per rispondere; se invece la località GPS non è disponibile, chiedi gentilmente di quale località desidera le previsioni.\n"
+        f"- Se la domanda richiede altre informazioni aggiornate, notizie, meteo di una città diversa o dati reali dal web che non conosci con certezza, "
+        f"rispondi SOLO con: [RICERCA:query ottimizzata per Google/DuckDuckGo]\n"
+        f"- Se l'utente ti chiede di ricordare qualcosa di personale, preferenze o appunti, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]\n"
+        f"- Se l'utente chiede di eseguire un comando sul PC, aggiungi alla fine uno di questi tag:\n"
+        f"  [AZIONE:APRI_APP:nome] (notepad, calc, explorer, chrome, edge, paint)\n"
+        f"  [AZIONE:APRI_URL:https://...]\n"
+        f"  [AZIONE:STATO_PC]\n"
+        f"  [AZIONE:METEO:citta]\n"
+    )
+    contents = [
+        {"role": msg["role"], "parts": [{"text": msg["text"]}]}
+        for msg in memoria["conversazione"][-14:]
+    ]
+    contents.append({"role": "user", "parts": [{"text": messaggio_utente}]})
+
+    fonti: list[dict[str, str]] = []
+    azione_eseguita: str | None = None
+
+    try:
+        raw_buf = ""
+        emitted_len = 0
+        is_search = False
+
+        for chunk in _stream_ai(istruzioni_sistema, contents):
+            raw_buf += chunk
+            if not is_search and raw_buf.lstrip().upper().startswith("[RICERCA:"):
+                is_search = True
+            if is_search:
+                continue
+            clean_now = re.sub(r"\[AZIONE:[^\]]*\]", "", raw_buf)
+            safe_end = _safe_visible_len(clean_now, check_ricerca=True)
+            if safe_end > emitted_len:
+                delta = clean_now[emitted_len:safe_end]
+                emitted_len = safe_end
+                if delta:
+                    yield {"type": "delta", "text": delta}
+
+        match_ricerca = re.search(r"\[RICERCA:([^\]]+)\]", raw_buf)
+        if match_ricerca:
+            query = match_ricerca.group(1).strip()
+            yield {"type": "status", "text": "Ricerca sul web in corso..."}
+            risultati_web = cerca_online(query)
+            fonti = [{"title": r["title"], "url": r["url"]} for r in risultati_web if r.get("url")]
+            contesto_web = (
+                "\n".join(
+                    f"- {r['title']}: {r['snippet']} (Fonte: {r['url']})"
+                    for r in risultati_web
+                )
+                if risultati_web
+                else "Nessun risultato trovato online."
+            )
+            contents.append({"role": "model", "parts": [{"text": raw_buf}]})
+            contents.append({
+                "role": "user",
+                "parts": [{
+                    "text": (
+                        f"Ecco i risultati della ricerca online per '{query}':\n{contesto_web}\n\n"
+                        f"Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, "
+                        f"senza usare il tag [RICERCA:...]."
+                    )
+                }],
+            })
+            raw_buf = ""
+            emitted_len = 0
+            yield {"type": "status", "text": "Sintesi della risposta..."}
+            for chunk in _stream_ai(istruzioni_sistema, contents):
+                raw_buf += chunk
+                clean_now = re.sub(r"\[AZIONE:[^\]]*\]", "", raw_buf)
+                clean_now = re.sub(r"\[RICERCA:[^\]]*\]", "", clean_now)
+                safe_end = _safe_visible_len(clean_now, check_ricerca=False)
+                if safe_end > emitted_len:
+                    delta = clean_now[emitted_len:safe_end]
+                    emitted_len = safe_end
+                    if delta:
+                        yield {"type": "delta", "text": delta}
+
+        match_azione = re.search(r"\[AZIONE:([^\]]+)\]", raw_buf)
+        testo_pulito = re.sub(r"\[AZIONE:[^\]]+\]", "", raw_buf).strip()
+        testo_pulito = re.sub(r"\[RICERCA:[^\]]+\]", "", testo_pulito).strip()
+
+        if match_azione:
+            azione_eseguita = match_azione.group(1)
+            esito = esegui_azione(azione_eseguita)
+            if esito:
+                testo_pulito = f"{testo_pulito} {esito}".strip()
+
+        memoria = carica_memoria()
+        ora_msg = datetime.datetime.now().strftime("%H:%M")
+        memoria["conversazione"].append({"role": "user", "text": messaggio_utente, "time": ora_msg})
+        memoria["conversazione"].append({"role": "model", "text": testo_pulito, "time": ora_msg})
+        memoria["conversazione"] = memoria["conversazione"][-60:]
+        salva_memoria(memoria)
+
+        yield {
+            "type": "done",
+            "risposta": testo_pulito,
+            "fonti": fonti,
+            "azione": azione_eseguita,
+            "nome_utente": ottieni_nome_utente(),
+        }
+    except Exception as e:
+        yield {
+            "type": "done",
+            "risposta": f"Mi dispiace, si è verificato un errore nei sistemi: {e}",
+            "fonti": [],
+            "azione": None,
+            "nome_utente": ottieni_nome_utente(),
         }
 
 

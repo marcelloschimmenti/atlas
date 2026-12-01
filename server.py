@@ -1,5 +1,6 @@
 import datetime
 import glob
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -7,7 +8,7 @@ import socket
 import subprocess
 import sys
 import threading
-from flask import Flask, Response, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory, stream_with_context
 
 import brain
 
@@ -118,6 +119,28 @@ def api_chat():
         return jsonify({"errore": "Messaggio vuoto"}), 400
     risultato = brain.ragiona_e_rispondi(messaggio, weather_context=dati.get("weather_context"))
     return jsonify(risultato)
+
+
+@app.route("/api/chat/stream", methods=["POST"])
+def api_chat_stream():
+    dati = request.get_json(silent=True) or {}
+    messaggio = (dati.get("message") or "").strip()
+    if not messaggio:
+        return jsonify({"errore": "Messaggio vuoto"}), 400
+    weather_ctx = dati.get("weather_context")
+
+    def _generate():
+        for evt in brain.ragiona_e_rispondi_stream(messaggio, weather_context=weather_ctx):
+            yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+
+    return Response(
+        stream_with_context(_generate()),
+        mimetype="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.route("/api/chat/clear", methods=["POST"])

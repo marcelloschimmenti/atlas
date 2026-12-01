@@ -409,7 +409,25 @@ body.mode-light .top-menu-dropdown {
   width: 100%;
   display: flex;
   justify-content: center;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   padding: 0 12px;
+}
+
+.thinking-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.thinking-toggle-btn.deep {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: rgba(245, 158, 11, 0.12);
 }
 
 .chat-model-select {
@@ -421,8 +439,9 @@ body.mode-light .top-menu-dropdown {
   border: 1px solid var(--cyan-dim);
   color: var(--text);
   color-scheme: dark;
-  width: 100%;
-  max-width: 280px;
+  flex: 1;
+  min-width: 180px;
+  max-width: 260px;
   text-overflow: ellipsis;
   cursor: pointer;
   outline: none;
