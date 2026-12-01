@@ -111,17 +111,25 @@ if (-not $Version) {
 }
 
 # 6. Sincronizza Capacitor e compila APK
+$ksProps = Join-Path $PSScriptRoot "mobile_android\android\keystore.properties"
+$hasSigning = ($env:ATLAS_KEYSTORE_FILE -and (Test-Path $env:ATLAS_KEYSTORE_FILE)) -or (Test-Path $ksProps)
 Push-Location (Join-Path $PSScriptRoot "mobile_android")
 npx.cmd cap sync android
 Set-Location (Join-Path $PSScriptRoot "mobile_android\android")
-.\gradlew.bat assembleDebug
+if ($hasSigning) {
+    .\gradlew.bat assembleRelease
+    $apkSrc = Join-Path $PSScriptRoot "mobile_android\android\app\build\outputs\apk\release\app-release.apk"
+} else {
+    Write-Warning "Nessuna configurazione di firma trovata (keystore.properties / ATLAS_KEYSTORE_FILE): compilo APK debug."
+    .\gradlew.bat assembleDebug
+    $apkSrc = Join-Path $PSScriptRoot "mobile_android\android\app\build\outputs\apk\debug\app-debug.apk"
+}
 if ($LASTEXITCODE -ne 0) {
     Pop-Location
     throw "Errore durante la compilazione Gradle."
 }
 Pop-Location
 
-$apkSrc = Join-Path $PSScriptRoot "mobile_android\android\app\build\outputs\apk\debug\app-debug.apk"
 $apkDir = Join-Path $PSScriptRoot "dists\android"
 New-Item -ItemType Directory -Force -Path $apkDir | Out-Null
 $apkDst = Join-Path $apkDir "Atlas-v$Version.apk"

@@ -16,8 +16,27 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            def propsFile = rootProject.file("keystore.properties")
+            def props = new Properties()
+            if (propsFile.exists()) {
+                propsFile.withInputStream { props.load(it) }
+            }
+            def ksPath = System.getenv("ATLAS_KEYSTORE_FILE") ?: props.getProperty("storeFile")
+            if (ksPath) {
+                storeFile file(ksPath)
+                storePassword System.getenv("ATLAS_KEYSTORE_PASSWORD") ?: props.getProperty("storePassword")
+                keyAlias System.getenv("ATLAS_KEY_ALIAS") ?: props.getProperty("keyAlias")
+                keyPassword System.getenv("ATLAS_KEY_PASSWORD") ?: props.getProperty("keyPassword") ?: System.getenv("ATLAS_KEYSTORE_PASSWORD") ?: props.getProperty("storePassword")
+            }
+        }
+    }
     buildTypes {
         release {
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

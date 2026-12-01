@@ -150,12 +150,15 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Prestazioni & Modalità Rapido/Profondo (`brain.py`, `templates/index.html`, `static/style.css`, `static/app.js`, `static/mobile_standalone.js`):** aggiunto riuso connessioni `_HTTP_SESSION`, fallback lazy in `_chiama_ai()`, timeout con `AbortController` e discovery parallelo su mobile, e toggle `#btn-thinking-mode` (**Rapido** `thinkingBudget: 0` / **Profondo**) con fallback automatico su `400`.
 - **Modelli aggiornati & Refresh automatico (`brain.py`, `static/app.js`, `static/mobile_standalone.js`):** aggiornati i cataloghi/filtri di Claude (5.5/5.2), OpenAI (GPT-6/GPT-5), Groq e Gemini escludendo i modelli deprecati, con aggiornamento automatico ad ogni avvio e salvataggio delle API Key.
 
+## 3.12 Aggiornamenti Successivi (01/12/2026 — v1.4.1)
+- **Firma APK persistente & `versionCode` automatico (`mobile_android/android/app/build.gradle`, `.github/workflows/release.yml`, `build_android.ps1`, `.gitignore`):** configurata la firma release (`signingConfigs.release`) con keystore persistente salvato nei GitHub Secrets (`ATLAS_KEYSTORE_*`) e calcolo automatico del `versionCode` dal tag SemVer (`MAJOR * 10000 + MINOR * 100 + PATCH`), consentendo aggiornamenti Android in-place senza conflitti di firma né perdita di dati.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v1.4.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v1.4.1`).
 - **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
     - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).

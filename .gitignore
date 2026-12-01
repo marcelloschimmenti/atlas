@@ -1,6 +1,9 @@
 # Segreti e dati personali utente
 .env
 memoria_atlas.json
+*.jks
+*.keystore
+mobile_android/android/keystore.properties
 
 # Ambienti virtuali e cache Python
 venv/

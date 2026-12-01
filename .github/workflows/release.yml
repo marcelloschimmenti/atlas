@@ -141,16 +141,33 @@ jobs:
 
       - name: Compila APK con Capacitor e Gradle
         working-directory: mobile_android
+        env:
+          ATLAS_KEYSTORE_BASE64: ${{ secrets.ATLAS_KEYSTORE_BASE64 }}
+          ATLAS_KEYSTORE_PASSWORD: ${{ secrets.ATLAS_KEYSTORE_PASSWORD }}
+          ATLAS_KEY_ALIAS: ${{ secrets.ATLAS_KEY_ALIAS }}
+          ATLAS_KEY_PASSWORD: ${{ secrets.ATLAS_KEY_PASSWORD }}
         run: |
           VER="${{ steps.ver.outputs.version }}"
+          IFS='.' read -r MAJ MIN PAT <<< "${VER%%-*}"
+          VER_CODE=$((10#${MAJ:-0} * 10000 + 10#${MIN:-0} * 100 + 10#${PAT:-0}))
+          if [ "$VER_CODE" -lt 9 ]; then VER_CODE=9; fi
           sed -i "s/versionName \"[^\"]*\"/versionName \"${VER}\"/" android/app/build.gradle
+          sed -i "s/versionCode [0-9]\+/versionCode ${VER_CODE}/" android/app/build.gradle
           npm ci
           npx cap sync android
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
           mkdir -p ../../dists/android
-          cp app/build/outputs/apk/debug/app-debug.apk "../../dists/android/Atlas-v${VER}.apk"
+          if [ -n "$ATLAS_KEYSTORE_BASE64" ]; then
+            echo "$ATLAS_KEYSTORE_BASE64" | base64 -d > app/atlas-release.jks
+            export ATLAS_KEYSTORE_FILE="$(pwd)/app/atlas-release.jks"
+            ./gradlew assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "../../dists/android/Atlas-v${VER}.apk"
+            rm -f app/atlas-release.jks
+          else
+            echo "::error::Secret ATLAS_KEYSTORE_BASE64 non configurato. Configura i GitHub Secrets per firmare l'APK."
+            exit 1
+          fi
 
       - name: Carica artefatto Android
         uses: actions/upload-artifact@v4
