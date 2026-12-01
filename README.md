@@ -151,7 +151,8 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Modelli aggiornati & Refresh automatico (`brain.py`, `static/app.js`, `static/mobile_standalone.js`):** aggiornati i cataloghi/filtri di Claude (5.5/5.2), OpenAI (GPT-6/GPT-5), Groq e Gemini escludendo i modelli deprecati, con aggiornamento automatico ad ogni avvio e salvataggio delle API Key.
 
 ## 3.12 Aggiornamenti Successivi (01/12/2026 — v1.4.1)
-- **Firma APK persistente & `versionCode` automatico (`mobile_android/android/app/build.gradle`, `.github/workflows/release.yml`, `build_android.ps1`, `.gitignore`):** configurata la firma release (`signingConfigs.release`) con keystore persistente salvato nei GitHub Secrets (`ATLAS_KEYSTORE_*`) e calcolo automatico del `versionCode` dal tag SemVer (`MAJOR * 10000 + MINOR * 100 + PATCH`), consentendo aggiornamenti Android in-place senza conflitti di firma né perdita di dati.
+- **Firma APK persistente & `versionCode` automatico (`mobile_android/android/app/build.gradle`, `.github/workflows/release.yml`, `build_android.ps1`, `.gitignore`):** configurata la firma release (`signingConfigs.release`) con keystore persistente (`atlas-release.jks` + `keystore.properties` in locale, esclusi da Git; `ATLAS_KEYSTORE_BASE64`, `ATLAS_KEYSTORE_PASSWORD`, `ATLAS_KEY_ALIAS`, `ATLAS_KEY_PASSWORD` nei GitHub Secrets) e calcolo automatico del `versionCode` dal tag SemVer (`MAJOR * 10000 + MINOR * 100 + PATCH`), consentendo aggiornamenti Android in-place senza conflitti di firma né perdita di dati.
+- **Distribuzione iOS gratuita confermata:** mantenuta la build `.ipa` non firmata (`Atlas-iOS-unsigned-vX.Y.Z.ipa`) per sideloading gratuito (AltStore / Sideloadly con Apple ID gratuito) oltre alla PWA integrata, senza account Apple Developer a pagamento.
 
 ---
 
@@ -164,5 +165,5 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
     - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).
     - **Desktop Linux:** `Atlas-Linux-vX.Y.Z-x64.tar.gz` (anche in locale su Linux/WSL2 con `build_linux.sh`).
     - **Mobile Android:** `Atlas-vX.Y.Z.apk` (anche in locale con `build_android.ps1`).
-    - **Mobile iOS:** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest`.
+    - **Mobile iOS:** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest` (opzioni 100% gratuite, senza account Apple Developer a pagamento).
     - **Desktop macOS:** `Atlas-macOS-vX.Y.Z.dmg` via `macos-latest`.
