@@ -5,7 +5,7 @@ import type { Request, Response, NextFunction } from "express";
 import * as brain from "./src/brain.ts";
 
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = 3000;
 const HOST = "0.0.0.0";
 
 const STATIC_DIR = path.join(brain.BASE_DIR, "static");
@@ -269,14 +269,9 @@ app.post("/api/shutdown", (_req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-async function startServer() {
-  await brain.salvaENuovaChat();
-  app.listen(PORT, HOST, () => {
-    console.log(`ATLAS HUD active on http://${HOST}:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`ATLAS HUD active on http://${HOST}:${PORT}`);
+  brain.salvaENuovaChat().catch((err) => {
+    console.error("Error archiving previous chat on startup:", err);
   });
-}
-
-startServer().catch((err) => {
-  console.error("Failed to start ATLAS server:", err);
-  process.exit(1);
 });
