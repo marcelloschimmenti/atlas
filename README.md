@@ -164,12 +164,15 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 - **Pipeline CI/CD snella & Zero Warning Node 20 (`.github/workflows/release.yml`):** introdotto il job dedicato `lint` (`needs: [lint]` sui job desktop) eliminando il doppio `npm ci` su Windows/Linux/macOS, impostato `archive: false` su `actions/upload-artifact@v7` per evitare la doppia compressione degli artefatti e sostituito `softprops/action-gh-release@v2` con `gh release` nativo.
 - **iOS in lockfile & Pulizia Android (`mobile_android/package.json`, `mobile_android/package-lock.json`, `gradle-wrapper.properties`, `build.gradle`, `app/build.gradle`):** aggiunto `@capacitor/ios` (`^8.6.3`) al lockfile di `mobile_android` (rimuovendo `continue-on-error: true` e l'installazione runtime), rimosso il blocco `flatDir` inutilizzato, aggiornato `rootProject.layout.buildDirectory` e ripristinato Gradle `8.14.3-bin.zip` compatibile con AGP `8.13.0`.
 
+## 3.17 Aggiornamenti Successivi (02/12/2026 — v2.0.3)
+- **Fix Download Artefatti & ZIP Windows POSIX (`.github/workflows/release.yml`, `build_windows.ps1`):** aggiunto `skip-decompress: true` su `actions/download-artifact@v8` nel job `release` (evitando la decompressione automatica di `Atlas-Windows-vX.Y.Z-x64.zip`) e sostituito `ZipFile::CreateFromDirectory` con `tar.exe -a -cf` in `build_windows.ps1` per generare archivi `.zip` con separatori `/` standard POSIX.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.2`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.3`).
 - **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
     - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).

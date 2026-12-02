@@ -378,6 +378,7 @@ jobs:
         with:
           path: release_assets
           merge-multiple: true
+          skip-decompress: true
 
       - name: Crea/Aggiorna GitHub Release
         env:

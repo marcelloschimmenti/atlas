@@ -89,8 +89,10 @@ pause
 
 $zipDst = Join-Path $distWin "Atlas-Windows-v$Version-x64.zip"
 if (Test-Path $zipDst) { Remove-Item $zipDst -Force }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory($outDir, $zipDst, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+& tar.exe -a -cf $zipDst -C $distWin $appName
+if ($LASTEXITCODE -ne 0) {
+    throw "Errore creazione archivio ZIP."
+}
 
 Write-Host "WINDOWS_BUILD_OK: $outDir\Avvia_ATLAS.bat"
 Write-Host "WINDOWS_ZIP_OK: $zipDst"
