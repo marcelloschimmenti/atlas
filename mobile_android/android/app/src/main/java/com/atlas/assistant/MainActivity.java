@@ -60,7 +60,13 @@ public class MainActivity extends BridgeActivity {
                     }
 
                     @Override
+                    @Deprecated
                     public void onError(String utteranceId) {
+                        notifyTtsJs("done");
+                    }
+
+                    @Override
+                    public void onError(String utteranceId, int errorCode) {
                         notifyTtsJs("done");
                     }
                 });

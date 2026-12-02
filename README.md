@@ -155,16 +155,21 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 - **Sicurezza Chiavi API & Metadati (`templates/index.html`, `static/app.js`, `.env.example`, `metadata.json`):** rimossi gli input delle API Key dal browser sostituendo la modale con lo stato dei provider in sola lettura basato sulle variabili d'ambiente server, aggiunta `GEMINI_API_KEY` a `.env.example` e sincronizzati i meta tag HTML con `metadata.json`.
 - **Riallineamento Launcher, Ambiente & Build Multipiattaforma (`avvia_atlas.bat`, `avvia_atlas.ps1`, `avvia_atlas.sh`, `build_windows.ps1`, `build_linux.sh`, `.github/workflows/release.yml`, `.gitignore`, `.vscode/settings.json`):** aggiornati i launcher locali per Node.js 22+ / `npm` sulla porta `3000`, aggiunti `node_modules/` e `dist/` a `.gitignore`, rimossi i residui Python locali e convertite le build desktop Windows/Linux/macOS in pacchetti portabili autonomi con binario `node` integrato e check `npm run lint` su GitHub Actions.
 
+## 3.15 Aggiornamenti Successivi (02/12/2026 — v2.0.1)
+- **Ottimizzazione Pacchetti Desktop (`package.json`, `package-lock.json`, `build_windows.ps1`, `build_linux.sh`, `.github/workflows/release.yml`):** spostati `typescript`, `@types/node` e `@types/express` in `devDependencies`; i pacchetti portabili Windows/Linux/macOS installano ora le sole dipendenze di produzione (`npm ci --omit=dev`), escludendo ~32 MB di file superflui (`tsconfig.json`, `package-lock.json` e `devDependencies`).
+- **Cache CI/CD & GitHub Actions Node 24 (`.github/workflows/release.yml`):** aggiornate le action a `checkout@v6`, `setup-node@v6`, `setup-java@v5`, `upload-artifact@v7` e `download-artifact@v8`, abilitata la cache `npm` su tutti i job e la cache `gradle` su Android.
+- **Fix Warning macOS, iOS & Android (`.github/workflows/release.yml`, `MainActivity.java`, `README.md`):** rinominato il pacchetto macOS in `Atlas-macOS-vX.Y.Z-arm64.dmg`, aggiunto `-destination 'generic/platform=iOS'` a `xcodebuild` e aggiornato `UtteranceProgressListener` (`@Deprecated` su `onError(String)` + `onError(String, int)`) in `MainActivity.java`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.1`).
 - **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
     - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).
     - **Desktop Linux:** `Atlas-Linux-vX.Y.Z-x64.tar.gz` (anche in locale su Linux/WSL2 con `build_linux.sh`).
     - **Mobile Android:** `Atlas-vX.Y.Z.apk` (anche in locale con `build_android.ps1`).
     - **Mobile iOS:** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest` (opzioni 100% gratuite, senza account Apple Developer a pagamento).
-    - **Desktop macOS:** `Atlas-macOS-vX.Y.Z.dmg` via `macos-latest`.
+    - **Desktop macOS:** `Atlas-macOS-vX.Y.Z-arm64.dmg` via `macos-latest`.

@@ -20,12 +20,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
 
       - name: Determina versione SemVer
         id: ver
@@ -41,7 +42,7 @@ jobs:
       - name: Installa dipendenze e verifica TypeScript
         shell: pwsh
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run lint
 
       - name: Compila pacchetto Windows con build_windows.ps1
@@ -50,7 +51,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File .\build_windows.ps1 -Version "${{ steps.ver.outputs.version }}"
 
       - name: Carica artefatto Windows
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: atlas-windows
           path: dists/windows/Atlas-Windows-v*-x64.zip
@@ -60,12 +61,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
 
       - name: Determina versione SemVer
         id: ver
@@ -79,7 +81,7 @@ jobs:
 
       - name: Installa dipendenze e verifica TypeScript
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run lint
 
       - name: Compila pacchetto Linux con build_linux.sh
@@ -89,7 +91,7 @@ jobs:
           ./build_linux.sh "$VER"
 
       - name: Carica artefatto Linux
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: atlas-linux
           path: dists/linux/Atlas-Linux-v*-x64.tar.gz
@@ -99,18 +101,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: mobile_android/package-lock.json
 
       - name: Setup Java 21 LTS
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "21"
+          cache: "gradle"
 
       - name: Determina versione SemVer
         id: ver
@@ -173,7 +178,7 @@ jobs:
           fi
 
       - name: Carica artefatto Android
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: atlas-android
           path: dists/android/Atlas-v*.apk
@@ -183,12 +188,13 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
 
       - name: Determina versione SemVer
         id: ver
@@ -202,7 +208,7 @@ jobs:
 
       - name: Installa dipendenze e verifica TypeScript
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run lint
 
       - name: Crea bundle Atlas.app portabile
@@ -215,12 +221,13 @@ jobs:
 
           cp "$(command -v node)" "${RES_DIR}/node"
           chmod +x "${RES_DIR}/node"
-          for f in server.ts package.json tsconfig.json metadata.json .env.example; do
+          for f in server.ts package.json package-lock.json metadata.json .env.example; do
             if [ -f "$f" ]; then cp "$f" "${RES_DIR}/$f"; fi
           done
-          for d in src templates static node_modules; do
+          for d in src templates static; do
             if [ -d "$d" ]; then cp -R "$d" "${RES_DIR}/$d"; fi
           done
+          (cd "${RES_DIR}" && npm ci --omit=dev --no-audit --no-fund && rm -f package-lock.json)
 
           cat <<EOF > "${APP_DIR}/Contents/Info.plist"
           <?xml version="1.0" encoding="UTF-8"?>
@@ -264,13 +271,13 @@ jobs:
           hdiutil create -volname "ATLAS v${VER}" \
             -srcfolder "dists/macos/Atlas-v${VER}.app" \
             -ov -format UDZO \
-            "dists/macos/Atlas-macOS-v${VER}.dmg"
+            "dists/macos/Atlas-macOS-v${VER}-arm64.dmg"
 
       - name: Carica artefatto macOS
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: atlas-macos
-          path: dists/macos/Atlas-macOS-v*.dmg
+          path: dists/macos/Atlas-macOS-v*-arm64.dmg
 
   build-ios:
     name: Build iOS (.ipa non firmato)
@@ -278,12 +285,14 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: mobile_android/package-lock.json
 
       - name: Determina versione SemVer
         id: ver
@@ -328,6 +337,7 @@ jobs:
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             -archivePath build/Atlas.xcarchive \
@@ -335,6 +345,7 @@ jobs:
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             -archivePath build/Atlas.xcarchive \
@@ -348,7 +359,7 @@ jobs:
           (cd build_ipa && zip -r "../dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" Payload)
 
       - name: Carica artefatto iOS
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: atlas-ios
           path: dists/ios/Atlas-iOS-unsigned-v*.ipa
@@ -360,7 +371,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Scarica artefatti
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release_assets
           merge-multiple: true

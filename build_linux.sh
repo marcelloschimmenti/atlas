@@ -14,10 +14,6 @@ if [ -z "$VER" ] && [ -f "$ROOT_DIR/package.json" ]; then
   VER="$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json','utf8')).version || '')")"
 fi
 
-if [ ! -d "$ROOT_DIR/node_modules" ]; then
-  npm install --no-audit --no-fund
-fi
-
 DIST_DIR="$ROOT_DIR/dists/linux"
 APP_DIR="$DIST_DIR/Atlas"
 rm -rf "$APP_DIR"
@@ -26,17 +22,24 @@ mkdir -p "$APP_DIR"
 cp "$(command -v node)" "$APP_DIR/node"
 chmod +x "$APP_DIR/node"
 
-for f in server.ts package.json tsconfig.json metadata.json .env.example; do
+for f in server.ts package.json package-lock.json metadata.json .env.example; do
   if [ -f "$ROOT_DIR/$f" ]; then
     cp "$ROOT_DIR/$f" "$APP_DIR/$f"
   fi
 done
 
-for d in src templates static node_modules; do
+for d in src templates static; do
   if [ -d "$ROOT_DIR/$d" ]; then
     cp -R "$ROOT_DIR/$d" "$APP_DIR/$d"
   fi
 done
+
+if [ -f "$APP_DIR/package-lock.json" ]; then
+  (cd "$APP_DIR" && npm ci --omit=dev --no-audit --no-fund)
+else
+  (cd "$APP_DIR" && npm install --omit=dev --no-audit --no-fund)
+fi
+rm -f "$APP_DIR/package-lock.json"
 
 cat <<'EOF' > "$APP_DIR/avvia_atlas.sh"
 #!/usr/bin/env bash

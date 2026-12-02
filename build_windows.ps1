@@ -33,33 +33,41 @@ if (-not $Version) {
     if (-not $Version) { $Version = "1.0.0" }
 }
 
-if (-not (Test-Path (Join-Path $PSScriptRoot "node_modules"))) {
-    & npm.cmd install --no-audit --no-fund
-    if ($LASTEXITCODE -ne 0) {
-        throw "Errore durante npm install."
-    }
-}
-
 $appName = "Atlas-v$Version"
 $distWin = Join-Path $PSScriptRoot "dists\windows"
 $outDir = Join-Path $distWin $appName
 if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-# Copia binario Node.js portabile e file applicazione
+# Copia binario Node.js portabile e file applicazione (solo dipendenze di produzione)
 Copy-Item -Path $nodeCmd.Source -Destination (Join-Path $outDir "node.exe") -Force
-foreach ($file in @("server.ts", "package.json", "tsconfig.json", "metadata.json", ".env.example")) {
+foreach ($file in @("server.ts", "package.json", "package-lock.json", "metadata.json", ".env.example")) {
     $srcFile = Join-Path $PSScriptRoot $file
     if (Test-Path $srcFile) {
         Copy-Item -Path $srcFile -Destination (Join-Path $outDir $file) -Force
     }
 }
-foreach ($dir in @("src", "templates", "static", "node_modules")) {
+foreach ($dir in @("src", "templates", "static")) {
     $srcDir = Join-Path $PSScriptRoot $dir
     if (Test-Path $srcDir) {
         Copy-Item -Path $srcDir -Destination (Join-Path $outDir $dir) -Recurse -Force
     }
 }
+
+Push-Location $outDir
+try {
+    if (Test-Path "package-lock.json") {
+        & npm.cmd ci --omit=dev --no-audit --no-fund
+    } else {
+        & npm.cmd install --omit=dev --no-audit --no-fund
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Errore durante l'installazione delle dipendenze di produzione."
+    }
+} finally {
+    Pop-Location
+}
+Remove-Item (Join-Path $outDir "package-lock.json") -Force -ErrorAction SilentlyContinue
 
 # Launcher portabile autonomo (non richiede Node.js preinstallato)
 $batContent = @'
