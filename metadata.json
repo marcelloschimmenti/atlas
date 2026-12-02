@@ -1,0 +1,11 @@
+{
+  "name": "ATLAS — HUD",
+  "description": "Assistente personale AI con interfaccia olografica HUD, chat in streaming, meteo locale, diagnostica di sistema, annotazioni e sintesi vocale.",
+  "requestFramePermissions": [
+    "microphone",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

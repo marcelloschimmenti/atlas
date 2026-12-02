@@ -490,6 +490,23 @@ function appendMessage(role, text, timeStr = null, fonti = [], opts = {}) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
+function speakWithBrowserFallback(text) {
+  if (!("speechSynthesis" in window)) {
+    setOrbState("idle", "Sistema operativo");
+    return;
+  }
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "it-IT";
+    utter.onend = () => setOrbState("idle", "Sistema operativo");
+    utter.onerror = () => setOrbState("idle", "Sistema operativo");
+    window.speechSynthesis.speak(utter);
+  } catch {
+    setOrbState("idle", "Sistema operativo");
+  }
+}
+
 async function speakText(text, voiceId = null) {
   if (!text) return;
   if (typeof window.ATLAS_SPEAK_STANDALONE === "function") {
@@ -515,7 +532,7 @@ async function speakText(text, voiceId = null) {
       body: JSON.stringify(payload),
     });
     if (!resp.ok) {
-      setOrbState("idle", "Sistema operativo");
+      speakWithBrowserFallback(text);
       return;
     }
     blob = await resp.blob();
@@ -535,7 +552,7 @@ async function speakText(text, voiceId = null) {
 
     await currentAudio.play();
   } catch (err) {
-    setOrbState("idle", "Sistema operativo");
+    speakWithBrowserFallback(text);
   }
 }
 
@@ -782,7 +799,7 @@ if (btnTogglePanels) {
 function startVoiceInput() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    alert("Il riconoscimento vocale da browser non è supportato su questo dispositivo/connessione. Usa la tastiera!");
+    setOrbState("idle", "Microfono non supportato su questo browser (usa la tastiera)");
     return;
   }
   const recognition = new SpeechRecognition();
@@ -1766,21 +1783,18 @@ btnSaveThemes.addEventListener("click", async () => {
   themeModal.classList.add("hidden");
 });
 
-// Modale Impostazioni Sistema & Preferenze (con fallback automatico su SO / .env)
+// Modale Stato Provider AI (gestiti lato server tramite variabili d'ambiente)
 function closeSettingsModal() {
-  [cfgApiKey, cfgGroqKey, cfgOpenAiKey, cfgAnthropicKey].forEach((el) => {
-    if (el) el.type = "password";
-  });
-  settingsModal.classList.add("hidden");
+  if (settingsModal) settingsModal.classList.add("hidden");
 }
 
-const DEFAULT_AI_UID = "gemini::gemini-flash-latest";
+const DEFAULT_AI_UID = "gemini::gemini-4-hydrogen";
 
 async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = false) {
   if (!cfgModel) return;
   cfgModel.disabled = true;
   try {
-    const payload = { ...(customKeys || {}), force_refresh: forceRefresh };
+    const payload = { force_refresh: forceRefresh };
     const r = await fetch("/api/ai/models", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1831,38 +1845,36 @@ async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = 
   }
 }
 
-btnOpenSettings.addEventListener("click", async () => {
-  settingsModal.classList.remove("hidden");
-  try {
-    const r = await fetch("/api/settings");
-    const imp = await r.json();
-    cfgApiKey.value = imp.gemini_api_key || "";
-    if (cfgGroqKey) cfgGroqKey.value = imp.groq_api_key || "";
-    if (cfgOpenAiKey) cfgOpenAiKey.value = imp.openai_api_key || "";
-    if (cfgAnthropicKey) cfgAnthropicKey.value = imp.anthropic_api_key || "";
-
-    const res = imp.resolved || {};
-    const fb = imp.env_fallback || {};
-    hintApiKey.textContent = fb.has_env_api_key
-      ? "Lascia vuoto per usare la chiave presente in .env"
-      : "Chiave gratuita su aistudio.google.com/apikey";
-    if (hintGroqKey) {
-      hintGroqKey.textContent = fb.has_env_groq_key
-        ? "Lascia vuoto per usare GROQ_API_KEY in .env"
-        : "Chiave gratuita su console.groq.com/keys (modelli Llama/Qwen ultra-rapidi)";
-    }
-    if (hintOpenAiKey) {
-      hintOpenAiKey.textContent = fb.has_env_openai_key
-        ? "Lascia vuoto per usare OPENAI_API_KEY in .env"
-        : "Chiave su platform.openai.com/api-keys";
-    }
-    if (hintAnthropicKey) {
-      hintAnthropicKey.textContent = fb.has_env_anthropic_key
-        ? "Lascia vuoto per usare ANTHROPIC_API_KEY in .env"
-        : "Chiave su console.anthropic.com/settings/keys";
-    }
-  } catch { }
-});
+if (btnOpenSettings && settingsModal) {
+  btnOpenSettings.addEventListener("click", async () => {
+    settingsModal.classList.remove("hidden");
+    try {
+      const r = await fetch("/api/settings");
+      const imp = await r.json();
+      const fb = imp.env_fallback || {};
+      if (hintApiKey) {
+        hintApiKey.textContent = fb.has_env_api_key
+          ? "✓ Attivo (configurato lato server)"
+          : "Non configurato nell'ambiente server";
+      }
+      if (hintGroqKey) {
+        hintGroqKey.textContent = fb.has_env_groq_key
+          ? "✓ Attivo (GROQ_API_KEY lato server)"
+          : "Opzionale — non configurato nell'ambiente server";
+      }
+      if (hintOpenAiKey) {
+        hintOpenAiKey.textContent = fb.has_env_openai_key
+          ? "✓ Attivo (OPENAI_API_KEY lato server)"
+          : "Opzionale — non configurato nell'ambiente server";
+      }
+      if (hintAnthropicKey) {
+        hintAnthropicKey.textContent = fb.has_env_anthropic_key
+          ? "✓ Attivo (ANTHROPIC_API_KEY lato server)"
+          : "Opzionale — non configurato nell'ambiente server";
+      }
+    } catch { }
+  });
+}
 
 if (cfgModel) {
   cfgModel.addEventListener("change", async () => {
@@ -1880,58 +1892,13 @@ if (cfgModel) {
   });
 }
 
-document.querySelectorAll(".btn-toggle-secret").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const el = document.getElementById(btn.dataset.target);
-    if (el) el.type = el.type === "password" ? "text" : "password";
+if (btnCloseSettings) btnCloseSettings.addEventListener("click", closeSettingsModal);
+if (btnCancelSettings) btnCancelSettings.addEventListener("click", closeSettingsModal);
+if (settingsModal) {
+  settingsModal.addEventListener("click", (e) => {
+    if (e.target === settingsModal) closeSettingsModal();
   });
-});
-
-btnCloseSettings.addEventListener("click", closeSettingsModal);
-btnCancelSettings.addEventListener("click", closeSettingsModal);
-settingsModal.addEventListener("click", (e) => {
-  if (e.target === settingsModal) closeSettingsModal();
-});
-
-document.querySelectorAll(".btn-reset-field").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const el = document.getElementById(btn.dataset.target);
-    if (el) el.value = "";
-  });
-});
-
-btnResetSettings.addEventListener("click", () => {
-  cfgApiKey.value = "";
-  if (cfgGroqKey) cfgGroqKey.value = "";
-  if (cfgOpenAiKey) cfgOpenAiKey.value = "";
-  if (cfgAnthropicKey) cfgAnthropicKey.value = "";
-});
-
-settingsForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  try {
-    const r = await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        gemini_api_key: cfgApiKey.value.trim(),
-        groq_api_key: cfgGroqKey ? cfgGroqKey.value.trim() : "",
-        openai_api_key: cfgOpenAiKey ? cfgOpenAiKey.value.trim() : "",
-        anthropic_api_key: cfgAnthropicKey ? cfgAnthropicKey.value.trim() : "",
-      }),
-    });
-    const imp = await r.json();
-    if (imp.resolved && imp.resolved.nome_utente) {
-      window.NOME_UTENTE = imp.resolved.nome_utente;
-      setOrbState("idle", `Sistema operativo — Pronto, ${window.NOME_UTENTE}`);
-    }
-    const nextUid = (imp.resolved && imp.resolved.ai_uid) || cfgModel.value || DEFAULT_AI_UID;
-    loadAiModels(nextUid, null, true);
-    closeSettingsModal();
-  } catch {
-    alert("Errore durante il salvataggio delle impostazioni.");
-  }
-});
+}
 
 if (btnRestart) {
   btnRestart.addEventListener("click", async () => {

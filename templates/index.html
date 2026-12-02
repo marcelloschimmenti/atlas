@@ -9,6 +9,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="ATLAS" />
   <title>ATLAS — HUD</title>
+  <meta name="description" content="Assistente personale AI con interfaccia olografica HUD, chat in streaming, meteo locale, diagnostica di sistema, annotazioni e sintesi vocale." />
+  <meta property="og:title" content="ATLAS — HUD" />
+  <meta property="og:description" content="Assistente personale AI con interfaccia olografica HUD, chat in streaming, meteo locale, diagnostica di sistema, annotazioni e sintesi vocale." />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
@@ -165,7 +168,7 @@
 
         <div class="core-model-wrap">
           <select id="cfg-model" class="chat-model-select" title="Modello AI attivo" aria-label="Modello AI attivo">
-            <option value="gemini::gemini-flash-latest">Gemini Flash Latest (gemini-flash-latest)</option>
+            <option value="gemini::gemini-4-hydrogen">Gemini 4 Hydrogen (gemini-4-hydrogen)</option>
           </select>
           <button type="button" class="small-btn thinking-toggle-btn" id="btn-thinking-mode" title="Modalità Gemini: Rapida (clicca per Ragionamento profondo)" aria-label="Alterna modalità risposta rapida o ragionamento profondo"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span class="btn-label">Rapido</span></button>
         </div>
@@ -263,61 +266,39 @@
     </div>
   </div>
 
-  <!-- Finestra Chiavi API Provider AI -->
+  <!-- Finestra Stato Provider AI -->
   <div class="modal-backdrop hidden" id="settings-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
-        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>CHIAVI API ATLAS</span>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>PROVIDER AI ATLAS</span>
         <button class="small-btn" id="btn-close-settings"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
 
-      <form class="settings-form" id="settings-form">
+      <div class="settings-form" id="settings-form">
         <div class="settings-field">
-          <label for="cfg-api-key">GEMINI_API_KEY</label>
-          <div class="settings-input-row">
-            <input type="password" id="cfg-api-key" placeholder="Usa chiave da .env" autocomplete="off" />
-            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-api-key" id="btn-toggle-apikey" title="Mostra/Nascondi chiave"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
-            <button type="button" class="small-btn btn-reset-field" data-target="cfg-api-key" title="Azzera e usa valore predefinito (.env)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg></button>
-          </div>
-          <small class="settings-hint" id="hint-api-key">Lascia vuoto per usare il valore di fallback in .env</small>
+          <label>Google Gemini</label>
+          <small class="settings-hint" id="hint-api-key">Verifica connessione server in corso...</small>
         </div>
 
         <div class="settings-field">
-          <label for="cfg-groq-key">GROQ_API_KEY (Gratuito)</label>
-          <div class="settings-input-row">
-            <input type="password" id="cfg-groq-key" placeholder="gsk_... (opzionale)" autocomplete="off" />
-            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-groq-key" title="Mostra/Nascondi chiave"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
-            <button type="button" class="small-btn btn-reset-field" data-target="cfg-groq-key" title="Azzera e usa valore predefinito (.env)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg></button>
-          </div>
-          <small class="settings-hint" id="hint-groq-key">Chiave gratuita su console.groq.com/keys (modelli Llama/Qwen ultra-rapidi)</small>
+          <label>Groq</label>
+          <small class="settings-hint" id="hint-groq-key">Gestito tramite variabili d'ambiente server</small>
         </div>
 
         <div class="settings-field">
-          <label for="cfg-openai-key">OPENAI_API_KEY (ChatGPT)</label>
-          <div class="settings-input-row">
-            <input type="password" id="cfg-openai-key" placeholder="sk-... (opzionale)" autocomplete="off" />
-            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-openai-key" title="Mostra/Nascondi chiave"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
-            <button type="button" class="small-btn btn-reset-field" data-target="cfg-openai-key" title="Azzera e usa valore predefinito (.env)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg></button>
-          </div>
-          <small class="settings-hint" id="hint-openai-key">Chiave su platform.openai.com/api-keys</small>
+          <label>OpenAI (ChatGPT)</label>
+          <small class="settings-hint" id="hint-openai-key">Gestito tramite variabili d'ambiente server</small>
         </div>
 
         <div class="settings-field">
-          <label for="cfg-anthropic-key">ANTHROPIC_API_KEY (Claude)</label>
-          <div class="settings-input-row">
-            <input type="password" id="cfg-anthropic-key" placeholder="sk-ant-... (opzionale)" autocomplete="off" />
-            <button type="button" class="small-btn btn-toggle-secret" data-target="cfg-anthropic-key" title="Mostra/Nascondi chiave"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
-            <button type="button" class="small-btn btn-reset-field" data-target="cfg-anthropic-key" title="Azzera e usa valore predefinito (.env)"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg></button>
-          </div>
-          <small class="settings-hint" id="hint-anthropic-key">Chiave su console.anthropic.com/settings/keys</small>
+          <label>Anthropic (Claude)</label>
+          <small class="settings-hint" id="hint-anthropic-key">Gestito tramite variabili d'ambiente server</small>
         </div>
 
         <div class="customizer-footer settings-footer">
-          <button type="button" class="ctrl-btn" id="btn-reset-settings" title="Svuota i campi per tornare ai valori automatici / .env">Reset</button>
-          <button type="button" class="ctrl-btn" id="btn-cancel-settings">Annulla</button>
-          <button type="submit" class="ctrl-btn primary">✓ Salva</button>
+          <button type="button" class="ctrl-btn primary" id="btn-cancel-settings">Chiudi</button>
         </div>
-      </form>
+      </div>
     </div>
   </div>
 

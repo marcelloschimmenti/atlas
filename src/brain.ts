@@ -1,0 +1,2237 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const BASE_DIR = path.resolve(__dirname, "..");
+
+dotenv.config({ path: path.join(BASE_DIR, ".env") });
+
+export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_CITTA_METEO = "Palermo";
+export const VOCE_ATLAS = "Kore";
+
+const FILE_MEMORIA = path.join(BASE_DIR, "memoria_atlas.json");
+const START_TIME = Date.now();
+
+export interface MeteoSetting {
+  modo: "auto" | "manuale";
+  citta: string;
+  lat: number | null;
+  lon: number | null;
+  nome: string;
+}
+
+export interface Impostazioni {
+  voce: string;
+  voce_attiva: boolean;
+  ragionamento_rapido: boolean;
+  modo_tema: string;
+  layout: string;
+  colore: string;
+  font: string;
+  ai_provider: string;
+  ai_model: string;
+  gemini_model: string;
+  nome_utente: string;
+  citta_default: string;
+  meteo: MeteoSetting;
+}
+
+export interface FattoMemoria {
+  id: number;
+  data: string;
+  testo: string;
+}
+
+export interface MessaggioChat {
+  role: "user" | "model";
+  text: string;
+  time: string;
+}
+
+export interface ChatSalvata {
+  id: string;
+  titolo: string;
+  creata_il: string;
+  aggiornata_il: string;
+  messaggi: MessaggioChat[];
+}
+
+export interface MemoriaAtlas {
+  fatti: FattoMemoria[];
+  conversazione: MessaggioChat[];
+  chat_salvate: ChatSalvata[];
+  chat_attiva_id: string | null;
+  voce?: string;
+  impostazioni: Impostazioni;
+}
+
+export interface FonteWeb {
+  title: string;
+  url: string;
+}
+
+export interface ModelloAi {
+  uid: string;
+  provider: string;
+  provider_label: string;
+  id: string;
+  label: string;
+}
+
+export interface WeatherForecastDay {
+  date: string;
+  min_c: number | string;
+  max_c: number | string;
+  desc: string;
+  weather_code: string;
+  rain_chance: number;
+  wind_kmph: number | string;
+}
+
+export interface WeatherData {
+  citta: string;
+  temp_c: number | string;
+  feels_like_c: number | string;
+  humidity: number | string;
+  wind_kmph: number | string;
+  desc: string;
+  weather_code?: string;
+  gps: boolean;
+  manual?: boolean;
+  forecast: WeatherForecastDay[];
+  ok: boolean;
+}
+
+interface ContentTurn {
+  role: "user" | "model";
+  parts: Array<{ text: string }>;
+}
+
+const PROVIDER_LABELS: Record<string, string> = {
+  gemini: "Google Gemini",
+  groq: "Groq (Gratuito)",
+  openai: "ChatGPT (OpenAI)",
+  anthropic: "Claude (Anthropic)",
+};
+
+const FALLBACK_MODELLI_GEMINI: Array<{ id: string; label: string }> = [
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite" },
+  { id: "gemini-flash-latest", label: "Gemini Flash Latest" },
+  { id: "gemini-flash-lite-latest", label: "Gemini Flash-Lite Latest" },
+];
+
+const FALLBACK_MODELLI_CLAUDE: Array<{ id: string; label: string }> = [
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+  { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
+];
+
+const MODELLI_NON_CHAT_KEYWORDS = [
+  "tts",
+  "image",
+  "transcribe",
+  "lyria",
+  "robotics",
+  "computer-use",
+  "nano-banana",
+  "deep-research",
+  "antigravity",
+  "omni",
+  "gemma",
+  "embedding",
+  "live",
+  "decision",
+];
+
+const MODELLI_DISMESSI_O_QUOTA_ZERO = [
+  "gemini-1.",
+  "gemini-2.0-",
+  "gemini-2.5-",
+  "gemini-pro",
+  "gemini-3.1-pro",
+  "gemini-4-argon",
+  "gemini-4-carbon",
+  "gemini-4-neon",
+];
+
+const VOCI_GEMINI: Array<{ id: string; label: string; style: string }> = [
+  {
+    id: "Kore",
+    label: "Kore — Donna (Chiara ed elegante, Gemini TTS)",
+    style: "Voce italiana naturale, chiara, sicura e leggermente brillante.",
+  },
+  {
+    id: "Zephyr",
+    label: "Zephyr — Donna (Dolce e fluida, Gemini TTS)",
+    style: "Voce italiana calda, dolce e conversazionale.",
+  },
+  {
+    id: "Charon",
+    label: "Charon — Uomo (Tono caldo e composto, Gemini TTS)",
+    style: "Voce maschile italiana composta, profonda ed elegante in stile assistente AI.",
+  },
+  {
+    id: "Fenrir",
+    label: "Fenrir — Uomo (Decisa e autorevole, Gemini TTS)",
+    style: "Voce maschile italiana nitida, decisa e professionale.",
+  },
+  {
+    id: "Puck",
+    label: "Puck — Uomo (Vivace e brillante, Gemini TTS)",
+    style: "Voce italiana espressiva, agile e brillante.",
+  },
+];
+
+const LEGACY_VOICE_MAP: Record<string, string> = {
+  "it-IT-IsabellaNeural": "Kore",
+  "it-IT-ElsaNeural": "Zephyr",
+  "it-IT-DiegoNeural": "Charon",
+  "it-IT-GiuseppeMultilingualNeural": "Fenrir",
+  "de-DE-FlorianMultilingualNeural": "Puck",
+  "de-DE-SeraphinaMultilingualNeural": "Zephyr",
+};
+
+let ultimaCittaGps: string | null = null;
+const reverseGeoCache = new Map<string, string>();
+const noThinkingConfigModels = new Set<string>();
+
+let modelliGeminiCache: {
+  key: string;
+  ts: number;
+  data: { models: Array<{ id: string; label: string }>; source: string; error: string | null } | null;
+} = { key: "", ts: 0, data: null };
+
+let multiModelliCache: {
+  sig: string;
+  ts: number;
+  data: {
+    models: ModelloAi[];
+    providers_status: Record<string, { configured: boolean; source?: string; count: number; error: string | null }>;
+    source: string;
+  } | null;
+} = { sig: "", ts: 0, data: null };
+
+let memoriaInMemory: MemoriaAtlas | null = null;
+
+function createDefaultImpostazioni(): Impostazioni {
+  return {
+    voce: VOCE_ATLAS,
+    voce_attiva: true,
+    ragionamento_rapido: true,
+    modo_tema: "scuro",
+    layout: "classic",
+    colore: "holo-cyan",
+    font: "holo-hud",
+    ai_provider: "gemini",
+    ai_model: DEFAULT_GEMINI_MODEL,
+    gemini_model: DEFAULT_GEMINI_MODEL,
+    nome_utente: "",
+    citta_default: "",
+    meteo: {
+      modo: "auto",
+      citta: "",
+      lat: null,
+      lon: null,
+      nome: "",
+    },
+  };
+}
+
+function createDefaultMemoria(): MemoriaAtlas {
+  return {
+    fatti: [],
+    conversazione: [],
+    chat_salvate: [],
+    chat_attiva_id: null,
+    impostazioni: createDefaultImpostazioni(),
+  };
+}
+
+function normalizeMemoria(raw: unknown): MemoriaAtlas {
+  const def = createDefaultMemoria();
+  if (!raw || typeof raw !== "object") return def;
+
+  if (Array.isArray(raw)) {
+    return {
+      ...def,
+      fatti: raw.map((item, idx) => ({
+        id: idx + 1,
+        data: "",
+        testo: String(item ?? ""),
+      })),
+    };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const rawImp = (obj.impostazioni && typeof obj.impostazioni === "object"
+    ? obj.impostazioni
+    : {}) as Record<string, unknown>;
+  const rawMeteo = (rawImp.meteo && typeof rawImp.meteo === "object"
+    ? rawImp.meteo
+    : {}) as Record<string, unknown>;
+
+  let colore = String(rawImp.colore || rawImp.tema || "holo-cyan");
+  if (colore === "stark-cyan") colore = "holo-cyan";
+  let font = String(rawImp.font || "holo-hud");
+  if (font === "stark-hud") font = "holo-hud";
+
+  const voceRaw = String(rawImp.voce || obj.voce || VOCE_ATLAS);
+  const voce = normalizeVoiceId(voceRaw);
+
+  const impostazioni: Impostazioni = {
+    voce,
+    voce_attiva: rawImp.voce_attiva !== undefined ? Boolean(rawImp.voce_attiva) : true,
+    ragionamento_rapido: rawImp.ragionamento_rapido !== undefined ? Boolean(rawImp.ragionamento_rapido) : true,
+    modo_tema: String(rawImp.modo_tema || "scuro"),
+    layout: String(rawImp.layout || "classic"),
+    colore,
+    font,
+    ai_provider: String(rawImp.ai_provider || "gemini"),
+    ai_model: String(rawImp.ai_model || rawImp.gemini_model || DEFAULT_GEMINI_MODEL),
+    gemini_model: String(rawImp.gemini_model || DEFAULT_GEMINI_MODEL),
+    nome_utente: String(rawImp.nome_utente || ""),
+    citta_default: String(rawImp.citta_default || ""),
+    meteo: {
+      modo: rawMeteo.modo === "manuale" ? "manuale" : "auto",
+      citta: String(rawMeteo.citta || ""),
+      lat: typeof rawMeteo.lat === "number" ? rawMeteo.lat : null,
+      lon: typeof rawMeteo.lon === "number" ? rawMeteo.lon : null,
+      nome: String(rawMeteo.nome || ""),
+    },
+  };
+
+  return {
+    fatti: Array.isArray(obj.fatti) ? (obj.fatti as FattoMemoria[]) : [],
+    conversazione: Array.isArray(obj.conversazione) ? (obj.conversazione as MessaggioChat[]) : [],
+    chat_salvate: Array.isArray(obj.chat_salvate) ? (obj.chat_salvate as ChatSalvata[]) : [],
+    chat_attiva_id: typeof obj.chat_attiva_id === "string" ? obj.chat_attiva_id : null,
+    impostazioni,
+  };
+}
+
+export function caricaMemoria(): MemoriaAtlas {
+  if (memoriaInMemory) {
+    return structuredClone(memoriaInMemory);
+  }
+  try {
+    if (fs.existsSync(FILE_MEMORIA)) {
+      const raw = JSON.parse(fs.readFileSync(FILE_MEMORIA, "utf-8"));
+      memoriaInMemory = normalizeMemoria(raw);
+      return structuredClone(memoriaInMemory);
+    }
+  } catch {
+    // fallback to clean in-memory store
+  }
+  memoriaInMemory = createDefaultMemoria();
+  return structuredClone(memoriaInMemory);
+}
+
+export function salvaMemoria(memoria: MemoriaAtlas): void {
+  memoriaInMemory = structuredClone(memoria);
+  try {
+    fs.writeFileSync(FILE_MEMORIA, JSON.stringify(memoria, null, 2), "utf-8");
+  } catch {
+    // ephemeral / read-only filesystem fallback stays in memory
+  }
+}
+
+export function ottieniImpostazioni(): Impostazioni {
+  return caricaMemoria().impostazioni;
+}
+
+function chiaveValida(val: string | undefined): boolean {
+  const v = (val || "").trim();
+  return Boolean(v && !v.startsWith("INCOLLA_QUI"));
+}
+
+export function ottieniGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY || "").trim();
+}
+
+export function ottieniGroqApiKey(): string {
+  return (process.env.GROQ_API_KEY || "").trim();
+}
+
+export function ottieniOpenAiApiKey(): string {
+  return (process.env.OPENAI_API_KEY || "").trim();
+}
+
+export function ottieniAnthropicApiKey(): string {
+  return (process.env.ANTHROPIC_API_KEY || "").trim();
+}
+
+function createGeminiClient(): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey: ottieniGeminiApiKey(),
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+}
+
+function modelloChatValido(modelId: string): boolean {
+  const mid = (modelId || "").toLowerCase().trim();
+  if (!mid || !mid.startsWith("gemini-")) return false;
+  if (MODELLI_NON_CHAT_KEYWORDS.some((k) => mid.includes(k))) return false;
+  if (MODELLI_DISMESSI_O_QUOTA_ZERO.some((pref) => mid.startsWith(pref))) return false;
+  return true;
+}
+
+async function fetchJsonWithTimeout(url: string, init?: RequestInit, timeoutMs = 10000): Promise<{ status: number; ok: boolean; data: any; text: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { ...init, signal: controller.signal });
+    const text = await resp.text();
+    let data: any = {};
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = {};
+    }
+    return { status: resp.status, ok: resp.ok, data, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function ottieniModelliGemini(forceRefresh = false): Promise<{
+  models: Array<{ id: string; label: string }>;
+  source: string;
+  error: string | null;
+}> {
+  const chiave = ottieniGeminiApiKey();
+  if (!chiaveValida(chiave)) {
+    return {
+      models: FALLBACK_MODELLI_GEMINI,
+      source: "fallback",
+      error: "Chiave API Gemini non configurata",
+    };
+  }
+
+  const ora = Date.now();
+  if (
+    !forceRefresh &&
+    modelliGeminiCache.data &&
+    modelliGeminiCache.key === chiave &&
+    ora - modelliGeminiCache.ts < 300_000
+  ) {
+    return modelliGeminiCache.data;
+  }
+
+  try {
+    const modelli: Array<{ id: string; label: string }> = [];
+    let pageToken = "";
+    let safetyPages = 0;
+
+    while (safetyPages < 5) {
+      safetyPages += 1;
+      let url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(chiave)}&pageSize=100`;
+      if (pageToken) {
+        url += `&pageToken=${encodeURIComponent(pageToken)}`;
+      }
+      const resp = await fetchJsonWithTimeout(url, undefined, 10000);
+      if (!resp.ok) {
+        const msg = resp.data?.error?.message || resp.text || `HTTP ${resp.status}`;
+        return { models: FALLBACK_MODELLI_GEMINI, source: "fallback", error: msg };
+      }
+      for (const m of resp.data?.models || []) {
+        const methods: string[] = m?.supportedGenerationMethods || [];
+        if (!methods.includes("generateContent")) continue;
+        const rawName = String(m?.name || "");
+        const modelId = rawName.replace(/^models\//, "").trim();
+        if (!modelloChatValido(modelId)) continue;
+        const display = String(m?.displayName || modelId).trim();
+        modelli.push({ id: modelId, label: display });
+      }
+      pageToken = String(resp.data?.nextPageToken || "");
+      if (!pageToken) break;
+    }
+
+    if (!modelli.some((m) => m.id === DEFAULT_GEMINI_MODEL)) {
+      modelli.unshift({ id: DEFAULT_GEMINI_MODEL, label: "Gemini 4 Hydrogen" });
+    }
+
+    modelli.sort((a, b) => {
+      if (a.id === DEFAULT_GEMINI_MODEL) return -1;
+      if (b.id === DEFAULT_GEMINI_MODEL) return 1;
+      return a.id.localeCompare(b.id);
+    });
+
+    const risultato = { models: modelli, source: "api", error: null };
+    modelliGeminiCache = { key: chiave, ts: ora, data: risultato };
+    return risultato;
+  } catch (err) {
+    return {
+      models: FALLBACK_MODELLI_GEMINI,
+      source: "fallback",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function ottieniModelliGroq(apiKey: string): Promise<[ModelloAi[], string | null]> {
+  if (!chiaveValida(apiKey)) return [[], "Chiave Groq non configurata"];
+  try {
+    const resp = await fetchJsonWithTimeout(
+      "https://api.groq.com/openai/v1/models",
+      { headers: { Authorization: `Bearer ${apiKey}` } },
+      8000,
+    );
+    if (!resp.ok) {
+      return [[], resp.data?.error?.message || resp.text];
+    }
+    const skip = ["whisper", "tts", "guard", "playai", "safeguard", "distil-whisper", "compound", "qwen3.6", "llama3-"];
+    const modelli: ModelloAi[] = [];
+    for (const m of resp.data?.data || []) {
+      const mid = String(m?.id || "").trim();
+      if (!mid || skip.some((k) => mid.toLowerCase().includes(k))) continue;
+      modelli.push({
+        uid: `groq::${mid}`,
+        provider: "groq",
+        provider_label: PROVIDER_LABELS.groq,
+        id: mid,
+        label: mid,
+      });
+    }
+    modelli.sort((a, b) => a.id.localeCompare(b.id));
+    return [modelli, null];
+  } catch (err) {
+    return [[], err instanceof Error ? err.message : String(err)];
+  }
+}
+
+async function ottieniModelliOpenAi(apiKey: string): Promise<[ModelloAi[], string | null]> {
+  if (!chiaveValida(apiKey)) return [[], "Chiave OpenAI non configurata"];
+  try {
+    const resp = await fetchJsonWithTimeout(
+      "https://api.openai.com/v1/models",
+      { headers: { Authorization: `Bearer ${apiKey}` } },
+      8000,
+    );
+    if (!resp.ok) {
+      return [[], resp.data?.error?.message || resp.text];
+    }
+    const skip = ["audio", "realtime", "transcribe", "tts", "image", "dall-e", "whisper", "embedding", "moderation", "sora", "search-api", "codex"];
+    const deprecated = ["gpt-3.5", "gpt-4-", "gpt-4o", "gpt-4.1", "o1", "o3-mini", "o4-mini"];
+    const modelli: ModelloAi[] = [];
+    for (const m of resp.data?.data || []) {
+      const mid = String(m?.id || "").trim();
+      const low = mid.toLowerCase();
+      if (!mid || skip.some((k) => low.includes(k))) continue;
+      if (deprecated.some((p) => low.startsWith(p))) continue;
+      if (!low.startsWith("gpt-") && !low.startsWith("o3") && !low.startsWith("chatgpt-")) continue;
+      modelli.push({
+        uid: `openai::${mid}`,
+        provider: "openai",
+        provider_label: PROVIDER_LABELS.openai,
+        id: mid,
+        label: mid,
+      });
+    }
+    modelli.sort((a, b) => a.id.localeCompare(b.id));
+    return [modelli, null];
+  } catch (err) {
+    return [[], err instanceof Error ? err.message : String(err)];
+  }
+}
+
+async function ottieniModelliAnthropic(apiKey: string): Promise<[ModelloAi[], string | null]> {
+  if (!chiaveValida(apiKey)) return [[], "Chiave Anthropic non configurata"];
+  const fallback: ModelloAi[] = FALLBACK_MODELLI_CLAUDE.map((m) => ({
+    uid: `anthropic::${m.id}`,
+    provider: "anthropic",
+    provider_label: PROVIDER_LABELS.anthropic,
+    id: m.id,
+    label: m.label,
+  }));
+  try {
+    const resp = await fetchJsonWithTimeout(
+      "https://api.anthropic.com/v1/models",
+      {
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+      },
+      8000,
+    );
+    if (!resp.ok) {
+      return [fallback, resp.data?.error?.message || resp.text];
+    }
+    const deprecated = ["claude-3-", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4"];
+    const modelli: ModelloAi[] = [];
+    for (const m of resp.data?.data || []) {
+      const mid = String(m?.id || "").trim();
+      if (!mid || deprecated.some((p) => mid.toLowerCase().startsWith(p))) continue;
+      modelli.push({
+        uid: `anthropic::${mid}`,
+        provider: "anthropic",
+        provider_label: PROVIDER_LABELS.anthropic,
+        id: mid,
+        label: String(m?.display_name || mid).trim(),
+      });
+    }
+    modelli.sort((a, b) => a.id.localeCompare(b.id));
+    return [modelli.length ? modelli : fallback, null];
+  } catch (err) {
+    return [fallback, err instanceof Error ? err.message : String(err)];
+  }
+}
+
+export async function ottieniTuttiModelliAi(forceRefresh = false) {
+  const gKey = ottieniGeminiApiKey();
+  const grKey = ottieniGroqApiKey();
+  const oaKey = ottieniOpenAiApiKey();
+  const anKey = ottieniAnthropicApiKey();
+
+  const sig = `${chiaveValida(gKey)}|${chiaveValida(grKey)}|${chiaveValida(oaKey)}|${chiaveValida(anKey)}`;
+  const ora = Date.now();
+  if (!forceRefresh && multiModelliCache.data && multiModelliCache.sig === sig && ora - multiModelliCache.ts < 180_000) {
+    return multiModelliCache.data;
+  }
+
+  const tutti: ModelloAi[] = [];
+  const providers_status: Record<string, { configured: boolean; source?: string; count: number; error: string | null }> = {};
+
+  if (chiaveValida(gKey)) {
+    const gemRes = await ottieniModelliGemini(forceRefresh);
+    const gemModels: ModelloAi[] = gemRes.models.map((m) => ({
+      uid: `gemini::${m.id}`,
+      provider: "gemini",
+      provider_label: PROVIDER_LABELS.gemini,
+      id: m.id,
+      label: m.label,
+    }));
+    tutti.push(...gemModels);
+    providers_status.gemini = {
+      configured: true,
+      source: gemRes.source,
+      count: gemModels.length,
+      error: gemRes.error,
+    };
+  } else {
+    providers_status.gemini = { configured: false, count: 0, error: "Chiave non configurata" };
+  }
+
+  if (chiaveValida(grKey)) {
+    const [grModels, grErr] = await ottieniModelliGroq(grKey);
+    tutti.push(...grModels);
+    providers_status.groq = {
+      configured: true,
+      source: grErr ? "error" : "api",
+      count: grModels.length,
+      error: grErr,
+    };
+  } else {
+    providers_status.groq = { configured: false, count: 0, error: "Chiave non configurata" };
+  }
+
+  if (chiaveValida(oaKey)) {
+    const [oaModels, oaErr] = await ottieniModelliOpenAi(oaKey);
+    tutti.push(...oaModels);
+    providers_status.openai = {
+      configured: true,
+      source: oaErr ? "error" : "api",
+      count: oaModels.length,
+      error: oaErr,
+    };
+  } else {
+    providers_status.openai = { configured: false, count: 0, error: "Chiave non configurata" };
+  }
+
+  if (chiaveValida(anKey)) {
+    const [anModels, anErr] = await ottieniModelliAnthropic(anKey);
+    tutti.push(...anModels);
+    providers_status.anthropic = {
+      configured: true,
+      source: anErr ? "fallback" : "api",
+      count: anModels.length,
+      error: anErr,
+    };
+  } else {
+    providers_status.anthropic = { configured: false, count: 0, error: "Chiave non configurata" };
+  }
+
+  let source = "api";
+  if (tutti.length === 0) {
+    source = "fallback";
+    for (const m of FALLBACK_MODELLI_GEMINI) {
+      tutti.push({
+        uid: `gemini::${m.id}`,
+        provider: "gemini",
+        provider_label: PROVIDER_LABELS.gemini,
+        id: m.id,
+        label: m.label,
+      });
+    }
+  }
+
+  const risultato = { models: tutti, providers_status, source };
+  multiModelliCache = { sig, ts: ora, data: risultato };
+  return risultato;
+}
+
+export async function ottieniModelloAiAttivo(): Promise<[string, string]> {
+  const imp = ottieniImpostazioni();
+  let provider = (imp.ai_provider || "gemini").trim().toLowerCase();
+  if (!(provider in PROVIDER_LABELS)) provider = "gemini";
+
+  let modello = (imp.ai_model || "").trim();
+  if (!modello && provider === "gemini") {
+    modello = (imp.gemini_model || "").trim();
+  }
+
+  const tutti = (await ottieniTuttiModelliAi()).models || [];
+  const uidAtteso = modello ? `${provider}::${modello}` : "";
+  if (uidAtteso && tutti.some((m) => m.uid === uidAtteso)) {
+    return [provider, modello];
+  }
+
+  const sameProv = tutti.find((m) => m.provider === provider);
+  if (sameProv) return [sameProv.provider, sameProv.id];
+
+  const defaultGem = tutti.find((m) => m.uid === `gemini::${DEFAULT_GEMINI_MODEL}`);
+  if (defaultGem) return ["gemini", DEFAULT_GEMINI_MODEL];
+
+  if (tutti.length > 0) return [tutti[0].provider, tutti[0].id];
+  return ["gemini", DEFAULT_GEMINI_MODEL];
+}
+
+export function ottieniNomeUtente(): string {
+  const salvato = (ottieniImpostazioni().nome_utente || "").trim();
+  if (salvato) return salvato;
+  return "";
+}
+
+export function validaNodoMeteo(meteoRaw: unknown): MeteoSetting | null {
+  if (!meteoRaw || typeof meteoRaw !== "object") return null;
+  const m = meteoRaw as Record<string, unknown>;
+  const modo = String(m.modo || "").trim().toLowerCase();
+  if (modo !== "auto" && modo !== "manuale") return null;
+
+  const citta = String(m.citta || "").trim();
+  const nome = String(m.nome || "").trim();
+  let latVal: number | null = null;
+  let lonVal: number | null = null;
+
+  if (m.lat !== null && m.lat !== undefined && m.lon !== null && m.lon !== undefined && typeof m.lat !== "boolean" && typeof m.lon !== "boolean") {
+    const la = Number(m.lat);
+    const lo = Number(m.lon);
+    if (!Number.isNaN(la) && !Number.isNaN(lo)) {
+      latVal = la;
+      lonVal = lo;
+    }
+  }
+
+  if (modo === "manuale" && !citta && (latVal === null || lonVal === null)) {
+    return null;
+  }
+
+  return {
+    modo: modo as "auto" | "manuale",
+    citta,
+    lat: latVal,
+    lon: lonVal,
+    nome,
+  };
+}
+
+export function ottieniCittaDefault(): string {
+  const meteoValido = validaNodoMeteo(ottieniImpostazioni().meteo);
+  if (meteoValido && meteoValido.modo === "manuale") {
+    return meteoValido.nome || meteoValido.citta || DEFAULT_CITTA_METEO;
+  }
+  return DEFAULT_CITTA_METEO;
+}
+
+export async function ottieniImpostazioniComplete() {
+  const imp = { ...ottieniImpostazioni() };
+  const meteoValido = validaNodoMeteo(imp.meteo);
+  const [activeProvider, activeModel] = await ottieniModelloAiAttivo();
+  const nomeUtente = ottieniNomeUtente();
+
+  const hasGemini = chiaveValida(ottieniGeminiApiKey());
+  const hasGroq = chiaveValida(ottieniGroqApiKey());
+  const hasOpenAi = chiaveValida(ottieniOpenAiApiKey());
+  const hasAnthropic = chiaveValida(ottieniAnthropicApiKey());
+
+  return {
+    ...imp,
+    resolved: {
+      nome_utente: nomeUtente,
+      nome_sistema: "",
+      nome_richiesto: !nomeUtente,
+      ai_provider: activeProvider,
+      ai_model: activeModel,
+      ai_uid: `${activeProvider}::${activeModel}`,
+      gemini_model: activeProvider === "gemini" ? activeModel : DEFAULT_GEMINI_MODEL,
+      citta_default: ottieniCittaDefault(),
+      meteo_valido: meteoValido !== null,
+      has_api_key: hasGemini || hasGroq || hasOpenAi || hasAnthropic,
+      providers: {
+        gemini: hasGemini,
+        groq: hasGroq,
+        openai: hasOpenAi,
+        anthropic: hasAnthropic,
+      },
+    },
+    env_fallback: {
+      has_env_api_key: hasGemini,
+      has_env_groq_key: hasGroq,
+      has_env_openai_key: hasOpenAi,
+      has_env_anthropic_key: hasAnthropic,
+    },
+  };
+}
+
+export function aggiornaImpostazioni(nuove: Record<string, unknown>): Impostazioni {
+  const memoria = caricaMemoria();
+  const imp = memoria.impostazioni;
+
+  if (typeof nuove.voce === "string" && nuove.voce.trim()) {
+    imp.voce = normalizeVoiceId(nuove.voce.trim());
+    memoria.voce = imp.voce;
+  }
+  if ("voce_attiva" in nuove) imp.voce_attiva = Boolean(nuove.voce_attiva);
+  if ("ragionamento_rapido" in nuove) imp.ragionamento_rapido = Boolean(nuove.ragionamento_rapido);
+  if (typeof nuove.modo_tema === "string" && nuove.modo_tema.trim()) imp.modo_tema = nuove.modo_tema.trim();
+  if (typeof nuove.layout === "string" && nuove.layout.trim()) imp.layout = nuove.layout.trim();
+  if (typeof nuove.colore === "string" && nuove.colore.trim()) imp.colore = nuove.colore.trim();
+  if (typeof nuove.font === "string" && nuove.font.trim()) imp.font = nuove.font.trim();
+
+  const stringFields: Array<keyof Pick<Impostazioni, "ai_provider" | "ai_model" | "gemini_model" | "nome_utente" | "citta_default">> = [
+    "ai_provider",
+    "ai_model",
+    "gemini_model",
+    "nome_utente",
+    "citta_default",
+  ];
+  for (const field of stringFields) {
+    if (field in nuove && nuove[field] !== null && nuove[field] !== undefined) {
+      imp[field] = String(nuove[field]).trim();
+    }
+  }
+
+  if ("ai_model" in nuove && (imp.ai_provider || "gemini") === "gemini") {
+    imp.gemini_model = imp.ai_model;
+  } else if ("gemini_model" in nuove && !("ai_model" in nuove)) {
+    imp.ai_provider = "gemini";
+    imp.ai_model = imp.gemini_model;
+  }
+
+  if (nuove.meteo && typeof nuove.meteo === "object") {
+    const incoming = nuove.meteo as Record<string, unknown>;
+    if ("modo" in incoming) imp.meteo.modo = incoming.modo === "manuale" ? "manuale" : "auto";
+    if ("citta" in incoming) imp.meteo.citta = String(incoming.citta ?? "");
+    if ("nome" in incoming) imp.meteo.nome = String(incoming.nome ?? "");
+    if ("lat" in incoming) imp.meteo.lat = incoming.lat === null || incoming.lat === "" ? null : Number(incoming.lat);
+    if ("lon" in incoming) imp.meteo.lon = incoming.lon === null || incoming.lon === "" ? null : Number(incoming.lon);
+  }
+
+  salvaMemoria(memoria);
+  return imp;
+}
+
+function formatDateTimeNow(): string {
+  const d = new Date();
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
+
+function formatIsoDateTimeNow(): string {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+}
+
+function formatTimeNow(): string {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${min}`;
+}
+
+export function aggiungiFatto(testo: string): FattoMemoria {
+  const memoria = caricaMemoria();
+  const nuovoId = memoria.fatti.reduce((max, f) => Math.max(max, f.id || 0), 0) + 1;
+  const voce: FattoMemoria = {
+    id: nuovoId,
+    data: formatDateTimeNow(),
+    testo: testo.trim(),
+  };
+  memoria.fatti.push(voce);
+  salvaMemoria(memoria);
+  return voce;
+}
+
+export function eliminaFatto(fattoId: number): boolean {
+  const memoria = caricaMemoria();
+  const prima = memoria.fatti.length;
+  memoria.fatti = memoria.fatti.filter((f) => f.id !== fattoId);
+  if (memoria.fatti.length < prima) {
+    salvaMemoria(memoria);
+    return true;
+  }
+  return false;
+}
+
+export function cancellaConversazione(): void {
+  const memoria = caricaMemoria();
+  memoria.conversazione = [];
+  memoria.chat_attiva_id = null;
+  salvaMemoria(memoria);
+}
+
+export function troncaConversazione(keepCount: number): MessaggioChat[] {
+  const memoria = caricaMemoria();
+  const n = Math.max(0, Math.floor(Number(keepCount) || 0));
+  memoria.conversazione = memoria.conversazione.slice(0, n);
+  salvaMemoria(memoria);
+  return memoria.conversazione;
+}
+
+function titoloFallback(messaggi: MessaggioChat[]): string {
+  for (const msg of messaggi) {
+    if (msg.role === "user" && msg.text.trim()) {
+      const testo = msg.text.replace(/\s+/g, " ").trim();
+      if (testo.length <= 45) return testo;
+      const slice = testo.slice(0, 45);
+      const lastSpace = slice.lastIndexOf(" ");
+      const taglio = lastSpace > 10 ? slice.slice(0, lastSpace).trim() : slice;
+      return `${taglio}...`;
+    }
+  }
+  return "Nuova conversazione";
+}
+
+async function generaTitoloChat(messaggi: MessaggioChat[]): Promise<string> {
+  if (!messaggi.length) return "Nuova conversazione";
+  if (!chiaveValida(ottieniGeminiApiKey())) return titoloFallback(messaggi);
+
+  const estratto = messaggi
+    .slice(0, 6)
+    .filter((m) => m.text && m.text.trim())
+    .map((m) => `${m.role === "user" ? "Utente" : "ATLAS"}: ${m.text.replace(/\s+/g, " ").trim().slice(0, 220)}`)
+    .join("\n");
+
+  if (!estratto) return "Nuova conversazione";
+
+  const istruzione =
+    "Genera un titolo sintetico in italiano (massimo 5-6 parole, senza virgolette, senza punto finale e senza emoji) che riassuma l'argomento principale della conversazione.";
+
+  try {
+    const raw = await chiamaAi(istruzione, [{ role: "user", parts: [{ text: estratto }] }]);
+    const titolo = raw
+      .replace(/[\r\n]+/g, " ")
+      .replace(/^["'«»“”.,:;!?\-\s]+|["'«»“”.,:;!?\-\s]+$/g, "")
+      .trim();
+    return titolo ? titolo.slice(0, 60) : titoloFallback(messaggi);
+  } catch {
+    return titoloFallback(messaggi);
+  }
+}
+
+async function salvaChatCorrenteInMemoria(memoria: MemoriaAtlas): Promise<ChatSalvata | null> {
+  const conversazione = memoria.conversazione || [];
+  if (!conversazione.length) return null;
+
+  const oraStr = formatIsoDateTimeNow();
+  const attivaId = memoria.chat_attiva_id;
+  const messaggiCopia = [...conversazione];
+
+  if (attivaId) {
+    const existing = memoria.chat_salvate.find((item) => item.id === attivaId);
+    if (existing) {
+      existing.messaggi = messaggiCopia;
+      existing.aggiornata_il = oraStr;
+      if (!existing.titolo) {
+        existing.titolo = await generaTitoloChat(messaggiCopia);
+      }
+      return existing;
+    }
+  }
+
+  const nuova: ChatSalvata = {
+    id: crypto.randomBytes(6).toString("hex"),
+    titolo: await generaTitoloChat(messaggiCopia),
+    creata_il: oraStr,
+    aggiornata_il: oraStr,
+    messaggi: messaggiCopia,
+  };
+  memoria.chat_salvate.unshift(nuova);
+  return nuova;
+}
+
+function riassuntoChat(chat: ChatSalvata) {
+  return {
+    id: chat.id,
+    titolo: chat.titolo || "Conversazione",
+    creata_il: chat.creata_il || "",
+    aggiornata_il: chat.aggiornata_il || "",
+    count: (chat.messaggi || []).length,
+  };
+}
+
+export async function biforcaChat(keepCount: number): Promise<MessaggioChat[]> {
+  const memoria = caricaMemoria();
+  const conv = [...memoria.conversazione];
+  await salvaChatCorrenteInMemoria(memoria);
+  const n = Math.max(0, Math.floor(Number(keepCount) || 0));
+  memoria.conversazione = conv.slice(0, n);
+  memoria.chat_attiva_id = null;
+  salvaMemoria(memoria);
+  return memoria.conversazione;
+}
+
+export async function salvaENuovaChat() {
+  const memoria = caricaMemoria();
+  const salvata = await salvaChatCorrenteInMemoria(memoria);
+  if (!salvata && !memoria.conversazione.length && memoria.chat_attiva_id === null) {
+    return null;
+  }
+  memoria.conversazione = [];
+  memoria.chat_attiva_id = null;
+  salvaMemoria(memoria);
+  return salvata ? riassuntoChat(salvata) : null;
+}
+
+export function ottieniChatSalvate() {
+  const memoria = caricaMemoria();
+  const chats = [...(memoria.chat_salvate || [])].sort((a, b) =>
+    (b.aggiornata_il || "").localeCompare(a.aggiornata_il || ""),
+  );
+  return {
+    chats: chats.map(riassuntoChat),
+    active_id: memoria.chat_attiva_id,
+  };
+}
+
+export async function apriChatSalvata(chatId: string): Promise<ChatSalvata | null> {
+  const memoria = caricaMemoria();
+  const target = memoria.chat_salvate.find((c) => c.id === chatId) || null;
+  if (!target) return null;
+
+  if (memoria.chat_attiva_id !== chatId) {
+    await salvaChatCorrenteInMemoria(memoria);
+    memoria.conversazione = [...(target.messaggi || [])];
+    memoria.chat_attiva_id = target.id;
+    salvaMemoria(memoria);
+  }
+  return target;
+}
+
+export function eliminaChatSalvata(chatId: string): boolean {
+  const memoria = caricaMemoria();
+  const prima = memoria.chat_salvate.length;
+  memoria.chat_salvate = memoria.chat_salvate.filter((c) => c.id !== chatId);
+  if (memoria.chat_salvate.length < prima) {
+    if (memoria.chat_attiva_id === chatId) {
+      memoria.chat_attiva_id = null;
+    }
+    salvaMemoria(memoria);
+    return true;
+  }
+  return false;
+}
+
+// --- System Diagnostics ---
+
+interface CpuTicks {
+  idle: number;
+  total: number;
+}
+
+function readCpuTicks(): CpuTicks {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    const t = cpu.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total };
+}
+
+let prevCpuTicks = readCpuTicks();
+
+export function ottieniStatoPc() {
+  const curr = readCpuTicks();
+  const idleDelta = curr.idle - prevCpuTicks.idle;
+  const totalDelta = curr.total - prevCpuTicks.total;
+  prevCpuTicks = curr;
+
+  let cpuPercent = 0;
+  if (totalDelta > 0) {
+    cpuPercent = Math.max(0, Math.min(100, ((totalDelta - idleDelta) / totalDelta) * 100));
+  } else {
+    const coreCount = Math.max(1, os.cpus().length);
+    cpuPercent = Math.max(0, Math.min(100, (os.loadavg()[0] / coreCount) * 100));
+  }
+
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = Math.max(0, totalMem - freeMem);
+  const ramPercent = totalMem > 0 ? (usedMem / totalMem) * 100 : 0;
+
+  let diskUsedGb = 0;
+  let diskTotalGb = 0;
+  let diskPercent = 0;
+  try {
+    const st = fs.statfsSync("/");
+    const totalBytes = st.blocks * st.bsize;
+    const freeBytes = st.bfree * st.bsize;
+    const usedBytes = Math.max(0, totalBytes - freeBytes);
+    diskTotalGb = Math.round((totalBytes / 1024 ** 3) * 10) / 10;
+    diskUsedGb = Math.round((usedBytes / 1024 ** 3) * 10) / 10;
+    diskPercent = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 1000) / 10 : 0;
+  } catch {
+    // ignore disk stat errors
+  }
+
+  return {
+    cpu: Math.round(cpuPercent * 10) / 10,
+    ram_percent: Math.round(ramPercent * 10) / 10,
+    ram_used_gb: Math.round((usedMem / 1024 ** 3) * 10) / 10,
+    ram_total_gb: Math.round((totalMem / 1024 ** 3) * 10) / 10,
+    disk_percent: diskPercent,
+    disk_used_gb: diskUsedGb,
+    disk_total_gb: diskTotalGb,
+    battery_percent: null as number | null,
+    battery_plugged: null as boolean | null,
+    uptime_seconds: Math.floor((Date.now() - START_TIME) / 1000),
+  };
+}
+
+// --- Weather (Open-Meteo + Reverse Geocoding) ---
+
+function wmoToInfo(code: unknown): [string, string] {
+  const c = Number(code);
+  if (Number.isNaN(c)) return ["Variabile", "116"];
+  if (c === 0) return ["Sereno", "113"];
+  if (c === 1) return ["Prevalentemente sereno", "116"];
+  if (c === 2) return ["Parzialmente nuvoloso", "116"];
+  if (c === 3) return ["Nuvoloso", "122"];
+  if (c === 45 || c === 48) return ["Nebbia", "248"];
+  if ([51, 53, 55, 56, 57].includes(c)) return ["Pioviggine", "266"];
+  if ([61, 63, 65, 66, 67, 80, 81, 82].includes(c)) return ["Pioggia", "296"];
+  if ([71, 73, 75, 77, 85, 86].includes(c)) return ["Neve", "332"];
+  if (c >= 95) return ["Temporale", "200"];
+  return ["Variabile", "116"];
+}
+
+export async function suggerisciLocalita(query: string) {
+  const q = (query || "").trim();
+  if (q.length < 2) return [];
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=it&format=json`;
+    const resp = await fetchJsonWithTimeout(url, undefined, 5000);
+    if (resp.ok) {
+      const results = resp.data?.results || [];
+      return results
+        .filter((item: any) => Boolean(item?.name))
+        .map((item: any) => ({
+          name: String(item.name || ""),
+          admin1: String(item.admin1 || ""),
+          country: String(item.country || ""),
+          lat: item.latitude,
+          lon: item.longitude,
+        }));
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+async function reverseGeocodeNome(lat: string, lon: string): Promise<string> {
+  const latNum = Number(lat);
+  const lonNum = Number(lon);
+  const key =
+    !Number.isNaN(latNum) && !Number.isNaN(lonNum)
+      ? `${latNum.toFixed(3)},${lonNum.toFixed(3)}`
+      : `${lat.trim()},${lon.trim()}`;
+
+  const cached = reverseGeoCache.get(key);
+  if (cached) return cached;
+
+  let nome = "";
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&accept-language=it`;
+    const resp = await fetchJsonWithTimeout(url, { headers: { "User-Agent": "ATLAS-Assistant/1.5" } }, 4000);
+    if (resp.ok) {
+      const addr = resp.data?.address || {};
+      nome = String(
+        addr.village || addr.hamlet || addr.suburb || addr.town || addr.city || addr.municipality || "",
+      ).trim();
+    }
+  } catch {
+    // fallback below
+  }
+
+  if (!nome) {
+    try {
+      const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&localityLanguage=it`;
+      const resp = await fetchJsonWithTimeout(url, undefined, 4000);
+      if (resp.ok) {
+        const d = resp.data || {};
+        nome = String(d.locality || d.city || d.principalSubdivision || "").trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (nome) reverseGeoCache.set(key, nome);
+  return nome;
+}
+
+async function geocodeCittaOpenMeteo(query: string): Promise<[number, number, string] | null> {
+  const q = (query || "").trim();
+  if (!q) return null;
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=1&language=it&format=json`;
+    const resp = await fetchJsonWithTimeout(url, undefined, 5000);
+    if (resp.ok) {
+      const item = (resp.data?.results || [])[0];
+      if (item && item.latitude !== undefined && item.longitude !== undefined) {
+        return [Number(item.latitude), Number(item.longitude), String(item.name || q).trim()];
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function ottieniMeteoDettagliato(opts?: {
+  citta?: string | null;
+  lat?: string | null;
+  lon?: string | null;
+  nomeLabel?: string | null;
+}): Promise<WeatherData> {
+  const citta = opts?.citta || null;
+  const lat = opts?.lat || null;
+  const lon = opts?.lon || null;
+  const nomeLabel = opts?.nomeLabel || null;
+
+  let targetLat: number | null = null;
+  let targetLon: number | null = null;
+  let fallbackLabel = "Posizione GPS";
+
+  if (lat && lon) {
+    const la = Number(String(lat).trim());
+    const lo = Number(String(lon).trim());
+    if (!Number.isNaN(la) && !Number.isNaN(lo)) {
+      targetLat = la;
+      targetLon = lo;
+    }
+    fallbackLabel = nomeLabel || "Posizione GPS";
+  } else {
+    const cittaDefault = ottieniCittaDefault();
+    const meteoSalvato = validaNodoMeteo(ottieniImpostazioni().meteo);
+    if (!citta && meteoSalvato && meteoSalvato.modo === "manuale") {
+      if (meteoSalvato.lat !== null && meteoSalvato.lon !== null) {
+        targetLat = meteoSalvato.lat;
+        targetLon = meteoSalvato.lon;
+        fallbackLabel = meteoSalvato.nome || meteoSalvato.citta || cittaDefault;
+      } else {
+        const queryTarget = (meteoSalvato.citta || ultimaCittaGps || cittaDefault).trim();
+        fallbackLabel = queryTarget;
+        const geo = await geocodeCittaOpenMeteo(queryTarget);
+        if (geo) [targetLat, targetLon, fallbackLabel] = geo;
+      }
+    } else {
+      const queryTarget = (citta || ultimaCittaGps || cittaDefault).trim();
+      fallbackLabel = queryTarget;
+      const geo = await geocodeCittaOpenMeteo(queryTarget);
+      if (geo) [targetLat, targetLon, fallbackLabel] = geo;
+    }
+  }
+
+  if (targetLat !== null && targetLon !== null) {
+    try {
+      const params = new URLSearchParams({
+        latitude: String(targetLat),
+        longitude: String(targetLon),
+        current: "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code",
+        daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max",
+        timezone: "auto",
+        forecast_days: "4",
+      });
+      const resp = await fetchJsonWithTimeout(`https://api.open-meteo.com/v1/forecast?${params.toString()}`, undefined, 8000);
+      if (resp.ok) {
+        const data = resp.data || {};
+        const curr = data.current || {};
+        let nomeCitta: string;
+        if (nomeLabel) {
+          nomeCitta = nomeLabel;
+        } else if (lat && lon) {
+          nomeCitta = (await reverseGeocodeNome(String(targetLat), String(targetLon))) || fallbackLabel;
+        } else {
+          nomeCitta = fallbackLabel;
+        }
+
+        if (lat && lon && nomeCitta) {
+          ultimaCittaGps = nomeCitta;
+        }
+
+        const [desc, wwoCode] = wmoToInfo(curr.weather_code);
+        const daily = data.daily || {};
+        const times: string[] = daily.time || [];
+        const tMin: Array<number | null> = daily.temperature_2m_min || [];
+        const tMax: Array<number | null> = daily.temperature_2m_max || [];
+        const dCodes: Array<number | null> = daily.weather_code || [];
+        const dRain: Array<number | null> = daily.precipitation_probability_max || [];
+        const dWind: Array<number | null> = daily.wind_speed_10m_max || [];
+
+        const previsioni: WeatherForecastDay[] = times.slice(0, 3).map((dStr, i) => {
+          const [dDesc, dWwo] = wmoToInfo(dCodes[i]);
+          return {
+            date: dStr,
+            min_c: tMin[i] !== null && tMin[i] !== undefined ? Math.round(tMin[i]!) : "--",
+            max_c: tMax[i] !== null && tMax[i] !== undefined ? Math.round(tMax[i]!) : "--",
+            desc: dDesc,
+            weather_code: dWwo,
+            rain_chance: dRain[i] !== null && dRain[i] !== undefined ? Math.round(dRain[i]!) : 0,
+            wind_kmph: dWind[i] !== null && dWind[i] !== undefined ? Math.round(dWind[i]!) : "--",
+          };
+        });
+
+        const tempVal = curr.temperature_2m;
+        const feelsVal = curr.apparent_temperature;
+        const humVal = curr.relative_humidity_2m;
+        const windVal = curr.wind_speed_10m;
+
+        return {
+          citta: nomeCitta,
+          temp_c: tempVal !== null && tempVal !== undefined ? Math.round(tempVal) : "--",
+          feels_like_c:
+            feelsVal !== null && feelsVal !== undefined
+              ? Math.round(feelsVal)
+              : tempVal !== null && tempVal !== undefined
+                ? Math.round(tempVal)
+                : "--",
+          humidity: humVal !== null && humVal !== undefined ? Math.round(humVal) : "--",
+          wind_kmph: windVal !== null && windVal !== undefined ? Math.round(windVal) : "--",
+          desc,
+          weather_code: wwoCode,
+          gps: Boolean(lat && lon),
+          forecast: previsioni,
+          ok: true,
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  if (lat && lon) {
+    return ottieniMeteoDettagliato({ citta: ottieniCittaDefault() });
+  }
+
+  return {
+    citta: fallbackLabel,
+    temp_c: "--",
+    feels_like_c: "--",
+    humidity: "--",
+    wind_kmph: "--",
+    desc: "Non disponibile",
+    gps: false,
+    forecast: [],
+    ok: false,
+  };
+}
+
+// --- Web Search (DuckDuckGo HTML + Wikipedia IT fallback) ---
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function cleanDdgUrl(rawUrl: string): string {
+  if (rawUrl.includes("uddg=")) {
+    try {
+      const parsed = new URL(rawUrl.startsWith("http") ? rawUrl : `https://duckduckgo.com${rawUrl}`);
+      const uddg = parsed.searchParams.get("uddg");
+      if (uddg) return uddg;
+    } catch {
+      // ignore
+    }
+  }
+  return rawUrl;
+}
+
+export async function cercaOnline(query: string, maxResults = 4): Promise<Array<{ title: string; snippet: string; url: string }>> {
+  const risultati: Array<{ title: string; snippet: string; url: string }> = [];
+  const headers = {
+    "User-Agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Content-Type": "application/x-www-form-urlencoded",
+  };
+
+  try {
+    const body = new URLSearchParams({ q: query, kl: "it-it" }).toString();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    const resp = await fetch("https://html.duckduckgo.com/html/", {
+      method: "POST",
+      headers,
+      body,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (resp.ok) {
+      const htmlText = await resp.text();
+      const blocks = htmlText.split(/class="result\b/);
+      for (const block of blocks.slice(1)) {
+        const titleMatch = block.match(/class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+        const snippetMatch = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/i);
+        if (titleMatch && snippetMatch) {
+          const title = decodeHtmlEntities(titleMatch[2]);
+          const snippet = decodeHtmlEntities(snippetMatch[1]);
+          const url = cleanDdgUrl(decodeHtmlEntities(titleMatch[1]));
+          if (title && snippet) {
+            risultati.push({ title, snippet, url });
+            if (risultati.length >= maxResults) break;
+          }
+        }
+      }
+    }
+  } catch {
+    // fallback to Wikipedia
+  }
+
+  if (risultati.length === 0) {
+    try {
+      const wikiUrl = `https://it.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(query)}`;
+      const resp = await fetchJsonWithTimeout(wikiUrl, { headers: { "User-Agent": headers["User-Agent"] } }, 6000);
+      if (resp.ok && resp.data?.extract) {
+        risultati.push({
+          title: String(resp.data.title || query),
+          snippet: String(resp.data.extract).slice(0, 400),
+          url: String(resp.data?.content_urls?.desktop?.page || ""),
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return risultati;
+}
+
+// --- Local Actions ---
+
+async function eseguiAzione(tagAzione: string): Promise<string | null> {
+  const firstColon = tagAzione.indexOf(":");
+  const tipo = (firstColon === -1 ? tagAzione : tagAzione.slice(0, firstColon)).trim().toUpperCase();
+  const argomento = firstColon === -1 ? "" : tagAzione.slice(firstColon + 1).trim();
+
+  if (tipo === "STATO_PC") {
+    const st = ottieniStatoPc();
+    return `CPU al ${st.cpu}%, RAM al ${st.ram_percent}% (${st.ram_used_gb}/${st.ram_total_gb} GB).`;
+  }
+  if (tipo === "METEO") {
+    const m = await ottieniMeteoDettagliato({ citta: argomento || ottieniCittaDefault() });
+    if (m.ok) {
+      return `A ${m.citta} ci sono ${m.temp_c}°C, ${m.desc}.`;
+    }
+    return "Servizio meteo temporaneamente non raggiungibile.";
+  }
+  if (tipo === "MEMORIZZA" && argomento) {
+    aggiungiFatto(argomento);
+    return null;
+  }
+  if (tipo === "IMPOSTA_NOME" && argomento) {
+    aggiornaImpostazioni({ nome_utente: argomento.trim() });
+    return null;
+  }
+  if (tipo === "APRI_APP") {
+    return `L'apertura diretta di applicazioni desktop (${argomento}) è disponibile solo nell'esecuzione locale su PC.`;
+  }
+  if (tipo === "APRI_URL" && (argomento.startsWith("http://") || argomento.startsWith("https://"))) {
+    return `Puoi aprire il collegamento direttamente: ${argomento}`;
+  }
+  return null;
+}
+
+// --- AI Connectors ---
+
+function ottieniRagionamentoRapido(): boolean {
+  return Boolean(ottieniImpostazioni().ragionamento_rapido ?? true);
+}
+
+function supportsThinkingLevel(modelId: string): boolean {
+  const low = modelId.toLowerCase();
+  return low.startsWith("gemini-4-") || low.startsWith("gemini-3");
+}
+
+function buildGeminiConfig(modelId: string, systemInstruction: string, fastMode: boolean) {
+  const config: Record<string, unknown> = { systemInstruction };
+  if (supportsThinkingLevel(modelId) && !noThinkingConfigModels.has(modelId)) {
+    config.thinkingConfig = {
+      thinkingLevel: fastMode ? ThinkingLevel.LOW : ThinkingLevel.HIGH,
+    };
+  }
+  return config;
+}
+
+async function chiamaGeminiModello(
+  modello: string,
+  systemInstruction: string,
+  contents: ContentTurn[],
+  fastMode: boolean,
+): Promise<string> {
+  const ai = createGeminiClient();
+  try {
+    const response = await ai.models.generateContent({
+      model: modello,
+      contents,
+      config: buildGeminiConfig(modello, systemInstruction, fastMode),
+    });
+    return (response.text ?? "").trim();
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    if (supportsThinkingLevel(modello) && !noThinkingConfigModels.has(modello) && (err?.status === 400 || msg.includes("400"))) {
+      noThinkingConfigModels.add(modello);
+      const retry = await ai.models.generateContent({
+        model: modello,
+        contents,
+        config: { systemInstruction },
+      });
+      return (retry.text ?? "").trim();
+    }
+    throw err;
+  }
+}
+
+async function* streamGeminiModello(
+  modello: string,
+  systemInstruction: string,
+  contents: ContentTurn[],
+  fastMode: boolean,
+): AsyncGenerator<string> {
+  const ai = createGeminiClient();
+  let stream;
+  try {
+    stream = await ai.models.generateContentStream({
+      model: modello,
+      contents,
+      config: buildGeminiConfig(modello, systemInstruction, fastMode),
+    });
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    if (supportsThinkingLevel(modello) && !noThinkingConfigModels.has(modello) && (err?.status === 400 || msg.includes("400"))) {
+      noThinkingConfigModels.add(modello);
+      stream = await ai.models.generateContentStream({
+        model: modello,
+        contents,
+        config: { systemInstruction },
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  for await (const chunk of stream) {
+    const txt = chunk.text;
+    if (txt) yield txt;
+  }
+}
+
+function toOpenAiMessages(systemInstruction: string, contents: ContentTurn[]) {
+  const messages: Array<{ role: string; content: string }> = [{ role: "system", content: systemInstruction }];
+  for (const item of contents) {
+    const role = item.role === "model" ? "assistant" : "user";
+    const text = item.parts.map((p) => p.text).filter(Boolean).join("\n");
+    if (text) messages.push({ role, content: text });
+  }
+  return messages;
+}
+
+async function chiamaOpenAiCompatible(
+  baseUrl: string,
+  apiKey: string,
+  modelId: string,
+  systemInstruction: string,
+  contents: ContentTurn[],
+): Promise<string> {
+  const resp = await fetchJsonWithTimeout(
+    `${baseUrl.replace(/\/$/, "")}/chat/completions`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: modelId,
+        messages: toOpenAiMessages(systemInstruction, contents),
+      }),
+    },
+    25000,
+  );
+  if (!resp.ok) {
+    throw new Error(`[${resp.status}] ${resp.data?.error?.message || resp.text}`);
+  }
+  return String(resp.data?.choices?.[0]?.message?.content || "").trim();
+}
+
+async function* streamOpenAiCompatible(
+  baseUrl: string,
+  apiKey: string,
+  modelId: string,
+  systemInstruction: string,
+  contents: ContentTurn[],
+): AsyncGenerator<string> {
+  const resp = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: modelId,
+      messages: toOpenAiMessages(systemInstruction, contents),
+      stream: true,
+    }),
+  });
+  if (!resp.ok || !resp.body) {
+    const errText = await resp.text();
+    throw new Error(`[${resp.status}] ${errText}`);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() || "";
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const raw = line.slice(5).trim();
+      if (!raw || raw === "[DONE]") continue;
+      try {
+        const obj = JSON.parse(raw);
+        const delta = obj?.choices?.[0]?.delta?.content;
+        if (delta) yield String(delta);
+      } catch {
+        // ignore partial JSON
+      }
+    }
+  }
+}
+
+async function chiamaAnthropic(
+  apiKey: string,
+  modelId: string,
+  systemInstruction: string,
+  contents: ContentTurn[],
+): Promise<string> {
+  const messages = contents
+    .map((item) => ({
+      role: item.role === "model" ? "assistant" : "user",
+      content: item.parts.map((p) => p.text).filter(Boolean).join("\n"),
+    }))
+    .filter((m) => m.content);
+
+  const resp = await fetchJsonWithTimeout(
+    "https://api.anthropic.com/v1/messages",
+    {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: modelId,
+        max_tokens: 2048,
+        system: systemInstruction,
+        messages,
+      }),
+    },
+    25000,
+  );
+  if (!resp.ok) {
+    throw new Error(`[${resp.status}] ${resp.data?.error?.message || resp.text}`);
+  }
+  const blocks: Array<{ type: string; text?: string }> = resp.data?.content || [];
+  return blocks
+    .filter((b) => b.type === "text" && b.text)
+    .map((b) => b.text)
+    .join("")
+    .trim();
+}
+
+async function* streamAnthropic(
+  apiKey: string,
+  modelId: string,
+  systemInstruction: string,
+  contents: ContentTurn[],
+): AsyncGenerator<string> {
+  const messages = contents
+    .map((item) => ({
+      role: item.role === "model" ? "assistant" : "user",
+      content: item.parts.map((p) => p.text).filter(Boolean).join("\n"),
+    }))
+    .filter((m) => m.content);
+
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: modelId,
+      max_tokens: 2048,
+      system: systemInstruction,
+      messages,
+      stream: true,
+    }),
+  });
+  if (!resp.ok || !resp.body) {
+    const errText = await resp.text();
+    throw new Error(`[${resp.status}] ${errText}`);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() || "";
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const raw = line.slice(5).trim();
+      if (!raw) continue;
+      try {
+        const obj = JSON.parse(raw);
+        if (obj?.type === "content_block_delta" && obj?.delta?.text) {
+          yield String(obj.delta.text);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+async function chiamaAi(systemInstruction: string, contents: ContentTurn[]): Promise<string> {
+  const [provider, modello] = await ottieniModelloAiAttivo();
+  const fastMode = ottieniRagionamentoRapido();
+  const gKey = ottieniGeminiApiKey();
+  const grKey = ottieniGroqApiKey();
+  const oaKey = ottieniOpenAiApiKey();
+  const anKey = ottieniAnthropicApiKey();
+
+  const tentativi: Array<[string, string]> = [[provider, modello]];
+  if (provider === "gemini") {
+    for (const fb of ["gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-flash-latest"]) {
+      if (!tentativi.some(([p, m]) => p === "gemini" && m === fb)) {
+        tentativi.push(["gemini", fb]);
+      }
+    }
+  }
+
+  const runAttempt = async (prov: string, mod: string): Promise<string | null> => {
+    if (prov === "gemini") {
+      if (!chiaveValida(gKey)) return null;
+      return chiamaGeminiModello(mod, systemInstruction, contents, fastMode);
+    }
+    if (prov === "groq") {
+      if (!chiaveValida(grKey)) return null;
+      return chiamaOpenAiCompatible("https://api.groq.com/openai/v1", grKey, mod, systemInstruction, contents);
+    }
+    if (prov === "openai") {
+      if (!chiaveValida(oaKey)) return null;
+      return chiamaOpenAiCompatible("https://api.openai.com/v1", oaKey, mod, systemInstruction, contents);
+    }
+    if (prov === "anthropic") {
+      if (!chiaveValida(anKey)) return null;
+      return chiamaAnthropic(anKey, mod, systemInstruction, contents);
+    }
+    return null;
+  };
+
+  let ultimoErrore = "Nessun provider AI disponibile";
+  for (const [prov, mod] of tentativi) {
+    try {
+      const res = await runAttempt(prov, mod);
+      if (res !== null) return res;
+    } catch (err) {
+      ultimoErrore = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  throw new Error(ultimoErrore);
+}
+
+async function* streamAi(systemInstruction: string, contents: ContentTurn[]): AsyncGenerator<string> {
+  const [provider, modello] = await ottieniModelloAiAttivo();
+  const fastMode = ottieniRagionamentoRapido();
+  const gKey = ottieniGeminiApiKey();
+  const grKey = ottieniGroqApiKey();
+  const oaKey = ottieniOpenAiApiKey();
+  const anKey = ottieniAnthropicApiKey();
+
+  const tentativi: Array<[string, string]> = [[provider, modello]];
+  if (provider === "gemini") {
+    for (const fb of ["gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-flash-latest"]) {
+      if (!tentativi.some(([p, m]) => p === "gemini" && m === fb)) {
+        tentativi.push(["gemini", fb]);
+      }
+    }
+  }
+
+  const openStream = (prov: string, mod: string): AsyncGenerator<string> | null => {
+    if (prov === "gemini" && chiaveValida(gKey)) {
+      return streamGeminiModello(mod, systemInstruction, contents, fastMode);
+    }
+    if (prov === "groq" && chiaveValida(grKey)) {
+      return streamOpenAiCompatible("https://api.groq.com/openai/v1", grKey, mod, systemInstruction, contents);
+    }
+    if (prov === "openai" && chiaveValida(oaKey)) {
+      return streamOpenAiCompatible("https://api.openai.com/v1", oaKey, mod, systemInstruction, contents);
+    }
+    if (prov === "anthropic" && chiaveValida(anKey)) {
+      return streamAnthropic(anKey, mod, systemInstruction, contents);
+    }
+    return null;
+  };
+
+  let ultimoErrore = "Nessun provider AI disponibile";
+  for (const [prov, mod] of tentativi) {
+    let emitted = false;
+    try {
+      const gen = openStream(prov, mod);
+      if (!gen) continue;
+      for await (const chunk of gen) {
+        emitted = true;
+        yield chunk;
+      }
+      if (emitted) return;
+    } catch (err) {
+      ultimoErrore = err instanceof Error ? err.message : String(err);
+      if (emitted) throw err;
+    }
+  }
+
+  throw new Error(ultimoErrore);
+}
+
+function formattaContestoMeteo(weatherContext: WeatherData | null | undefined): string {
+  if (!weatherContext || !weatherContext.ok) {
+    return "Località GPS non disponibile al momento.";
+  }
+  if (!weatherContext.gps && !weatherContext.manual) {
+    return "Località GPS non ancora rilevata.";
+  }
+  const citta = weatherContext.citta || "Località attuale";
+  const origine = weatherContext.gps ? "GPS" : "impostazione manuale";
+  const righe = [
+    `Località attuale (${origine}): ${citta}.`,
+    `Meteo attuale: ${weatherContext.temp_c ?? "--"}°C (percepita ${weatherContext.feels_like_c ?? "--"}°C), ` +
+      `${weatherContext.desc ?? "--"}, umidità ${weatherContext.humidity ?? "--"}%, ` +
+      `vento ${weatherContext.wind_kmph ?? "--"} km/h.`,
+  ];
+  const forecast = weatherContext.forecast || [];
+  if (forecast.length > 0) {
+    const prev = forecast
+      .slice(0, 3)
+      .map(
+        (d) =>
+          `${d.date || ""}: ${d.desc || "--"} (${d.min_c ?? "--"}°/${d.max_c ?? "--"}°C, pioggia ${d.rain_chance ?? 0}%, vento ${d.wind_kmph ?? "--"} km/h)`,
+      );
+    righe.push(`Previsioni prossimi giorni: ${prev.join("; ")}`);
+  }
+  return righe.join("\n");
+}
+
+function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherData | null | undefined): string {
+  const nomeUtente = ottieniNomeUtente();
+  const oraAttuale = formatDateTimeNow();
+  const fattiTesto = memoria.fatti.length
+    ? memoria.fatti
+        .slice(-20)
+        .map((f) => `- ${f.testo}`)
+        .join("\n")
+    : "Nessun fatto memorizzato al momento.";
+
+  const istruzioneNome = nomeUtente
+    ? `L'utente si chiama '${nomeUtente}'. Conosci il suo nome, ma NON pronunciare né scrivere mai il suo nome nelle risposte (nemmeno nei saluti), a meno che non te lo chieda esplicitamente.`
+    : "Non conosci ancora il nome dell'utente. Se l'utente si presenta o dice come chiamarlo, rispondi chiamandolo con quel nome e aggiungi alla fine della risposta: [AZIONE:IMPOSTA_NOME:NomeUtente]";
+
+  const contestoMeteo = formattaContestoMeteo(weatherContext);
+
+  return (
+    `Sei ATLAS, un assistente personale AI elegante, brillante e preciso. ` +
+    `Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre utile. ` +
+    `${istruzioneNome} Data e ora attuali: ${oraAttuale}.\n\n` +
+    `POSIZIONE E METEO LOCALE:\n${contestoMeteo}\n\n` +
+    `MEMORIA A LUNGO TERMINE (fatti e preferenze dell'utente):\n${fattiTesto}\n\n` +
+    `REGOLE DI RAGIONAMENTO:\n` +
+    `- Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).\n` +
+    `- Se l'utente chiede che tempo fa o le previsioni senza specificare una città: se in POSIZIONE E METEO LOCALE hai i dati della località attuale, usali direttamente per rispondere; se invece la località GPS non è disponibile, chiedi gentilmente di quale località desidera le previsioni.\n` +
+    `- Se la domanda richiede altre informazioni aggiornate, notizie, meteo di una città diversa o dati reali dal web che non conosci con certezza, rispondi SOLO con: [RICERCA:query ottimizzata per Google/DuckDuckGo]\n` +
+    `- Se l'utente ti chiede di ricordare qualcosa di personale, preferenze o appunti, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]\n` +
+    `- Se l'utente chiede di eseguire un comando sul PC, aggiungi alla fine uno di questi tag:\n` +
+    `  [AZIONE:APRI_APP:nome] (notepad, calc, explorer, chrome, edge, paint)\n` +
+    `  [AZIONE:APRI_URL:https://...]\n` +
+    `  [AZIONE:STATO_PC]\n` +
+    `  [AZIONE:METEO:citta]\n`
+  );
+}
+
+function hasAnyProviderKey(): boolean {
+  return (
+    chiaveValida(ottieniGeminiApiKey()) ||
+    chiaveValida(ottieniGroqApiKey()) ||
+    chiaveValida(ottieniOpenAiApiKey()) ||
+    chiaveValida(ottieniAnthropicApiKey())
+  );
+}
+
+export async function ragionaERispondi(messaggioUtente: string, weatherContext?: WeatherData | null) {
+  if (!hasAnyProviderKey()) {
+    return {
+      risposta:
+        "Mi dispiace, non risulta configurata nessuna API Key sul server (GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY o ANTHROPIC_API_KEY).",
+      fonti: [] as FonteWeb[],
+      azione: null as string | null,
+      nome_utente: ottieniNomeUtente(),
+    };
+  }
+
+  const memoria = caricaMemoria();
+  const istruzioniSistema = buildSystemInstruction(memoria, weatherContext);
+  const contents: ContentTurn[] = memoria.conversazione.slice(-14).map((msg) => ({
+    role: msg.role,
+    parts: [{ text: msg.text }],
+  }));
+  contents.push({ role: "user", parts: [{ text: messaggioUtente }] });
+
+  let fonti: FonteWeb[] = [];
+  let azioneEseguita: string | null = null;
+
+  try {
+    const primaRisposta = await chiamaAi(istruzioniSistema, contents);
+    let rispostaFinale = primaRisposta;
+
+    const matchRicerca = primaRisposta.match(/\[RICERCA:([^\]]+)\]/i);
+    if (matchRicerca) {
+      const query = matchRicerca[1].trim();
+      const risultatiWeb = await cercaOnline(query);
+      fonti = risultatiWeb.filter((r) => r.url).map((r) => ({ title: r.title, url: r.url }));
+      const contestoWeb = risultatiWeb.length
+        ? risultatiWeb.map((r) => `- ${r.title}: ${r.snippet} (Fonte: ${r.url})`).join("\n")
+        : "Nessun risultato trovato online.";
+
+      contents.push({ role: "model", parts: [{ text: primaRisposta }] });
+      contents.push({
+        role: "user",
+        parts: [
+          {
+            text:
+              `Ecco i risultati della ricerca online per '${query}':\n${contestoWeb}\n\n` +
+              `Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il tag [RICERCA:...].`,
+          },
+        ],
+      });
+      rispostaFinale = await chiamaAi(istruzioniSistema, contents);
+    }
+
+    const matchAzione = rispostaFinale.match(/\[AZIONE:([^\]]+)\]/i);
+    let testoPulito = rispostaFinale
+      .replace(/\[AZIONE:[^\]]+\]/gi, "")
+      .replace(/\[RICERCA:[^\]]+\]/gi, "")
+      .trim();
+
+    if (matchAzione) {
+      azioneEseguita = matchAzione[1];
+      const esito = await eseguiAzione(azioneEseguita);
+      if (esito) {
+        testoPulito = `${testoPulito} ${esito}`.trim();
+      }
+    }
+
+    const memAgg = caricaMemoria();
+    const oraMsg = formatTimeNow();
+    memAgg.conversazione.push({ role: "user", text: messaggioUtente, time: oraMsg });
+    memAgg.conversazione.push({ role: "model", text: testoPulito, time: oraMsg });
+    memAgg.conversazione = memAgg.conversazione.slice(-60);
+    salvaMemoria(memAgg);
+
+    return {
+      risposta: testoPulito,
+      fonti,
+      azione: azioneEseguita,
+      nome_utente: ottieniNomeUtente(),
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      risposta: `Mi dispiace, si è verificato un errore nei sistemi: ${msg}`,
+      fonti: [] as FonteWeb[],
+      azione: null as string | null,
+      nome_utente: ottieniNomeUtente(),
+    };
+  }
+}
+
+function safeVisibleLen(buf: string, checkRicerca = true): number {
+  const stripped = buf.trimStart();
+  if (checkRicerca) {
+    const up = stripped.toUpperCase();
+    if (up.length < 10 && "[RICERCA:".startsWith(up)) return 0;
+    if (up.startsWith("[RICERCA:")) return 0;
+  }
+  const idx = buf.lastIndexOf("[");
+  if (idx !== -1 && !buf.slice(idx).includes("]")) {
+    const tail = buf.slice(idx).toUpperCase();
+    if (
+      "[AZIONE:".startsWith(tail) ||
+      tail.startsWith("[AZIONE:") ||
+      "[RICERCA:".startsWith(tail) ||
+      tail.startsWith("[RICERCA:")
+    ) {
+      return idx;
+    }
+  }
+  return buf.length;
+}
+
+export async function* ragionaERispondiStream(messaggioUtente: string, weatherContext?: WeatherData | null) {
+  if (!hasAnyProviderKey()) {
+    yield {
+      type: "done",
+      risposta:
+        "Mi dispiace, non risulta configurata nessuna API Key sul server (GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY o ANTHROPIC_API_KEY).",
+      fonti: [] as FonteWeb[],
+      azione: null as string | null,
+      nome_utente: ottieniNomeUtente(),
+    };
+    return;
+  }
+
+  const memoria = caricaMemoria();
+  const istruzioniSistema = buildSystemInstruction(memoria, weatherContext);
+  const contents: ContentTurn[] = memoria.conversazione.slice(-14).map((msg) => ({
+    role: msg.role,
+    parts: [{ text: msg.text }],
+  }));
+  contents.push({ role: "user", parts: [{ text: messaggioUtente }] });
+
+  let fonti: FonteWeb[] = [];
+  let azioneEseguita: string | null = null;
+
+  try {
+    let rawBuf = "";
+    let emittedLen = 0;
+    let isSearch = false;
+
+    for await (const chunk of streamAi(istruzioniSistema, contents)) {
+      rawBuf += chunk;
+      if (!isSearch && rawBuf.trimStart().toUpperCase().startsWith("[RICERCA:")) {
+        isSearch = true;
+      }
+      if (isSearch) continue;
+      const cleanNow = rawBuf.replace(/\[AZIONE:[^\]]*\]/gi, "");
+      const safeEnd = safeVisibleLen(cleanNow, true);
+      if (safeEnd > emittedLen) {
+        const delta = cleanNow.slice(emittedLen, safeEnd);
+        emittedLen = safeEnd;
+        if (delta) yield { type: "delta", text: delta };
+      }
+    }
+
+    const matchRicerca = rawBuf.match(/\[RICERCA:([^\]]+)\]/i);
+    if (matchRicerca) {
+      const query = matchRicerca[1].trim();
+      yield { type: "status", text: "Ricerca sul web in corso..." };
+      const risultatiWeb = await cercaOnline(query);
+      fonti = risultatiWeb.filter((r) => r.url).map((r) => ({ title: r.title, url: r.url }));
+      const contestoWeb = risultatiWeb.length
+        ? risultatiWeb.map((r) => `- ${r.title}: ${r.snippet} (Fonte: ${r.url})`).join("\n")
+        : "Nessun risultato trovato online.";
+
+      contents.push({ role: "model", parts: [{ text: rawBuf }] });
+      contents.push({
+        role: "user",
+        parts: [
+          {
+            text:
+              `Ecco i risultati della ricerca online per '${query}':\n${contestoWeb}\n\n` +
+              `Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il tag [RICERCA:...].`,
+          },
+        ],
+      });
+
+      rawBuf = "";
+      emittedLen = 0;
+      yield { type: "status", text: "Sintesi della risposta..." };
+      for await (const chunk of streamAi(istruzioniSistema, contents)) {
+        rawBuf += chunk;
+        const cleanNow = rawBuf.replace(/\[AZIONE:[^\]]*\]/gi, "").replace(/\[RICERCA:[^\]]*\]/gi, "");
+        const safeEnd = safeVisibleLen(cleanNow, false);
+        if (safeEnd > emittedLen) {
+          const delta = cleanNow.slice(emittedLen, safeEnd);
+          emittedLen = safeEnd;
+          if (delta) yield { type: "delta", text: delta };
+        }
+      }
+    }
+
+    const matchAzione = rawBuf.match(/\[AZIONE:([^\]]+)\]/i);
+    let testoPulito = rawBuf
+      .replace(/\[AZIONE:[^\]]+\]/gi, "")
+      .replace(/\[RICERCA:[^\]]+\]/gi, "")
+      .trim();
+
+    if (matchAzione) {
+      azioneEseguita = matchAzione[1];
+      const esito = await eseguiAzione(azioneEseguita);
+      if (esito) {
+        testoPulito = `${testoPulito} ${esito}`.trim();
+      }
+    }
+
+    const memAgg = caricaMemoria();
+    const oraMsg = formatTimeNow();
+    memAgg.conversazione.push({ role: "user", text: messaggioUtente, time: oraMsg });
+    memAgg.conversazione.push({ role: "model", text: testoPulito, time: oraMsg });
+    memAgg.conversazione = memAgg.conversazione.slice(-60);
+    salvaMemoria(memAgg);
+
+    yield {
+      type: "done",
+      risposta: testoPulito,
+      fonti,
+      azione: azioneEseguita,
+      nome_utente: ottieniNomeUtente(),
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    yield {
+      type: "done",
+      risposta: `Mi dispiace, si è verificato un errore nei sistemi: ${msg}`,
+      fonti: [] as FonteWeb[],
+      azione: null as string | null,
+      nome_utente: ottieniNomeUtente(),
+    };
+  }
+}
+
+// --- Text-to-Speech (Gemini 3.8 Flash Lite TTS) ---
+
+function normalizeVoiceId(voiceId: string): string {
+  const trimmed = (voiceId || "").trim();
+  if (VOCI_GEMINI.some((v) => v.id === trimmed)) return trimmed;
+  if (trimmed in LEGACY_VOICE_MAP) return LEGACY_VOICE_MAP[trimmed];
+  return VOCE_ATLAS;
+}
+
+export function ottieniVociDisponibili() {
+  return VOCI_GEMINI.map((v) => ({ id: v.id, label: v.label }));
+}
+
+export function ottieniVoceCorrente(): string {
+  return normalizeVoiceId(ottieniImpostazioni().voce || VOCE_ATLAS);
+}
+
+export function impostaVoceCorrente(voceId: string): string {
+  const normalized = normalizeVoiceId(voceId);
+  aggiornaImpostazioni({ voce: normalized });
+  return normalized;
+}
+
+export async function generaAudio(testo: string, voce?: string | null): Promise<{ audio: Buffer; mimetype: string }> {
+  if (!chiaveValida(ottieniGeminiApiKey())) {
+    throw new Error("GEMINI_API_KEY non configurata per la sintesi vocale server-side.");
+  }
+
+  const voiceId = normalizeVoiceId(voce || ottieniVoceCorrente());
+  const voiceMeta = VOCI_GEMINI.find((v) => v.id === voiceId) || VOCI_GEMINI[0];
+  const ai = createGeminiClient();
+
+  const response = await ai.models.generateContent({
+    model: "gemini-3.8-flash-lite-tts",
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: testo,
+            speechMetadata: {
+              style: voiceMeta.style,
+            },
+          } as any,
+        ],
+      },
+    ],
+    config: {
+      responseModalities: ["AUDIO"],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: voiceId,
+          },
+        },
+      },
+    },
+  });
+
+  const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+  if (!base64Audio) {
+    throw new Error("Nessun dato audio restituito dal modello TTS.");
+  }
+
+  return {
+    audio: Buffer.from(base64Audio, "base64"),
+    mimetype: "audio/wav",
+  };
+}
+
+export function resetCaches(): void {
+  modelliGeminiCache = { key: "", ts: 0, data: null };
+  multiModelliCache = { sig: "", ts: 0, data: null };
+}

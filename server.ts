@@ -1,0 +1,282 @@
+import fs from "node:fs";
+import path from "node:path";
+import express from "express";
+import type { Request, Response, NextFunction } from "express";
+import * as brain from "./src/brain.ts";
+
+const app = express();
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = "0.0.0.0";
+
+const STATIC_DIR = path.join(brain.BASE_DIR, "static");
+const TEMPLATE_PATH = path.join(brain.BASE_DIR, "templates", "index.html");
+
+app.use(express.json({ limit: "2mb" }));
+
+// Disable caching on "/" and "/static/*" to match original server.py behavior
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path === "/" || req.path.startsWith("/static/")) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    res.setHeader("Pragma", "no-cache");
+  }
+  next();
+});
+
+app.use("/static", express.static(STATIC_DIR, { maxAge: 0, etag: false }));
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getAssetVersion(): number {
+  try {
+    const cssStat = fs.statSync(path.join(STATIC_DIR, "style.css"));
+    const jsStat = fs.statSync(path.join(STATIC_DIR, "app.js"));
+    return Math.floor(Math.max(cssStat.mtimeMs, jsStat.mtimeMs) / 1000);
+  } catch {
+    return Math.floor(Date.now() / 1000);
+  }
+}
+
+app.get("/", (_req: Request, res: Response) => {
+  try {
+    const rawHtml = fs.readFileSync(TEMPLATE_PATH, "utf-8");
+    const nomeUtente = brain.ottieniNomeUtente() || "Signore";
+    const assetV = String(getAssetVersion());
+    const safeJsonNome = JSON.stringify(nomeUtente).replace(/</g, "\\u003c");
+
+    const rendered = rawHtml
+      .replace(/\{\{\s*asset_v\s*\}\}/g, assetV)
+      .replace(/\{\{\s*nome_utente\s*\|\s*tojson\s*\}\}/g, safeJsonNome)
+      .replace(/\{\{\s*nome_utente\s*\}\}/g, escapeHtml(nomeUtente));
+
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.send(rendered);
+  } catch (err) {
+    res.status(500).send("Impossibile caricare l'interfaccia ATLAS.");
+  }
+});
+
+app.get("/manifest.json", (_req: Request, res: Response) => {
+  res.type("application/manifest+json");
+  res.sendFile(path.join(STATIC_DIR, "manifest.json"));
+});
+
+app.get("/sw.js", (_req: Request, res: Response) => {
+  res.setHeader("Service-Worker-Allowed", "/");
+  res.type("application/javascript");
+  res.sendFile(path.join(STATIC_DIR, "sw.js"));
+});
+
+app.get("/api/status", (_req: Request, res: Response) => {
+  res.json(brain.ottieniStatoPc());
+});
+
+app.get("/api/weather", async (req: Request, res: Response) => {
+  const citta = typeof req.query.citta === "string" ? req.query.citta : null;
+  const lat = typeof req.query.lat === "string" ? req.query.lat : null;
+  const lon = typeof req.query.lon === "string" ? req.query.lon : null;
+  const nome = typeof req.query.nome === "string" ? req.query.nome : null;
+  const data = await brain.ottieniMeteoDettagliato({ citta, lat, lon, nomeLabel: nome });
+  res.json(data);
+});
+
+app.get("/api/weather/suggest", async (req: Request, res: Response) => {
+  const q = typeof req.query.q === "string" ? req.query.q : "";
+  const suggestions = await brain.suggerisciLocalita(q);
+  res.json(suggestions);
+});
+
+app.get("/api/memory", (_req: Request, res: Response) => {
+  res.json(brain.caricaMemoria());
+});
+
+app.post("/api/memory", (req: Request, res: Response) => {
+  const testo = String(req.body?.testo ?? "").trim();
+  if (!testo) {
+    res.status(400).json({ errore: "Testo vuoto" });
+    return;
+  }
+  const voce = brain.aggiungiFatto(testo);
+  res.status(201).json(voce);
+});
+
+app.delete("/api/memory/:fattoId", (req: Request, res: Response) => {
+  const fattoId = Number(req.params.fattoId);
+  if (Number.isNaN(fattoId)) {
+    res.status(400).json({ eliminato: false });
+    return;
+  }
+  const ok = brain.eliminaFatto(fattoId);
+  res.json({ eliminato: ok });
+});
+
+app.post("/api/chat", async (req: Request, res: Response) => {
+  const messaggio = String(req.body?.message ?? "").trim();
+  if (!messaggio) {
+    res.status(400).json({ errore: "Messaggio vuoto" });
+    return;
+  }
+  const risultato = await brain.ragionaERispondi(messaggio, req.body?.weather_context ?? null);
+  res.json(risultato);
+});
+
+app.post("/api/chat/stream", async (req: Request, res: Response) => {
+  const messaggio = String(req.body?.message ?? "").trim();
+  if (!messaggio) {
+    res.status(400).json({ errore: "Messaggio vuoto" });
+    return;
+  }
+  const weatherCtx = req.body?.weather_context ?? null;
+
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  try {
+    for await (const evt of brain.ragionaERispondiStream(messaggio, weatherCtx)) {
+      res.write(`data: ${JSON.stringify(evt)}\n\n`);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.write(
+      `data: ${JSON.stringify({
+        type: "done",
+        risposta: `Mi dispiace, si è verificato un errore nei sistemi: ${msg}`,
+        fonti: [],
+        azione: null,
+        nome_utente: brain.ottieniNomeUtente(),
+      })}\n\n`,
+    );
+  } finally {
+    res.end();
+  }
+});
+
+app.post("/api/chat/clear", (_req: Request, res: Response) => {
+  brain.cancellaConversazione();
+  res.json({ ok: true });
+});
+
+app.post("/api/chat/truncate", (req: Request, res: Response) => {
+  const keepCount = Number(req.body?.keep_count ?? 0) || 0;
+  const msgs = brain.troncaConversazione(keepCount);
+  res.json({ ok: true, count: msgs.length });
+});
+
+app.post("/api/chat/fork", async (req: Request, res: Response) => {
+  const keepCount = Number(req.body?.keep_count ?? 0) || 0;
+  const msgs = await brain.biforcaChat(keepCount);
+  res.json({ ok: true, messaggi: msgs });
+});
+
+app.get("/api/chats", (_req: Request, res: Response) => {
+  res.json(brain.ottieniChatSalvate());
+});
+
+app.post("/api/chats/new", async (_req: Request, res: Response) => {
+  const salvata = await brain.salvaENuovaChat();
+  res.json({ ok: true, salvata });
+});
+
+app.post("/api/chats/:chatId/open", async (req: Request, res: Response) => {
+  const chatId = String(req.params.chatId || "");
+  const chat = await brain.apriChatSalvata(chatId);
+  if (!chat) {
+    res.status(404).json({ errore: "Chat non trovata" });
+    return;
+  }
+  res.json({ ok: true, chat });
+});
+
+app.delete("/api/chats/:chatId", (req: Request, res: Response) => {
+  const chatId = String(req.params.chatId || "");
+  const ok = brain.eliminaChatSalvata(chatId);
+  res.json({ eliminata: ok });
+});
+
+app.get("/api/settings", async (_req: Request, res: Response) => {
+  res.json(await brain.ottieniImpostazioniComplete());
+});
+
+app.post("/api/settings", async (req: Request, res: Response) => {
+  const dati = req.body && typeof req.body === "object" ? req.body : {};
+  brain.aggiornaImpostazioni(dati);
+  res.json(await brain.ottieniImpostazioniComplete());
+});
+
+const handleAiModels = async (req: Request, res: Response) => {
+  const forceRefresh = req.method === "POST" ? Boolean(req.body?.force_refresh) : false;
+  res.json(await brain.ottieniTuttiModelliAi(forceRefresh));
+};
+
+app.get("/api/ai/models", handleAiModels);
+app.post("/api/ai/models", handleAiModels);
+app.get("/api/gemini/models", handleAiModels);
+app.post("/api/gemini/models", handleAiModels);
+
+app.get("/api/voices", (_req: Request, res: Response) => {
+  res.json({
+    voices: brain.ottieniVociDisponibili(),
+    current: brain.ottieniVoceCorrente(),
+  });
+});
+
+app.post("/api/voices/select", (req: Request, res: Response) => {
+  const voce = String(req.body?.voice ?? "").trim();
+  if (!voce) {
+    res.status(400).json({ errore: "Voce non valida" });
+    return;
+  }
+  const current = brain.impostaVoceCorrente(voce);
+  res.json({ ok: true, current });
+});
+
+app.post("/api/tts", async (req: Request, res: Response) => {
+  const testo = String(req.body?.text ?? "").trim();
+  const voce = typeof req.body?.voice === "string" && req.body.voice.trim() ? req.body.voice.trim() : null;
+  if (!testo) {
+    res.status(400).json({ errore: "Testo vuoto" });
+    return;
+  }
+  try {
+    const { audio, mimetype } = await brain.generaAudio(testo, voce);
+    res.setHeader("Content-Type", mimetype);
+    res.send(audio);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ errore: msg });
+  }
+});
+
+app.post("/api/tts/local", (_req: Request, res: Response) => {
+  res.json({ ok: true });
+});
+
+app.post("/api/restart", (_req: Request, res: Response) => {
+  brain.resetCaches();
+  res.json({ ok: true });
+});
+
+app.post("/api/shutdown", (_req: Request, res: Response) => {
+  res.json({ ok: true });
+});
+
+async function startServer() {
+  await brain.salvaENuovaChat();
+  app.listen(PORT, HOST, () => {
+    console.log(`ATLAS HUD active on http://${HOST}:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error("Failed to start ATLAS server:", err);
+  process.exit(1);
+});
