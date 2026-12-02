@@ -16,16 +16,16 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows (.exe / .zip)
+    name: Build Windows (.zip portabile)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python 3.14
-        uses: actions/setup-python@v5
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.14"
+          node-version: "22"
 
       - name: Determina versione SemVer
         id: ver
@@ -38,14 +38,13 @@ jobs:
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Prepara venv e dipendenze
+      - name: Installa dipendenze e verifica TypeScript
         shell: pwsh
         run: |
-          python -m venv venv
-          .\venv\Scripts\python.exe -m pip install --upgrade pip
-          .\venv\Scripts\pip.exe install -r requirements.txt -r requirements-build.txt
+          npm install --no-audit --no-fund
+          npm run lint
 
-      - name: Compila Windows con build_windows.ps1
+      - name: Compila pacchetto Windows con build_windows.ps1
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File .\build_windows.ps1 -Version "${{ steps.ver.outputs.version }}"
@@ -57,11 +56,16 @@ jobs:
           path: dists/windows/Atlas-Windows-v*-x64.zip
 
   build-linux:
-    name: Build Linux (.tar.gz)
+    name: Build Linux (.tar.gz portabile)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Determina versione SemVer
         id: ver
@@ -73,17 +77,16 @@ jobs:
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Installa dipendenze di sistema Linux
+      - name: Installa dipendenze e verifica TypeScript
         run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-venv python3-dev libgtk-3-dev libwebkit2gtk-4.1-dev libgirepository1.0-dev libcairo2-dev
+          npm install --no-audit --no-fund
+          npm run lint
 
-      - name: Compila Linux con build_linux.sh
+      - name: Compila pacchetto Linux con build_linux.sh
         run: |
           VER="${{ steps.ver.outputs.version }}"
           chmod +x build_linux.sh
-          ./build_linux.sh
-          mv dists/linux/Atlas-Linux-x64.tar.gz "dists/linux/Atlas-Linux-v${VER}-x64.tar.gz"
+          ./build_linux.sh "$VER"
 
       - name: Carica artefatto Linux
         uses: actions/upload-artifact@v4
@@ -182,10 +185,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python 3.14
-        uses: actions/setup-python@v5
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.14"
+          node-version: "22"
 
       - name: Determina versione SemVer
         id: ver
@@ -197,30 +200,63 @@ jobs:
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Installa dipendenze Python
+      - name: Installa dipendenze e verifica TypeScript
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-build.txt
+          npm install --no-audit --no-fund
+          npm run lint
 
-      - name: Compila Atlas.app con PyInstaller
+      - name: Crea bundle Atlas.app portabile
         run: |
           VER="${{ steps.ver.outputs.version }}"
-          mkdir -p dists/macos
-          EXTRA_ARGS=""
-          if python -c "import piper" 2>/dev/null; then
-            EXTRA_ARGS="--collect-all piper"
+          APP_DIR="dists/macos/Atlas-v${VER}.app"
+          RES_DIR="${APP_DIR}/Contents/Resources"
+          MACOS_DIR="${APP_DIR}/Contents/MacOS"
+          mkdir -p "$RES_DIR" "$MACOS_DIR"
+
+          cp "$(command -v node)" "${RES_DIR}/node"
+          chmod +x "${RES_DIR}/node"
+          for f in server.ts package.json tsconfig.json metadata.json .env.example; do
+            if [ -f "$f" ]; then cp "$f" "${RES_DIR}/$f"; fi
+          done
+          for d in src templates static node_modules; do
+            if [ -d "$d" ]; then cp -R "$d" "${RES_DIR}/$d"; fi
+          done
+
+          cat <<EOF > "${APP_DIR}/Contents/Info.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>Atlas</string>
+            <key>CFBundleIdentifier</key><string>com.atlas.assistant</string>
+            <key>CFBundleName</key><string>ATLAS</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+          </dict>
+          </plist>
+          EOF
+
+          cat <<'EOF' > "${MACOS_DIR}/Atlas"
+          #!/usr/bin/env bash
+          CONTENTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+          RES_DIR="${CONTENTS_DIR}/Resources"
+          cd "$RES_DIR" || exit 1
+          if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+            cp ".env.example" ".env"
           fi
-          pyinstaller --noconfirm --clean --windowed --onedir \
-            --name "Atlas-v${VER}" \
-            --osx-bundle-identifier "com.atlas.assistant" \
-            --add-data "templates:templates" \
-            --add-data "static:static" \
-            --add-data ".env.example:." \
-            $EXTRA_ARGS \
-            --collect-all edge_tts \
-            --collect-all webview \
-            --distpath "dists/macos" \
-            desktop_app.py
+          (
+            for _ in $(seq 1 40); do
+              if "${RES_DIR}/node" -e "fetch('http://127.0.0.1:3000/api/settings').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))" >/dev/null 2>&1; then
+                open "http://localhost:3000" >/dev/null 2>&1 &
+                break
+              fi
+              sleep 0.25
+            done
+          ) &
+          exec "${RES_DIR}/node" "${RES_DIR}/server.ts"
+          EOF
+          chmod +x "${MACOS_DIR}/Atlas"
 
       - name: Crea immagine disco .dmg
         run: |

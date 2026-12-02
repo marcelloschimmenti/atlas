@@ -5,7 +5,11 @@ memoria_atlas.json
 *.keystore
 mobile_android/android/keystore.properties
 
-# Ambienti virtuali e cache Python
+# Dipendenze e build Node.js / TypeScript
+node_modules/
+dist/
+
+# Ambienti virtuali e cache Python (legacy)
 venv/
 venv_linux/
 __pycache__/

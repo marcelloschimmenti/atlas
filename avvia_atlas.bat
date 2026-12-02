@@ -7,64 +7,30 @@ echo        ATLAS - Controllo Ambiente di Sistema
 echo ============================================================
 echo.
 
-:: 1. Controllo presenza di Python
-python --version >nul 2>&1
-if errorlevel 1 goto no_python
-for /f "tokens=*" %%i in ('python --version 2^>^&1') do echo [OK] %%i trovato.
+:: 1. Controllo presenza di Node.js (22+ LTS)
+node --version >nul 2>&1
+if errorlevel 1 goto no_node
+for /f "tokens=*" %%i in ('node --version 2^>^&1') do echo [OK] Node.js %%i trovato.
 
-:: 2. Controllo presenza di pip
-python -m pip --version >nul 2>&1
-if errorlevel 1 goto fix_pip
-goto pip_ok
+:: 2. Controllo presenza di npm
+call npm --version >nul 2>&1
+if errorlevel 1 goto no_npm
+for /f "tokens=*" %%i in ('call npm --version 2^>^&1') do echo [OK] npm %%i disponibile.
 
-:fix_pip
-echo [AVVISO] pip non trovato. Provo a ripristinarlo con ensurepip...
-python -m ensurepip --upgrade
-python -m pip --version >nul 2>&1
-if errorlevel 1 goto no_pip
-
-:pip_ok
-echo [OK] pip disponibile.
-
-:: 3. Controllo esistenza e validita della cartella venv
-if not exist "venv\Scripts\python.exe" goto create_venv
-"venv\Scripts\python.exe" --version >nul 2>&1
-if errorlevel 1 (
-    echo [AVVISO] Ambiente virtuale "venv" non valido su questo PC. Rimozione e ricreazione...
-    rmdir /s /q "venv"
-    goto create_venv
+:: 3. Controllo dipendenze node_modules
+if exist "node_modules\" (
+    echo [OK] Cartella "node_modules" presente.
+    goto check_env
 )
-echo [OK] Ambiente virtuale "venv" presente.
-goto check_active_venv
 
-:create_venv
 echo.
-echo [INFO] Ambiente virtuale "venv" non trovato. Creazione in corso...
-python -m venv venv
-if errorlevel 1 goto err_venv
-echo [OK] Ambiente virtuale "venv" creato.
-echo [INFO] Installazione delle librerie da requirements.txt...
-call "venv\Scripts\activate.bat"
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-if errorlevel 1 goto err_pip_install
-echo [OK] Tutte le librerie installate con successo!
-goto check_env
-
-:check_active_venv
-:: 4. Attivazione del venv se non e gia attivo
-if defined VIRTUAL_ENV goto venv_already_active
-echo [INFO] Attivazione dell'ambiente virtuale venv...
-call "venv\Scripts\activate.bat"
-if errorlevel 1 goto err_activate
-echo [OK] Ambiente virtuale attivato.
-goto check_env
-
-:venv_already_active
-echo [OK] Ambiente virtuale gia attivo: %VIRTUAL_ENV%
+echo [INFO] Cartella "node_modules" non trovata. Installazione dipendenze npm...
+call npm install --no-audit --no-fund
+if errorlevel 1 goto err_npm_install
+echo [OK] Tutte le dipendenze installate con successo!
 
 :check_env
-:: 5. Controllo file .env
+:: 4. Controllo file .env
 if exist ".env" goto start_atlas
 if not exist ".env.example" goto start_atlas
 copy ".env.example" ".env" >nul
@@ -75,42 +41,31 @@ echo Ricorda di aprire .env e incollare la tua chiave API gratuita di Google Gem
 :start_atlas
 echo.
 echo [AVVIO] Apertura interfaccia HUD...
-start /b "" powershell -NoProfile -Command "for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:5000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process 'http://localhost:5000';break}}catch{Start-Sleep -Milliseconds 250}}"
-python server.py
-exit /b 0
+start /b "" powershell -NoProfile -Command "for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process 'http://localhost:3000';break}}catch{Start-Sleep -Milliseconds 250}}"
+node server.ts
+exit /b %errorlevel%
 
-:no_python
-echo [ERRORE] Python non trovato sul PC!
+:no_node
+echo [ERRORE] Node.js non trovato sul PC!
 echo.
-echo Per installare Python segui questi passaggi:
-echo   1. Vai su: https://www.python.org/downloads/
-echo   2. Scarica e avvia l'installer per Windows.
-echo   3. IMPORTANTE: spunta la casella "Add python.exe to PATH" in basso!
-echo   4. Clicca "Install Now" e al termine riavvia questo file.
+echo Per installare Node.js 22 LTS segui questi passaggi:
+echo   1. Vai su: https://nodejs.org/
+echo   2. Scarica e avvia l'installer LTS per Windows (.msi).
+echo   3. Lascia selezionata l'opzione per aggiungere Node.js al PATH.
+echo   4. Al termine dell'installazione riavvia questo file.
 echo.
-set /p APRI_PYTHON="Vuoi aprire subito la pagina di download di Python? (S/N): "
-if /i "%APRI_PYTHON%"=="S" start "" https://www.python.org/downloads/
+set /p APRI_NODE="Vuoi aprire subito la pagina di download di Node.js? (S/N): "
+if /i "%APRI_NODE%"=="S" start "" https://nodejs.org/
 pause
 exit /b 1
 
-:no_pip
-echo [ERRORE] Impossibile trovare o installare pip.
-echo Reinstalla Python da https://www.python.org/downloads/ assicurandoti
-echo che le opzioni "pip" e "Add python.exe to PATH" siano selezionate.
+:no_npm
+echo [ERRORE] npm non trovato sul PC.
+echo Reinstalla Node.js LTS da https://nodejs.org/ assicurandoti che npm sia incluso.
 pause
 exit /b 1
 
-:err_venv
-echo [ERRORE] Impossibile creare l'ambiente virtuale venv.
-pause
-exit /b 1
-
-:err_pip_install
-echo [ERRORE] Alcune librerie non sono state installate correttamente.
-pause
-exit /b 1
-
-:err_activate
-echo [ERRORE] Impossibile attivare il venv.
+:err_npm_install
+echo [ERRORE] Alcune dipendenze npm non sono state installate correttamente.
 pause
 exit /b 1

@@ -6,56 +6,83 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 Set-Location -Path $PSScriptRoot
 
-$py = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
-if (-not (Test-Path $py)) {
-    throw "venv\Scripts\python.exe non trovato."
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if (-not $nodeCmd) {
+    throw "Node.js non trovato nel PATH."
+}
+$npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+if (-not $npmCmd) {
+    throw "npm non trovato nel PATH."
 }
 
 if (-not $Version) {
-    $gradlePath = Join-Path $PSScriptRoot "mobile_android\android\app\build.gradle"
-    $gradleRaw = Get-Content $gradlePath -Raw -Encoding UTF8
-    if ($gradleRaw -match 'versionName\s+"([^"]+)"') {
-        $Version = $Matches[1]
-    } else {
-        $Version = "1.0.0"
+    $pkgPath = Join-Path $PSScriptRoot "package.json"
+    if (Test-Path $pkgPath) {
+        $pkg = Get-Content $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($pkg.version) { $Version = [string]$pkg.version }
+    }
+    if (-not $Version) {
+        $gradlePath = Join-Path $PSScriptRoot "mobile_android\android\app\build.gradle"
+        if (Test-Path $gradlePath) {
+            $gradleRaw = Get-Content $gradlePath -Raw -Encoding UTF8
+            if ($gradleRaw -match 'versionName\s+"([^"]+)"') {
+                $Version = $Matches[1]
+            }
+        }
+    }
+    if (-not $Version) { $Version = "1.0.0" }
+}
+
+if (-not (Test-Path (Join-Path $PSScriptRoot "node_modules"))) {
+    & npm.cmd install --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) {
+        throw "Errore durante npm install."
     }
 }
 
 $appName = "Atlas-v$Version"
 $distWin = Join-Path $PSScriptRoot "dists\windows"
-$workTmp = Join-Path $PSScriptRoot "build_win_tmp"
-New-Item -ItemType Directory -Force -Path $distWin | Out-Null
+$outDir = Join-Path $distWin $appName
+if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-$pyArgs = @(
-    "-m", "PyInstaller",
-    "--noconfirm", "--clean", "--windowed", "--onedir",
-    "--name", $appName,
-    "--icon", (Join-Path $PSScriptRoot "static\atlas.ico"),
-    "--add-data", "$(Join-Path $PSScriptRoot 'templates');templates",
-    "--add-data", "$(Join-Path $PSScriptRoot 'static');static",
-    "--add-data", "$(Join-Path $PSScriptRoot '.env.example');.",
-    "--collect-all", "edge_tts",
-    "--collect-all", "webview",
-    "--distpath", $distWin,
-    "--workpath", $workTmp,
-    "--specpath", $workTmp,
-    (Join-Path $PSScriptRoot "desktop_app.py")
+# Copia binario Node.js portabile e file applicazione
+Copy-Item -Path $nodeCmd.Source -Destination (Join-Path $outDir "node.exe") -Force
+foreach ($file in @("server.ts", "package.json", "tsconfig.json", "metadata.json", ".env.example")) {
+    $srcFile = Join-Path $PSScriptRoot $file
+    if (Test-Path $srcFile) {
+        Copy-Item -Path $srcFile -Destination (Join-Path $outDir $file) -Force
+    }
+}
+foreach ($dir in @("src", "templates", "static", "node_modules")) {
+    $srcDir = Join-Path $PSScriptRoot $dir
+    if (Test-Path $srcDir) {
+        Copy-Item -Path $srcDir -Destination (Join-Path $outDir $dir) -Recurse -Force
+    }
+}
+
+# Launcher portabile autonomo (non richiede Node.js preinstallato)
+$batContent = @'
+@echo off
+title ATLAS - HUD Server
+cd /d "%~dp0"
+
+if not exist ".env" if exist ".env.example" (
+    copy ".env.example" ".env" >nul
+    echo [AVVISO] Creato .env da .env.example. Inserisci la tua GEMINI_API_KEY in .env!
 )
 
-& $py @pyArgs
-if ($LASTEXITCODE -ne 0) {
-    throw "Errore durante la compilazione PyInstaller."
-}
+echo [AVVIO] Avvio ATLAS HUD su http://localhost:3000 ...
+start /b "" powershell -NoProfile -Command "for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process 'http://localhost:3000';break}}catch{Start-Sleep -Milliseconds 250}}"
+"%~dp0node.exe" "%~dp0server.ts"
+pause
+'@
+[System.IO.File]::WriteAllText((Join-Path $outDir "Avvia_ATLAS.bat"), $batContent, [System.Text.Encoding]::ASCII)
 
-if (Test-Path $workTmp) {
-    Remove-Item $workTmp -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-$outDir = Join-Path $distWin $appName
 $zipDst = Join-Path $distWin "Atlas-Windows-v$Version-x64.zip"
 if (Test-Path $zipDst) { Remove-Item $zipDst -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($outDir, $zipDst, [System.IO.Compression.CompressionLevel]::Optimal, $true)
 
-Write-Host "WINDOWS_BUILD_OK: $outDir\$appName.exe"
+Write-Host "WINDOWS_BUILD_OK: $outDir\Avvia_ATLAS.bat"
 Write-Host "WINDOWS_ZIP_OK: $zipDst"

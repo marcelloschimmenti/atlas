@@ -18,90 +18,53 @@ Write-Host "       ATLAS - Controllo Ambiente di Sistema (PS)"
 Write-Host "============================================================"
 Write-Host ""
 
-# 1. Controllo presenza di Python
-$pythonCmd = Get-Command python -ErrorAction SilentlyContinue
-if (-not $pythonCmd) {
-    Write-Host "[ERRORE] Python non trovato sul PC!"
+# 1. Controllo presenza di Node.js
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if (-not $nodeCmd) {
+    Write-Host "[ERRORE] Node.js non trovato sul PC!"
     Write-Host ""
-    Write-Host "Per installare Python segui questi passaggi:"
-    Write-Host "  1. Vai su: https://www.python.org/downloads/"
-    Write-Host "  2. Scarica e avvia l'installer per Windows."
-    Write-Host '  3. IMPORTANTE: spunta la casella "Add python.exe to PATH" in basso!'
-    Write-Host '  4. Clicca "Install Now" e al termine riavvia questo file.'
+    Write-Host "Per installare Node.js 22 LTS segui questi passaggi:"
+    Write-Host "  1. Vai su: https://nodejs.org/"
+    Write-Host "  2. Scarica e avvia l'installer LTS per Windows (.msi)."
+    Write-Host "  3. Lascia selezionata l'opzione per aggiungere Node.js al PATH."
+    Write-Host "  4. Al termine dell'installazione riavvia questo script."
     Write-Host ""
-    $apri = Read-Host "Vuoi aprire subito la pagina di download di Python? (S/N)"
+    $apri = Read-Host "Vuoi aprire subito la pagina di download di Node.js? (S/N)"
     if ($apri -match "^[sS]$") {
-        Start-Process "https://www.python.org/downloads/"
+        Start-Process "https://nodejs.org/"
     }
     Pause-Exit 1
 }
 
-$pyVersion = (& python --version 2>&1)
-Write-Host "[OK] $pyVersion trovato."
+$nodeVersion = (& node --version 2>&1)
+Write-Host "[OK] Node.js $nodeVersion trovato."
 
-# 2. Controllo presenza di pip
-try {
-    & python -m pip --version | Out-Null
-} catch {
-    Write-Host "[AVVISO] pip non trovato. Provo a ripristinarlo con ensurepip..."
-    try {
-        & python -m ensurepip --upgrade | Out-Null
-        & python -m pip --version | Out-Null
-    } catch {
-        Write-Host "[ERRORE] Impossibile trovare o installare pip."
-        Write-Host "Reinstalla Python da https://www.python.org/downloads/ assicurandoti"
-        Write-Host 'che le opzioni "pip" e "Add python.exe to PATH" siano selezionate.'
-        Pause-Exit 1
-    }
-}
-Write-Host "[OK] pip disponibile."
-
-# 3. Controllo esistenza e validità della cartella venv
-$venvPython = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
-$venvValido = $false
-if (Test-Path $venvPython) {
-    try {
-        & $venvPython --version | Out-Null
-        if ($LASTEXITCODE -eq 0) { $venvValido = $true }
-    } catch { }
+# 2. Controllo presenza di npm
+$npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+if (-not $npmCmd) {
+    Write-Host "[ERRORE] npm non trovato sul PC."
+    Write-Host "Reinstalla Node.js LTS da https://nodejs.org/ assicurandoti che npm sia incluso."
+    Pause-Exit 1
 }
 
-if (-not $venvValido) {
+$npmVersion = (& npm.cmd --version 2>&1)
+Write-Host "[OK] npm $npmVersion disponibile."
+
+# 3. Controllo dipendenze node_modules
+if (-not (Test-Path (Join-Path $PSScriptRoot "node_modules"))) {
     Write-Host ""
-    Write-Host '[INFO] Ambiente virtuale "venv" assente o non compatibile. Creazione in corso...'
-    if (Test-Path (Join-Path $PSScriptRoot "venv")) {
-        Remove-Item -Recurse -Force (Join-Path $PSScriptRoot "venv")
-    }
-    & python -m venv venv
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $venvPython)) {
-        Write-Host "[ERRORE] Impossibile creare l'ambiente virtuale venv."
-        Pause-Exit 1
-    }
-    Write-Host '[OK] Ambiente virtuale "venv" creato.'
-    Write-Host "[INFO] Installazione delle librerie da requirements.txt..."
-    & $venvPython -m pip install --upgrade pip
-    & $venvPython -m pip install -r requirements.txt
+    Write-Host '[INFO] Cartella "node_modules" non trovata. Installazione dipendenze npm...'
+    & npm.cmd install --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "[ERRORE] Alcune librerie non sono state installate correttamente."
+        Write-Host "[ERRORE] Alcune dipendenze npm non sono state installate correttamente."
         Pause-Exit 1
     }
-    Write-Host "[OK] Tutte le librerie installate con successo!"
+    Write-Host "[OK] Tutte le dipendenze installate con successo!"
 } else {
-    Write-Host '[OK] Ambiente virtuale "venv" presente.'
+    Write-Host '[OK] Cartella "node_modules" presente.'
 }
 
-# 4. Attivazione logica dell'ambiente virtuale per la sessione corrente
-$venvDir = Join-Path $PSScriptRoot "venv"
-$venvScripts = Join-Path $venvDir "Scripts"
-if ($env:VIRTUAL_ENV -ne $venvDir) {
-    $env:VIRTUAL_ENV = $venvDir
-    $env:PATH = "$venvScripts;$env:PATH"
-    Write-Host "[OK] Ambiente virtuale attivato."
-} else {
-    Write-Host "[OK] Ambiente virtuale gia attivo: $env:VIRTUAL_ENV"
-}
-
-# 5. Controllo file .env
+# 4. Controllo file .env
 if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
     Copy-Item ".env.example" ".env"
     Write-Host ""
@@ -109,11 +72,11 @@ if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
     Write-Host "Ricorda di aprire .env e incollare la tua chiave API gratuita di Google Gemini!"
 }
 
-# 6. Avvio interfaccia HUD (apre il browser solo quando il server risponde)
+# 5. Avvio interfaccia HUD (apre il browser solo quando il server risponde)
 Write-Host ""
 Write-Host "[AVVIO] Apertura interfaccia HUD..."
-$openBrowserCmd = 'for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:5000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process "http://localhost:5000";break}}catch{Start-Sleep -Milliseconds 250}}'
+$openBrowserCmd = 'for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process "http://localhost:3000";break}}catch{Start-Sleep -Milliseconds 250}}'
 Start-Process powershell -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", $openBrowserCmd
 
-& $venvPython server.py
+& node server.ts
 exit $LASTEXITCODE
