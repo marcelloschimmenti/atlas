@@ -160,12 +160,16 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 - **Cache CI/CD & GitHub Actions Node 24 (`.github/workflows/release.yml`):** aggiornate le action a `checkout@v6`, `setup-node@v6`, `setup-java@v5`, `upload-artifact@v7` e `download-artifact@v8`, abilitata la cache `npm` su tutti i job e la cache `gradle` su Android.
 - **Fix Warning macOS, iOS & Android (`.github/workflows/release.yml`, `MainActivity.java`, `README.md`):** rinominato il pacchetto macOS in `Atlas-macOS-vX.Y.Z-arm64.dmg`, aggiunto `-destination 'generic/platform=iOS'` a `xcodebuild` e aggiornato `UtteranceProgressListener` (`@Deprecated` su `onError(String)` + `onError(String, int)`) in `MainActivity.java`.
 
+## 3.16 Aggiornamenti Successivi (02/12/2026 — v2.0.2)
+- **Pipeline CI/CD snella & Zero Warning Node 20 (`.github/workflows/release.yml`):** introdotto il job dedicato `lint` (`needs: [lint]` sui job desktop) eliminando il doppio `npm ci` su Windows/Linux/macOS, impostato `archive: false` su `actions/upload-artifact@v7` per evitare la doppia compressione degli artefatti e sostituito `softprops/action-gh-release@v2` con `gh release` nativo.
+- **iOS in lockfile & Pulizia Android (`mobile_android/package.json`, `mobile_android/package-lock.json`, `gradle-wrapper.properties`, `build.gradle`, `app/build.gradle`):** aggiunto `@capacitor/ios` (`^8.6.3`) al lockfile di `mobile_android` (rimuovendo `continue-on-error: true` e l'installazione runtime), rimosso il blocco `flatDir` inutilizzato, aggiornato `rootProject.layout.buildDirectory` e ripristinato Gradle `8.14.3-bin.zip` compatibile con AGP `8.13.0`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.1`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.2`).
 - **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
     - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).

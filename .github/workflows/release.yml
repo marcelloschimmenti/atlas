@@ -15,8 +15,27 @@ permissions:
   contents: write
 
 jobs:
+  lint:
+    name: Verifica TypeScript
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Installa dipendenze e verifica TypeScript
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+
   build-windows:
     name: Build Windows (.zip portabile)
+    needs: [lint]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -39,12 +58,6 @@ jobs:
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Installa dipendenze e verifica TypeScript
-        shell: pwsh
-        run: |
-          npm ci --no-audit --no-fund
-          npm run lint
-
       - name: Compila pacchetto Windows con build_windows.ps1
         shell: pwsh
         run: |
@@ -53,11 +66,12 @@ jobs:
       - name: Carica artefatto Windows
         uses: actions/upload-artifact@v7
         with:
-          name: atlas-windows
-          path: dists/windows/Atlas-Windows-v*-x64.zip
+          path: dists/windows/Atlas-Windows-v${{ steps.ver.outputs.version }}-x64.zip
+          archive: false
 
   build-linux:
     name: Build Linux (.tar.gz portabile)
+    needs: [lint]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -79,11 +93,6 @@ jobs:
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Installa dipendenze e verifica TypeScript
-        run: |
-          npm ci --no-audit --no-fund
-          npm run lint
-
       - name: Compila pacchetto Linux con build_linux.sh
         run: |
           VER="${{ steps.ver.outputs.version }}"
@@ -93,8 +102,8 @@ jobs:
       - name: Carica artefatto Linux
         uses: actions/upload-artifact@v7
         with:
-          name: atlas-linux
-          path: dists/linux/Atlas-Linux-v*-x64.tar.gz
+          path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x64.tar.gz
+          archive: false
 
   build-android:
     name: Build Android (.apk)
@@ -180,11 +189,12 @@ jobs:
       - name: Carica artefatto Android
         uses: actions/upload-artifact@v7
         with:
-          name: atlas-android
-          path: dists/android/Atlas-v*.apk
+          path: dists/android/Atlas-v${{ steps.ver.outputs.version }}.apk
+          archive: false
 
   build-macos:
     name: Build macOS (.app / .dmg)
+    needs: [lint]
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -205,11 +215,6 @@ jobs:
             VER="${GITHUB_REF_NAME#v}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
-
-      - name: Installa dipendenze e verifica TypeScript
-        run: |
-          npm ci --no-audit --no-fund
-          npm run lint
 
       - name: Crea bundle Atlas.app portabile
         run: |
@@ -276,13 +281,12 @@ jobs:
       - name: Carica artefatto macOS
         uses: actions/upload-artifact@v7
         with:
-          name: atlas-macos
-          path: dists/macos/Atlas-macOS-v*-arm64.dmg
+          path: dists/macos/Atlas-macOS-v${{ steps.ver.outputs.version }}-arm64.dmg
+          archive: false
 
   build-ios:
     name: Build iOS (.ipa non firmato)
     runs-on: macos-latest
-    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -328,7 +332,6 @@ jobs:
         working-directory: mobile_android
         run: |
           npm ci
-          npm install --no-save @capacitor/ios@^8.6.3
           if [ ! -d "ios" ]; then
             npx cap add ios
           fi
@@ -361,8 +364,8 @@ jobs:
       - name: Carica artefatto iOS
         uses: actions/upload-artifact@v7
         with:
-          name: atlas-ios
-          path: dists/ios/Atlas-iOS-unsigned-v*.ipa
+          path: dists/ios/Atlas-iOS-unsigned-v${{ steps.ver.outputs.version }}.ipa
+          archive: false
 
   release:
     name: Pubblica GitHub Release
@@ -377,6 +380,13 @@ jobs:
           merge-multiple: true
 
       - name: Crea/Aggiorna GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release_assets/*
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_assets/* --clobber
+          else
+            gh release create "$TAG" release_assets/* --title "$TAG" --generate-notes
+          fi
