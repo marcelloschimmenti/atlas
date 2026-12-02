@@ -10,7 +10,9 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 
 - `src/brain.ts` — Cervello AI multi-provider (`@google/genai` per Google Gemini + connettori HTTP per Groq, OpenAI e Anthropic), memoria persistente, ricerca web (DuckDuckGo + Wikipedia), meteo (Open-Meteo + reverse geocoding), diagnostica di sistema (moduli nativi Node.js `os` e `fs.statfsSync`) e sintesi vocale server-side (**Gemini TTS** `gemini-3.8-flash-lite-tts`).
 - `server.ts` — Server Express in TypeScript eseguito nativamente su Node.js 22 (`0.0.0.0:3000`), con cache disabilitata su `/` e `/static/*`, rendering di `templates/index.html`, streaming SSE (`/api/chat/stream`), endpoint `/api/chat`, `/api/ai/models` (alias `/api/gemini/models`), `/api/chats*`, `/api/memory*`, `/api/weather*`, `/api/status`, `/api/settings`, `/api/voices*`, `/api/tts`, `/api/restart` e `/api/shutdown`.
-- `package.json` & `tsconfig.json` — Gestione dipendenze npm (`express`, `dotenv`, `@google/genai`, `typescript`) e script `npm run dev` / `npm start` (`node server.ts`), `npm run build` e `npm run lint` (`tsc --noEmit`).
+- `package.json`, `package-lock.json` & `tsconfig.json` — Gestione dipendenze npm di produzione (`express`, `dotenv`, `@google/genai`) e `devDependencies` (`typescript`, `@types/express`, `@types/node`) con script `npm run dev` / `npm start` (`node server.ts`), `npm run build` e `npm run lint` (`tsc --noEmit`).
+- `avvia_atlas.bat`, `avvia_atlas.ps1`, `avvia_atlas.sh` — Launcher locali multipiattaforma per Node.js 22+ / `npm` (installano `node_modules` se assenti, creano `.env` da `.env.example`, avviano `node server.ts` e aprono `http://localhost:3000`).
+- `build_windows.ps1`, `build_linux.sh`, `build_android.ps1` — Script per generare pacchetti portabili autonomi Windows/Linux (con binario `node` integrato e sole dipendenze `--omit=dev`) e APK Android.
 - `metadata.json` — Metadati dell'applicazione HUD (nome, descrizione, permessi `microphone`/`geolocation` e capability `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API`).
 - `templates/index.html` — Interfaccia HUD responsive (desktop + smartphone) con pannello `💬 CHAT` (controlli `Nuova`, `Salvate`, `Azzera`), selettore multi-provider `#cfg-model` e toggle `#btn-thinking-mode` (`Rapido`/`Profondo`) sotto il nucleo olografico, menu azioni in alto a destra (`☰` con `Aspetto`, `Voci`, `Chiavi`/stato provider, `Riavvia server`, `Spegni ATLAS`) e modali dedicate.
 - `static/style.css` — Stili HUD con modalità `Chiaro`/`Scuro`/`Sistema`, 5 layout indipendenti (`@media (min-width: 1025px)`), 5 combinazioni colori, 5 preset di font, nucleo "Nebulosa", `color-scheme` e stili `<optgroup>`/`<option>` per `#cfg-model` e ottimizzazione mobile (`<= 1024px` e `<= 600px`).
@@ -54,13 +56,14 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 ---
 
 ## 3. Avvio e Ambiente di Esecuzione
-- **Prerequisiti:** **Node.js 22+** e `npm`.
+- **Prerequisiti:** **Node.js 22+** (verificato localmente con `v26.14.0` LTS) e `npm`.
 - **Variabili d'ambiente:** copiare `.env.example` in `.env` (oppure configurare i segreti nell'ambiente di hosting) impostando `GEMINI_API_KEY` e, facoltativamente, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`. Non caricare mai `.env` su repository pubblici.
+- **Avvio rapido (consigliato):** doppio clic su `avvia_atlas.bat` (Windows), `.\avvia_atlas.ps1` (PowerShell) oppure `./avvia_atlas.sh` (Linux/macOS).
 - **Comandi principali:**
-  - `npm install` — installa le dipendenze Node.js (`express`, `dotenv`, `@google/genai`, `typescript`).
+  - `npm install` *(su Windows PowerShell usare `npm.cmd install` se l'ExecutionPolicy blocca gli script `.ps1`)* — installa le dipendenze Node.js (`express`, `dotenv`, `@google/genai`, `typescript`, `@types/*`).
   - `npm run dev` / `npm start` — avvia il server ATLAS su `http://0.0.0.0:3000`.
   - `npm run build` / `npm run lint` — verifica i tipi TypeScript (`tsc --noEmit`).
-- **Cartelle da non sincronizzare:** `node_modules/`, `logs/`, `memoria_atlas.json`, `.env`.
+- **Cartelle e segreti da non sincronizzare su Git:** `node_modules/`, `dist/`, `dists/`, `logs/`, `memoria_atlas.json`, `.env`, `*.jks`, `*.keystore`, `mobile_android/android/keystore.properties`.
 
 ---
 
@@ -166,6 +169,7 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 
 ## 3.17 Aggiornamenti Successivi (02/12/2026 — v2.0.3)
 - **Fix Download Artefatti & ZIP Windows POSIX (`.github/workflows/release.yml`, `build_windows.ps1`):** aggiunto `skip-decompress: true` su `actions/download-artifact@v8` nel job `release` (evitando la decompressione automatica di `Atlas-Windows-vX.Y.Z-x64.zip`) e sostituito `ZipFile::CreateFromDirectory` con `tar.exe -a -cf` in `build_windows.ps1` per generare archivi `.zip` con separatori `/` standard POSIX.
+- **Verifica Pipeline CI/CD `v2.0.3`:** tutti e 7 i job (`lint`, Windows, Linux, Android, macOS `arm64`, iOS, `release`) completati con successo (`0` errori, `0` warning Node.js 20, cache npm/Gradle attive e 5/5 artefatti pubblicati correttamente su GitHub Releases).
 
 ---
 
