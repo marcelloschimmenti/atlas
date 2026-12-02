@@ -1,3 +1,11 @@
+/**
+ * ATLAS HUD - Activity Principale Android & Bridge JavaScript Nativo
+ *
+ * Estende Capacitor {@link BridgeActivity} per integrare nella WebView:
+ * - Sintesi vocale nativa Android (`TextToSpeech`) con callback eventi verso JS
+ * - Telemetria hardware locale (`AtlasNative.getSystemStats`)
+ * - Geolocalizzazione nativa con permessi runtime (`AtlasNative.getLocation`)
+ */
 package com.atlas.assistant;
 
 import android.Manifest;
@@ -25,6 +33,11 @@ import java.io.FileReader;
 import java.util.Locale;
 import org.json.JSONObject;
 
+// ============================================================================
+// 1. MainActivity & Ciclo di Vita Bridge Capacitor
+// ============================================================================
+
+/** Activity ospite della WebView ATLAS HUD e del bridge nativo `AtlasNative`. */
 public class MainActivity extends BridgeActivity {
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
@@ -41,6 +54,11 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    // ========================================================================
+    // 2. Motore Text-to-Speech Nativo & Eventi verso WebView
+    // ========================================================================
+
+    /** Inizializza `TextToSpeech` in italiano con fallback alla lingua di sistema. */
     private void initTts() {
         tts = new TextToSpeech(getApplicationContext(), status -> {
             if (status == TextToSpeech.SUCCESS) {
@@ -80,6 +98,7 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    /** Inoltra al contesto JS WebView lo stato della sintesi vocale (`start`/`done`). */
     private void notifyTtsJs(String evt) {
         runOnUiThread(() -> {
             if (this.bridge != null && this.bridge.getWebView() != null) {
@@ -116,6 +135,11 @@ public class MainActivity extends BridgeActivity {
         super.onDestroy();
     }
 
+    // ========================================================================
+    // 3. Bridge JavaScript Nativo (`window.AtlasNative`)
+    // ========================================================================
+
+    /** Espone alla WebView le API native per TTS, telemetria e GPS Android. */
     public class AtlasNative {
         private final Context ctx;
         private long prevProcTotal = -1;
@@ -127,11 +151,13 @@ public class MainActivity extends BridgeActivity {
             this.ctx = ctx.getApplicationContext();
         }
 
+        /** Avvia la sintesi vocale nativa del testo passato dal frontend HUD. */
         @JavascriptInterface
         public boolean speak(String text) {
             return speakInternal(text);
         }
 
+        /** Interrompe immediatamente la sintesi vocale nativa in corso. */
         @JavascriptInterface
         public void stopSpeak() {
             stopSpeakInternal();
@@ -226,6 +252,7 @@ public class MainActivity extends BridgeActivity {
             return 1;
         }
 
+        /** Raccoglie RAM, spazio disco, carico CPU e livello batteria in JSON. */
         @JavascriptInterface
         public String getSystemStats() {
             JSONObject obj = new JSONObject();
@@ -279,6 +306,7 @@ public class MainActivity extends BridgeActivity {
             return obj.toString();
         }
 
+        /** Restituisce l'ultima posizione GPS/Network nota in JSON (se autorizzata). */
         @JavascriptInterface
         public String getLocation() {
             JSONObject obj = new JSONObject();

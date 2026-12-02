@@ -1,3 +1,8 @@
+:: ============================================================================
+:: ATLAS HUD - Launcher Principale Windows (Batch)
+:: Verifica Node.js/npm, installa le dipendenze se mancanti, prepara `.env`,
+:: apre il browser all'avvio del server e gestisce il loop di riavvio (exit 75).
+:: ============================================================================
 @echo off
 title ATLAS - HUD Server
 cd /d "%~dp0"
@@ -7,6 +12,7 @@ echo        ATLAS - Controllo Ambiente di Sistema
 echo ============================================================
 echo.
 
+:: === 1. Verifica Prerequisiti di Sistema ===
 :: 1. Controllo presenza di Node.js (22+ LTS)
 node --version >nul 2>&1
 if errorlevel 1 goto no_node
@@ -29,6 +35,7 @@ call npm install --no-audit --no-fund
 if errorlevel 1 goto err_npm_install
 echo [OK] Tutte le dipendenze installate con successo!
 
+:: === 2. Configurazione Ambiente & Avvio Server HUD ===
 :check_env
 :: 4. Controllo file .env
 if exist ".env" goto start_atlas
@@ -53,6 +60,7 @@ if "%ATLAS_EXIT%"=="75" (
 )
 exit /b %ATLAS_EXIT%
 
+:: === 3. Gestione Errori & Istruzioni Installazione ===
 :no_node
 echo [ERRORE] Node.js non trovato sul PC!
 echo.

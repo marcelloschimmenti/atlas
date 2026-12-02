@@ -1,3 +1,9 @@
+# ============================================================================
+# ATLAS HUD - Launcher Principale Windows (PowerShell)
+# Verifica Node.js/npm, installa le dipendenze se mancanti, inizializza `.env`,
+# apre il browser quando `/api/settings` risponde e gestisce exit code 75.
+# ============================================================================
+
 $ErrorActionPreference = "Stop"
 
 try {
@@ -6,6 +12,7 @@ try {
 
 Set-Location -Path $PSScriptRoot
 
+# === 1. Configurazione Terminale & Helper Uscita ===
 function Pause-Exit {
     param([int]$Code = 1)
     Write-Host ""
@@ -18,6 +25,7 @@ Write-Host "       ATLAS - Controllo Ambiente di Sistema (PS)"
 Write-Host "============================================================"
 Write-Host ""
 
+# === 2. Verifica Prerequisiti (Node.js, npm, node_modules, .env) ===
 # 1. Controllo presenza di Node.js
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) {
@@ -72,6 +80,7 @@ if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
     Write-Host "Ricorda di aprire .env e incollare la tua chiave API gratuita di Google Gemini!"
 }
 
+# === 3. Avvio Server HUD & Loop Gestione Riavvio (Exit Code 75) ===
 # 5. Avvio interfaccia HUD (apre il browser solo quando il server risponde)
 Write-Host ""
 Write-Host "[AVVIO] Apertura interfaccia HUD..."

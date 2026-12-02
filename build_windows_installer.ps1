@@ -1,3 +1,10 @@
+# ============================================================================
+# ATLAS HUD - Script Build Installer Windows (.exe + .msi)
+# Compila l'installer Inno Setup (`.exe`) e il pacchetto WiX Toolset (`.msi`)
+# a partire dalla cartella portabile preparata da `build_windows.ps1`.
+# Usa `-SkipPrepare` in CI quando la cartella portabile e gia pronta.
+# ============================================================================
+
 param(
     [string]$Version = "",
     [switch]$SkipPrepare
@@ -7,6 +14,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 Set-Location -Path $PSScriptRoot
 
+# === 1. Risoluzione Versione & Preparazione Sorgenti Windows ===
 if (-not $Version) {
     $pkgPath = Join-Path $PSScriptRoot "package.json"
     if (Test-Path $pkgPath) {
@@ -30,6 +38,7 @@ if (-not (Test-Path $outDir)) {
     throw "Cartella sorgente non trovata: $outDir"
 }
 
+# === 2. Compilazione Installer EXE (Inno Setup 6) ===
 $iscc = $null
 $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if ($isccCmd) {
@@ -65,6 +74,7 @@ if (-not (Test-Path $setupExe)) {
 
 Write-Host "WINDOWS_INSTALLER_EXE_OK: $setupExe"
 
+# === 3. Compilazione Pacchetto MSI (WiX Toolset) ===
 # Compilazione installer MSI con WiX Toolset
 $wix = $null
 $wixCmd = Get-Command wix.exe -ErrorAction SilentlyContinue

@@ -1,3 +1,17 @@
+/**
+ * ATLAS HUD - Client Frontend Principale
+ *
+ * Gestisce l'intera interfaccia web di ATLAS:
+ * - Streaming SSE della chat e rendering sicuro dei messaggi
+ * - Sintesi vocale (Gemini TTS / Android Bridge / Web Speech API) e input vocale
+ * - Telemetria hardware in tempo reale, meteo con geolocalizzazione e previsioni
+ * - Memoria a lungo termine, personalizzazione estetica HUD e controllo server
+ */
+
+// ============================================================================
+// 1. Riferimenti DOM Principali
+// ============================================================================
+
 const chatMessages = document.getElementById("chat-messages");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
@@ -54,6 +68,11 @@ const topMenuWrap = document.getElementById("top-menu-wrap");
 const btnTopMenu = document.getElementById("btn-top-menu");
 const topMenuDropdown = document.getElementById("top-menu-dropdown");
 
+// ============================================================================
+// 2. Menu Superiore, Thinking Mode & Stato Nucleo Olografico
+// ============================================================================
+
+/** Chiude il menu a tendina della barra superiore e i relativi sottomenu. */
 function closeTopMenu() {
   if (!topMenuDropdown || !btnTopMenu) return;
   topMenuDropdown.classList.add("hidden");
@@ -111,6 +130,7 @@ if (btnThinkingMode) {
   });
 }
 
+/** Imposta lo stato visivo dell'Orb centrale (`idle`, `listening`, `thinking`, `speaking`). */
 function setOrbState(state, label) {
   orbWrapper.classList.remove("active", "thinking");
   if (state === "active") orbWrapper.classList.add("active");
@@ -134,6 +154,10 @@ const MSG_ICONS = {
   download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
   pdf: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>`,
 };
+
+// ============================================================================
+// 3. Rendering Messaggi Chat, Markdown & Azioni Messaggio
+// ============================================================================
 
 function closeAllMsgMenus() {
   document.querySelectorAll(".msg-more-menu").forEach((m) => m.classList.add("hidden"));
@@ -314,6 +338,10 @@ async function forkNewChatFromMessage(atlasDiv) {
   } catch { }
 }
 
+/**
+ * Aggiunge un messaggio utente o ATLAS al pannello chat con azioni contestuali
+ * (copia, download Markdown, esportazione PDF, modifica, rigenerazione e fork).
+ */
 function appendMessage(role, text, timeStr = null, fonti = [], opts = {}) {
   const div = document.createElement("div");
   const isUser = role === "user";
@@ -490,6 +518,10 @@ function appendMessage(role, text, timeStr = null, fonti = [], opts = {}) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
+// ============================================================================
+// 4. Sintesi Vocale TTS (Gemini TTS, Android Bridge & Fallback Browser)
+// ============================================================================
+
 function speakWithBrowserFallback(text) {
   if (!("speechSynthesis" in window)) {
     setOrbState("idle", "Sistema operativo");
@@ -507,6 +539,7 @@ function speakWithBrowserFallback(text) {
   }
 }
 
+/** Riproduce vocalmente la risposta tramite Gemini TTS o bridge standalone/Android. */
 async function speakText(text, voiceId = null) {
   if (!text) return;
   if (typeof window.ATLAS_SPEAK_STANDALONE === "function") {
@@ -556,6 +589,11 @@ async function speakText(text, voiceId = null) {
   }
 }
 
+// ============================================================================
+// 5. Invio Messaggi & Streaming Risposte SSE
+// ============================================================================
+
+/** Invia il messaggio utente a `/api/chat/stream` aggiornando l'interfaccia in streaming. */
 async function sendMessage(text) {
   const msg = text.trim();
   if (!msg) return;
@@ -660,6 +698,10 @@ chatForm.addEventListener("submit", (e) => {
   e.preventDefault();
   sendMessage(chatInput.value);
 });
+
+// ============================================================================
+// 6. Gestione Conversazioni Salvate & Cronologia
+// ============================================================================
 
 async function clearCurrentChat() {
   try {
@@ -795,6 +837,10 @@ if (btnTogglePanels) {
   });
 }
 
+// ============================================================================
+// 7. Riconoscimento Vocale (Web Speech API)
+// ============================================================================
+
 // Riconoscimento vocale dal browser (PC & Smartphone supportati)
 function startVoiceInput() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -835,6 +881,10 @@ function updateDiagBar(id, pct) {
   el.style.backgroundSize = val > 0 ? `${(10000 / val).toFixed(1)}% 100%` : "100% 100%";
 }
 
+// ============================================================================
+// 8. Telemetria & Diagnostica Sistema
+// ============================================================================
+
 // Caricamento stato PC
 async function loadStats() {
   try {
@@ -860,6 +910,10 @@ async function loadStats() {
     document.getElementById("uptime-val").textContent = `${hrs}:${mins}:${secs}`;
   } catch { }
 }
+
+// ============================================================================
+// 9. Meteo, GPS, Atmosfera & Previsioni
+// ============================================================================
 
 // Caricamento Meteo con ricerca full-text, GPS automatico e fallback su CITTA_DEFAULT
 const weatherSearchWrapper = document.getElementById("weather-search-wrapper");
@@ -1319,6 +1373,10 @@ btnWeatherGps.addEventListener("click", () => {
   loadWeatherByGpsOrDefault();
 });
 
+// ============================================================================
+// 10. Memoria Utente & Annotazioni
+// ============================================================================
+
 // Caricamento Memoria e Cronologia
 async function loadMemory(renderChat = false) {
   try {
@@ -1367,6 +1425,10 @@ btnAddMemory.addEventListener("click", async () => {
     loadMemory(false);
   }
 });
+
+// ============================================================================
+// 11. Selezione & Anteprima Voci TTS
+// ============================================================================
 
 // Gestione Finestra Voci
 async function loadVoices() {
@@ -1421,6 +1483,10 @@ voiceModal.addEventListener("click", (e) => {
     voiceModal.classList.add("hidden");
   }
 });
+
+// ============================================================================
+// 12. Personalizzazione HUD (Tema, Layout, Colori & Font)
+// ============================================================================
 
 // Gestione Separata di Layout e Combinazione Colori con Anteprima Live
 const LAYOUTS_HUD = [
@@ -1783,6 +1849,10 @@ btnSaveThemes.addEventListener("click", async () => {
   themeModal.classList.add("hidden");
 });
 
+// ============================================================================
+// 13. Provider AI & Stato Chiavi Server
+// ============================================================================
+
 // Modale Stato Provider AI (gestiti lato server tramite variabili d'ambiente)
 function closeSettingsModal() {
   if (settingsModal) settingsModal.classList.add("hidden");
@@ -1900,6 +1970,10 @@ if (settingsModal) {
   });
 }
 
+// ============================================================================
+// 14. Controllo Server (Riavvio & Spegnimento)
+// ============================================================================
+
 if (btnRestart) {
   btnRestart.addEventListener("click", async () => {
     btnRestart.disabled = true;
@@ -1961,6 +2035,10 @@ if (btnConfirmShutdown) {
     `;
   });
 }
+
+// ============================================================================
+// 15. Bootstrap & Inizializzazione HUD
+// ============================================================================
 
 // Avvio iniziale: carica le impostazioni salvate sul server (con retry se il server sta finendo di avviarsi)
 async function fetchSettingsWithRetry(retries = 5, delayMs = 400) {

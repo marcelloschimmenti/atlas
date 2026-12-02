@@ -1,3 +1,10 @@
+# ============================================================================
+# ATLAS HUD - Pipeline CI/CD Multipiattaforma (GitHub Actions)
+# Esegue la verifica TypeScript (`lint`), compila i pacchetti per
+# Windows (.zip/.exe/.msi), Linux (.tar.gz/.deb/.rpm), Android (.apk),
+# macOS (.app/.dmg) e iOS (.ipa), quindi pubblica la GitHub Release su tag v*.*.*.
+# ============================================================================
+
 name: Release Multipiattaforma ATLAS
 
 on:
@@ -15,6 +22,7 @@ permissions:
   contents: write
 
 jobs:
+  # === Job 1: Verifica statica TypeScript (`tsc --noEmit`) ===
   lint:
     name: Verifica TypeScript
     runs-on: ubuntu-latest
@@ -33,6 +41,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run lint
 
+  # === Job 2: Build Windows (portabile .zip + installer .exe / .msi) ===
   build-windows:
     name: Build Windows (.zip / .exe / .msi)
     needs: [lint]
@@ -122,6 +131,7 @@ jobs:
           path: dists/windows/Atlas-Windows-v${{ steps.ver.outputs.version }}-Setup.msi
           archive: false
 
+  # === Job 3: Build Linux (portabile .tar.gz + pacchetti .deb / .rpm) ===
   build-linux:
     name: Build Linux (.tar.gz / .deb / .rpm)
     needs: [lint]
@@ -176,6 +186,7 @@ jobs:
           path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x86_64.rpm
           archive: false
 
+  # === Job 4: Build Android APK (Capacitor + Gradle, parallelo al lint) ===
   build-android:
     name: Build Android (.apk)
     runs-on: ubuntu-latest
@@ -263,6 +274,7 @@ jobs:
           path: dists/android/Atlas-v${{ steps.ver.outputs.version }}.apk
           archive: false
 
+  # === Job 5: Build macOS (.app e .dmg Apple Silicon / Intel) ===
   build-macos:
     name: Build macOS (.app / .dmg)
     needs: [lint]
@@ -363,6 +375,7 @@ jobs:
           path: dists/macos/Atlas-macOS-v${{ steps.ver.outputs.version }}-arm64.dmg
           archive: false
 
+  # === Job 6: Build iOS (.ipa non firmato per sideloading) ===
   build-ios:
     name: Build iOS (.ipa non firmato)
     runs-on: macos-latest
@@ -446,6 +459,7 @@ jobs:
           path: dists/ios/Atlas-iOS-unsigned-v${{ steps.ver.outputs.version }}.ipa
           archive: false
 
+  # === Job 7: Pubblicazione GitHub Release con tutti gli artefatti ===
   release:
     name: Pubblica GitHub Release
     needs: [build-windows, build-linux, build-android, build-macos, build-ios]

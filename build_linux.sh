@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# ============================================================================
+# ATLAS HUD - Script Build Pacchetto Portabile Linux (.tar.gz)
+# Crea il bundle autonomo in `dists/linux/Atlas` con binario Node.js,
+# sorgenti, dipendenze production-only e launcher `avvia_atlas.sh`.
+# Passare `--skip-tar` per preparare solo la cartella per `.deb`/`.rpm`.
+# ============================================================================
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -6,6 +12,7 @@ ROOT_DIR="$(pwd)"
 VER="${1:-}"
 SKIP_TAR="${2:-}"
 
+# === 1. Verifica Node.js & Risoluzione Versione SemVer ===
 if ! command -v node >/dev/null 2>&1; then
   echo "[ERRORE] Node.js non trovato nel PATH." >&2
   exit 1
@@ -15,6 +22,7 @@ if [ -z "$VER" ] && [ -f "$ROOT_DIR/package.json" ]; then
   VER="$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json','utf8')).version || '')")"
 fi
 
+# === 2. Copia Sorgenti, Binario Node.js & Dipendenze Production-Only ===
 DIST_DIR="$ROOT_DIR/dists/linux"
 APP_DIR="$DIST_DIR/Atlas"
 rm -rf "$APP_DIR"
@@ -42,6 +50,7 @@ else
 fi
 rm -f "$APP_DIR/package-lock.json"
 
+# === 3. Generazione Launcher Linux & Archiviazione .tar.gz ===
 cat <<'EOF' > "$APP_DIR/avvia_atlas.sh"
 #!/usr/bin/env bash
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,9 +1,21 @@
+/**
+ * Server HTTP/REST e SSE principale di ATLAS (Node.js 22+ / Express / TypeScript).
+ *
+ * Espone l'interfaccia HUD statica, gli asset PWA e le API per chat AI,
+ * memoria persistente, meteo, diagnostica di sistema, voci TTS e gestione
+ * del ciclo di vita del server (riavvio e spegnimento).
+ */
+
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import * as brain from "./src/brain.ts";
+
+// ============================================================================
+// 1. Configurazione & Middleware
+// ============================================================================
 
 const app = express();
 const PORT = 3000;
@@ -14,7 +26,7 @@ const TEMPLATE_PATH = path.join(brain.BASE_DIR, "templates", "index.html");
 
 app.use(express.json({ limit: "2mb" }));
 
-// Disable caching on "/" and "/static/*" to match original server.py behavior
+// Disabilita la cache su "/" e "/static/*" per riflettere subito gli aggiornamenti UI
 app.use((req: Request, res: Response, next: NextFunction) => {
   if (req.path === "/" || req.path.startsWith("/static/")) {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
@@ -25,6 +37,11 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
 app.use("/static", express.static(STATIC_DIR, { maxAge: 0, etag: false }));
 
+// ============================================================================
+// 2. Rendering Interfaccia & PWA
+// ============================================================================
+
+/** Esegue l'escape dei caratteri HTML speciali prima dell'inserimento nel template. */
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -34,6 +51,7 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/** Calcola la versione cache-busting degli asset statici usando l'mtime più recente. */
 function getAssetVersion(): number {
   try {
     const cssStat = fs.statSync(path.join(STATIC_DIR, "style.css"));
@@ -74,6 +92,10 @@ app.get("/sw.js", (_req: Request, res: Response) => {
   res.sendFile(path.join(STATIC_DIR, "sw.js"));
 });
 
+// ============================================================================
+// 3. Endpoint Diagnostica & Meteo
+// ============================================================================
+
 app.get("/api/status", (_req: Request, res: Response) => {
   res.json(brain.ottieniStatoPc());
 });
@@ -92,6 +114,10 @@ app.get("/api/weather/suggest", async (req: Request, res: Response) => {
   const suggestions = await brain.suggerisciLocalita(q);
   res.json(suggestions);
 });
+
+// ============================================================================
+// 4. Endpoint Memoria & Chat
+// ============================================================================
 
 app.get("/api/memory", (_req: Request, res: Response) => {
   res.json(brain.caricaMemoria());
@@ -203,6 +229,10 @@ app.delete("/api/chats/:chatId", (req: Request, res: Response) => {
   res.json({ eliminata: ok });
 });
 
+// ============================================================================
+// 5. Endpoint Impostazioni & Modelli AI
+// ============================================================================
+
 app.get("/api/settings", async (_req: Request, res: Response) => {
   res.json(await brain.ottieniImpostazioniComplete());
 });
@@ -222,6 +252,10 @@ app.get("/api/ai/models", handleAiModels);
 app.post("/api/ai/models", handleAiModels);
 app.get("/api/gemini/models", handleAiModels);
 app.post("/api/gemini/models", handleAiModels);
+
+// ============================================================================
+// 6. Endpoint Voci & TTS
+// ============================================================================
 
 app.get("/api/voices", (_req: Request, res: Response) => {
   res.json({
@@ -261,10 +295,19 @@ app.post("/api/tts/local", (_req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+// ============================================================================
+// 7. Ciclo di Vita Server (Restart/Shutdown) & Avvio
+// ============================================================================
+
 const RESTART_EXIT_CODE = 75;
 let isStopping = false;
 let server: ReturnType<typeof app.listen>;
 
+/**
+ * Chiude in modo ordinato il server HTTP e le connessioni attive.
+ * Con `respawnIfUnmanaged = true` e assenza del launcher (`ATLAS_MANAGED_RESTART !== "1"`),
+ * riavvia un nuovo processo Node staccato prima di terminare.
+ */
 function gracefulExit(code: number, respawnIfUnmanaged = false): void {
   if (isStopping) return;
   isStopping = true;

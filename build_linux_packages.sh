@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# ============================================================================
+# ATLAS HUD - Script Build Pacchetti Linux (.deb + .rpm)
+# Costruisce il pacchetto Debian/Ubuntu (`.deb` via `dpkg-deb`) e RedHat/Fedora
+# (`.rpm` via `rpmbuild`) a partire dal bundle in `dists/linux/Atlas`.
+# Passare `--skip-prepare` quando `build_linux.sh` e gia stato eseguito.
+# ============================================================================
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -6,6 +12,7 @@ ROOT_DIR="$(pwd)"
 VER="${1:-}"
 SKIP_PREPARE="${2:-}"
 
+# === 1. Risoluzione Versione & Preparazione Staging Linux ===
 if ! command -v node >/dev/null 2>&1; then
   echo "[ERRORE] Node.js non trovato nel PATH." >&2
   exit 1
@@ -30,6 +37,7 @@ if [ ! -d "$APP_SRC" ]; then
   exit 1
 fi
 
+# === 2. Costruzione Pacchetto .deb (Debian / Ubuntu / Mint) ===
 # 1. Pacchetto .deb (Debian / Ubuntu / Mint)
 if ! command -v dpkg-deb >/dev/null 2>&1; then
   echo "[ERRORE] dpkg-deb non trovato." >&2
@@ -129,6 +137,7 @@ dpkg-deb -Zxz -z2 --build --root-owner-group "$DEB_STAGE" "$DEB_OUT"
 rm -rf "$DEB_STAGE"
 echo "LINUX_DEB_OK: $DEB_OUT"
 
+# === 3. Costruzione Pacchetto .rpm (Fedora / RHEL / openSUSE) ===
 # 2. Pacchetto .rpm (Fedora / RHEL / openSUSE)
 if ! command -v rpmbuild >/dev/null 2>&1; then
   echo "[ERRORE] rpmbuild non trovato. Installa il pacchetto rpm (es. sudo apt-get install -y rpm)." >&2

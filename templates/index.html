@@ -1,3 +1,9 @@
+<!--
+  ATLAS HUD - Interfaccia Web Principale
+  Template HTML dell'assistente AI olografico servito da server.ts.
+  NOTA: I segnaposto {{ nome_utente }}, {{ nome_utente | tojson }} e
+  /static/app.js?v={{ asset_v }} vengono sostituiti dinamicamente a runtime o in CI.
+-->
 <!DOCTYPE html>
 <html lang="it">
 
@@ -26,7 +32,7 @@
 <body>
   <div class="hud-bg-grid"></div>
 
-  <!-- Barra superiore HUD -->
+  <!-- === 1. Barra Superiore HUD (Topbar, Modello AI, Orologio & Azioni) === -->
   <header class="topbar">
     <div class="brand">
       <span class="status-pill online"><span class="dot"></span> ONLINE</span>
@@ -58,9 +64,9 @@
     </div>
   </header>
 
-  <!-- Layout principale 3 colonne -->
+  <!-- === 2. Griglia Principale HUD a 3 Colonne === -->
   <main class="hud-grid">
-    <!-- Colonna Sinistra: Diagnostica PC, Meteo, Memoria -->
+    <!-- === 2.1 Colonna Sinistra: Diagnostica PC, Meteo & Memoria === -->
     <section class="panel-col left-col" id="left-col">
       <!-- Diagnostica Sistema -->
       <div class="hud-card card-diag">
@@ -136,7 +142,7 @@
       </div>
     </section>
 
-    <!-- Colonna Centrale: Nucleo Olografico ATLAS -->
+    <!-- === 2.2 Colonna Centrale: Nucleo Olografico & Comandi Rapidi === -->
     <section class="center-col">
       <div class="orb-brand-group">
         <div class="orb-wrapper" id="orb-wrapper">
@@ -175,7 +181,7 @@
       </div>
     </section>
 
-    <!-- Colonna Destra: Conversazione -->
+    <!-- === 2.3 Colonna Destra: Pannello Conversazione & Input Chat === -->
     <section class="panel-col right-col">
       <div class="hud-card chat-card">
         <div class="card-header">
@@ -198,7 +204,8 @@
     </section>
   </main>
 
-  <!-- Finestra Personalizzazione Separata: Layout + Colori -->
+  <!-- === 3. Modali Interfaccia === -->
+  <!-- 3.1 Modale Personalizzazione Aspetto (Tema, Layout, Colori, Font) -->
   <div class="modal-backdrop hidden" id="theme-modal">
     <div class="hud-card modal-card modal-wide">
       <div class="card-header">
@@ -227,7 +234,7 @@
     </div>
   </div>
 
-  <!-- Finestra Selezione e Prova Voci -->
+  <!-- 3.2 Modale Selezione e Prova Voci TTS -->
   <div class="modal-backdrop hidden" id="voice-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
@@ -240,7 +247,7 @@
     </div>
   </div>
 
-  <!-- Finestra Selezione Chat Salvate -->
+  <!-- 3.3 Modale Archivio Chat Salvate -->
   <div class="modal-backdrop hidden" id="chats-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
@@ -253,7 +260,7 @@
     </div>
   </div>
 
-  <!-- Finestra Previsioni Meteo Prossimi Giorni -->
+  <!-- 3.4 Modale Previsioni Meteo Estese -->
   <div class="modal-backdrop hidden" id="forecast-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
@@ -266,7 +273,7 @@
     </div>
   </div>
 
-  <!-- Finestra Stato Provider AI -->
+  <!-- 3.5 Modale Stato Provider AI & Variabili Ambiente -->
   <div class="modal-backdrop hidden" id="settings-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
@@ -302,7 +309,7 @@
     </div>
   </div>
 
-  <!-- Finestra Conferma Spegnimento -->
+  <!-- 3.6 Modale Conferma Spegnimento Server -->
   <div class="modal-backdrop hidden" id="shutdown-modal">
     <div class="hud-card modal-card modal-compact">
       <div class="card-header">
@@ -317,6 +324,7 @@
     </div>
   </div>
 
+  <!-- === 4. Inizializzazione Dati Utente & Script Applicativo === -->
   <script>
     window.NOME_UTENTE = {{ nome_utente | tojson }};
   </script>

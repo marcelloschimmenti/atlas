@@ -1,3 +1,10 @@
+# ============================================================================
+# ATLAS HUD - Script Build Pacchetto Portabile Windows (.zip)
+# Prepara la cartella `dists\windows\Atlas-v<version>` includendo Node.js,
+# sorgenti, dipendenze production-only e launcher `Avvia_ATLAS.bat`.
+# Usa `-SkipZip` quando invocato dallo script installer per evitare doppie build.
+# ============================================================================
+
 param(
     [string]$Version = "",
     [switch]$SkipZip
@@ -7,6 +14,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 Set-Location -Path $PSScriptRoot
 
+# === 1. Verifica Prerequisiti & Risoluzione Versione SemVer ===
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) {
     throw "Node.js non trovato nel PATH."
@@ -34,6 +42,7 @@ if (-not $Version) {
     if (-not $Version) { $Version = "1.0.0" }
 }
 
+# === 2. Copia Asset, Sorgenti & Installazione Dipendenze Production-Only ===
 $appName = "Atlas-v$Version"
 $distWin = Join-Path $PSScriptRoot "dists\windows"
 $outDir = Join-Path $distWin $appName
@@ -70,6 +79,7 @@ try {
 }
 Remove-Item (Join-Path $outDir "package-lock.json") -Force -ErrorAction SilentlyContinue
 
+# === 3. Generazione Launcher Batch & Archiviazione ZIP Finale ===
 # Launcher portabile autonomo (non richiede Node.js preinstallato)
 $batContent = @'
 @echo off

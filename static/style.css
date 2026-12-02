@@ -1,3 +1,27 @@
+/* ============================================================================
+   ATLAS HUD - Foglio di Stile Principale
+   ----------------------------------------------------------------------------
+   Indice delle Sezioni:
+     1. Variabili CSS, Font Dinamici & Base Pagina
+     2. Barra Superiore (Topbar) & Menu
+     3. Griglia Principale HUD (3 Colonne) & Pannelli Vetro
+     4. Diagnostica Sistema & Grafici Risorse
+     5. Meteo & Ricerca Citta
+     6. Memoria & Annotazioni Rapide
+     7. Nucleo Centrale Olografico (Orb AI & Stato)
+     8. Pannello Chat, Input & Azioni Messaggi
+     9. Modale Selezione Voci TTS
+    10. Layout Multipli Indipendenti (Classico, Compatto, Focus, Sinistra, Destra)
+    11. Combinazioni Colori Indipendenti (Ciano, Smeraldo, Ambra, Vipera, Cremisi)
+    12. Modalita Chiara (Light Theme) & Adattamento Palette
+    13. Modale Personalizzazione & Stili Preview
+    14. Responsive Smartphone & Tablet
+   ============================================================================ */
+
+/* ========================================================================== */
+/* 1. Variabili CSS, Font Dinamici & Base Pagina                              */
+/* ========================================================================== */
+
 :root {
   --bg-dark: #04090f;
   --bg-panel: rgba(7, 20, 34, 0.78);
@@ -90,6 +114,9 @@ body {
   z-index: 0;
 }
 
+/* ========================================================================== */
+/* 2. Barra Superiore (Topbar) & Menu                                         */
+/* ========================================================================== */
 /* Barra superiore */
 .topbar {
   position: relative;
@@ -317,6 +344,9 @@ body.mode-light .top-menu-dropdown {
   display: none;
 }
 
+/* ========================================================================== */
+/* 3. Griglia Principale HUD (3 Colonne) & Pannelli Vetro                     */
+/* ========================================================================== */
 /* Griglia principale */
 .hud-grid {
   position: relative;
@@ -479,6 +509,9 @@ body.mode-light .chat-model-select option {
   color: #0f172a;
 }
 
+/* ========================================================================== */
+/* 4. Diagnostica Sistema & Grafici Risorse                                   */
+/* ========================================================================== */
 /* Statistiche PC */
 .stat-row {
   margin-bottom: 10px;
@@ -538,6 +571,9 @@ body.mode-light .chat-model-select option {
   color: var(--text);
 }
 
+/* ========================================================================== */
+/* 5. Meteo & Ricerca Citta                                                   */
+/* ========================================================================== */
 /* Meteo */
 .weather-main {
   display: flex;
@@ -737,6 +773,9 @@ body.mode-light .chat-model-select option {
   text-transform: capitalize;
 }
 
+/* ========================================================================== */
+/* 6. Memoria & Annotazioni Rapide                                            */
+/* ========================================================================== */
 /* Memoria */
 .memory-card {
   flex: 1;
@@ -799,6 +838,9 @@ body.mode-light .chat-model-select option {
   font-size: 0.88rem;
 }
 
+/* ========================================================================== */
+/* 7. Nucleo Centrale Olografico (Orb AI & Stato)                             */
+/* ========================================================================== */
 /* Nucleo Centrale Olografico */
 .center-col {
   display: flex;
@@ -1254,6 +1296,9 @@ body.mode-light .ctrl-btn.btn-danger {
   border-color: var(--cyan);
 }
 
+/* ========================================================================== */
+/* 8. Pannello Chat, Input & Azioni Messaggi                                  */
+/* ========================================================================== */
 /* Chat Panel */
 .chat-card {
   flex: 1;
@@ -1508,6 +1553,9 @@ body.mode-light .msg-edit-box textarea {
   color: var(--text);
 }
 
+/* ========================================================================== */
+/* 9. Modale Selezione Voci TTS                                               */
+/* ========================================================================== */
 /* Modale Selezione Voci */
 .modal-backdrop {
   position: fixed;
@@ -1677,6 +1725,9 @@ body.mode-light .msg-edit-box textarea {
   flex-wrap: wrap;
 }
 
+/* ========================================================================== */
+/* 10. Layout Multipli Indipendenti                                           */
+/* ========================================================================== */
 /* === LAYOUT MULTIPLI INDIPENDENTI === */
 @media (min-width: 1025px) {
 
@@ -1868,6 +1919,9 @@ body.mode-light .msg-edit-box textarea {
   }
 }
 
+/* ========================================================================== */
+/* 11. Combinazioni Colori Indipendenti                                       */
+/* ========================================================================== */
 /* === COMBINAZIONI COLORI INDIPENDENTI === */
 
 /* 1. Mark LXXXV Gold & Crimson */
@@ -1942,6 +1996,9 @@ body.color-aether-minimal .hud-card {
   backdrop-filter: blur(18px);
 }
 
+/* ========================================================================== */
+/* 12. Modalita Chiara (Light Theme) & Adattamento Palette                    */
+/* ========================================================================== */
 /* === MODALITÀ CHIARA (con adattamento per tutte le combinazioni colori) === */
 body.mode-light {
   --bg-dark: #eef4fb;
@@ -2046,6 +2103,9 @@ body.mode-light .weather-suggestions {
   color: var(--text);
 }
 
+/* ========================================================================== */
+/* 13. Modale Personalizzazione & Stili Preview                               */
+/* ========================================================================== */
 /* Modale Personalizzazione Separata */
 .modal-wide {
   max-width: 820px;
@@ -2291,6 +2351,9 @@ body.mode-light .weather-suggestions {
   padding: 5px 8px;
 }
 
+/* ========================================================================== */
+/* 14. Responsive Smartphone & Tablet                                         */
+/* ========================================================================== */
 /* Responsive Smartphone */
 @media (max-width: 1024px) {
   .mobile-only {

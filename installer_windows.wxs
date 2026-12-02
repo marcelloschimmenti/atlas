@@ -1,3 +1,8 @@
+<!-- ==========================================================================
+     ATLAS HUD - Descrittore MSI Windows (WiX Toolset v4/v5)
+     Genera `Atlas-Windows-v<version>-Setup.msi` per installazione per-utente
+     in %LocalAppData%\Programs\ATLAS con icona e collegamenti Start/Desktop.
+     ========================================================================== -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="ATLAS"
            Manufacturer="ATLAS"
@@ -5,12 +10,14 @@
            UpgradeCode="A71A5C0E-4B8F-4F29-9C7A-8B5D2E3F1A90"
            Scope="perUser">
 
+    <!-- === 1. Aggiornamenti, Compressione Media & Icona ARP === -->
     <MajorUpgrade DowngradeErrorMessage="Una versione più recente di [ProductName] è già installata." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="AtlasIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="AtlasIcon.ico" />
 
+    <!-- === 2. Albero Directory & File Applicazione === -->
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="ATLAS" />
@@ -27,6 +34,7 @@
       <Files Include="$(var.SourceDir)\**" />
     </ComponentGroup>
 
+    <!-- === 3. Collegamenti Start/Desktop & Feature Principale === -->
     <Component Id="ApplicationShortcuts" Guid="B82B6D1F-5C9A-4E3A-8D6B-9C4E3F2A1B81" Directory="ApplicationProgramsFolder">
       <Shortcut Id="ApplicationStartMenuShortcut"
                 Name="ATLAS"

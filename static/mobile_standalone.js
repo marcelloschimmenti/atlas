@@ -1,5 +1,18 @@
+/**
+ * ATLAS HUD - Runtime Standalone Mobile (Android / iOS Capacitor)
+ *
+ * Intercetta le chiamate `fetch("/api/...")` dell'interfaccia HUD quando
+ * `window.ATLAS_STANDALONE` e attivo, implementando localmente:
+ * - Persistenza memoria e impostazioni in `localStorage`
+ * - Chiamate dirette ai provider AI (Gemini, Groq, OpenAI, Anthropic) + SSE streaming
+ * - Meteo Open-Meteo / geocoding Nominatim e bridge nativi Android (`AtlasNative`)
+ */
 (function () {
   if (!window.ATLAS_STANDALONE) return;
+
+  // ==========================================================================
+  // 1. Costanti & Persistenza Memoria Locale
+  // ==========================================================================
 
   const STORAGE_KEY = "atlas_standalone_v1";
   const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
@@ -145,6 +158,11 @@
     }
   }
 
+  // ==========================================================================
+  // 2. HTTP Helper & Catalogo Modelli Provider AI
+  // ==========================================================================
+
+  /** Restituisce la lista unificata dei modelli AI disponibili per le chiavi configurate. */
   async function fetchModels(bodyObj = {}, forceRefresh = false) {
     const mem = loadMem();
     const imp = mem.impostazioni;
@@ -245,6 +263,11 @@
 
   const _noThinkingBudgetModels = new Set();
 
+  // ==========================================================================
+  // 3. Invocazione Provider AI (Sincrona & Streaming SSE)
+  // ==========================================================================
+
+  /** Invia una richiesta non-streaming al provider AI selezionato. */
   async function callProvider(provider, model, imp, sysPrompt, contents) {
     if (provider === "gemini") {
       if (!validKey(imp.gemini_api_key)) throw new Error("Chiave Gemini mancante");
@@ -341,6 +364,7 @@
     }
   }
 
+  /** Esegue lo streaming SSE della risposta dal provider AI notificando ogni chunk. */
   async function streamProvider(provider, model, imp, sysPrompt, contents, onChunk) {
     if (provider === "gemini") {
       if (!validKey(imp.gemini_api_key)) throw new Error("Chiave Gemini mancante");
@@ -469,6 +493,10 @@
     return full.trim();
   }
 
+  // ==========================================================================
+  // 4. Gestione Chat & Estrazione Azioni
+  // ==========================================================================
+
   function formatWeatherContext(wx) {
     if (!wx || !wx.ok || !(wx.gps || wx.manual)) {
       return "Località GPS non disponibile al momento.";
@@ -487,6 +515,7 @@
     return lines.join("\n");
   }
 
+  /** Gestisce una richiesta chat completa (`POST /api/chat`) con fallback tra modelli. */
   async function handleChat(msg, weatherContext = null) {
     const mem = loadMem();
     const imp = mem.impostazioni;
@@ -581,6 +610,7 @@
     return buf.length;
   }
 
+  /** Restituisce uno stream SSE (`POST /api/chat/stream`) compatibile con l'HUD desktop. */
   function handleChatStream(msg, weatherContext = null) {
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
@@ -706,6 +736,11 @@
     });
   }
 
+  // ==========================================================================
+  // 5. Meteo Open-Meteo & Reverse Geocoding
+  // ==========================================================================
+
+  /** Converte il codice meteo WMO in descrizione italiana e codice icona WWO. */
   function wmoToInfo(code) {
     const c = Number(code);
     if (c === 0) return { desc: "Sereno", wwo: "113" };
@@ -743,6 +778,7 @@
     return "";
   }
 
+  /** Recupera meteo corrente e previsioni (Open-Meteo) per coordinate o nome citta. */
   async function handleWeather(urlObj) {
     let lat = urlObj.searchParams.get("lat");
     let lon = urlObj.searchParams.get("lon");
@@ -805,6 +841,11 @@
     }
   }
 
+  // ==========================================================================
+  // 6. Sintesi Vocale Standalone & Router API Locale (`window.fetch`)
+  // ==========================================================================
+
+  /** Riproduce la voce usando il bridge nativo `AtlasNative` su Android o Web Speech API. */
   window.ATLAS_SPEAK_STANDALONE = function (text, onStart, onEnd) {
     if (!text) {
       if (onEnd) onEnd();
@@ -845,6 +886,7 @@
     }
   };
 
+  /** Intercetta le route `/api/*` e le gestisce localmente senza backend Node.js. */
   window.fetch = async function (input, init = {}) {
     const rawUrl = typeof input === "string" ? input : (input && input.url) || "";
     if (!rawUrl.startsWith("/api/")) {

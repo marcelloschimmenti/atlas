@@ -1,3 +1,9 @@
+# ============================================================================
+# ATLAS HUD - Script Build APK Android (Capacitor + Gradle)
+# Genera la web app standalone in `mobile_android\www`, aggiorna icone e
+# permessi in AndroidManifest.xml, allinea `build.gradle` e compila l'APK.
+# ============================================================================
+
 param(
     [string]$Version = ""
 )
@@ -5,6 +11,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
 
+# === 1. Verifica SDK Android & Preparazione Web App Standalone ===
 if (-not $env:ANDROID_HOME) {
     $env:ANDROID_HOME = [Environment]::GetEnvironmentVariable("ANDROID_HOME", "User")
 }
@@ -33,6 +40,7 @@ $tpl = $tpl.Replace(
 )
 Set-Content -Path (Join-Path $wwwDir "index.html") -Value $tpl -Encoding UTF8
 
+# === 2. Aggiornamento Icone, Permessi Android & Versione Gradle ===
 # 3. Aggiorna icona launcher Android con la Nebulosa di ATLAS (incluso adaptive foreground)
 $resDir = Join-Path $PSScriptRoot "mobile_android\android\app\src\main\res"
 $iconSrc = Join-Path $PSScriptRoot "static\icon-512.png"
@@ -110,6 +118,7 @@ if (-not $Version) {
     [System.IO.File]::WriteAllText($gradlePath, $gradleRaw, (New-Object System.Text.UTF8Encoding $false))
 }
 
+# === 3. Sincronizzazione Capacitor & Compilazione APK Finale ===
 # 6. Sincronizza Capacitor e compila APK
 $ksProps = Join-Path $PSScriptRoot "mobile_android\android\keystore.properties"
 $hasSigning = ($env:ATLAS_KEYSTORE_FILE -and (Test-Path $env:ATLAS_KEYSTORE_FILE)) -or (Test-Path $ksProps)

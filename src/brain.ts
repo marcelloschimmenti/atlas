@@ -1,3 +1,12 @@
+/**
+ * Modulo centrale di intelligenza artificiale e servizi di sistema di ATLAS.
+ *
+ * Gestisce memoria persistente e chat salvate, discovery e connettori
+ * multi-provider (Gemini, Groq, OpenAI, Anthropic) con streaming SSE,
+ * ricerca web gratuita, meteo Open-Meteo, diagnostica hardware e sintesi
+ * vocale server-side con Gemini TTS.
+ */
+
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -5,6 +14,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+
+// ============================================================================
+// 1. Percorsi, Ambiente & Costanti
+// ============================================================================
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +42,10 @@ export const VOCE_ATLAS = "Kore";
 
 const FILE_MEMORIA = path.join(DATA_DIR, "memoria_atlas.json");
 const START_TIME = Date.now();
+
+// ============================================================================
+// 2. Tipi & Interfacce
+// ============================================================================
 
 export interface MeteoSetting {
   modo: "auto" | "manuale";
@@ -124,6 +141,10 @@ interface ContentTurn {
   role: "user" | "model";
   parts: Array<{ text: string }>;
 }
+
+// ============================================================================
+// 3. Cataloghi Modelli & Cache
+// ============================================================================
 
 const PROVIDER_LABELS: Record<string, string> = {
   gemini: "Google Gemini",
@@ -329,6 +350,11 @@ function normalizeMemoria(raw: unknown): MemoriaAtlas {
   };
 }
 
+// ============================================================================
+// 4. Memoria Persistente & Chiavi API
+// ============================================================================
+
+/** Carica la memoria persistente da disco (con cache in memoria e fallback sicuro). */
 export function caricaMemoria(): MemoriaAtlas {
   if (memoriaInMemory) {
     return structuredClone(memoriaInMemory);
@@ -346,6 +372,7 @@ export function caricaMemoria(): MemoriaAtlas {
   return structuredClone(memoriaInMemory);
 }
 
+/** Salva la memoria in RAM e la persiste su `FILE_MEMORIA` quando il filesystem è scrivibile. */
 export function salvaMemoria(memoria: MemoriaAtlas): void {
   memoriaInMemory = structuredClone(memoria);
   try {
@@ -417,6 +444,11 @@ async function fetchJsonWithTimeout(url: string, init?: RequestInit, timeoutMs =
   }
 }
 
+// ============================================================================
+// 5. Discovery Modelli Multi-Provider
+// ============================================================================
+
+/** Recupera e filtra i modelli chat disponibili su Google Gemini (con cache 5 minuti). */
 export async function ottieniModelliGemini(forceRefresh = false): Promise<{
   models: Array<{ id: string; label: string }>;
   source: string;
@@ -601,6 +633,7 @@ async function ottieniModelliAnthropic(apiKey: string): Promise<[ModelloAi[], st
   }
 }
 
+/** Aggrega i modelli disponibili da tutti i provider configurati sul server. */
 export async function ottieniTuttiModelliAi(forceRefresh = false) {
   const gKey = ottieniGeminiApiKey();
   const grKey = ottieniGroqApiKey();
@@ -720,6 +753,11 @@ export async function ottieniModelloAiAttivo(): Promise<[string, string]> {
   return ["gemini", DEFAULT_GEMINI_MODEL];
 }
 
+// ============================================================================
+// 6. Impostazioni, Utente & Validazione Meteo
+// ============================================================================
+
+/** Restituisce il nome utente configurato o stringa vuota se non ancora impostato. */
 export function ottieniNomeUtente(): string {
   const salvato = (ottieniImpostazioni().nome_utente || "").trim();
   if (salvato) return salvato;
@@ -767,6 +805,7 @@ export function ottieniCittaDefault(): string {
   return DEFAULT_CITTA_METEO;
 }
 
+/** Restituisce tutte le impostazioni salvate arricchite dallo stato risolto di provider e meteo. */
 export async function ottieniImpostazioniComplete() {
   const imp = { ...ottieniImpostazioni() };
   const meteoValido = validaNodoMeteo(imp.meteo);
@@ -807,6 +846,7 @@ export async function ottieniImpostazioniComplete() {
   };
 }
 
+/** Aggiorna parzialmente le impostazioni utente e salva su memoria persistente. */
 export function aggiornaImpostazioni(nuove: Record<string, unknown>): Impostazioni {
   const memoria = caricaMemoria();
   const imp = memoria.impostazioni;
@@ -882,6 +922,11 @@ function formatTimeNow(): string {
   return `${hh}:${min}`;
 }
 
+// ============================================================================
+// 7. Annotazioni & Cronologia Chat
+// ============================================================================
+
+/** Aggiunge una nuova annotazione alla memoria a lungo termine. */
 export function aggiungiFatto(testo: string): FattoMemoria {
   const memoria = caricaMemoria();
   const nuovoId = memoria.fatti.reduce((max, f) => Math.max(max, f.id || 0), 0) + 1;
@@ -1065,7 +1110,9 @@ export function eliminaChatSalvata(chatId: string): boolean {
   return false;
 }
 
-// --- System Diagnostics ---
+// ============================================================================
+// 8. Diagnostica di Sistema
+// ============================================================================
 
 interface CpuTicks {
   idle: number;
@@ -1086,6 +1133,7 @@ function readCpuTicks(): CpuTicks {
 
 let prevCpuTicks = readCpuTicks();
 
+/** Rileva utilizzo CPU, RAM, spazio disco e uptime del sistema host. */
 export function ottieniStatoPc() {
   const curr = readCpuTicks();
   const idleDelta = curr.idle - prevCpuTicks.idle;
@@ -1134,7 +1182,9 @@ export function ottieniStatoPc() {
   };
 }
 
-// --- Weather (Open-Meteo + Reverse Geocoding) ---
+// ============================================================================
+// 9. Meteo Open-Meteo & Geocoding
+// ============================================================================
 
 function wmoToInfo(code: unknown): [string, string] {
   const c = Number(code);
@@ -1235,6 +1285,7 @@ async function geocodeCittaOpenMeteo(query: string): Promise<[number, number, st
   return null;
 }
 
+/** Recupera meteo attuale e previsioni 3 giorni tramite Open-Meteo con geocoding e reverse geocoding. */
 export async function ottieniMeteoDettagliato(opts?: {
   citta?: string | null;
   lat?: string | null;
@@ -1374,7 +1425,9 @@ export async function ottieniMeteoDettagliato(opts?: {
   };
 }
 
-// --- Web Search (DuckDuckGo HTML + Wikipedia IT fallback) ---
+// ============================================================================
+// 10. Ricerca Web, Azioni & Ragionamento Multi-Provider / SSE
+// ============================================================================
 
 function decodeHtmlEntities(str: string): string {
   return str
@@ -1403,6 +1456,7 @@ function cleanDdgUrl(rawUrl: string): string {
   return rawUrl;
 }
 
+/** Esegue una ricerca web gratuita su DuckDuckGo HTML con fallback su Wikipedia IT. */
 export async function cercaOnline(query: string, maxResults = 4): Promise<Array<{ title: string; snippet: string; url: string }>> {
   const risultati: Array<{ title: string; snippet: string; url: string }> = [];
   const headers = {
@@ -1497,7 +1551,7 @@ async function eseguiAzione(tagAzione: string): Promise<string | null> {
   return null;
 }
 
-// --- AI Connectors ---
+// Connettori AI multi-provider (Gemini, OpenAI-compatible, Anthropic)
 
 function ottieniRagionamentoRapido(): boolean {
   return Boolean(ottieniImpostazioni().ragionamento_rapido ?? true);
@@ -1942,6 +1996,7 @@ function hasAnyProviderKey(): boolean {
   );
 }
 
+/** Elabora un messaggio utente in modalità sincrona con ricerca web e azioni locali opzionali. */
 export async function ragionaERispondi(messaggioUtente: string, weatherContext?: WeatherData | null) {
   if (!hasAnyProviderKey()) {
     return {
@@ -2051,6 +2106,7 @@ function safeVisibleLen(buf: string, checkRicerca = true): number {
   return buf.length;
 }
 
+/** Generatore asincrono SSE: emette delta testuali filtrando i tag `[RICERCA:...]` e `[AZIONE:...]`. */
 export async function* ragionaERispondiStream(messaggioUtente: string, weatherContext?: WeatherData | null) {
   if (!hasAnyProviderKey()) {
     yield {
@@ -2172,7 +2228,9 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
   }
 }
 
-// --- Text-to-Speech (Gemini 3.8 Flash Lite TTS) ---
+// ============================================================================
+// 11. Sintesi Vocale Gemini TTS & Reset Cache
+// ============================================================================
 
 function normalizeVoiceId(voiceId: string): string {
   const trimmed = (voiceId || "").trim();
@@ -2195,6 +2253,7 @@ export function impostaVoceCorrente(voceId: string): string {
   return normalized;
 }
 
+/** Sintetizza in audio WAV il testo richiesto tramite Gemini TTS (`gemini-3.8-flash-lite-tts`). */
 export async function generaAudio(testo: string, voce?: string | null): Promise<{ audio: Buffer; mimetype: string }> {
   if (!chiaveValida(ottieniGeminiApiKey())) {
     throw new Error("GEMINI_API_KEY non configurata per la sintesi vocale server-side.");
@@ -2242,6 +2301,7 @@ export async function generaAudio(testo: string, voce?: string | null): Promise<
   };
 }
 
+/** Azzera le cache dei cataloghi modelli per forzare una nuova interrogazione ai provider. */
 export function resetCaches(): void {
   modelliGeminiCache = { key: "", ts: 0, data: null };
   multiModelliCache = { sig: "", ts: 0, data: null };
