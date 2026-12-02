@@ -1,5 +1,6 @@
 param(
-    [string]$Version = ""
+    [string]$Version = "",
+    [switch]$SkipZip
 )
 
 $ErrorActionPreference = "Stop"
@@ -96,12 +97,13 @@ exit /b %ATLAS_EXIT%
 '@
 [System.IO.File]::WriteAllText((Join-Path $outDir "Avvia_ATLAS.bat"), $batContent, [System.Text.Encoding]::ASCII)
 
-$zipDst = Join-Path $distWin "Atlas-Windows-v$Version-x64.zip"
-if (Test-Path $zipDst) { Remove-Item $zipDst -Force }
-& tar.exe -a -cf $zipDst -C $distWin $appName
-if ($LASTEXITCODE -ne 0) {
-    throw "Errore creazione archivio ZIP."
-}
-
 Write-Host "WINDOWS_BUILD_OK: $outDir\Avvia_ATLAS.bat"
-Write-Host "WINDOWS_ZIP_OK: $zipDst"
+if (-not $SkipZip) {
+    $zipDst = Join-Path $distWin "Atlas-Windows-v$Version-x64.zip"
+    if (Test-Path $zipDst) { Remove-Item $zipDst -Force }
+    & tar.exe -a -cf $zipDst -C $distWin $appName
+    if ($LASTEXITCODE -ne 0) {
+        throw "Errore creazione archivio ZIP."
+    }
+    Write-Host "WINDOWS_ZIP_OK: $zipDst"
+}

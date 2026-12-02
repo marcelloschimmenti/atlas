@@ -12,7 +12,7 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 - `server.ts` — Server Express in TypeScript eseguito nativamente su Node.js 22 (`0.0.0.0:3000`), con cache disabilitata su `/` e `/static/*`, rendering di `templates/index.html`, streaming SSE (`/api/chat/stream`), endpoint `/api/chat`, `/api/ai/models` (alias `/api/gemini/models`), `/api/chats*`, `/api/memory*`, `/api/weather*`, `/api/status`, `/api/settings`, `/api/voices*`, `/api/tts`, `/api/restart` e `/api/shutdown`.
 - `package.json`, `package-lock.json` & `tsconfig.json` — Gestione dipendenze npm di produzione (`express`, `dotenv`, `@google/genai`) e `devDependencies` (`typescript`, `@types/express`, `@types/node`) con script `npm run dev` / `npm start` (`node server.ts`), `npm run build` e `npm run lint` (`tsc --noEmit`).
 - `avvia_atlas.bat`, `avvia_atlas.ps1`, `avvia_atlas.sh` — Launcher locali multipiattaforma per Node.js 22+ / `npm` (installano `node_modules` se assenti, creano `.env` da `.env.example`, avviano `node server.ts` e aprono `http://localhost:3000`).
-- `build_windows.ps1`, `build_linux.sh`, `build_android.ps1` — Script per generare pacchetti portabili autonomi Windows/Linux (con binario `node` integrato e sole dipendenze `--omit=dev`) e APK Android.
+- `build_windows.ps1`, `build_windows_installer.ps1`, `installer_windows.iss`, `build_linux.sh`, `build_android.ps1` — Script per generare pacchetti portabili autonomi Windows/Linux (con binario `node` integrato e sole dipendenze `--omit=dev`), l'installer Windows (`.exe` con Inno Setup 6) e APK Android.
 - `metadata.json` — Metadati dell'applicazione HUD (nome, descrizione, permessi `microphone`/`geolocation` e capability `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API`).
 - `templates/index.html` — Interfaccia HUD responsive (desktop + smartphone) con pannello `💬 CHAT` (controlli `Nuova`, `Salvate`, `Azzera`), selettore multi-provider `#cfg-model` e toggle `#btn-thinking-mode` (`Rapido`/`Profondo`) sotto il nucleo olografico, menu azioni in alto a destra (`☰` con `Aspetto`, `Voci`, `Chiavi`/stato provider, `Riavvia server`, `Spegni ATLAS`) e modali dedicate.
 - `static/style.css` — Stili HUD con modalità `Chiaro`/`Scuro`/`Sistema`, 5 layout indipendenti (`@media (min-width: 1025px)`), 5 combinazioni colori, 5 preset di font, nucleo "Nebulosa", `color-scheme` e stili `<optgroup>`/`<option>` per `#cfg-model` e ottimizzazione mobile (`<= 1024px` e `<= 600px`).
@@ -175,15 +175,18 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 - **Spegnimento & Riavvio Reali (`server.ts`, `avvia_atlas.*`, `build_windows.ps1`, `build_linux.sh`, `.github/workflows/release.yml`):** implementato `gracefulExit()` in `server.ts` per `/api/shutdown` (uscita con codice `0`) e `/api/restart` (uscita con codice `75` quando avviato da launcher `ATLAS_MANAGED_RESTART=1`, oppure respawn staccato se eseguito direttamente), con loop di riavvio automatico in tutti i launcher locali e portabili (Windows, Linux, macOS).
 - **URL di avvio in console (`server.ts`):** aggiornato il log di startup da `http://0.0.0.0:3000` a `http://localhost:3000` mantenendo invariato il bind su `0.0.0.0:3000`.
 
+## 3.19 Aggiornamenti Successivi (02/12/2026 — v2.1.0)
+- **Nuovo Job Installer Windows (`installer_windows.iss`, `build_windows_installer.ps1`, `build_windows.ps1`, `.github/workflows/release.yml`):** aggiunto il job `build-windows-installer` (`Build Windows (Installer .exe)`) basato su **Inno Setup 6** per generare `Atlas-Windows-vX.Y.Z-Setup.exe` con installazione per-utente in `%LOCALAPPDATA%\Programs\ATLAS` senza UAC (`PrivilegesRequired=lowest`), aggiornamento in-place preservando `.env` e `memoria_atlas.json`, e flag `-SkipZip` su `build_windows.ps1`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.4`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.1.0`).
 - **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
-    - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).
+    - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` portabile (`build_windows.ps1`) + `Atlas-Windows-vX.Y.Z-Setup.exe` installer (`build_windows_installer.ps1` + `installer_windows.iss`).
     - **Desktop Linux:** `Atlas-Linux-vX.Y.Z-x64.tar.gz` (anche in locale su Linux/WSL2 con `build_linux.sh`).
     - **Mobile Android:** `Atlas-vX.Y.Z.apk` (anche in locale con `build_android.ps1`).
     - **Mobile iOS:** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest` (opzioni 100% gratuite, senza account Apple Developer a pagamento).
