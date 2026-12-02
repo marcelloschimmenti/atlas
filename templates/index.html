@@ -29,19 +29,31 @@
   <link rel="stylesheet" href="/static/style.css?v={{ asset_v }}" />
 </head>
 
-<body>
+<body data-user="{{ nome_utente }}">
   <div class="hud-bg-grid"></div>
 
   <!-- === 1. Barra Superiore HUD (Topbar, Modello AI, Orologio & Azioni) === -->
   <header class="topbar">
-    <div class="brand">
-      <span class="status-pill online"><span class="dot"></span> ONLINE</span>
-    </div>
+    <div class="brand"></div>
 
     <span class="brand-title">ATLAS</span>
 
     <div class="top-actions">
-      <div class="weather-mini" id="weather-mini">🌡️ --°C</div>
+      <div class="notif-menu-wrap" id="notif-menu-wrap">
+        <button type="button" class="icon-btn notif-trigger" id="btn-notifications" title="Notifiche e log di sistema" aria-expanded="false" aria-haspopup="true" aria-controls="notif-dropdown">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span class="notif-badge hidden" id="notif-badge">0</span>
+        </button>
+        <div class="notif-dropdown hidden" id="notif-dropdown" role="region" aria-label="Notifiche ed errori di sistema">
+          <div class="notif-header">
+            <span class="notif-title">NOTIFICHE</span>
+            <button type="button" class="small-btn notif-clear-btn" id="btn-clear-notifications" title="Svuota notifiche"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span>Svuota</span></button>
+          </div>
+          <ul class="notif-list" id="notif-list">
+            <li class="notif-empty">Nessun errore o avviso nei log.</li>
+          </ul>
+        </div>
+      </div>
       <button class="icon-btn mobile-only" id="btn-toggle-panels" title="Stato PC e Memoria"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>
       <div class="top-menu-wrap" id="top-menu-wrap">
         <button class="icon-btn top-menu-trigger" id="btn-top-menu" title="Menu azioni" aria-expanded="false" aria-haspopup="true"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg></button>
@@ -159,46 +171,56 @@
           </div>
         </div>
 
-        <h1 class="orb-title">ATLAS</h1>
+        <div class="orb-title-row">
+          <button type="button" class="orb-indicator orb-indicator-left status-pill offline" id="online-status" aria-label="Stato connessione: Offline" aria-expanded="false" title="Offline">
+            <span class="orb-indicator-text" id="online-status-text">Offline</span>
+            <span class="dot"></span>
+          </button>
+
+          <h1 class="orb-title">ATLAS</h1>
+
+          <button type="button" class="orb-indicator orb-indicator-right orb-status health-error" id="orb-status" aria-live="polite" aria-label="Errore" aria-expanded="false" title="Errore">
+            <span class="dot"></span>
+            <span class="orb-indicator-text" id="orb-status-text">Errore</span>
+          </button>
+        </div>
       </div>
 
       <div class="core-info-group">
-        <div class="orb-status" id="orb-status">
-          <span class="dot"></span> Sistema operativo — Pronto, {{ nome_utente }}
-        </div>
-
-        <div class="core-controls">
-          <button class="ctrl-btn primary" id="btn-mic" title="Parla con ATLAS"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>Parla</button>
-          <button class="ctrl-btn" id="btn-clear-chat" title="Pulisci chat"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>Pulisci</button>
-        </div>
+        <div class="weather-mini" id="weather-mini">🌡️ --°C</div>
 
         <div class="core-model-wrap">
-          <select id="cfg-model" class="chat-model-select" title="Modello AI attivo" aria-label="Modello AI attivo">
-            <option value="gemini::gemini-4-hydrogen">Gemini 4 Hydrogen (gemini-4-hydrogen)</option>
-          </select>
-          <button type="button" class="small-btn thinking-toggle-btn" id="btn-thinking-mode" title="Modalità Gemini: Rapida (clicca per Ragionamento profondo)" aria-label="Alterna modalità risposta rapida o ragionamento profondo"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span class="btn-label">Rapido</span></button>
+          <div class="model-picker is-disabled" id="model-picker">
+            <button type="button" class="model-picker-trigger" id="model-picker-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-picker-menu" title="Inserisci almeno una chiave API per selezionare un modello" disabled>
+              <span class="model-picker-label" id="model-picker-label"></span>
+              <svg class="ui-ico model-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="model-picker-menu hidden" id="model-picker-menu" role="listbox" aria-label="Modelli linguistici disponibili"></div>
+            <select id="cfg-model" class="model-native-select" tabindex="-1" aria-hidden="true" disabled></select>
+          </div>
+          <button type="button" class="small-btn thinking-toggle-btn" id="btn-thinking-mode" title="Inserisci almeno una chiave API per selezionare la modalità di ragionamento" aria-label="Alterna modalità risposta rapida o ragionamento profondo" disabled><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span class="btn-label">Rapido</span></button>
         </div>
       </div>
     </section>
 
     <!-- === 2.3 Colonna Destra: Pannello Conversazione & Input Chat === -->
     <section class="panel-col right-col">
-      <div class="hud-card chat-card">
+      <div class="hud-card chat-card chat-disabled" id="chat-card">
         <div class="card-header">
           <span class="chat-title card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>CHAT</span>
           <div class="chat-header-actions">
-            <button type="button" class="small-btn" id="btn-new-chat" title="Salva la chat corrente e avvia una nuova chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="btn-label">Nuova</span></button>
-            <button type="button" class="small-btn" id="btn-saved-chats" title="Apri elenco chat salvate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span class="btn-label">Salvate</span></button>
-            <button type="button" class="small-btn" id="btn-clear-chat-widget" title="Azzera chat corrente"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span class="btn-label">Azzera</span></button>
+            <button type="button" class="small-btn" id="btn-new-chat" title="Salva la chat corrente e avvia una nuova chat" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="btn-label">Nuova</span></button>
+            <button type="button" class="small-btn" id="btn-saved-chats" title="Apri elenco chat salvate" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span class="btn-label">Salvate</span></button>
+            <button type="button" class="small-btn" id="btn-clear-chat-widget" title="Azzera chat corrente" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span class="btn-label">Azzera</span></button>
           </div>
         </div>
 
         <div class="chat-messages" id="chat-messages"></div>
 
         <form class="chat-input-bar" id="chat-form">
-          <input type="text" id="chat-input" placeholder="Scrivi o chiedi qualcosa ad ATLAS..." autocomplete="off" />
-          <button type="button" class="send-btn mic-inline" id="btn-mic-inline" title="Microfono"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
-          <button type="submit" class="send-btn" title="Invia"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>
+          <input type="text" id="chat-input" placeholder="" autocomplete="off" disabled />
+          <button type="button" class="send-btn mic-inline" id="btn-mic-inline" title="Microfono" disabled><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
+          <button type="submit" class="send-btn" id="btn-send-chat" title="Invia" disabled><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>
         </form>
       </div>
     </section>
@@ -273,39 +295,82 @@
     </div>
   </div>
 
-  <!-- 3.5 Modale Stato Provider AI & Variabili Ambiente -->
+  <!-- 3.5 Modale Configurazione Chiavi API Provider -->
   <div class="modal-backdrop hidden" id="settings-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
-        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>PROVIDER AI ATLAS</span>
-        <button class="small-btn" id="btn-close-settings"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>CHIAVI API ATLAS</span>
+        <button type="button" class="small-btn" id="btn-close-settings"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
 
-      <div class="settings-form" id="settings-form">
+      <form class="settings-form" id="settings-form" autocomplete="off">
         <div class="settings-field">
-          <label>Google Gemini</label>
-          <small class="settings-hint" id="hint-api-key">Verifica connessione server in corso...</small>
+          <label for="cfg-api-key">
+            <span class="key-label-main">
+              <span class="key-status-ico empty" id="status-ico-gemini" aria-hidden="true"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/></svg></span>
+              <span>Google Gemini</span>
+            </span>
+            <span class="key-badge required">Obbligatoria</span>
+          </label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-api-key" placeholder="Incolla chiave API Google Gemini (AIza... o AQ...)" autocomplete="new-password" spellcheck="false" />
+            <button type="button" class="small-btn key-toggle-btn" data-target="cfg-api-key" title="Mostra o nascondi chiave" aria-label="Mostra o nascondi chiave Gemini"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          </div>
+          <small class="settings-hint" id="hint-api-key">Richiesta — gratuita su aistudio.google.com</small>
         </div>
 
         <div class="settings-field">
-          <label>Groq</label>
-          <small class="settings-hint" id="hint-groq-key">Gestito tramite variabili d'ambiente server</small>
+          <label for="cfg-groq-key">
+            <span class="key-label-main">
+              <span class="key-status-ico empty" id="status-ico-groq" aria-hidden="true"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/></svg></span>
+              <span>Groq</span>
+            </span>
+            <span class="key-badge optional">Opzionale</span>
+          </label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-groq-key" placeholder="Incolla chiave API Groq (gsk_...)" autocomplete="new-password" spellcheck="false" />
+            <button type="button" class="small-btn key-toggle-btn" data-target="cfg-groq-key" title="Mostra o nascondi chiave" aria-label="Mostra o nascondi chiave Groq"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          </div>
+          <small class="settings-hint" id="hint-groq-key">Opzionale — gratuita su console.groq.com</small>
         </div>
 
         <div class="settings-field">
-          <label>OpenAI (ChatGPT)</label>
-          <small class="settings-hint" id="hint-openai-key">Gestito tramite variabili d'ambiente server</small>
+          <label for="cfg-openai-key">
+            <span class="key-label-main">
+              <span class="key-status-ico empty" id="status-ico-openai" aria-hidden="true"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/></svg></span>
+              <span>OpenAI (ChatGPT)</span>
+            </span>
+            <span class="key-badge optional">Opzionale</span>
+          </label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-openai-key" placeholder="Incolla chiave API OpenAI (sk-...)" autocomplete="new-password" spellcheck="false" />
+            <button type="button" class="small-btn key-toggle-btn" data-target="cfg-openai-key" title="Mostra o nascondi chiave" aria-label="Mostra o nascondi chiave OpenAI"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          </div>
+          <small class="settings-hint" id="hint-openai-key">Opzionale — platform.openai.com</small>
         </div>
 
         <div class="settings-field">
-          <label>Anthropic (Claude)</label>
-          <small class="settings-hint" id="hint-anthropic-key">Gestito tramite variabili d'ambiente server</small>
+          <label for="cfg-anthropic-key">
+            <span class="key-label-main">
+              <span class="key-status-ico empty" id="status-ico-anthropic" aria-hidden="true"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/></svg></span>
+              <span>Anthropic (Claude)</span>
+            </span>
+            <span class="key-badge optional">Opzionale</span>
+          </label>
+          <div class="settings-input-row">
+            <input type="password" id="cfg-anthropic-key" placeholder="Incolla chiave API Anthropic (sk-ant-...)" autocomplete="new-password" spellcheck="false" />
+            <button type="button" class="small-btn key-toggle-btn" data-target="cfg-anthropic-key" title="Mostra o nascondi chiave" aria-label="Mostra o nascondi chiave Anthropic"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          </div>
+          <small class="settings-hint" id="hint-anthropic-key">Opzionale — console.anthropic.com</small>
         </div>
+
+        <div class="settings-status hidden" id="settings-status" aria-live="polite"></div>
 
         <div class="customizer-footer settings-footer">
-          <button type="button" class="ctrl-btn primary" id="btn-cancel-settings">Chiudi</button>
+          <button type="button" class="ctrl-btn" id="btn-cancel-settings">Annulla</button>
+          <button type="submit" class="ctrl-btn primary" id="btn-save-settings" disabled>✓ Salva</button>
         </div>
-      </div>
+      </form>
     </div>
   </div>
 

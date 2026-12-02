@@ -10,16 +10,15 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 
 - `src/brain.ts` — Cervello AI multi-provider (`@google/genai` per Google Gemini + connettori HTTP per Groq, OpenAI e Anthropic), memoria persistente, ricerca web (DuckDuckGo + Wikipedia), meteo (Open-Meteo + reverse geocoding), diagnostica di sistema (moduli nativi Node.js `os` e `fs.statfsSync`) e sintesi vocale server-side (**Gemini TTS** `gemini-3.8-flash-lite-tts`).
 - `server.ts` — Server Express in TypeScript eseguito nativamente su Node.js 22 (`0.0.0.0:3000`), con cache disabilitata su `/` e `/static/*`, rendering di `templates/index.html`, streaming SSE (`/api/chat/stream`), endpoint `/api/chat`, `/api/ai/models` (alias `/api/gemini/models`), `/api/chats*`, `/api/memory*`, `/api/weather*`, `/api/status`, `/api/settings`, `/api/voices*`, `/api/tts`, `/api/restart` e `/api/shutdown`.
-- `package.json`, `package-lock.json` & `tsconfig.json` — Gestione dipendenze npm di produzione (`express`, `dotenv`, `@google/genai`) e `devDependencies` (`typescript`, `@types/express`, `@types/node`) con script `npm run dev` / `npm start` (`node server.ts`), `npm run build` e `npm run lint` (`tsc --noEmit`).
-- `avvia_atlas.bat`, `avvia_atlas.ps1`, `avvia_atlas.sh` — Launcher locali multipiattaforma per Node.js 22+ / `npm` (installano `node_modules` se assenti, creano `.env` da `.env.example`, avviano `node server.ts` e aprono `http://localhost:3000`).
+- `package.json`, `package-lock.json` & `tsconfig.json` — Gestione dipendenze npm di produzione (`express`, `@google/genai`) e `devDependencies` (`typescript`, `@types/express`, `@types/node`) con script `npm run dev` / `npm start` (`node server.ts`), `npm run build` e `npm run lint` (`tsc --noEmit`).
+- `avvia_atlas.bat`, `avvia_atlas.ps1`, `avvia_atlas.sh` — Launcher locali multipiattaforma per Node.js 22+ / `npm` (installano `node_modules` se assenti, avviano `node server.ts` e aprono `http://localhost:3000`).
 - `build_windows.ps1`, `build_windows_installer.ps1`, `installer_windows.iss`, `installer_windows.wxs`, `build_linux.sh`, `build_linux_packages.sh`, `build_android.ps1` — Script per generare pacchetti portabili autonomi Windows/Linux (con binario `node` integrato e sole dipendenze `--omit=dev`), gli installer Windows (`.exe` con Inno Setup 6 e `.msi` con WiX Toolset), i pacchetti Linux (`.deb` / `.rpm`) e l'APK Android.
 - `metadata.json` — Metadati dell'applicazione HUD (nome, descrizione, permessi `microphone`/`geolocation` e capability `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API`).
 - `templates/index.html` — Interfaccia HUD responsive (desktop + smartphone) con pannello `💬 CHAT` (controlli `Nuova`, `Salvate`, `Azzera`), selettore multi-provider `#cfg-model` e toggle `#btn-thinking-mode` (`Rapido`/`Profondo`) sotto il nucleo olografico, menu azioni in alto a destra (`☰` con `Aspetto`, `Voci`, `Chiavi`/stato provider, `Riavvia server`, `Spegni ATLAS`) e modali dedicate.
 - `static/style.css` — Stili HUD con modalità `Chiaro`/`Scuro`/`Sistema`, 5 layout indipendenti (`@media (min-width: 1025px)`), 5 combinazioni colori, 5 preset di font, nucleo "Nebulosa", `color-scheme` e stili `<optgroup>`/`<option>` per `#cfg-model` e ottimizzazione mobile (`<= 1024px` e `<= 600px`).
 - `static/app.js` — Logica frontend (diagnostica live, meteo GPS/manuale con autocomplete, icone SVG e modale previsioni, chat in streaming SSE e chat salvate, selettore multi-provider `#cfg-model`, microfono browser, audio TTS con fallback `speechSynthesis`, modali Voci, Aspetto, Stato Provider AI e conferma spegnimento, riavvio server con auto-reload).
 - `static/mobile_standalone.js` — Motore standalone per l'app mobile Android (intercetta le chiamate `/api/*` usando `localStorage`, contatta direttamente i provider AI, Open-Meteo per meteo/previsioni, batteria del dispositivo e sintesi vocale).
-- `.env.example` — Template variabili d'ambiente lato server per `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` e `ANTHROPIC_API_KEY`.
-- `memoria_atlas.json` — Salva fatti a lungo termine (`fatti`), cronologia recente (`conversazione`), chat salvate (`chat_salvate`) e preferenze HUD/utente (`impostazioni`: `voce`, `ragionamento_rapido`, `modo_tema`, `layout`, `colore`, `font`, `meteo`, `ai_provider`, `ai_model`, `nome_utente`).
+- `memoria_atlas.json` — Salva fatti a lungo termine (`fatti`), cronologia recente (`conversazione`), chat salvate (`chat_salvate`) e preferenze HUD/utente (`impostazioni`: `voce`, `ragionamento_rapido`, `modo_tema`, `layout`, `colore`, `font`, `meteo`, `ai_provider`, `ai_model`, `gemini_api_key`, `groq_api_key`, `openai_api_key`, `anthropic_api_key`, `nome_utente`).
 - `mobile_android/` — Progetto Capacitor Android (`com.atlas.assistant`) per l'app Android standalone.
 - `static/manifest.json`, `static/sw.js`, `static/icon.svg`, `static/icon-192.png`, `static/icon-512.png`, `static/atlas.ico` — Supporto PWA per Android/iOS e icone con design **Nebulosa**.
 
@@ -28,7 +27,7 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 ## 2. Funzionalità Già Implementate e Verificate
 1. **Cervello & Ragionamento Multi-Provider (Gemini, Groq, ChatGPT, Claude):**
    - Gestisce cronologia conversazione e memoria a lungo termine (`[AZIONE:MEMORIZZA:...]`, `[AZIONE:IMPOSTA_NOME:...]`), oltre alle azioni `[AZIONE:STATO_PC]` e `[AZIONE:METEO:...]`.
-   - Integrazione nativa lato server con l'SDK `@google/genai` (modello predefinito `gemini-4-hydrogen`, con controllo `thinkingLevel` `LOW`/`HIGH` per la modalità **Rapido** / **Profondo**), più connettori HTTP per Groq, OpenAI e Anthropic configurabili via variabili d'ambiente server.
+   - Integrazione nativa lato server con l'SDK `@google/genai` (modello predefinito `gemini-4-hydrogen`, con controllo `thinkingLevel` `LOW`/`HIGH` per la modalità **Rapido** / **Profondo**), più connettori HTTP per Groq, OpenAI e Anthropic configurabili dalla modale **Chiavi**.
    - Streaming SSE in tempo reale su `/api/chat/stream` (con fallback automatico su `/api/chat`) e filtro in diretta dei tag `[RICERCA:...]` / `[AZIONE:...]`.
 2. **Ricerca Online Gratuita:**
    - Quando servono dati aggiornati, ATLAS usa `[RICERCA:query]` interrogando DuckDuckGo HTML (con fallback su Wikipedia IT API), sintetizza i risultati e mostra i link delle fonti in chat.
@@ -47,7 +46,7 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
      3. **5 Combinazioni colori:** `holo-cyan`, `mark-gold`, `quantum-green`, `ultron-crimson`, `aether-minimal`.
      4. **5 Font di visualizzazione:** `holo-hud`, `cyber-tech`, `minimal-modern`, `tactical-sci`, `high-readability`.
 6. **Provider AI, Modelli & Diagnostica di Sistema:**
-   - Chiavi API gestite esclusivamente lato server tramite variabili d'ambiente (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`); la modale **Provider AI** mostra lo stato di configurazione in sola lettura senza esporre né richiedere chiavi nel browser.
+   - Tutte le chiavi API (obbligatoria Google Gemini e opzionali Groq, OpenAI, Anthropic) sono configurate direttamente dall'interfaccia tramite la modale **Chiavi** (`☰ → Chiavi`) e salvate localmente in `memoria_atlas.json`, senza file `.env`.
    - Selettore `#cfg-model` sotto il nucleo olografico con discovery dinamico via `/api/ai/models` raggruppato per `<optgroup>`.
    - Diagnostica di sistema in tempo reale (`/api/status`) tramite API native Node.js (CPU, RAM, disco e uptime).
 7. **Riavvio e Spegnimento:**
@@ -57,13 +56,13 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 
 ## 3. Avvio e Ambiente di Esecuzione
 - **Prerequisiti:** **Node.js 22+** (verificato localmente con `v26.14.0` LTS) e `npm`.
-- **Variabili d'ambiente:** copiare `.env.example` in `.env` (oppure configurare i segreti nell'ambiente di hosting) impostando `GEMINI_API_KEY` e, facoltativamente, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`. Non caricare mai `.env` su repository pubblici.
+- **Configurazione chiavi API:** al primo avvio (o dal menu `☰ → Chiavi`), inserire la propria chiave gratuita di Google Gemini (obbligatoria) ed eventualmente le chiavi opzionali di Groq, OpenAI o Anthropic direttamente nella modale, quindi salvare (`memoria_atlas.json` conserva i dati in locale ed è escluso da Git).
 - **Avvio rapido (consigliato):** doppio clic su `avvia_atlas.bat` (Windows), `.\avvia_atlas.ps1` (PowerShell) oppure `./avvia_atlas.sh` (Linux/macOS).
 - **Comandi principali:**
-  - `npm install` *(su Windows PowerShell usare `npm.cmd install` se l'ExecutionPolicy blocca gli script `.ps1`)* — installa le dipendenze Node.js (`express`, `dotenv`, `@google/genai`, `typescript`, `@types/*`).
+  - `npm install` *(su Windows PowerShell usare `npm.cmd install` se l'ExecutionPolicy blocca gli script `.ps1`)* — installa le dipendenze Node.js (`express`, `@google/genai`, `typescript`, `@types/*`).
   - `npm run dev` / `npm start` — avvia il server ATLAS su `http://0.0.0.0:3000`.
   - `npm run build` / `npm run lint` — verifica i tipi TypeScript (`tsc --noEmit`).
-- **Cartelle e segreti da non sincronizzare su Git:** `node_modules/`, `dist/`, `dists/`, `logs/`, `memoria_atlas.json`, `.env`, `*.jks`, `*.keystore`, `mobile_android/android/keystore.properties`.
+- **Cartelle e segreti da non sincronizzare su Git:** `node_modules/`, `dist/`, `dists/`, `logs/`, `memoria_atlas.json`, `*.jks`, `*.keystore`, `mobile_android/android/keystore.properties`.
 
 ---
 

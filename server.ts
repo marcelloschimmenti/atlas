@@ -13,6 +13,9 @@ import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import * as brain from "./src/brain.ts";
 
+// Attiva subito l'intercettazione di console.warn / console.error e eccezioni server
+brain.installaIntercettoreLog();
+
 // ============================================================================
 // 1. Configurazione & Middleware
 // ============================================================================
@@ -149,8 +152,14 @@ app.post("/api/chat", async (req: Request, res: Response) => {
     res.status(400).json({ errore: "Messaggio vuoto" });
     return;
   }
-  const risultato = await brain.ragionaERispondi(messaggio, req.body?.weather_context ?? null);
-  res.json(risultato);
+  try {
+    const risultato = await brain.ragionaERispondi(messaggio, req.body?.weather_context ?? null);
+    res.json(risultato);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    brain.registraNotifica("error", "API Chat", msg);
+    res.status(500).json({ errore: msg });
+  }
 });
 
 app.post("/api/chat/stream", async (req: Request, res: Response) => {
@@ -173,6 +182,7 @@ app.post("/api/chat/stream", async (req: Request, res: Response) => {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    brain.registraNotifica("error", "API Stream", msg);
     res.write(
       `data: ${JSON.stringify({
         type: "done",
@@ -287,12 +297,29 @@ app.post("/api/tts", async (req: Request, res: Response) => {
     res.send(audio);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    brain.registraNotifica("error", "Gemini TTS", msg);
     res.status(500).json({ errore: msg });
   }
 });
 
 app.post("/api/tts/local", (_req: Request, res: Response) => {
   res.json({ ok: true });
+});
+
+app.get("/api/notifications", (_req: Request, res: Response) => {
+  res.json(brain.ottieniNotificheSistema());
+});
+
+app.post("/api/notifications/clear", (_req: Request, res: Response) => {
+  res.json({ ok: true, ...brain.pulisciNotificheSistema() });
+});
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  brain.registraNotifica("error", "Express", msg);
+  if (!res.headersSent) {
+    res.status(500).json({ errore: msg });
+  }
 });
 
 // ============================================================================

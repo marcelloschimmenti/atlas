@@ -309,7 +309,7 @@ jobs:
 
           cp "$(command -v node)" "${RES_DIR}/node"
           chmod +x "${RES_DIR}/node"
-          for f in server.ts package.json package-lock.json metadata.json .env.example; do
+          for f in server.ts package.json package-lock.json metadata.json; do
             if [ -f "$f" ]; then cp "$f" "${RES_DIR}/$f"; fi
           done
           for d in src templates static; do
@@ -337,9 +337,6 @@ jobs:
           CONTENTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
           RES_DIR="${CONTENTS_DIR}/Resources"
           cd "$RES_DIR" || exit 1
-          if [ ! -f ".env" ] && [ -f ".env.example" ]; then
-            cp ".env.example" ".env"
-          fi
           (
             for _ in $(seq 1 40); do
               if "${RES_DIR}/node" -e "fetch('http://127.0.0.1:3000/api/settings').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))" >/dev/null 2>&1; then

@@ -1,6 +1,6 @@
 # ============================================================================
 # ATLAS HUD - Launcher Principale Windows (PowerShell)
-# Verifica Node.js/npm, installa le dipendenze se mancanti, inizializza `.env`,
+# Verifica Node.js/npm, installa le dipendenze se mancanti,
 # apre il browser quando `/api/settings` risponde e gestisce exit code 75.
 # ============================================================================
 
@@ -25,7 +25,7 @@ Write-Host "       ATLAS - Controllo Ambiente di Sistema (PS)"
 Write-Host "============================================================"
 Write-Host ""
 
-# === 2. Verifica Prerequisiti (Node.js, npm, node_modules, .env) ===
+# === 2. Verifica Prerequisiti (Node.js, npm, node_modules) ===
 # 1. Controllo presenza di Node.js
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) {
@@ -72,16 +72,8 @@ if (-not (Test-Path (Join-Path $PSScriptRoot "node_modules"))) {
     Write-Host '[OK] Cartella "node_modules" presente.'
 }
 
-# 4. Controllo file .env
-if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
-    Copy-Item ".env.example" ".env"
-    Write-Host ""
-    Write-Host "[AVVISO] Creato il file .env da .env.example."
-    Write-Host "Ricorda di aprire .env e incollare la tua chiave API gratuita di Google Gemini!"
-}
-
 # === 3. Avvio Server HUD & Loop Gestione Riavvio (Exit Code 75) ===
-# 5. Avvio interfaccia HUD (apre il browser solo quando il server risponde)
+# 4. Avvio interfaccia HUD (apre il browser solo quando il server risponde)
 Write-Host ""
 Write-Host "[AVVIO] Apertura interfaccia HUD..."
 $openBrowserCmd = 'for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process "http://localhost:3000";break}}catch{Start-Sleep -Milliseconds 250}}'

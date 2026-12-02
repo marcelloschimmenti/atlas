@@ -1,6 +1,6 @@
 :: ============================================================================
 :: ATLAS HUD - Launcher Principale Windows (Batch)
-:: Verifica Node.js/npm, installa le dipendenze se mancanti, prepara `.env`,
+:: Verifica Node.js/npm, installa le dipendenze se mancanti,
 :: apre il browser all'avvio del server e gestisce il loop di riavvio (exit 75).
 :: ============================================================================
 @echo off
@@ -26,7 +26,7 @@ for /f "tokens=*" %%i in ('call npm --version 2^>^&1') do echo [OK] npm %%i disp
 :: 3. Controllo dipendenze node_modules
 if exist "node_modules\" (
     echo [OK] Cartella "node_modules" presente.
-    goto check_env
+    goto start_atlas
 )
 
 echo.
@@ -35,16 +35,7 @@ call npm install --no-audit --no-fund
 if errorlevel 1 goto err_npm_install
 echo [OK] Tutte le dipendenze installate con successo!
 
-:: === 2. Configurazione Ambiente & Avvio Server HUD ===
-:check_env
-:: 4. Controllo file .env
-if exist ".env" goto start_atlas
-if not exist ".env.example" goto start_atlas
-copy ".env.example" ".env" >nul
-echo.
-echo [AVVISO] Creato il file .env da .env.example.
-echo Ricorda di aprire .env e incollare la tua chiave API gratuita di Google Gemini!
-
+:: === 2. Avvio Server HUD & Loop Gestione Riavvio (Exit Code 75) ===
 :start_atlas
 echo.
 echo [AVVIO] Apertura interfaccia HUD...

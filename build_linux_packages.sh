@@ -61,11 +61,6 @@ cat <<'EOF' > "$DEB_STAGE/usr/bin/atlas"
 export ATLAS_DATA_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/atlas"
 mkdir -p "$ATLAS_DATA_DIR"
 
-if [ ! -f "$ATLAS_DATA_DIR/.env" ] && [ -f "/opt/atlas/.env.example" ]; then
-  cp "/opt/atlas/.env.example" "$ATLAS_DATA_DIR/.env"
-  echo "[AVVISO] Creato $ATLAS_DATA_DIR/.env da .env.example. Inserisci la tua GEMINI_API_KEY!"
-fi
-
 cd /opt/atlas || exit 1
 (
   for _ in $(seq 1 40); do
@@ -178,11 +173,6 @@ cat <<'LAUNCHER_EOF' > %{buildroot}/usr/bin/atlas
 #!/usr/bin/env bash
 export ATLAS_DATA_DIR="\${XDG_CONFIG_HOME:-\$HOME/.config}/atlas"
 mkdir -p "\$ATLAS_DATA_DIR"
-
-if [ ! -f "\$ATLAS_DATA_DIR/.env" ] && [ -f "/opt/atlas/.env.example" ]; then
-  cp "/opt/atlas/.env.example" "\$ATLAS_DATA_DIR/.env"
-  echo "[AVVISO] Creato \$ATLAS_DATA_DIR/.env da .env.example. Inserisci la tua GEMINI_API_KEY!"
-fi
 
 cd /opt/atlas || exit 1
 (

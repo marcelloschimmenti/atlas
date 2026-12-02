@@ -51,7 +51,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 # Copia binario Node.js portabile e file applicazione (solo dipendenze di produzione)
 Copy-Item -Path $nodeCmd.Source -Destination (Join-Path $outDir "node.exe") -Force
-foreach ($file in @("server.ts", "package.json", "package-lock.json", "metadata.json", ".env.example")) {
+foreach ($file in @("server.ts", "package.json", "package-lock.json", "metadata.json")) {
     $srcFile = Join-Path $PSScriptRoot $file
     if (Test-Path $srcFile) {
         Copy-Item -Path $srcFile -Destination (Join-Path $outDir $file) -Force
@@ -85,11 +85,6 @@ $batContent = @'
 @echo off
 title ATLAS - HUD Server
 cd /d "%~dp0"
-
-if not exist ".env" if exist ".env.example" (
-    copy ".env.example" ".env" >nul
-    echo [AVVISO] Creato .env da .env.example. Inserisci la tua GEMINI_API_KEY in .env!
-)
 
 echo [AVVIO] Avvio ATLAS HUD su http://localhost:3000 ...
 start /b "" powershell -NoProfile -Command "for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process 'http://localhost:3000';break}}catch{Start-Sleep -Milliseconds 250}}"

@@ -12,14 +12,23 @@
 // 1. Riferimenti DOM Principali
 // ============================================================================
 
+const chatCard = document.getElementById("chat-card");
 const chatMessages = document.getElementById("chat-messages");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
+const btnSendChat = document.getElementById("btn-send-chat");
 const orbWrapper = document.getElementById("orb-wrapper");
 const orbStatus = document.getElementById("orb-status");
-const btnMic = document.getElementById("btn-mic");
+const orbStatusText = document.getElementById("orb-status-text");
+const onlineStatus = document.getElementById("online-status");
+const onlineStatusText = document.getElementById("online-status-text");
+const notifMenuWrap = document.getElementById("notif-menu-wrap");
+const btnNotifications = document.getElementById("btn-notifications");
+const notifBadge = document.getElementById("notif-badge");
+const notifDropdown = document.getElementById("notif-dropdown");
+const btnClearNotifications = document.getElementById("btn-clear-notifications");
+const notifList = document.getElementById("notif-list");
 const btnMicInline = document.getElementById("btn-mic-inline");
-const btnClearChat = document.getElementById("btn-clear-chat");
 const btnClearChatWidget = document.getElementById("btn-clear-chat-widget");
 const btnNewChat = document.getElementById("btn-new-chat");
 const btnSavedChats = document.getElementById("btn-saved-chats");
@@ -45,19 +54,28 @@ const fontGrid = document.getElementById("font-grid");
 const btnOpenSettings = document.getElementById("btn-open-settings");
 const btnCloseSettings = document.getElementById("btn-close-settings");
 const btnCancelSettings = document.getElementById("btn-cancel-settings");
-const btnResetSettings = document.getElementById("btn-reset-settings");
+const btnSaveSettings = document.getElementById("btn-save-settings");
 const settingsModal = document.getElementById("settings-modal");
 const settingsForm = document.getElementById("settings-form");
+const settingsStatus = document.getElementById("settings-status");
 const cfgApiKey = document.getElementById("cfg-api-key");
 const cfgGroqKey = document.getElementById("cfg-groq-key");
 const cfgOpenAiKey = document.getElementById("cfg-openai-key");
 const cfgAnthropicKey = document.getElementById("cfg-anthropic-key");
 const cfgModel = document.getElementById("cfg-model");
+const modelPicker = document.getElementById("model-picker");
+const modelPickerTrigger = document.getElementById("model-picker-trigger");
+const modelPickerLabel = document.getElementById("model-picker-label");
+const modelPickerMenu = document.getElementById("model-picker-menu");
 const btnThinkingMode = document.getElementById("btn-thinking-mode");
 const hintApiKey = document.getElementById("hint-api-key");
 const hintGroqKey = document.getElementById("hint-groq-key");
 const hintOpenAiKey = document.getElementById("hint-openai-key");
 const hintAnthropicKey = document.getElementById("hint-anthropic-key");
+const statusIcoGemini = document.getElementById("status-ico-gemini");
+const statusIcoGroq = document.getElementById("status-ico-groq");
+const statusIcoOpenAi = document.getElementById("status-ico-openai");
+const statusIcoAnthropic = document.getElementById("status-ico-anthropic");
 const btnRestart = document.getElementById("btn-restart");
 const btnShutdown = document.getElementById("btn-shutdown");
 const shutdownModal = document.getElementById("shutdown-modal");
@@ -82,6 +100,8 @@ function closeTopMenu() {
 if (btnTopMenu && topMenuDropdown) {
   btnTopMenu.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (typeof closeModelMenu === "function") closeModelMenu();
+    if (typeof closeNotifMenu === "function") closeNotifMenu();
     const isHidden = topMenuDropdown.classList.toggle("hidden");
     btnTopMenu.setAttribute("aria-expanded", String(!isHidden));
   });
@@ -104,6 +124,61 @@ if (btnTopMenu && topMenuDropdown) {
 let currentAudio = null;
 let userNameRequired = false;
 let fastThinkingMode = true;
+let aiControlsEnabled = false;
+
+/**
+ * Abilita o blocca selettore modelli, livello di ragionamento e widget chat
+ * in base alla presenza di almeno una chiave API salvata.
+ * @param {boolean} enabled True se esiste almeno una chiave API configurata.
+ */
+function setAiControlsEnabled(enabled) {
+  const wasEnabled = aiControlsEnabled;
+  aiControlsEnabled = Boolean(enabled);
+
+  if (modelPicker) {
+    modelPicker.classList.toggle("is-disabled", !aiControlsEnabled);
+  }
+  if (!aiControlsEnabled) {
+    if (typeof closeModelMenu === "function") closeModelMenu();
+    if (modelPickerMenu) modelPickerMenu.innerHTML = "";
+    if (cfgModel) {
+      cfgModel.innerHTML = "";
+      cfgModel.disabled = true;
+      cfgModel.title = "Inserisci almeno una chiave API per selezionare un modello";
+    }
+    if (modelPickerLabel) modelPickerLabel.textContent = "";
+    if (modelPickerTrigger) {
+      modelPickerTrigger.disabled = true;
+      modelPickerTrigger.title = "Inserisci almeno una chiave API per selezionare un modello";
+    }
+  }
+
+  if (btnThinkingMode) {
+    btnThinkingMode.disabled = !aiControlsEnabled;
+  }
+
+  if (chatCard) {
+    chatCard.classList.toggle("chat-disabled", !aiControlsEnabled);
+  }
+  [btnNewChat, btnSavedChats, btnClearChatWidget, chatInput, btnMicInline, btnSendChat].forEach((el) => {
+    if (el) el.disabled = !aiControlsEnabled;
+  });
+
+  if (!aiControlsEnabled) {
+    if (chatMessages) chatMessages.innerHTML = "";
+    if (chatInput) {
+      chatInput.value = "";
+      chatInput.placeholder = "";
+    }
+  } else {
+    if (chatInput) {
+      chatInput.placeholder = "Scrivi o chiedi qualcosa ad ATLAS...";
+    }
+    if (!wasEnabled || (chatMessages && chatMessages.childElementCount === 0)) {
+      if (typeof loadMemory === "function") loadMemory(true);
+    }
+  }
+}
 
 function updateThinkingModeUI() {
   if (!btnThinkingMode) return;
@@ -118,6 +193,7 @@ function updateThinkingModeUI() {
 
 if (btnThinkingMode) {
   btnThinkingMode.addEventListener("click", async () => {
+    if (!aiControlsEnabled) return;
     fastThinkingMode = !fastThinkingMode;
     updateThinkingModeUI();
     try {
@@ -130,12 +206,357 @@ if (btnThinkingMode) {
   });
 }
 
-/** Imposta lo stato visivo dell'Orb centrale (`idle`, `listening`, `thinking`, `speaking`). */
+const MSG_CHIAVI_API_OFFLINE = "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
+let currentOrbState = "idle";
+let isAiOnline = false;
+let offlineNotifDismissed = false;
+let offlineSinceTs = Date.now();
+let offlineSinceOra = new Date().toTimeString().slice(0, 8);
+let serverNotifications = [];
+let clientNotifications = [];
+let clientNotifSeq = 0;
+let systemHealthLevel = "error";
+
+/**
+ * Aggiorna l'indicatore laterale sinistro (`Online` verde / `Offline` rosso)
+ * in base alla presenza di almeno una chiave API valida e funzionante,
+ * riallineando subito l'indicatore salute e le notifiche.
+ * @param {boolean} isOnline True se almeno un provider AI ha risposto positivamente.
+ */
+function updateOnlineIndicator(isOnline) {
+  const nextOnline = Boolean(isOnline);
+  if (!nextOnline && isAiOnline) {
+    offlineNotifDismissed = false;
+    offlineSinceTs = Date.now();
+    offlineSinceOra = new Date(offlineSinceTs).toTimeString().slice(0, 8);
+  } else if (nextOnline) {
+    offlineNotifDismissed = false;
+  }
+  isAiOnline = nextOnline;
+
+  if (onlineStatus) {
+    const label = nextOnline ? "Online" : "Offline";
+    onlineStatus.classList.toggle("online", nextOnline);
+    onlineStatus.classList.toggle("offline", !nextOnline);
+    if (onlineStatusText) onlineStatusText.textContent = label;
+    onlineStatus.title = label;
+    onlineStatus.setAttribute("aria-label", `Stato API: ${label}`);
+  }
+
+  renderNotifications();
+}
+
+/**
+ * Applica colore e testo di salute globale sull'indicatore laterale destro:
+ * `Pronto!` (ciano), `Attenzione!` (arancione per warning) o `Errore` (rosso per errori).
+ */
+function applySystemHealthIndicator() {
+  if (!orbStatus) return;
+  orbStatus.classList.remove("health-ok", "health-warning", "health-error");
+  let healthLabel = "Pronto!";
+  if (systemHealthLevel === "error") {
+    orbStatus.classList.add("health-error");
+    healthLabel = "Errore";
+  } else if (systemHealthLevel === "warning") {
+    orbStatus.classList.add("health-warning");
+    healthLabel = "Attenzione!";
+  } else {
+    orbStatus.classList.add("health-ok");
+  }
+
+  if (currentOrbState === "idle") {
+    if (orbStatusText) orbStatusText.textContent = healthLabel;
+    orbStatus.title = healthLabel;
+    orbStatus.setAttribute("aria-label", healthLabel);
+  }
+}
+
+/**
+ * Registra un avviso o errore intercettato lato browser nel feed notifiche decrescente.
+ * @param {"warning"|"error"} livello Gravità dell'evento.
+ * @param {string} sorgente Modulo o origine dell'evento.
+ * @param {string} messaggio Testo descrittivo.
+ */
+function addClientNotification(livello, sorgente, messaggio) {
+  const testo = String(messaggio || "").replace(/\s+/g, " ").trim().slice(0, 360);
+  if (!testo) return;
+  const now = Date.now();
+  const ora = new Date(now).toTimeString().slice(0, 8);
+  const src = String(sorgente || "Client").trim() || "Client";
+
+  const idxDup = clientNotifications.findIndex(
+    (n) => n.livello === livello && n.sorgente === src && n.messaggio === testo && now - n.timestamp < 5000
+  );
+  if (idxDup !== -1) {
+    const existing = clientNotifications.splice(idxDup, 1)[0];
+    existing.timestamp = now;
+    existing.ora = ora;
+    clientNotifications.unshift(existing);
+    renderNotifications();
+    return;
+  }
+
+  clientNotifSeq += 1;
+  clientNotifications.unshift({
+    id: clientNotifSeq,
+    livello,
+    sorgente: src,
+    messaggio: testo,
+    timestamp: now,
+    ora,
+  });
+  if (clientNotifications.length > 50) clientNotifications = clientNotifications.slice(0, 50);
+  renderNotifications();
+}
+
+/** Aggiorna elenco decrescente notifiche, badge campanella e colore dell'indicatore salute. */
+function renderNotifications() {
+  const merged = [...serverNotifications, ...clientNotifications];
+  if (!isAiOnline && !offlineNotifDismissed && !merged.some((n) => n.messaggio === MSG_CHIAVI_API_OFFLINE)) {
+    merged.push({
+      id: 0,
+      livello: "error",
+      sorgente: "Chiavi API",
+      messaggio: MSG_CHIAVI_API_OFFLINE,
+      timestamp: offlineSinceTs,
+      ora: offlineSinceOra,
+    });
+  }
+  merged.sort((a, b) => (b.timestamp - a.timestamp) || (b.id - a.id));
+
+  let errorCount = 0;
+  let warningCount = 0;
+  merged.forEach((n) => {
+    if (n.livello === "error") errorCount += 1;
+    else if (n.livello === "warning") warningCount += 1;
+  });
+
+  systemHealthLevel = (errorCount > 0 || !isAiOnline) ? "error" : (warningCount > 0 ? "warning" : "ok");
+  applySystemHealthIndicator();
+
+  const total = errorCount + warningCount;
+  if (notifBadge) {
+    notifBadge.textContent = total > 99 ? "99+" : String(total);
+    notifBadge.classList.toggle("hidden", total === 0);
+    notifBadge.classList.toggle("err", errorCount > 0);
+    notifBadge.classList.toggle("warn", errorCount === 0 && warningCount > 0);
+  }
+  if (btnNotifications) {
+    btnNotifications.classList.toggle("has-error", errorCount > 0);
+    btnNotifications.classList.toggle("has-warning", errorCount === 0 && warningCount > 0);
+  }
+
+  if (!notifList) return;
+  notifList.innerHTML = "";
+  if (!merged.length) {
+    const emptyLi = document.createElement("li");
+    emptyLi.className = "notif-empty";
+    emptyLi.textContent = "Nessun errore o avviso nei log.";
+    notifList.appendChild(emptyLi);
+    return;
+  }
+
+  merged.forEach((item) => {
+    const li = document.createElement("li");
+    li.className = `notif-item ${item.livello === "error" ? "error" : "warning"}`;
+
+    const meta = document.createElement("div");
+    meta.className = "notif-meta";
+
+    const metaLeft = document.createElement("span");
+    metaLeft.className = "notif-meta-left";
+
+    const tag = document.createElement("span");
+    tag.className = "notif-level-tag";
+    tag.textContent = item.livello === "error" ? "ERRORE" : "AVVISO";
+
+    const src = document.createElement("span");
+    src.className = "notif-source";
+    src.textContent = item.sorgente || "Sistema";
+
+    metaLeft.appendChild(tag);
+    metaLeft.appendChild(src);
+
+    const timeEl = document.createElement("span");
+    timeEl.textContent = item.ora || "";
+
+    meta.appendChild(metaLeft);
+    meta.appendChild(timeEl);
+
+    const msgEl = document.createElement("div");
+    msgEl.className = "notif-msg";
+    msgEl.textContent = item.messaggio || "";
+
+    li.appendChild(meta);
+    li.appendChild(msgEl);
+    notifList.appendChild(li);
+  });
+}
+
+/** Recupera dal server le notifiche di log più recenti senza bloccare la UI in caso di errore rete. */
+async function fetchServerNotifications() {
+  try {
+    const r = await fetch("/api/notifications", { cache: "no-store" });
+    if (!r.ok) return;
+    const data = await r.json();
+    serverNotifications = Array.isArray(data.items) ? data.items : [];
+    renderNotifications();
+  } catch { }
+}
+
+/** Chiude il menu a tendina delle notifiche. */
+function closeNotifMenu() {
+  if (!notifDropdown || !btnNotifications) return;
+  notifDropdown.classList.add("hidden");
+  btnNotifications.setAttribute("aria-expanded", "false");
+}
+
+/** Apre il menu notifiche chiudendo gli altri dropdown e aggiornando i log dal server. */
+function openNotifMenu() {
+  if (!notifDropdown || !btnNotifications) return;
+  if (typeof closeTopMenu === "function") closeTopMenu();
+  if (typeof closeModelMenu === "function") closeModelMenu();
+  notifDropdown.classList.remove("hidden");
+  btnNotifications.setAttribute("aria-expanded", "true");
+  fetchServerNotifications();
+}
+
+if (btnNotifications && notifDropdown) {
+  btnNotifications.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (notifDropdown.classList.contains("hidden")) {
+      openNotifMenu();
+    } else {
+      closeNotifMenu();
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (notifMenuWrap && !notifMenuWrap.contains(e.target)) {
+      closeNotifMenu();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeNotifMenu();
+  });
+}
+
+if (btnClearNotifications) {
+  btnClearNotifications.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    offlineNotifDismissed = true;
+    clientNotifications = [];
+    serverNotifications = [];
+    renderNotifications();
+    try {
+      await fetch("/api/notifications/clear", { method: "POST" });
+    } catch { }
+  });
+}
+
+// Intercetta console.warn, console.error ed errori non gestiti nel browser
+(function installClientLogInterceptor() {
+  const origWarn = console.warn.bind(console);
+  const origError = console.error.bind(console);
+  let insideHook = false;
+
+  const formatArgs = (args) => args.map((a) => {
+    if (a instanceof Error) return a.message || a.name;
+    if (typeof a === "string") return a;
+    try { return JSON.stringify(a); } catch { return String(a); }
+  }).join(" ");
+
+  console.warn = (...args) => {
+    if (!insideHook) {
+      insideHook = true;
+      try { addClientNotification("warning", "Browser", formatArgs(args)); } finally { insideHook = false; }
+    }
+    origWarn(...args);
+  };
+
+  console.error = (...args) => {
+    if (!insideHook) {
+      insideHook = true;
+      try { addClientNotification("error", "Browser", formatArgs(args)); } finally { insideHook = false; }
+    }
+    origError(...args);
+  };
+
+  window.addEventListener("error", (ev) => {
+    addClientNotification("error", "Frontend", ev?.message || "Errore JavaScript non gestito");
+  });
+
+  window.addEventListener("unhandledrejection", (ev) => {
+    const r = ev && ev.reason;
+    const msg = r instanceof Error ? r.message : String(r || "Promise non gestita");
+    addClientNotification("error", "Frontend", msg);
+  });
+})();
+
+/**
+ * Aggiorna lo stato visivo del nucleo olografico e il testo dell'indicatore laterale.
+ * Durante stati attivi (`active`/`thinking`) mostra l'attività corrente; in `idle` ripristina
+ * automaticamente lo stato di salute dei log (`Pronto!`, `Attenzione!`, `Errore`).
+ */
 function setOrbState(state, label) {
+  currentOrbState = state;
   orbWrapper.classList.remove("active", "thinking");
   if (state === "active") orbWrapper.classList.add("active");
   if (state === "thinking") orbWrapper.classList.add("thinking", "active");
-  orbStatus.innerHTML = `<span class="dot"></span> ${label}`;
+
+  if (state === "idle") {
+    if (label && /errore|non riuscito/i.test(label)) {
+      addClientNotification("error", "Sistema", label);
+    }
+    if (orbStatus) orbStatus.classList.remove("auto-expanded");
+    applySystemHealthIndicator();
+    return;
+  }
+
+  if (orbStatusText) orbStatusText.textContent = label;
+  if (orbStatus) {
+    orbStatus.title = label;
+    orbStatus.setAttribute("aria-label", label);
+    orbStatus.classList.add("auto-expanded");
+  }
+}
+
+/** Gestisce l'espansione/chiusura manuale al click/tap sugli indicatori laterali di ATLAS. */
+const orbIndicators = [onlineStatus, orbStatus].filter(Boolean);
+if (orbIndicators.length) {
+  orbIndicators.forEach((ind) => {
+    ind.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willExpand = !ind.classList.contains("expanded");
+      orbIndicators.forEach((other) => {
+        other.classList.remove("expanded");
+        other.setAttribute("aria-expanded", "false");
+      });
+      if (willExpand) {
+        ind.classList.add("expanded");
+        ind.setAttribute("aria-expanded", "true");
+      }
+    });
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".orb-indicator")) {
+      orbIndicators.forEach((ind) => {
+        ind.classList.remove("expanded");
+        ind.setAttribute("aria-expanded", "false");
+      });
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      orbIndicators.forEach((ind) => {
+        ind.classList.remove("expanded");
+        ind.setAttribute("aria-expanded", "false");
+      });
+    }
+  });
 }
 
 const MSG_ICONS = {
@@ -595,6 +1016,7 @@ async function speakText(text, voiceId = null) {
 
 /** Invia il messaggio utente a `/api/chat/stream` aggiornando l'interfaccia in streaming. */
 async function sendMessage(text) {
+  if (!aiControlsEnabled) return;
   const msg = text.trim();
   if (!msg) return;
 
@@ -696,6 +1118,7 @@ async function sendMessage(text) {
 
 chatForm.addEventListener("submit", (e) => {
   e.preventDefault();
+  if (!aiControlsEnabled) return;
   sendMessage(chatInput.value);
 });
 
@@ -704,6 +1127,7 @@ chatForm.addEventListener("submit", (e) => {
 // ============================================================================
 
 async function clearCurrentChat() {
+  if (!aiControlsEnabled) return;
   try {
     const resp = await fetch("/api/chat/clear", { method: "POST" });
     if (!resp.ok) throw new Error("Errore HTTP");
@@ -714,15 +1138,12 @@ async function clearCurrentChat() {
   }
 }
 
-if (btnClearChat) {
-  btnClearChat.addEventListener("click", clearCurrentChat);
-}
-
 if (btnClearChatWidget) {
   btnClearChatWidget.addEventListener("click", clearCurrentChat);
 }
 
 async function startNewChat() {
+  if (!aiControlsEnabled) return;
   if (btnNewChat) btnNewChat.disabled = true;
   try {
     const resp = await fetch("/api/chats/new", { method: "POST" });
@@ -843,6 +1264,7 @@ if (btnTogglePanels) {
 
 // Riconoscimento vocale dal browser (PC & Smartphone supportati)
 function startVoiceInput() {
+  if (!aiControlsEnabled) return;
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
     setOrbState("idle", "Microfono non supportato su questo browser (usa la tastiera)");
@@ -853,25 +1275,24 @@ function startVoiceInput() {
   recognition.interimResults = false;
 
   setOrbState("active", "In ascolto...");
-  btnMic.classList.add("listening");
+  if (btnMicInline) btnMicInline.classList.add("listening");
 
   recognition.onresult = (event) => {
     const transcript = event.results[0][0].transcript;
-    btnMic.classList.remove("listening");
+    if (btnMicInline) btnMicInline.classList.remove("listening");
     sendMessage(transcript);
   };
   recognition.onerror = () => {
-    btnMic.classList.remove("listening");
+    if (btnMicInline) btnMicInline.classList.remove("listening");
     setOrbState("idle", "Microfono non disponibile (usa la tastiera)");
   };
   recognition.onend = () => {
-    btnMic.classList.remove("listening");
+    if (btnMicInline) btnMicInline.classList.remove("listening");
   };
   recognition.start();
 }
 
-btnMic.addEventListener("click", startVoiceInput);
-btnMicInline.addEventListener("click", startVoiceInput);
+if (btnMicInline) btnMicInline.addEventListener("click", startVoiceInput);
 
 function updateDiagBar(id, pct) {
   const el = document.getElementById(id);
@@ -1401,6 +1822,10 @@ async function loadMemory(renderChat = false) {
     }
 
     if (renderChat) {
+      if (!aiControlsEnabled) {
+        chatMessages.innerHTML = "";
+        return;
+      }
       chatMessages.innerHTML = "";
       const saluto = userNameRequired
         ? "Ciao, sono Atlas, il tuo assistente digitale personale! Non ho ancora il piacere di conoscere il tuo nome: come posso chiamarti?"
@@ -1850,19 +2275,377 @@ btnSaveThemes.addEventListener("click", async () => {
 });
 
 // ============================================================================
-// 13. Provider AI & Stato Chiavi Server
+// 13. Modale Chiavi API & Selezione Provider AI
 // ============================================================================
 
-// Modale Stato Provider AI (gestiti lato server tramite variabili d'ambiente)
+/** Nasconde la modale delle chiavi API e azzera eventuali messaggi di stato. */
 function closeSettingsModal() {
   if (settingsModal) settingsModal.classList.add("hidden");
+  if (settingsStatus) {
+    settingsStatus.textContent = "";
+    settingsStatus.className = "settings-status hidden";
+  }
+}
+
+const KEY_STATUS_ICONS = {
+  empty: `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/></svg>`,
+  valid: `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/><path d="m8.5 12.5 2.5 2.5 4.8-5.5"/></svg>`,
+  invalid: `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3.5"/><path d="m9 9 6 6"/><path d="m15 9-6 6"/></svg>`,
+};
+
+const API_KEY_FIELDS = [
+  {
+    key: "gemini_api_key",
+    input: cfgApiKey,
+    ico: statusIcoGemini,
+    hint: hintApiKey,
+    pattern: /^(?:AIza[A-Za-z0-9_-]{31,60}|AQ[A-Za-z0-9_.-]{20,})$/,
+    defaultHint: "Richiesta — gratuita su aistudio.google.com",
+    invalidHint: "Formato non valido: attesa una chiave Google Gemini che inizia con AIza... o AQ...",
+  },
+  {
+    key: "groq_api_key",
+    input: cfgGroqKey,
+    ico: statusIcoGroq,
+    hint: hintGroqKey,
+    pattern: /^gsk_[A-Za-z0-9_-]{20,}$/,
+    defaultHint: "Opzionale — gratuita su console.groq.com",
+    invalidHint: "Formato non valido: attesa una chiave Groq che inizia con gsk_...",
+  },
+  {
+    key: "openai_api_key",
+    input: cfgOpenAiKey,
+    ico: statusIcoOpenAi,
+    hint: hintOpenAiKey,
+    pattern: /^sk-(?!ant-)[A-Za-z0-9_-]{20,}$/,
+    defaultHint: "Opzionale — platform.openai.com",
+    invalidHint: "Formato non valido: attesa una chiave OpenAI che inizia con sk-...",
+  },
+  {
+    key: "anthropic_api_key",
+    input: cfgAnthropicKey,
+    ico: statusIcoAnthropic,
+    hint: hintAnthropicKey,
+    pattern: /^sk-ant-[A-Za-z0-9_-]{20,}$/,
+    defaultHint: "Opzionale — console.anthropic.com",
+    invalidHint: "Formato non valido: attesa una chiave Anthropic che inizia con sk-ant-...",
+  },
+];
+
+let savedKeyValues = {
+  gemini_api_key: "",
+  groq_api_key: "",
+  openai_api_key: "",
+  anthropic_api_key: "",
+};
+
+/**
+ * Aggiorna la cache dei valori chiave salvati lato server e sincronizza icone e pulsante Salva.
+ * @param {Object} imp Oggetto impostazioni ricevuto da `/api/settings`.
+ */
+function updateKeyHints(imp) {
+  API_KEY_FIELDS.forEach((f) => {
+    savedKeyValues[f.key] = imp && typeof imp[f.key] === "string" ? imp[f.key].trim() : "";
+  });
+  updateSaveSettingsButtonState();
+}
+
+/**
+ * Verifica la conformità del singolo campo API Key e aggiorna icona a casella, bordo e suggerimento.
+ * @param {Object} cfg Configurazione del campo chiave da validare.
+ * @returns {"empty"|"valid"|"invalid"} Stato di validazione corrente.
+ */
+function validateApiKeyField(cfg) {
+  const val = cfg.input ? cfg.input.value.trim() : "";
+  let state = "empty";
+  if (val.length > 0) {
+    state = cfg.pattern.test(val) ? "valid" : "invalid";
+  }
+
+  if (cfg.ico) {
+    cfg.ico.className = `key-status-ico ${state}`;
+    cfg.ico.innerHTML = KEY_STATUS_ICONS[state];
+  }
+  if (cfg.input) {
+    cfg.input.classList.toggle("key-valid", state === "valid");
+    cfg.input.classList.toggle("key-invalid", state === "invalid");
+  }
+  if (cfg.hint) {
+    cfg.hint.classList.toggle("err", state === "invalid");
+    if (state === "invalid") {
+      cfg.hint.textContent = cfg.invalidHint;
+    } else if (state === "valid") {
+      cfg.hint.textContent = val === savedKeyValues[cfg.key]
+        ? "✓ Configurata e salvata"
+        : "✓ Formato chiave valido";
+    } else {
+      cfg.hint.textContent = cfg.defaultHint;
+    }
+  }
+  return state;
+}
+
+/**
+ * Valida tutti i campi chiave della modale e abilita `#btn-save-settings` solo se
+ * almeno un campo è valorizzato e nessun campo contiene un valore non conforme.
+ * @returns {boolean} True se il modulo può essere salvato.
+ */
+function updateSaveSettingsButtonState() {
+  let hasAnyFilled = false;
+  let hasAnyInvalid = false;
+
+  API_KEY_FIELDS.forEach((cfg) => {
+    const st = validateApiKeyField(cfg);
+    if (st !== "empty") hasAnyFilled = true;
+    if (st === "invalid") hasAnyInvalid = true;
+  });
+
+  const canSave = hasAnyFilled && !hasAnyInvalid;
+  if (btnSaveSettings) {
+    btnSaveSettings.disabled = !canSave;
+  }
+  return canSave;
+}
+
+/**
+ * Apre la modale `#settings-modal`, ripristina i campi in modalità password e carica le chiavi salvate.
+ * @param {string} infoMsg Eventuale avviso iniziale da mostrare all'utente (es. primo avvio).
+ */
+async function openSettingsModal(infoMsg = "") {
+  if (!settingsModal) return;
+  [cfgApiKey, cfgGroqKey, cfgOpenAiKey, cfgAnthropicKey].forEach((inp) => {
+    if (inp) inp.type = "password";
+  });
+  document.querySelectorAll(".key-toggle-btn").forEach((btn) => btn.classList.remove("active"));
+  updateSaveSettingsButtonState();
+
+  if (settingsStatus) {
+    if (infoMsg) {
+      settingsStatus.textContent = infoMsg;
+      settingsStatus.className = "settings-status err";
+    } else {
+      settingsStatus.textContent = "";
+      settingsStatus.className = "settings-status hidden";
+    }
+  }
+
+  settingsModal.classList.remove("hidden");
+  try {
+    const r = await fetch("/api/settings", { cache: "no-store" });
+    const imp = await r.json();
+    if (cfgApiKey) cfgApiKey.value = imp.gemini_api_key || "";
+    if (cfgGroqKey) cfgGroqKey.value = imp.groq_api_key || "";
+    if (cfgOpenAiKey) cfgOpenAiKey.value = imp.openai_api_key || "";
+    if (cfgAnthropicKey) cfgAnthropicKey.value = imp.anthropic_api_key || "";
+    updateKeyHints(imp);
+    updateSaveSettingsButtonState();
+  } catch {
+    updateSaveSettingsButtonState();
+    if (settingsStatus && !infoMsg) {
+      settingsStatus.textContent = "Impossibile caricare le chiavi salvate dal server.";
+      settingsStatus.className = "settings-status err";
+    }
+  }
 }
 
 const DEFAULT_AI_UID = "gemini::gemini-4-hydrogen";
 
+/**
+ * Calcola la posizione `fixed` di `#model-picker-menu` rispetto al pulsante trigger,
+ * adattando automaticamente apertura verso il basso/alto e altezza massima nel viewport.
+ */
+function positionModelMenu() {
+  if (!modelPickerTrigger || !modelPickerMenu) return;
+  const rect = modelPickerTrigger.getBoundingClientRect();
+  const margin = 10;
+  const width = Math.min(Math.max(rect.width, 270), window.innerWidth - margin * 2);
+  const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - margin);
+  const spaceAbove = Math.max(0, rect.top - margin);
+  const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+  const maxHeight = Math.max(120, Math.min(340, openUpward ? spaceAbove : spaceBelow));
+
+  const left = Math.min(
+    Math.max(margin, rect.left),
+    Math.max(margin, window.innerWidth - width - margin)
+  );
+
+  modelPickerMenu.style.width = `${width}px`;
+  modelPickerMenu.style.left = `${left}px`;
+  modelPickerMenu.style.maxHeight = `${maxHeight}px`;
+
+  if (openUpward) {
+    modelPickerMenu.style.top = "auto";
+    modelPickerMenu.style.bottom = `${window.innerHeight - rect.top + 6}px`;
+  } else {
+    modelPickerMenu.style.bottom = "auto";
+    modelPickerMenu.style.top = `${rect.bottom + 6}px`;
+  }
+}
+
+/**
+ * Chiude il menu personalizzato dei modelli linguistici e aggiorna `aria-expanded`.
+ * @param {boolean} restoreFocus Se true riporta il focus sul pulsante trigger.
+ */
+function closeModelMenu(restoreFocus = false) {
+  if (!modelPicker || !modelPickerMenu || !modelPickerTrigger) return;
+  modelPickerMenu.classList.add("hidden");
+  modelPicker.classList.remove("open");
+  modelPickerTrigger.setAttribute("aria-expanded", "false");
+  if (restoreFocus) modelPickerTrigger.focus();
+}
+
+/**
+ * Apre il menu personalizzato dei modelli linguistici chiudendo eventuali altri menu aperti.
+ */
+function openModelMenu() {
+  if (!aiControlsEnabled || !modelPicker || !modelPickerMenu || !modelPickerTrigger) return;
+  if (modelPickerTrigger.disabled || !modelPickerMenu.childElementCount) return;
+
+  if (typeof closeTopMenu === "function") closeTopMenu();
+  if (typeof closeAllMsgMenus === "function") closeAllMsgMenus();
+
+  modelPickerMenu.classList.remove("hidden");
+  modelPicker.classList.add("open");
+  modelPickerTrigger.setAttribute("aria-expanded", "true");
+  positionModelMenu();
+
+  const selectedOpt = modelPickerMenu.querySelector(".model-option.selected");
+  if (selectedOpt) {
+    selectedOpt.scrollIntoView({ block: "nearest" });
+  }
+}
+
+/**
+ * Sincronizza `#cfg-model`, l'etichetta compatta del trigger e gli stati `.selected` nel listbox.
+ * @param {string} uid Identificativo univoco nel formato `provider::modelId`.
+ */
+function syncModelPickerSelection(uid) {
+  if (!cfgModel) return;
+  if (uid) cfgModel.value = uid;
+  const activeUid = cfgModel.value || uid || "";
+
+  let selectedLabel = "";
+  if (modelPickerMenu) {
+    modelPickerMenu.querySelectorAll(".model-option").forEach((optEl) => {
+      const isMatch = optEl.dataset.uid === activeUid;
+      optEl.classList.toggle("selected", isMatch);
+      optEl.setAttribute("aria-selected", isMatch ? "true" : "false");
+      if (isMatch) {
+        selectedLabel = optEl.dataset.label || "";
+      }
+    });
+  }
+
+  if (!selectedLabel && cfgModel.selectedOptions && cfgModel.selectedOptions[0]) {
+    const optTxt = cfgModel.selectedOptions[0].textContent || "";
+    selectedLabel = optTxt.replace(/\s+\([^)]*\)$/, "").trim() || optTxt;
+  }
+
+  if (modelPickerLabel && selectedLabel) {
+    modelPickerLabel.textContent = selectedLabel;
+  }
+}
+
+/**
+ * Seleziona un modello dal dropdown custom, sincronizza la `<select>` nascosta e salva lato server.
+ * @param {string} uid Identificativo univoco `provider::modelId`.
+ */
+function selectAiModel(uid) {
+  if (!cfgModel || !uid) return;
+  const changed = cfgModel.value !== uid;
+  syncModelPickerSelection(uid);
+  closeModelMenu(true);
+  if (changed) {
+    cfgModel.dispatchEvent(new Event("change"));
+  }
+}
+
+/**
+ * Renderizza i gruppi provider e le opzioni cliccabili dentro `#model-picker-menu`.
+ * @param {Array<Object>} models Elenco modelli restituito da `/api/ai/models`.
+ */
+function renderModelPickerMenu(models) {
+  if (!modelPickerMenu) return;
+  modelPickerMenu.innerHTML = "";
+
+  const gruppi = new Map();
+  const seen = new Set();
+
+  models.forEach((m) => {
+    const uid = m.uid || `gemini::${m.id}`;
+    if (seen.has(uid)) return;
+    seen.add(uid);
+
+    const prov = m.provider || "gemini";
+    const provLabel = m.provider_label || prov;
+    if (!gruppi.has(prov)) {
+      const groupEl = document.createElement("div");
+      groupEl.className = "model-group";
+      groupEl.setAttribute("role", "group");
+      groupEl.setAttribute("aria-label", provLabel);
+
+      const headerEl = document.createElement("div");
+      headerEl.className = "model-group-header";
+      headerEl.textContent = provLabel;
+      groupEl.appendChild(headerEl);
+
+      gruppi.set(prov, groupEl);
+      modelPickerMenu.appendChild(groupEl);
+    }
+
+    const displayName = m.label && m.label !== m.id ? m.label : m.id;
+    const optBtn = document.createElement("button");
+    optBtn.type = "button";
+    optBtn.className = "model-option";
+    optBtn.setAttribute("role", "option");
+    optBtn.setAttribute("aria-selected", "false");
+    optBtn.dataset.uid = uid;
+    optBtn.dataset.label = displayName;
+
+    const infoSpan = document.createElement("span");
+    infoSpan.className = "model-option-info";
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "model-option-name";
+    nameSpan.textContent = displayName;
+    infoSpan.appendChild(nameSpan);
+
+    if (m.label && m.label !== m.id) {
+      const idSpan = document.createElement("span");
+      idSpan.className = "model-option-id";
+      idSpan.textContent = m.id;
+      infoSpan.appendChild(idSpan);
+    }
+
+    const checkSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    checkSvg.setAttribute("class", "model-option-check");
+    checkSvg.setAttribute("viewBox", "0 0 24 24");
+    checkSvg.setAttribute("fill", "none");
+    checkSvg.setAttribute("stroke", "currentColor");
+    checkSvg.setAttribute("stroke-width", "2.4");
+    checkSvg.setAttribute("stroke-linecap", "round");
+    checkSvg.setAttribute("stroke-linejoin", "round");
+    checkSvg.setAttribute("aria-hidden", "true");
+    const checkPath = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    checkPath.setAttribute("points", "20 6 9 17 4 12");
+    checkSvg.appendChild(checkPath);
+
+    optBtn.appendChild(infoSpan);
+    optBtn.appendChild(checkSvg);
+    optBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selectAiModel(uid);
+    });
+
+    gruppi.get(prov).appendChild(optBtn);
+  });
+}
+
+/** Carica i modelli AI disponibili dai provider configurati e popola il selettore HUD. */
 async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = false) {
   if (!cfgModel) return;
   cfgModel.disabled = true;
+  if (modelPickerTrigger) modelPickerTrigger.disabled = true;
   try {
     const payload = { force_refresh: forceRefresh };
     const r = await fetch("/api/ai/models", {
@@ -1872,8 +2655,25 @@ async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = 
     });
     const data = await r.json();
     const models = data.models || [];
-    cfgModel.innerHTML = "";
+    const hasKey = data.has_api_key !== undefined ? Boolean(data.has_api_key) : aiControlsEnabled;
+    if (!hasKey) {
+      setAiControlsEnabled(false);
+    }
 
+    cfgModel.innerHTML = "";
+    if (!hasKey || !models.length) {
+      if (modelPickerMenu) modelPickerMenu.innerHTML = "";
+      if (modelPickerLabel) modelPickerLabel.textContent = "";
+      if (modelPicker) modelPicker.classList.add("is-disabled");
+      const noKeyTitle = "Inserisci almeno una chiave API per selezionare un modello";
+      cfgModel.title = noKeyTitle;
+      if (modelPickerTrigger) modelPickerTrigger.title = noKeyTitle;
+      updateOnlineIndicator(false);
+      fetchServerNotifications();
+      return;
+    }
+
+    if (modelPicker) modelPicker.classList.remove("is-disabled");
     const gruppi = new Map();
     const seen = new Set();
     models.forEach((m) => {
@@ -1894,6 +2694,8 @@ async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = 
       gruppi.get(prov).appendChild(opt);
     });
 
+    renderModelPickerMenu(models);
+
     const normalizedSelected = selectedUid && !selectedUid.includes("::")
       ? `gemini::${selectedUid}`
       : selectedUid;
@@ -1901,54 +2703,170 @@ async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = 
     const targetUid = normalizedSelected && seen.has(normalizedSelected)
       ? normalizedSelected
       : (seen.has(DEFAULT_AI_UID) ? DEFAULT_AI_UID : (models[0] ? (models[0].uid || `gemini::${models[0].id}`) : ""));
-    cfgModel.value = targetUid;
+    syncModelPickerSelection(targetUid);
 
-    if (data.source === "api") {
-      cfgModel.title = `Modello AI attivo (${models.length} modelli disponibili)`;
-    } else {
-      cfgModel.title = "Modello AI attivo (lista di fallback)";
-    }
+    const statusTitle = data.source === "api"
+      ? `Modello AI attivo (${models.length} modelli disponibili)`
+      : "Modello AI attivo (lista di fallback)";
+    cfgModel.title = statusTitle;
+    if (modelPickerTrigger) modelPickerTrigger.title = statusTitle;
+    updateOnlineIndicator(Boolean(data.ai_online));
+    fetchServerNotifications();
   } catch {
-    cfgModel.title = "Modello AI attivo (impossibile aggiornare la lista online)";
+    const errTitle = "Modello AI attivo (impossibile aggiornare la lista online)";
+    cfgModel.title = errTitle;
+    if (modelPickerTrigger) modelPickerTrigger.title = errTitle;
+    updateOnlineIndicator(false);
+    addClientNotification("warning", "Modelli AI", "Impossibile aggiornare l'elenco dei modelli online.");
   } finally {
-    cfgModel.disabled = false;
+    const canEnable = aiControlsEnabled && cfgModel.options.length > 0;
+    cfgModel.disabled = !canEnable;
+    if (modelPickerTrigger) modelPickerTrigger.disabled = !canEnable;
+    if (modelPicker) modelPicker.classList.toggle("is-disabled", !canEnable);
   }
 }
 
 if (btnOpenSettings && settingsModal) {
-  btnOpenSettings.addEventListener("click", async () => {
-    settingsModal.classList.remove("hidden");
-    try {
-      const r = await fetch("/api/settings");
-      const imp = await r.json();
-      const fb = imp.env_fallback || {};
-      if (hintApiKey) {
-        hintApiKey.textContent = fb.has_env_api_key
-          ? "✓ Attivo (configurato lato server)"
-          : "Non configurato nell'ambiente server";
-      }
-      if (hintGroqKey) {
-        hintGroqKey.textContent = fb.has_env_groq_key
-          ? "✓ Attivo (GROQ_API_KEY lato server)"
-          : "Opzionale — non configurato nell'ambiente server";
-      }
-      if (hintOpenAiKey) {
-        hintOpenAiKey.textContent = fb.has_env_openai_key
-          ? "✓ Attivo (OPENAI_API_KEY lato server)"
-          : "Opzionale — non configurato nell'ambiente server";
-      }
-      if (hintAnthropicKey) {
-        hintAnthropicKey.textContent = fb.has_env_anthropic_key
-          ? "✓ Attivo (ANTHROPIC_API_KEY lato server)"
-          : "Opzionale — non configurato nell'ambiente server";
-      }
-    } catch { }
+  btnOpenSettings.addEventListener("click", () => openSettingsModal());
+}
+
+// Pulsanti mostra/nascondi per ciascun campo API Key
+document.querySelectorAll(".key-toggle-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const targetId = btn.getAttribute("data-target");
+    const input = targetId ? document.getElementById(targetId) : null;
+    if (!input) return;
+    const isPassword = input.type === "password";
+    input.type = isPassword ? "text" : "password";
+    btn.classList.toggle("active", isPassword);
   });
+});
+
+[cfgApiKey, cfgGroqKey, cfgOpenAiKey, cfgAnthropicKey].forEach((inp) => {
+  if (inp) inp.addEventListener("input", updateSaveSettingsButtonState);
+});
+updateSaveSettingsButtonState();
+
+if (settingsForm) {
+  settingsForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!updateSaveSettingsButtonState()) {
+      return;
+    }
+    if (btnSaveSettings) btnSaveSettings.disabled = true;
+    if (settingsStatus) {
+      settingsStatus.textContent = "Salvataggio chiavi e aggiornamento modelli in corso...";
+      settingsStatus.className = "settings-status";
+    }
+    try {
+      const payload = {
+        gemini_api_key: cfgApiKey ? cfgApiKey.value.trim() : "",
+        groq_api_key: cfgGroqKey ? cfgGroqKey.value.trim() : "",
+        openai_api_key: cfgOpenAiKey ? cfgOpenAiKey.value.trim() : "",
+        anthropic_api_key: cfgAnthropicKey ? cfgAnthropicKey.value.trim() : "",
+      };
+      const r = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) throw new Error("Errore salvataggio impostazioni");
+      const imp = await r.json();
+      updateKeyHints(imp);
+
+      const activeUid = (imp.resolved && imp.resolved.ai_uid)
+        || (cfgModel ? cfgModel.value : "")
+        || DEFAULT_AI_UID;
+      offlineNotifDismissed = false;
+      setAiControlsEnabled(Boolean(imp.resolved && imp.resolved.has_api_key));
+      await loadAiModels(activeUid, null, true);
+      await fetchServerNotifications();
+
+      if (settingsStatus) {
+        settingsStatus.textContent = "✓ Chiavi salvate e modelli aggiornati";
+        settingsStatus.className = "settings-status ok";
+      }
+      setTimeout(() => closeSettingsModal(), 550);
+    } catch {
+      if (settingsStatus) {
+        settingsStatus.textContent = "Errore durante il salvataggio delle chiavi.";
+        settingsStatus.className = "settings-status err";
+      }
+    } finally {
+      updateSaveSettingsButtonState();
+    }
+  });
+}
+
+if (modelPickerTrigger && modelPickerMenu) {
+  modelPickerTrigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (modelPickerMenu.classList.contains("hidden")) {
+      openModelMenu();
+    } else {
+      closeModelMenu();
+    }
+  });
+
+  modelPickerTrigger.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (modelPickerMenu.classList.contains("hidden")) {
+        openModelMenu();
+      }
+      const opts = Array.from(modelPickerMenu.querySelectorAll(".model-option"));
+      const currentIdx = opts.findIndex((o) => o.classList.contains("selected"));
+      const targetOpt = opts[currentIdx >= 0 ? currentIdx : 0];
+      if (targetOpt) targetOpt.focus();
+    } else if (e.key === "Escape") {
+      closeModelMenu();
+    }
+  });
+
+  modelPickerMenu.addEventListener("keydown", (e) => {
+    const opts = Array.from(modelPickerMenu.querySelectorAll(".model-option"));
+    if (!opts.length) return;
+    const idx = opts.indexOf(document.activeElement);
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeModelMenu(true);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const next = opts[(idx + 1) % opts.length];
+      if (next) next.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prev = opts[(idx - 1 + opts.length) % opts.length];
+      if (prev) prev.focus();
+    } else if ((e.key === "Enter" || e.key === " ") && idx >= 0) {
+      e.preventDefault();
+      const uid = opts[idx].dataset.uid;
+      if (uid) selectAiModel(uid);
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (modelPicker && !modelPicker.contains(e.target) && !modelPickerMenu.classList.contains("hidden")) {
+      closeModelMenu();
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (!modelPickerMenu.classList.contains("hidden")) positionModelMenu();
+  });
+
+  window.addEventListener("scroll", (e) => {
+    if (!modelPickerMenu.classList.contains("hidden") && !modelPickerMenu.contains(e.target)) {
+      positionModelMenu();
+    }
+  }, true);
 }
 
 if (cfgModel) {
   cfgModel.addEventListener("change", async () => {
     const raw = cfgModel.value.trim();
+    syncModelPickerSelection(raw);
     const sepIdx = raw.indexOf("::");
     const provider = sepIdx !== -1 ? raw.slice(0, sepIdx) : "gemini";
     const model = sepIdx !== -1 ? raw.slice(sepIdx + 2) : raw;
@@ -2070,17 +2988,29 @@ async function initAtlas() {
     savedFontId = imp.font || "holo-hud";
     applyAppearance(savedLayoutId, savedColorId, savedFontId, savedModeId);
     loadWeather(imp.meteo || null);
+    const hasAnyKey = Boolean(imp.resolved && imp.resolved.has_api_key);
+    setAiControlsEnabled(hasAnyKey);
     const activeUid = (imp.resolved && imp.resolved.ai_uid)
       || (imp.ai_provider && imp.ai_model ? `${imp.ai_provider}::${imp.ai_model}` : "")
       || (imp.gemini_model ? `gemini::${imp.gemini_model}` : DEFAULT_AI_UID);
     loadAiModels(activeUid, null, true);
+    updateOnlineIndicator(Boolean(imp.resolved && imp.resolved.ai_online));
+    if (!hasAnyKey) {
+      openSettingsModal("Configura almeno la chiave Google Gemini (o un altro provider) per iniziare.");
+    }
   } else {
+    setAiControlsEnabled(false);
     loadWeather();
     loadAiModels(DEFAULT_AI_UID, null, true);
+    updateOnlineIndicator(false);
   }
   loadStats();
   loadMemory(true);
-  setInterval(loadStats, 4000);
+  fetchServerNotifications();
+  setInterval(() => {
+    loadStats();
+    fetchServerNotifications();
+  }, 4000);
   setInterval(() => loadWeather(), 600000);
 }
 

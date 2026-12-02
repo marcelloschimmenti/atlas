@@ -31,7 +31,7 @@ mkdir -p "$APP_DIR"
 cp "$(command -v node)" "$APP_DIR/node"
 chmod +x "$APP_DIR/node"
 
-for f in server.ts package.json package-lock.json metadata.json .env.example; do
+for f in server.ts package.json package-lock.json metadata.json; do
   if [ -f "$ROOT_DIR/$f" ]; then
     cp "$ROOT_DIR/$f" "$APP_DIR/$f"
   fi
@@ -55,11 +55,6 @@ cat <<'EOF' > "$APP_DIR/avvia_atlas.sh"
 #!/usr/bin/env bash
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR" || exit 1
-
-if [ ! -f ".env" ] && [ -f ".env.example" ]; then
-  cp ".env.example" ".env"
-  echo "[AVVISO] Creato .env da .env.example. Inserisci la tua GEMINI_API_KEY in .env!"
-fi
 
 echo "[AVVIO] Avvio ATLAS HUD su http://localhost:3000 ..."
 (

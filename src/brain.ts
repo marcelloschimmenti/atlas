@@ -12,7 +12,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import dotenv from "dotenv";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 // ============================================================================
@@ -33,8 +32,6 @@ if (DATA_DIR !== BASE_DIR) {
     // ignore if directory cannot be created
   }
 }
-
-dotenv.config({ path: path.join(DATA_DIR, ".env") });
 
 export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
 export const DEFAULT_CITTA_METEO = "Palermo";
@@ -66,6 +63,10 @@ export interface Impostazioni {
   ai_provider: string;
   ai_model: string;
   gemini_model: string;
+  gemini_api_key: string;
+  groq_api_key: string;
+  openai_api_key: string;
+  anthropic_api_key: string;
   nome_utente: string;
   citta_default: string;
   meteo: MeteoSetting;
@@ -135,6 +136,17 @@ export interface WeatherData {
   manual?: boolean;
   forecast: WeatherForecastDay[];
   ok: boolean;
+}
+
+export type LivelloNotifica = "warning" | "error";
+
+export interface NotificaSistema {
+  id: number;
+  livello: LivelloNotifica;
+  sorgente: string;
+  messaggio: string;
+  timestamp: number;
+  ora: string;
 }
 
 interface ContentTurn {
@@ -249,8 +261,23 @@ let multiModelliCache: {
     models: ModelloAi[];
     providers_status: Record<string, { configured: boolean; source?: string; count: number; error: string | null }>;
     source: string;
+    has_api_key: boolean;
+    ai_online: boolean;
   } | null;
 } = { sig: "", ts: 0, data: null };
+
+const MAX_NOTIFICHE = 100;
+const MSG_CHIAVI_API_OFFLINE =
+  "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
+let notificheSistema: NotificaSistema[] = [];
+let notificaSeq = 0;
+let logInterceptorInstalled = false;
+let insideLogHook = false;
+let aiOnlineVerificato = false;
+let ultimoStatoAiOnline = false;
+let apiKeysOfflineDismissed = false;
+let apiKeysOfflineTs = Date.now();
+let apiKeysOfflineOra = "";
 
 let memoriaInMemory: MemoriaAtlas | null = null;
 
@@ -266,6 +293,10 @@ function createDefaultImpostazioni(): Impostazioni {
     ai_provider: "gemini",
     ai_model: DEFAULT_GEMINI_MODEL,
     gemini_model: DEFAULT_GEMINI_MODEL,
+    gemini_api_key: "",
+    groq_api_key: "",
+    openai_api_key: "",
+    anthropic_api_key: "",
     nome_utente: "",
     citta_default: "",
     meteo: {
@@ -330,6 +361,10 @@ function normalizeMemoria(raw: unknown): MemoriaAtlas {
     ai_provider: String(rawImp.ai_provider || "gemini"),
     ai_model: String(rawImp.ai_model || rawImp.gemini_model || DEFAULT_GEMINI_MODEL),
     gemini_model: String(rawImp.gemini_model || DEFAULT_GEMINI_MODEL),
+    gemini_api_key: String(rawImp.gemini_api_key || "").trim(),
+    groq_api_key: String(rawImp.groq_api_key || "").trim(),
+    openai_api_key: String(rawImp.openai_api_key || "").trim(),
+    anthropic_api_key: String(rawImp.anthropic_api_key || "").trim(),
     nome_utente: String(rawImp.nome_utente || ""),
     citta_default: String(rawImp.citta_default || ""),
     meteo: {
@@ -391,20 +426,24 @@ function chiaveValida(val: string | undefined): boolean {
   return Boolean(v && !v.startsWith("INCOLLA_QUI"));
 }
 
+/** Restituisce la chiave API Google Gemini salvata nelle impostazioni persistenti. */
 export function ottieniGeminiApiKey(): string {
-  return (process.env.GEMINI_API_KEY || "").trim();
+  return (ottieniImpostazioni().gemini_api_key || "").trim();
 }
 
+/** Restituisce la chiave API Groq salvata nelle impostazioni persistenti. */
 export function ottieniGroqApiKey(): string {
-  return (process.env.GROQ_API_KEY || "").trim();
+  return (ottieniImpostazioni().groq_api_key || "").trim();
 }
 
+/** Restituisce la chiave API OpenAI salvata nelle impostazioni persistenti. */
 export function ottieniOpenAiApiKey(): string {
-  return (process.env.OPENAI_API_KEY || "").trim();
+  return (ottieniImpostazioni().openai_api_key || "").trim();
 }
 
+/** Restituisce la chiave API Anthropic salvata nelle impostazioni persistenti. */
 export function ottieniAnthropicApiKey(): string {
-  return (process.env.ANTHROPIC_API_KEY || "").trim();
+  return (ottieniImpostazioni().anthropic_api_key || "").trim();
 }
 
 function createGeminiClient(): GoogleGenAI {
@@ -640,7 +679,7 @@ export async function ottieniTuttiModelliAi(forceRefresh = false) {
   const oaKey = ottieniOpenAiApiKey();
   const anKey = ottieniAnthropicApiKey();
 
-  const sig = `${chiaveValida(gKey)}|${chiaveValida(grKey)}|${chiaveValida(oaKey)}|${chiaveValida(anKey)}`;
+  const sig = `${gKey}|${grKey}|${oaKey}|${anKey}`;
   const ora = Date.now();
   if (!forceRefresh && multiModelliCache.data && multiModelliCache.sig === sig && ora - multiModelliCache.ts < 180_000) {
     return multiModelliCache.data;
@@ -665,6 +704,9 @@ export async function ottieniTuttiModelliAi(forceRefresh = false) {
       count: gemModels.length,
       error: gemRes.error,
     };
+    if (gemRes.error) {
+      registraNotifica("error", PROVIDER_LABELS.gemini, gemRes.error);
+    }
   } else {
     providers_status.gemini = { configured: false, count: 0, error: "Chiave non configurata" };
   }
@@ -678,6 +720,9 @@ export async function ottieniTuttiModelliAi(forceRefresh = false) {
       count: grModels.length,
       error: grErr,
     };
+    if (grErr) {
+      registraNotifica("error", PROVIDER_LABELS.groq, grErr);
+    }
   } else {
     providers_status.groq = { configured: false, count: 0, error: "Chiave non configurata" };
   }
@@ -691,6 +736,9 @@ export async function ottieniTuttiModelliAi(forceRefresh = false) {
       count: oaModels.length,
       error: oaErr,
     };
+    if (oaErr) {
+      registraNotifica("error", PROVIDER_LABELS.openai, oaErr);
+    }
   } else {
     providers_status.openai = { configured: false, count: 0, error: "Chiave non configurata" };
   }
@@ -704,12 +752,31 @@ export async function ottieniTuttiModelliAi(forceRefresh = false) {
       count: anModels.length,
       error: anErr,
     };
+    if (anErr) {
+      registraNotifica("error", PROVIDER_LABELS.anthropic, anErr);
+    }
   } else {
     providers_status.anthropic = { configured: false, count: 0, error: "Chiave non configurata" };
   }
 
+  const has_api_key = hasAnyProviderKey();
+  const ai_online = Object.values(providers_status).some(
+    (p) => p.configured && p.source === "api" && !p.error,
+  );
+  if (!ai_online && (!aiOnlineVerificato || ultimoStatoAiOnline)) {
+    apiKeysOfflineDismissed = false;
+    apiKeysOfflineTs = ora;
+    apiKeysOfflineOra = formatTimeWithSecondsNow();
+  } else if (ai_online) {
+    apiKeysOfflineDismissed = false;
+  }
+  aiOnlineVerificato = true;
+  ultimoStatoAiOnline = ai_online;
+
   let source = "api";
-  if (tutti.length === 0) {
+  if (!has_api_key) {
+    source = "none";
+  } else if (tutti.length === 0) {
     source = "fallback";
     for (const m of FALLBACK_MODELLI_GEMINI) {
       tutti.push({
@@ -722,7 +789,7 @@ export async function ottieniTuttiModelliAi(forceRefresh = false) {
     }
   }
 
-  const risultato = { models: tutti, providers_status, source };
+  const risultato = { models: tutti, providers_status, source, has_api_key, ai_online };
   multiModelliCache = { sig, ts: ora, data: risultato };
   return risultato;
 }
@@ -809,7 +876,10 @@ export function ottieniCittaDefault(): string {
 export async function ottieniImpostazioniComplete() {
   const imp = { ...ottieniImpostazioni() };
   const meteoValido = validaNodoMeteo(imp.meteo);
-  const [activeProvider, activeModel] = await ottieniModelloAiAttivo();
+  const [catalog, [activeProvider, activeModel]] = await Promise.all([
+    ottieniTuttiModelliAi(),
+    ottieniModelloAiAttivo(),
+  ]);
   const nomeUtente = ottieniNomeUtente();
 
   const hasGemini = chiaveValida(ottieniGeminiApiKey());
@@ -830,18 +900,13 @@ export async function ottieniImpostazioniComplete() {
       citta_default: ottieniCittaDefault(),
       meteo_valido: meteoValido !== null,
       has_api_key: hasGemini || hasGroq || hasOpenAi || hasAnthropic,
+      ai_online: Boolean(catalog.ai_online),
       providers: {
         gemini: hasGemini,
         groq: hasGroq,
         openai: hasOpenAi,
         anthropic: hasAnthropic,
       },
-    },
-    env_fallback: {
-      has_env_api_key: hasGemini,
-      has_env_groq_key: hasGroq,
-      has_env_openai_key: hasOpenAi,
-      has_env_anthropic_key: hasAnthropic,
     },
   };
 }
@@ -862,10 +927,27 @@ export function aggiornaImpostazioni(nuove: Record<string, unknown>): Impostazio
   if (typeof nuove.colore === "string" && nuove.colore.trim()) imp.colore = nuove.colore.trim();
   if (typeof nuove.font === "string" && nuove.font.trim()) imp.font = nuove.font.trim();
 
-  const stringFields: Array<keyof Pick<Impostazioni, "ai_provider" | "ai_model" | "gemini_model" | "nome_utente" | "citta_default">> = [
+  const stringFields: Array<
+    keyof Pick<
+      Impostazioni,
+      | "ai_provider"
+      | "ai_model"
+      | "gemini_model"
+      | "gemini_api_key"
+      | "groq_api_key"
+      | "openai_api_key"
+      | "anthropic_api_key"
+      | "nome_utente"
+      | "citta_default"
+    >
+  > = [
     "ai_provider",
     "ai_model",
     "gemini_model",
+    "gemini_api_key",
+    "groq_api_key",
+    "openai_api_key",
+    "anthropic_api_key",
     "nome_utente",
     "citta_default",
   ];
@@ -892,6 +974,14 @@ export function aggiornaImpostazioni(nuove: Record<string, unknown>): Impostazio
   }
 
   salvaMemoria(memoria);
+  if (
+    "gemini_api_key" in nuove ||
+    "groq_api_key" in nuove ||
+    "openai_api_key" in nuove ||
+    "anthropic_api_key" in nuove
+  ) {
+    resetCaches();
+  }
   return imp;
 }
 
@@ -920,6 +1010,154 @@ function formatTimeNow(): string {
   const hh = String(d.getHours()).padStart(2, "0");
   const min = String(d.getMinutes()).padStart(2, "0");
   return `${hh}:${min}`;
+}
+
+function formatTimeWithSecondsNow(): string {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${min}:${ss}`;
+}
+
+function stringifyLogArgs(args: unknown[]): string {
+  return args
+    .map((a) => {
+      if (a instanceof Error) return a.message || a.name;
+      if (typeof a === "string") return a;
+      try {
+        return JSON.stringify(a);
+      } catch {
+        return String(a);
+      }
+    })
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Registra un avviso (`warning`) o errore (`error`) in testa al registro notifiche,
+ * deduplicando messaggi identici ravvicinati entro 5 secondi.
+ */
+export function registraNotifica(livello: LivelloNotifica, sorgente: string, messaggio: string): void {
+  const testo = String(messaggio || "").replace(/\s+/g, " ").trim().slice(0, 360);
+  if (!testo) return;
+
+  const ora = Date.now();
+  const oraStr = formatTimeWithSecondsNow();
+  const src = String(sorgente || "Sistema").trim() || "Sistema";
+
+  const idxDup = notificheSistema.findIndex(
+    (n) => n.livello === livello && n.sorgente === src && n.messaggio === testo && ora - n.timestamp < 5000,
+  );
+  if (idxDup !== -1) {
+    const existing = notificheSistema.splice(idxDup, 1)[0];
+    existing.timestamp = ora;
+    existing.ora = oraStr;
+    notificheSistema.unshift(existing);
+    return;
+  }
+
+  notificaSeq += 1;
+  notificheSistema.unshift({
+    id: notificaSeq,
+    livello,
+    sorgente: src,
+    messaggio: testo,
+    timestamp: ora,
+    ora: oraStr,
+  });
+  if (notificheSistema.length > MAX_NOTIFICHE) {
+    notificheSistema = notificheSistema.slice(0, MAX_NOTIFICHE);
+  }
+}
+
+/** Restituisce le notifiche ordinate dalla più recente alla più vecchia e il livello globale. */
+export function ottieniNotificheSistema() {
+  const apiKeysOffline = !hasAnyProviderKey() || (aiOnlineVerificato && !ultimoStatoAiOnline);
+  const items: NotificaSistema[] = [...notificheSistema];
+  if (apiKeysOffline && !apiKeysOfflineDismissed) {
+    items.push({
+      id: 0,
+      livello: "error",
+      sorgente: "Chiavi API",
+      messaggio: MSG_CHIAVI_API_OFFLINE,
+      timestamp: apiKeysOfflineTs,
+      ora: apiKeysOfflineOra || formatTimeWithSecondsNow(),
+    });
+    items.sort((a, b) => (b.timestamp - a.timestamp) || (b.id - a.id));
+  }
+
+  let errorCount = 0;
+  let warningCount = 0;
+  for (const item of items) {
+    if (item.livello === "error") errorCount += 1;
+    else if (item.livello === "warning") warningCount += 1;
+  }
+  const level: "error" | "warning" | "ok" =
+    errorCount > 0 || apiKeysOffline ? "error" : warningCount > 0 ? "warning" : "ok";
+  return {
+    items,
+    counts: {
+      error: errorCount,
+      warning: warningCount,
+      total: errorCount + warningCount,
+    },
+    level,
+  };
+}
+
+/** Svuota tutte le notifiche di log elencate mantenendo lo stato salute coerente con l'eventuale offline. */
+export function pulisciNotificheSistema() {
+  notificheSistema = [];
+  apiKeysOfflineDismissed = true;
+  return ottieniNotificheSistema();
+}
+
+/**
+ * Intercetta `console.warn`, `console.error` ed eccezioni Node non gestite
+ * per popolare automaticamente il menu notifiche dell'HUD.
+ */
+export function installaIntercettoreLog(): void {
+  if (logInterceptorInstalled) return;
+  logInterceptorInstalled = true;
+
+  const origWarn = console.warn.bind(console);
+  const origError = console.error.bind(console);
+
+  console.warn = (...args: unknown[]) => {
+    if (!insideLogHook) {
+      insideLogHook = true;
+      try {
+        registraNotifica("warning", "Server", stringifyLogArgs(args));
+      } finally {
+        insideLogHook = false;
+      }
+    }
+    origWarn(...args);
+  };
+
+  console.error = (...args: unknown[]) => {
+    if (!insideLogHook) {
+      insideLogHook = true;
+      try {
+        registraNotifica("error", "Server", stringifyLogArgs(args));
+      } finally {
+        insideLogHook = false;
+      }
+    }
+    origError(...args);
+  };
+
+  process.on("unhandledRejection", (reason) => {
+    const msg = reason instanceof Error ? reason.message : String(reason);
+    registraNotifica("error", "Server", `Promise non gestita: ${msg}`);
+  });
+
+  process.on("uncaughtExceptionMonitor", (err) => {
+    registraNotifica("error", "Server", `Eccezione non gestita: ${err?.message || String(err)}`);
+  });
 }
 
 // ============================================================================
@@ -1403,14 +1641,17 @@ export async function ottieniMeteoDettagliato(opts?: {
           ok: true,
         };
       }
-    } catch {
-      // fall through
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      registraNotifica("warning", "Meteo", `Servizio meteo non raggiungibile (${msg})`);
     }
   }
 
   if (lat && lon) {
     return ottieniMeteoDettagliato({ citta: ottieniCittaDefault() });
   }
+
+  registraNotifica("warning", "Meteo", `Dati meteo non disponibili per ${fallbackLabel}`);
 
   return {
     citta: fallbackLabel,
@@ -2001,7 +2242,7 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
   if (!hasAnyProviderKey()) {
     return {
       risposta:
-        "Mi dispiace, non risulta configurata nessuna API Key sul server (GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY o ANTHROPIC_API_KEY).",
+        "Non risulta configurata nessuna API Key. Apri il menu ☰ → Chiavi per inserire e salvare la tua chiave Google Gemini (o di un altro provider).",
       fonti: [] as FonteWeb[],
       azione: null as string | null,
       nome_utente: ottieniNomeUtente(),
@@ -2075,6 +2316,7 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    registraNotifica("error", "AI Chat", msg);
     return {
       risposta: `Mi dispiace, si è verificato un errore nei sistemi: ${msg}`,
       fonti: [] as FonteWeb[],
@@ -2112,7 +2354,7 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
     yield {
       type: "done",
       risposta:
-        "Mi dispiace, non risulta configurata nessuna API Key sul server (GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY o ANTHROPIC_API_KEY).",
+        "Non risulta configurata nessuna API Key. Apri il menu ☰ → Chiavi per inserire e salvare la tua chiave Google Gemini (o di un altro provider).",
       fonti: [] as FonteWeb[],
       azione: null as string | null,
       nome_utente: ottieniNomeUtente(),
@@ -2218,6 +2460,7 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    registraNotifica("error", "AI Stream", msg);
     yield {
       type: "done",
       risposta: `Mi dispiace, si è verificato un errore nei sistemi: ${msg}`,
@@ -2256,7 +2499,7 @@ export function impostaVoceCorrente(voceId: string): string {
 /** Sintetizza in audio WAV il testo richiesto tramite Gemini TTS (`gemini-3.8-flash-lite-tts`). */
 export async function generaAudio(testo: string, voce?: string | null): Promise<{ audio: Buffer; mimetype: string }> {
   if (!chiaveValida(ottieniGeminiApiKey())) {
-    throw new Error("GEMINI_API_KEY non configurata per la sintesi vocale server-side.");
+    throw new Error("Chiave Google Gemini non configurata: impostala da menu ☰ → Chiavi.");
   }
 
   const voiceId = normalizeVoiceId(voce || ottieniVoceCorrente());
@@ -2305,4 +2548,7 @@ export async function generaAudio(testo: string, voce?: string | null): Promise<
 export function resetCaches(): void {
   modelliGeminiCache = { key: "", ts: 0, data: null };
   multiModelliCache = { sig: "", ts: 0, data: null };
+  aiOnlineVerificato = false;
+  ultimoStatoAiOnline = false;
+  apiKeysOfflineDismissed = false;
 }

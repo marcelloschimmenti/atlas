@@ -49,6 +49,29 @@
 
   const START_TS = Date.now();
   const realFetch = window.fetch.bind(window);
+  const MSG_CHIAVI_API_OFFLINE = "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
+  let lastAiOnline = false;
+  let aiOnlineChecked = false;
+  let offlineNotifDismissed = false;
+  let offlineSinceTs = Date.now();
+  let offlineSinceOra = new Date().toTimeString().slice(0, 8);
+  let standaloneNotifSeq = 0;
+  let standaloneNotifs = [];
+
+  function pushStandaloneNotif(livello, sorgente, messaggio) {
+    const testo = String(messaggio || "").trim().slice(0, 360);
+    if (!testo) return;
+    standaloneNotifSeq += 1;
+    standaloneNotifs.unshift({
+      id: standaloneNotifSeq,
+      livello,
+      sorgente: sorgente || "Mobile",
+      messaggio: testo,
+      timestamp: Date.now(),
+      ora: new Date().toTimeString().slice(0, 8),
+    });
+    if (standaloneNotifs.length > 100) standaloneNotifs = standaloneNotifs.slice(0, 100);
+  }
 
   function jsonResp(data, status = 200) {
     return new Response(JSON.stringify(data), {
@@ -136,8 +159,14 @@
         imp.openai_api_key,
         imp.anthropic_api_key,
       ].some(validKey),
+      ai_online: lastAiOnline,
+      providers: {
+        gemini: validKey(imp.gemini_api_key),
+        groq: validKey(imp.groq_api_key),
+        openai: validKey(imp.openai_api_key),
+        anthropic: validKey(imp.anthropic_api_key),
+      },
     };
-    imp.env_fallback = {};
     return imp;
   }
 
@@ -177,8 +206,23 @@
       return _modelsCache.data;
     }
 
+    const hasAnyKey = [gKey, grKey, oaKey, anKey].some(validKey);
+    if (!hasAnyKey) {
+      if (!aiOnlineChecked || lastAiOnline) {
+        offlineNotifDismissed = false;
+        offlineSinceTs = Date.now();
+        offlineSinceOra = new Date().toTimeString().slice(0, 8);
+      }
+      aiOnlineChecked = true;
+      lastAiOnline = false;
+      const resEmpty = { models: [], source: "none", has_api_key: false, ai_online: false };
+      _modelsCache = { ts: now, sig, data: resEmpty };
+      return resEmpty;
+    }
+
     const models = [];
     const tasks = [];
+    let hasWorkingProvider = false;
 
     if (validKey(gKey)) {
       tasks.push((async () => {
@@ -190,6 +234,7 @@
             8000
           );
           if (r.ok) {
+            hasWorkingProvider = true;
             const d = await r.json();
             (d.models || []).forEach((m) => {
               if (!(m.supportedGenerationMethods || []).includes("generateContent")) return;
@@ -197,8 +242,12 @@
               if (!isValidGeminiId(id)) return;
               gemModels.push({ uid: `gemini::${id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, id, label: m.displayName || id });
             });
+          } else {
+            pushStandaloneNotif("error", PROVIDER_LABELS.gemini, `HTTP ${r.status}`);
           }
-        } catch { }
+        } catch (err) {
+          pushStandaloneNotif("error", PROVIDER_LABELS.gemini, err?.message || "Errore rete Gemini");
+        }
         if (!gemModels.length) {
           GEMINI_FALLBACK.forEach((m) => gemModels.push({ uid: `gemini::${m.id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, ...m }));
         }
@@ -212,14 +261,19 @@
         try {
           const r = await fetchWithTimeout("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${grKey.trim()}` } }, 8000);
           if (r.ok) {
+            hasWorkingProvider = true;
             const d = await r.json();
             (d.data || []).forEach((m) => {
               const id = (m.id || "").trim();
               if (!id || /whisper|tts|guard|playai|safeguard|compound|qwen3\.6|llama3-/i.test(id)) return;
               list.push({ uid: `groq::${id}`, provider: "groq", provider_label: PROVIDER_LABELS.groq, id, label: id });
             });
+          } else {
+            pushStandaloneNotif("error", PROVIDER_LABELS.groq, `HTTP ${r.status}`);
           }
-        } catch { }
+        } catch (err) {
+          pushStandaloneNotif("error", PROVIDER_LABELS.groq, err?.message || "Errore rete Groq");
+        }
         return list;
       })());
     }
@@ -230,6 +284,7 @@
         try {
           const r = await fetchWithTimeout("https://api.openai.com/v1/models", { headers: { Authorization: `Bearer ${oaKey.trim()}` } }, 8000);
           if (r.ok) {
+            hasWorkingProvider = true;
             const d = await r.json();
             (d.data || []).forEach((m) => {
               const id = (m.id || "").trim();
@@ -239,8 +294,12 @@
               if (!/^(gpt-|o3|chatgpt-)/.test(low)) return;
               list.push({ uid: `openai::${id}`, provider: "openai", provider_label: PROVIDER_LABELS.openai, id, label: id });
             });
+          } else {
+            pushStandaloneNotif("error", PROVIDER_LABELS.openai, `HTTP ${r.status}`);
           }
-        } catch { }
+        } catch (err) {
+          pushStandaloneNotif("error", PROVIDER_LABELS.openai, err?.message || "Errore rete OpenAI");
+        }
         return list;
       })());
     }
@@ -250,13 +309,23 @@
 
     if (validKey(anKey)) {
       CLAUDE_FALLBACK.forEach((m) => models.push({ uid: `anthropic::${m.id}`, provider: "anthropic", provider_label: PROVIDER_LABELS.anthropic, ...m }));
+      hasWorkingProvider = true;
     }
 
+    if (!hasWorkingProvider && (!aiOnlineChecked || lastAiOnline)) {
+      offlineNotifDismissed = false;
+      offlineSinceTs = Date.now();
+      offlineSinceOra = new Date().toTimeString().slice(0, 8);
+    } else if (hasWorkingProvider) {
+      offlineNotifDismissed = false;
+    }
+    aiOnlineChecked = true;
+    lastAiOnline = hasWorkingProvider;
     const source = models.length > 0 ? "api" : "fallback";
     if (!models.length) {
       GEMINI_FALLBACK.forEach((m) => models.push({ uid: `gemini::${m.id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, ...m }));
     }
-    const res = { models, source };
+    const res = { models, source, has_api_key: true, ai_online: lastAiOnline };
     _modelsCache = { ts: now, sig, data: res };
     return res;
   }
@@ -909,6 +978,8 @@
         }
         if ("gemini_api_key" in body || "groq_api_key" in body || "openai_api_key" in body || "anthropic_api_key" in body) {
           _modelsCache = { ts: 0, sig: "", data: null };
+          aiOnlineChecked = false;
+          offlineNotifDismissed = false;
         }
         saveMem(mem);
       }
@@ -1083,6 +1154,52 @@
 
     if (path === "/api/voices/select") {
       return jsonResp({ ok: true, current: "sistema" });
+    }
+
+    if (path === "/api/notifications") {
+      const mem = loadMem();
+      const imp = mem.impostazioni || {};
+      const hasAnyKey = [imp.gemini_api_key, imp.groq_api_key, imp.openai_api_key, imp.anthropic_api_key].some(validKey);
+      const apiKeysOffline = !hasAnyKey || (aiOnlineChecked && !lastAiOnline);
+      const items = [...standaloneNotifs];
+      if (apiKeysOffline && !offlineNotifDismissed) {
+        items.push({
+          id: 0,
+          livello: "error",
+          sorgente: "Chiavi API",
+          messaggio: MSG_CHIAVI_API_OFFLINE,
+          timestamp: offlineSinceTs,
+          ora: offlineSinceOra,
+        });
+        items.sort((a, b) => (b.timestamp - a.timestamp) || (b.id - a.id));
+      }
+
+      let err = 0;
+      let warn = 0;
+      items.forEach((n) => {
+        if (n.livello === "error") err += 1;
+        else if (n.livello === "warning") warn += 1;
+      });
+      return jsonResp({
+        items,
+        counts: { error: err, warning: warn, total: err + warn },
+        level: err > 0 || apiKeysOffline ? "error" : warn > 0 ? "warning" : "ok",
+      });
+    }
+
+    if (path === "/api/notifications/clear") {
+      standaloneNotifs = [];
+      offlineNotifDismissed = true;
+      const mem = loadMem();
+      const imp = mem.impostazioni || {};
+      const hasAnyKey = [imp.gemini_api_key, imp.groq_api_key, imp.openai_api_key, imp.anthropic_api_key].some(validKey);
+      const apiKeysOffline = !hasAnyKey || (aiOnlineChecked && !lastAiOnline);
+      return jsonResp({
+        ok: true,
+        items: [],
+        counts: { error: 0, warning: 0, total: 0 },
+        level: apiKeysOffline ? "error" : "ok",
+      });
     }
 
     if (path === "/api/shutdown" || path === "/api/restart") {

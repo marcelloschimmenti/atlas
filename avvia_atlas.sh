@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
 # ATLAS HUD - Launcher Principale Linux / macOS
-# Verifica Node.js/npm, installa le dipendenze se mancanti, prepara `.env`,
+# Verifica Node.js/npm, installa le dipendenze se mancanti,
 # apre il browser predefinito quando il server risponde e gestisce exit 75.
 # ============================================================================
 
@@ -55,16 +55,8 @@ else
   echo "[OK] Cartella \"node_modules\" presente."
 fi
 
-# 4. Controllo file .env
-if [ ! -f ".env" ] && [ -f ".env.example" ]; then
-  cp ".env.example" ".env"
-  echo
-  echo "[AVVISO] Creato il file .env da .env.example."
-  echo "Ricorda di aprire .env e incollare la tua chiave API gratuita di Google Gemini!"
-fi
-
 # === 2. Avvio Interfaccia HUD & Loop Riavvio (Exit Code 75) ===
-# 5. Avvio interfaccia HUD
+# 4. Avvio interfaccia HUD
 echo
 echo "[AVVIO] Apertura interfaccia HUD..."
 (
