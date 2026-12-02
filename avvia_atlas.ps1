@@ -78,5 +78,13 @@ Write-Host "[AVVIO] Apertura interfaccia HUD..."
 $openBrowserCmd = 'for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process "http://localhost:3000";break}}catch{Start-Sleep -Milliseconds 250}}'
 Start-Process powershell -WindowStyle Hidden -ArgumentList "-NoProfile", "-Command", $openBrowserCmd
 
-& node server.ts
-exit $LASTEXITCODE
+$env:ATLAS_MANAGED_RESTART = "1"
+do {
+    & node server.ts
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -eq 75) {
+        Write-Host ""
+        Write-Host "[RIAVVIO] Riavvio del server ATLAS in corso..."
+    }
+} while ($exitCode -eq 75)
+exit $exitCode

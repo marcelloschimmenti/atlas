@@ -68,7 +68,17 @@ echo "[AVVIO] Avvio ATLAS HUD su http://localhost:3000 ..."
   done
 ) &
 
-exec "$DIR/node" "$DIR/server.ts"
+export ATLAS_MANAGED_RESTART=1
+while true; do
+  "$DIR/node" "$DIR/server.ts"
+  EXIT_CODE=$?
+  if [ "$EXIT_CODE" -eq 75 ]; then
+    echo
+    echo "[RIAVVIO] Riavvio del server ATLAS in corso..."
+    continue
+  fi
+  exit "$EXIT_CODE"
+done
 EOF
 chmod +x "$APP_DIR/avvia_atlas.sh"
 

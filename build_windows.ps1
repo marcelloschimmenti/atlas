@@ -82,8 +82,17 @@ if not exist ".env" if exist ".env.example" (
 
 echo [AVVIO] Avvio ATLAS HUD su http://localhost:3000 ...
 start /b "" powershell -NoProfile -Command "for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process 'http://localhost:3000';break}}catch{Start-Sleep -Milliseconds 250}}"
+set "ATLAS_MANAGED_RESTART=1"
+:run_server
 "%~dp0node.exe" "%~dp0server.ts"
-pause
+set "ATLAS_EXIT=%errorlevel%"
+if "%ATLAS_EXIT%"=="75" (
+    echo.
+    echo [RIAVVIO] Riavvio del server ATLAS in corso...
+    goto run_server
+)
+if not "%ATLAS_EXIT%"=="0" pause
+exit /b %ATLAS_EXIT%
 '@
 [System.IO.File]::WriteAllText((Join-Path $outDir "Avvia_ATLAS.bat"), $batContent, [System.Text.Encoding]::ASCII)
 

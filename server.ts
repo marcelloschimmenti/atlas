@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
@@ -260,17 +261,56 @@ app.post("/api/tts/local", (_req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+const RESTART_EXIT_CODE = 75;
+let isStopping = false;
+let server: ReturnType<typeof app.listen>;
+
+function gracefulExit(code: number, respawnIfUnmanaged = false): void {
+  if (isStopping) return;
+  isStopping = true;
+
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (respawnIfUnmanaged && process.env.ATLAS_MANAGED_RESTART !== "1") {
+      const child = spawn(process.execPath, process.argv.slice(1), {
+        cwd: process.cwd(),
+        env: process.env,
+        detached: true,
+        stdio: "inherit",
+      });
+      child.unref();
+      process.exit(0);
+    }
+    process.exit(code);
+  };
+
+  setTimeout(() => {
+    const fallback = setTimeout(() => finish(), 1500);
+    fallback.unref();
+    if (server) {
+      server.close(() => finish());
+      server.closeAllConnections?.();
+    } else {
+      finish();
+    }
+  }, 150);
+}
+
 app.post("/api/restart", (_req: Request, res: Response) => {
   brain.resetCaches();
   res.json({ ok: true });
+  gracefulExit(RESTART_EXIT_CODE, true);
 });
 
 app.post("/api/shutdown", (_req: Request, res: Response) => {
   res.json({ ok: true });
+  gracefulExit(0, false);
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`ATLAS HUD active on http://${HOST}:${PORT}`);
+server = app.listen(PORT, HOST, () => {
+  console.log(`ATLAS HUD active on http://localhost:${PORT}`);
   brain.salvaENuovaChat().catch((err) => {
     console.error("Error archiving previous chat on startup:", err);
   });

@@ -78,5 +78,14 @@ echo "[AVVIO] Apertura interfaccia HUD..."
   done
 ) &
 
-node server.ts
-exit $?
+export ATLAS_MANAGED_RESTART=1
+while true; do
+  node server.ts
+  EXIT_CODE=$?
+  if [ "$EXIT_CODE" -eq 75 ]; then
+    echo
+    echo "[RIAVVIO] Riavvio del server ATLAS in corso..."
+    continue
+  fi
+  exit "$EXIT_CODE"
+done

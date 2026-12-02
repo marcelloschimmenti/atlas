@@ -171,12 +171,16 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 - **Fix Download Artefatti & ZIP Windows POSIX (`.github/workflows/release.yml`, `build_windows.ps1`):** aggiunto `skip-decompress: true` su `actions/download-artifact@v8` nel job `release` (evitando la decompressione automatica di `Atlas-Windows-vX.Y.Z-x64.zip`) e sostituito `ZipFile::CreateFromDirectory` con `tar.exe -a -cf` in `build_windows.ps1` per generare archivi `.zip` con separatori `/` standard POSIX.
 - **Verifica Pipeline CI/CD `v2.0.3`:** tutti e 7 i job (`lint`, Windows, Linux, Android, macOS `arm64`, iOS, `release`) completati con successo (`0` errori, `0` warning Node.js 20, cache npm/Gradle attive e 5/5 artefatti pubblicati correttamente su GitHub Releases).
 
+## 3.18 Aggiornamenti Successivi (02/12/2026 — v2.0.4)
+- **Spegnimento & Riavvio Reali (`server.ts`, `avvia_atlas.*`, `build_windows.ps1`, `build_linux.sh`, `.github/workflows/release.yml`):** implementato `gracefulExit()` in `server.ts` per `/api/shutdown` (uscita con codice `0`) e `/api/restart` (uscita con codice `75` quando avviato da launcher `ATLAS_MANAGED_RESTART=1`, oppure respawn staccato se eseguito direttamente), con loop di riavvio automatico in tutti i launcher locali e portabili (Windows, Linux, macOS).
+- **URL di avvio in console (`server.ts`):** aggiornato il log di startup da `http://0.0.0.0:3000` a `http://localhost:3000` mantenendo invariato il bind su `0.0.0.0:3000`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.3`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.0.4`).
 - **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
     - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` (anche in locale con `build_windows.ps1`).

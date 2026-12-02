@@ -42,8 +42,16 @@ echo Ricorda di aprire .env e incollare la tua chiave API gratuita di Google Gem
 echo.
 echo [AVVIO] Apertura interfaccia HUD...
 start /b "" powershell -NoProfile -Command "for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3000/api/settings -TimeoutSec 1;if($r.StatusCode -eq 200){Start-Process 'http://localhost:3000';break}}catch{Start-Sleep -Milliseconds 250}}"
+set "ATLAS_MANAGED_RESTART=1"
+:run_server
 node server.ts
-exit /b %errorlevel%
+set "ATLAS_EXIT=%errorlevel%"
+if "%ATLAS_EXIT%"=="75" (
+    echo.
+    echo [RIAVVIO] Riavvio del server ATLAS in corso...
+    goto run_server
+)
+exit /b %ATLAS_EXIT%
 
 :no_node
 echo [ERRORE] Node.js non trovato sul PC!
