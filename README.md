@@ -182,12 +182,16 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 - **Installer Windows `.msi` (`installer_windows.wxs`, `build_windows_installer.ps1`, `.github/workflows/release.yml`):** esteso il job `build-windows-installer` (`Build Windows (Installer .exe / .msi)`) con **WiX Toolset** (`Scope="perUser"`, `LocalAppDataFolder\Programs\ATLAS`) per generare `Atlas-Windows-vX.Y.Z-Setup.msi` accanto a `Atlas-Windows-vX.Y.Z-Setup.exe`.
 - **Pacchetti Linux `.deb` e `.rpm` (`build_linux_packages.sh`, `build_linux.sh`, `src/brain.ts`, `.github/workflows/release.yml`, `.gitignore`):** aggiunto il job `build-linux-packages` (`Build Linux (Pacchetti .deb / .rpm)`) che genera `Atlas-Linux-vX.Y.Z-amd64.deb` e `Atlas-Linux-vX.Y.Z-x86_64.rpm` (con `/usr/bin/atlas`, desktop entry e icone `hicolor`), e introdotto il supporto a `ATLAS_DATA_DIR` in `src/brain.ts` per salvare `.env` e `memoria_atlas.json` in `~/.config/atlas`.
 
+## 3.21 Aggiornamenti Successivi (02/12/2026 — v2.2.1)
+- **Fix WiX Toolset `5.0.2` & Compressione Linux (`.github/workflows/release.yml`, `build_windows_installer.ps1`, `build_linux_packages.sh`):** fissata la versione `5.0.2` di `wix` (risolvendo l'errore `WIX7015` della v7 sull'EULA OSMF) e velocizzata la compressione di `.deb` (`-Zxz -z2`) e `.rpm` (`_binary_payload w2T.xzdio`).
+- **Unificazione Job Windows & Linux (`.github/workflows/release.yml`, `build_windows_installer.ps1`, `build_linux_packages.sh`):** uniti i due job Windows nell'unico job `build-windows` (`Build Windows (.zip / .exe / .msi)`) e i due job Linux nell'unico job `build-linux` (`Build Linux (.tar.gz / .deb / .rpm)`), con i nuovi flag `-SkipPrepare` e `--skip-prepare` per riutilizzare la cartella già preparata senza ripetere `npm ci --omit=dev`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.2.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.2.1`).
 - **Porting Multipiattaforma (attivo su GitHub Actions):**
   - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
     - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` portabile (`build_windows.ps1`) + `Atlas-Windows-vX.Y.Z-Setup.exe` e `Atlas-Windows-vX.Y.Z-Setup.msi` installer (`build_windows_installer.ps1` + `installer_windows.iss` / `installer_windows.wxs`).

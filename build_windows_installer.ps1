@@ -1,5 +1,6 @@
 param(
-    [string]$Version = ""
+    [string]$Version = "",
+    [switch]$SkipPrepare
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,10 +16,12 @@ if (-not $Version) {
     if (-not $Version) { $Version = "1.0.0" }
 }
 
-# Prepara cartella portabile senza creare lo ZIP
-& (Join-Path $PSScriptRoot "build_windows.ps1") -Version $Version -SkipZip
-if ($LASTEXITCODE -ne 0) {
-    throw "Errore nella preparazione dei file Windows."
+if (-not $SkipPrepare) {
+    # Prepara cartella portabile senza creare lo ZIP
+    & (Join-Path $PSScriptRoot "build_windows.ps1") -Version $Version -SkipZip
+    if ($LASTEXITCODE -ne 0) {
+        throw "Errore nella preparazione dei file Windows."
+    }
 }
 
 $distWin = Join-Path $PSScriptRoot "dists\windows"
@@ -73,7 +76,7 @@ if ($wixCmd) {
 }
 
 if (-not $wix) {
-    throw "WiX Toolset (wix.exe) non trovato. Installalo con: dotnet tool install --global wix"
+    throw "WiX Toolset (wix.exe) non trovato. Installalo con: dotnet tool install --global wix --version 5.0.2"
 }
 
 $msiVersion = ($Version -split '-')[0]

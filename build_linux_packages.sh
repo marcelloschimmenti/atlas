@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT_DIR="$(pwd)"
 VER="${1:-}"
+SKIP_PREPARE="${2:-}"
 
 if ! command -v node >/dev/null 2>&1; then
   echo "[ERRORE] Node.js non trovato nel PATH." >&2
@@ -16,9 +17,11 @@ fi
 VER="${VER:-1.0.0}"
 PKG_VER="${VER%%-*}"
 
-# Prepara i file dell'applicazione in dists/linux/Atlas senza creare .tar.gz
-chmod +x "$ROOT_DIR/build_linux.sh"
-"$ROOT_DIR/build_linux.sh" "$VER" --skip-tar
+if [ "$SKIP_PREPARE" != "--skip-prepare" ]; then
+  # Prepara i file dell'applicazione in dists/linux/Atlas senza creare .tar.gz
+  chmod +x "$ROOT_DIR/build_linux.sh"
+  "$ROOT_DIR/build_linux.sh" "$VER" --skip-tar
+fi
 
 DIST_DIR="$ROOT_DIR/dists/linux"
 APP_SRC="$DIST_DIR/Atlas"
@@ -122,7 +125,7 @@ chmod 644 "$DEB_STAGE/DEBIAN/control"
 
 DEB_OUT="$DIST_DIR/Atlas-Linux-v${VER}-amd64.deb"
 rm -f "$DEB_OUT"
-dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB_OUT"
+dpkg-deb -Zxz -z2 --build --root-owner-group "$DEB_STAGE" "$DEB_OUT"
 rm -rf "$DEB_STAGE"
 echo "LINUX_DEB_OK: $DEB_OUT"
 
@@ -139,6 +142,7 @@ mkdir -p "$RPM_TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 cat <<EOF > "$RPM_TOPDIR/SPECS/atlas.spec"
 %define _build_id_links none
 %define debug_package %{nil}
+%define _binary_payload w2T.xzdio
 
 Name:           atlas
 Version:        ${PKG_VER}
