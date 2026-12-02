@@ -57,7 +57,38 @@ if ($LASTEXITCODE -ne 0) {
 
 $setupExe = Join-Path $distWin "Atlas-Windows-v$Version-Setup.exe"
 if (-not (Test-Path $setupExe)) {
-    throw "Installer atteso non trovato: $setupExe"
+    throw "Installer EXE atteso non trovato: $setupExe"
 }
 
-Write-Host "WINDOWS_INSTALLER_OK: $setupExe"
+Write-Host "WINDOWS_INSTALLER_EXE_OK: $setupExe"
+
+# Compilazione installer MSI con WiX Toolset
+$wix = $null
+$wixCmd = Get-Command wix.exe -ErrorAction SilentlyContinue
+if ($wixCmd) {
+    $wix = $wixCmd.Source
+} else {
+    $wixLocal = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+    if (Test-Path $wixLocal) { $wix = $wixLocal }
+}
+
+if (-not $wix) {
+    throw "WiX Toolset (wix.exe) non trovato. Installalo con: dotnet tool install --global wix"
+}
+
+$msiVersion = ($Version -split '-')[0]
+$iconPath = Join-Path $PSScriptRoot "static\atlas.ico"
+$wxsPath = Join-Path $PSScriptRoot "installer_windows.wxs"
+$msiDst = Join-Path $distWin "Atlas-Windows-v$Version-Setup.msi"
+if (Test-Path $msiDst) { Remove-Item $msiDst -Force }
+
+& $wix build $wxsPath -arch x64 -d "AppVersion=$msiVersion" -d "SourceDir=$outDir" -d "IconPath=$iconPath" -o $msiDst
+if ($LASTEXITCODE -ne 0) {
+    throw "Errore durante la compilazione dell'installer MSI con WiX."
+}
+
+if (-not (Test-Path $msiDst)) {
+    throw "Installer MSI atteso non trovato: $msiDst"
+}
+
+Write-Host "WINDOWS_INSTALLER_MSI_OK: $msiDst"

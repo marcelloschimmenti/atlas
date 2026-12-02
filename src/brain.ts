@@ -9,14 +9,25 @@ import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const BASE_DIR = path.resolve(__dirname, "..");
+export const DATA_DIR = process.env.ATLAS_DATA_DIR
+  ? path.resolve(process.env.ATLAS_DATA_DIR)
+  : BASE_DIR;
 
-dotenv.config({ path: path.join(BASE_DIR, ".env") });
+if (DATA_DIR !== BASE_DIR) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  } catch {
+    // ignore if directory cannot be created
+  }
+}
+
+dotenv.config({ path: path.join(DATA_DIR, ".env") });
 
 export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
 export const DEFAULT_CITTA_METEO = "Palermo";
 export const VOCE_ATLAS = "Kore";
 
-const FILE_MEMORIA = path.join(BASE_DIR, "memoria_atlas.json");
+const FILE_MEMORIA = path.join(DATA_DIR, "memoria_atlas.json");
 const START_TIME = Date.now();
 
 export interface MeteoSetting {

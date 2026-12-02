@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT_DIR="$(pwd)"
 VER="${1:-}"
+SKIP_TAR="${2:-}"
 
 if ! command -v node >/dev/null 2>&1; then
   echo "[ERRORE] Node.js non trovato nel PATH." >&2
@@ -82,11 +83,15 @@ done
 EOF
 chmod +x "$APP_DIR/avvia_atlas.sh"
 
-if [ -n "$VER" ]; then
-  ARCHIVE_NAME="Atlas-Linux-v${VER}-x64.tar.gz"
-else
-  ARCHIVE_NAME="Atlas-Linux-x64.tar.gz"
-fi
+if [ "$SKIP_TAR" != "--skip-tar" ]; then
+  if [ -n "$VER" ]; then
+    ARCHIVE_NAME="Atlas-Linux-v${VER}-x64.tar.gz"
+  else
+    ARCHIVE_NAME="Atlas-Linux-x64.tar.gz"
+  fi
 
-tar -czf "$DIST_DIR/$ARCHIVE_NAME" -C "$DIST_DIR" "Atlas"
-echo "[OK] Build Linux completata: $APP_DIR e $DIST_DIR/$ARCHIVE_NAME"
+  tar -czf "$DIST_DIR/$ARCHIVE_NAME" -C "$DIST_DIR" "Atlas"
+  echo "[OK] Build Linux completata: $APP_DIR e $DIST_DIR/$ARCHIVE_NAME"
+else
+  echo "[OK] File Linux preparati in $APP_DIR"
+fi

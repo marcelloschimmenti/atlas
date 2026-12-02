@@ -20,6 +20,8 @@ logs/
 voices/
 build_win_tmp/
 build_linux_tmp/
+build_deb_tmp/
+build_rpm_tmp/
 
 # IDE
 .idea/

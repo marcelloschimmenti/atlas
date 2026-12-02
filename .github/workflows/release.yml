@@ -70,7 +70,7 @@ jobs:
           archive: false
 
   build-windows-installer:
-    name: Build Windows (Installer .exe)
+    name: Build Windows (Installer .exe / .msi)
     needs: [lint]
     runs-on: windows-latest
     steps:
@@ -117,15 +117,36 @@ jobs:
           }
           Split-Path $iscc -Parent | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Installa WiX Toolset
+        shell: pwsh
+        run: |
+          $toolsDir = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $wix = Get-Command wix.exe -ErrorAction SilentlyContinue
+          if (-not $wix -and -not (Test-Path (Join-Path $toolsDir "wix.exe"))) {
+            dotnet tool install --global wix
+            if ($LASTEXITCODE -ne 0) {
+              throw "Errore durante l'installazione di WiX Toolset."
+            }
+          }
+          if (Test-Path $toolsDir) {
+            $toolsDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
       - name: Compila installer Windows con build_windows_installer.ps1
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File .\build_windows_installer.ps1 -Version "${{ steps.ver.outputs.version }}"
 
-      - name: Carica artefatto Installer Windows
+      - name: Carica artefatto Installer Windows (.exe)
         uses: actions/upload-artifact@v7
         with:
           path: dists/windows/Atlas-Windows-v${{ steps.ver.outputs.version }}-Setup.exe
+          archive: false
+
+      - name: Carica artefatto Installer Windows (.msi)
+        uses: actions/upload-artifact@v7
+        with:
+          path: dists/windows/Atlas-Windows-v${{ steps.ver.outputs.version }}-Setup.msi
           archive: false
 
   build-linux:
@@ -162,6 +183,53 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x64.tar.gz
+          archive: false
+
+  build-linux-packages:
+    name: Build Linux (Pacchetti .deb / .rpm)
+    needs: [lint]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Determina versione SemVer
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Installa strumenti per pacchetti RPM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+
+      - name: Compila pacchetti .deb e .rpm con build_linux_packages.sh
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          chmod +x build_linux.sh build_linux_packages.sh
+          ./build_linux_packages.sh "$VER"
+
+      - name: Carica artefatto Linux (.deb)
+        uses: actions/upload-artifact@v7
+        with:
+          path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-amd64.deb
+          archive: false
+
+      - name: Carica artefatto Linux (.rpm)
+        uses: actions/upload-artifact@v7
+        with:
+          path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x86_64.rpm
           archive: false
 
   build-android:
@@ -436,7 +504,7 @@ jobs:
 
   release:
     name: Pubblica GitHub Release
-    needs: [build-windows, build-windows-installer, build-linux, build-android, build-macos, build-ios]
+    needs: [build-windows, build-windows-installer, build-linux, build-linux-packages, build-android, build-macos, build-ios]
     if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
