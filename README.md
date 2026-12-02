@@ -6,71 +6,61 @@
 ---
 
 ## 1. Architettura Attuale
-Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato dal **Frontend (HTML/CSS/JS)** per facilitare il futuro porting multipiattaforma:
+Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeScript)** separato dal **Frontend (HTML/CSS/JS)**, mantenendo invariata l'interfaccia HUD e tutti gli endpoint API:
 
-- `brain.py` — Cervello AI, memoria persistente, ricerca web, meteo, diagnostica PC e sintesi vocale doppia (Edge TTS + Piper TTS).
-- `server.py` — Server Flask (`0.0.0.0:5000`) accessibile da PC (`localhost:5000`) e da smartphone sulla stessa rete Wi-Fi, con log rotanti nella cartella `logs/`, cache disabilitata su `/` e `/static/*`, endpoint `/api/tts/local`, `/api/ai/models` (alias `/api/gemini/models`), `/api/chats*`, `/api/restart` e `/api/shutdown`.
-- `templates/index.html` — Interfaccia HUD responsive (desktop + smartphone) con pannello `💬 CHAT` (controlli `Nuova`, `Salvate`, `Azzera`, `🔊 Voce` e selettore `#cfg-model`), menu azioni in alto a destra (`☰` con `🎨 Aspetto`, `🎭 Voci`, `🔑 Chiavi`, `Riavvia server`, `Spegni ATLAS`) e modali `🎨`, `🎭`, `🔑`, `📂`, `📅`, `⏻`.
+- `src/brain.ts` — Cervello AI multi-provider (`@google/genai` per Google Gemini + connettori HTTP per Groq, OpenAI e Anthropic), memoria persistente, ricerca web (DuckDuckGo + Wikipedia), meteo (Open-Meteo + reverse geocoding), diagnostica di sistema (moduli nativi Node.js `os` e `fs.statfsSync`) e sintesi vocale server-side (**Gemini TTS** `gemini-3.8-flash-lite-tts`).
+- `server.ts` — Server Express in TypeScript eseguito nativamente su Node.js 22 (`0.0.0.0:3000`), con cache disabilitata su `/` e `/static/*`, rendering di `templates/index.html`, streaming SSE (`/api/chat/stream`), endpoint `/api/chat`, `/api/ai/models` (alias `/api/gemini/models`), `/api/chats*`, `/api/memory*`, `/api/weather*`, `/api/status`, `/api/settings`, `/api/voices*`, `/api/tts`, `/api/restart` e `/api/shutdown`.
+- `package.json` & `tsconfig.json` — Gestione dipendenze npm (`express`, `dotenv`, `@google/genai`, `typescript`) e script `npm run dev` / `npm start` (`node server.ts`), `npm run build` e `npm run lint` (`tsc --noEmit`).
+- `metadata.json` — Metadati dell'applicazione HUD (nome, descrizione, permessi `microphone`/`geolocation` e capability `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API`).
+- `templates/index.html` — Interfaccia HUD responsive (desktop + smartphone) con pannello `💬 CHAT` (controlli `Nuova`, `Salvate`, `Azzera`), selettore multi-provider `#cfg-model` e toggle `#btn-thinking-mode` (`Rapido`/`Profondo`) sotto il nucleo olografico, menu azioni in alto a destra (`☰` con `Aspetto`, `Voci`, `Chiavi`/stato provider, `Riavvia server`, `Spegni ATLAS`) e modali dedicate.
 - `static/style.css` — Stili HUD con modalità `Chiaro`/`Scuro`/`Sistema`, 5 layout indipendenti (`@media (min-width: 1025px)`), 5 combinazioni colori, 5 preset di font, nucleo "Nebulosa", `color-scheme` e stili `<optgroup>`/`<option>` per `#cfg-model` e ottimizzazione mobile (`<= 1024px` e `<= 600px`).
-- `static/app.js` — Logica frontend (orologio, diagnostica live, meteo GPS/manuale con autocomplete, icone SVG e modale previsioni, chat salvate/nuove, selettore multi-provider `#cfg-model`, toggle voce nella barra chat, microfono browser, audio TTS, modali Voci, Aspetto, Chiavi API multi-provider e conferma spegnimento, riavvio server con auto-reload).
-- `static/mobile_standalone.js` — Motore standalone per l'app mobile Android (intercetta le chiamate `/api/*` usando `localStorage`, contatta direttamente i 7 provider AI, Open-Meteo per meteo/previsioni, batteria del dispositivo e sintesi vocale `speechSynthesis`).
-- `avvia_atlas.bat` — Launcher Windows CMD (CRLF) che controlla Python, `pip`, crea/ripara/attiva `venv\`, controlla `.env`, attende che `server.py` risponda prima di aprire il browser e lascia visibile `Press CTRL+C to quit` e il prompt `Terminare il processo batch (S/N)?`.
-- `avvia_atlas.ps1` — Launcher Windows PowerShell equivalente (verifica e ripara `venv\` se necessario).
-- `avvia_atlas.sh` — Launcher Linux Bash (LF) che usa `venv_linux/` separato da `venv/` Windows per evitare conflitti in cartelle condivise/WSL.
-- `requirements.txt` — Dipendenze Python (compatibili anche con Python 3.14/3.15 Windows senza compilatore C++, usando `sounddevice` + `numpy` al posto di `pyaudio`, e riproduzione audio browser/Windows senza `pygame`).
-- `.env` / `.env.example` — Valori di fallback per `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `PERPLEXITY_API_KEY` e `OLLAMA_URL` (rimosso `NOME_UTENTE`).
-- `memoria_atlas.json` — Salva fatti a lungo termine (`fatti`), cronologia recente (`conversazione`) e tutte le impostazioni utente (`impostazioni`: `voce`, `voce_attiva`, `modo_tema`, `layout`, `colore`, `font`, `meteo`, `ai_provider`, `ai_model`, `gemini_api_key`, `gemini_model`, `groq_api_key`, `openrouter_api_key`, `openai_api_key`, `anthropic_api_key`, `perplexity_api_key`, `ollama_url`, `nome_utente`).
-- `desktop_app.py` — Launcher desktop standalone con `pywebview` (finestra nativa senza browser né console visibile).
-- `requirements-build.txt` — Dipendenze aggiuntive per la compilazione desktop (`pywebview`, `pyinstaller`).
-- `build_windows.ps1`, `build_linux.sh`, `build_android.ps1` — Script di build locali per Windows, Linux e Android nella root del progetto.
-- `mobile_android/` — Progetto Capacitor Android (`com.atlas.assistant`) per generare l'app Android standalone.
-- `static/manifest.json`, `static/sw.js`, `static/icon.svg`, `static/icon-192.png`, `static/icon-512.png`, `static/atlas.ico` — Supporto PWA per Android/iOS e icona desktop Windows con design **Nebulosa**.
-- `dists/` — Cartella temporanea opzionale (esclusa da Git) creata al volo solo in caso di build locali; i pacchetti ufficiali sono pubblicati nelle GitHub Releases.
-- `.vscode/settings.json` — Imposta `python.defaultInterpreterPath` su `${workspaceFolder}\venv\Scripts\python.exe` così l'editor riconosce subito le librerie del `venv`.
-- `atlas.py` — Vecchia versione solo da terminale (mantenuta come riferimento, il progetto principale ora usa `server.py`).
+- `static/app.js` — Logica frontend (diagnostica live, meteo GPS/manuale con autocomplete, icone SVG e modale previsioni, chat in streaming SSE e chat salvate, selettore multi-provider `#cfg-model`, microfono browser, audio TTS con fallback `speechSynthesis`, modali Voci, Aspetto, Stato Provider AI e conferma spegnimento, riavvio server con auto-reload).
+- `static/mobile_standalone.js` — Motore standalone per l'app mobile Android (intercetta le chiamate `/api/*` usando `localStorage`, contatta direttamente i provider AI, Open-Meteo per meteo/previsioni, batteria del dispositivo e sintesi vocale).
+- `.env.example` — Template variabili d'ambiente lato server per `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` e `ANTHROPIC_API_KEY`.
+- `memoria_atlas.json` — Salva fatti a lungo termine (`fatti`), cronologia recente (`conversazione`), chat salvate (`chat_salvate`) e preferenze HUD/utente (`impostazioni`: `voce`, `ragionamento_rapido`, `modo_tema`, `layout`, `colore`, `font`, `meteo`, `ai_provider`, `ai_model`, `nome_utente`).
+- `mobile_android/` — Progetto Capacitor Android (`com.atlas.assistant`) per l'app Android standalone.
+- `static/manifest.json`, `static/sw.js`, `static/icon.svg`, `static/icon-192.png`, `static/icon-512.png`, `static/atlas.ico` — Supporto PWA per Android/iOS e icone con design **Nebulosa**.
 
 ---
 
 ## 2. Funzionalità Già Implementate e Verificate
-1. **Cervello & Ragionamento Multi-Provider (Gemini, Groq, OpenRouter, ChatGPT, Claude, Perplexity, Ollama):**
-   - Gestisce cronologia conversazione e memoria a lungo termine (`[AZIONE:MEMORIZZA:...]`, `[AZIONE:IMPOSTA_NOME:...]`).
-   - Esegue azioni locali Windows (`APRI_APP`, `APRI_URL`, `STATO_PC`, `METEO`).
-   - Router unificato `_chiama_ai()` con connettore nativo Gemini, connettore nativo Anthropic (`_chiama_anthropic()`) e connettore standard `_chiama_openai_compatible()` (Groq, OpenRouter modelli `:free`, ChatGPT/OpenAI, Perplexity, Ollama locale) con fallback automatico intra-provider e cross-provider.
+1. **Cervello & Ragionamento Multi-Provider (Gemini, Groq, ChatGPT, Claude):**
+   - Gestisce cronologia conversazione e memoria a lungo termine (`[AZIONE:MEMORIZZA:...]`, `[AZIONE:IMPOSTA_NOME:...]`), oltre alle azioni `[AZIONE:STATO_PC]` e `[AZIONE:METEO:...]`.
+   - Integrazione nativa lato server con l'SDK `@google/genai` (modello predefinito `gemini-4-hydrogen`, con controllo `thinkingLevel` `LOW`/`HIGH` per la modalità **Rapido** / **Profondo**), più connettori HTTP per Groq, OpenAI e Anthropic configurabili via variabili d'ambiente server.
+   - Streaming SSE in tempo reale su `/api/chat/stream` (con fallback automatico su `/api/chat`) e filtro in diretta dei tag `[RICERCA:...]` / `[AZIONE:...]`.
 2. **Ricerca Online Gratuita:**
    - Quando servono dati aggiornati, ATLAS usa `[RICERCA:query]` interrogando DuckDuckGo HTML (con fallback su Wikipedia IT API), sintetizza i risultati e mostra i link delle fonti in chat.
-3. **Sintesi Vocale Ibrida (Online + Locale Offline):**
-   - **Edge TTS (Online):** `Isabella` (predefinita, italiana nativa), `Elsa`, `Diego` e `Giuseppe` (con `pitch="-6Hz"`, `rate="-4%"`), più `Florian` e `Seraphina` multilingua.
-   - **Piper TTS (Locale Offline):** `piper:it_IT-riccardo-x_low` (Uomo) e `piper:it_IT-paola-medium` (Donna) con download automatico dei modelli `.onnx` in `voices/`.
-   - Modale `🎭` per provare (`▶ Prova`) e applicare le voci, salvando la scelta in `memoria_atlas.json`.
-   - Saluto vocale automatico all'avvio: su PC locale (`localhost`/`127.0.0.1`), se il browser blocca l'autoplay (`NotAllowedError`), il server riproduce il saluto direttamente dagli altoparlanti Windows tramite `/api/tts/local`; da smartphone resta attivo il tocco sullo schermo.
-4. **Meteo Intelligente (`wttr.in` + Open-Meteo Geocoding):**
-   - Configurazione centralizzata esclusivamente sul nodo `meteo` di `memoria_atlas.json` (validato all'avvio con `valida_nodo_meteo` / `isValidMeteoNode`).
-   - Rilevamento automatico GPS dal browser (`📍`, timeout 15s) con visualizzazione immediata del fallback **Palermo** in attesa della risposta GPS (o se il nodo `meteo` manca/non è valido).
-   - Icone SVG realistiche e badge dinamico basati su `weather_code` e fascia oraria (`Alba`, `Mattina`, `Pomeriggio`, `Sera`, `Notte`).
-   - Pulsante `🔍` per ricerca manuale full-text con menu a tendina suggerimenti (Open-Meteo Geocoding gratuito) e salvataggio persistente su server.
-5. **Personalizzazione HUD Separata (`🎨`):**
-   - Modale `🎨` con anteprima live e salvataggio persistente, ordinata in 4 sezioni:
-     1. **Modalità Tema:** `Chiaro`, `Scuro`, `Sistema` (segue Windows in tempo reale).
+3. **Sintesi Vocale Ibrida (Gemini TTS + Fallback Browser):**
+   - **Gemini TTS (`gemini-3.8-flash-lite-tts`):** voci preconfigurate `Kore` (predefinita), `Zephyr`, `Charon`, `Fenrir` e `Puck` con output audio WAV lato server su `/api/tts`.
+   - Fallback automatico sulla sintesi vocale del browser (`window.speechSynthesis`, `it-IT`) qualora l'endpoint TTS non sia disponibile.
+   - Modale **Voci** per provare (`Prova`) e applicare la voce preferita (riproduzione vocale solo su richiesta tramite **Ascolta** o **Prova**).
+4. **Meteo Intelligente (Open-Meteo + Geocoding/Reverse Geocoding):**
+   - Configurazione centralizzata sul nodo `meteo` di `memoria_atlas.json` (validato all'avvio con `validaNodoMeteo` / `isValidMeteoNode`).
+   - Rilevamento automatico GPS dal browser (`📍`) con reverse geocoding (Nominatim + fallback BigDataCloud) e fallback predefinito su **Palermo**.
+   - Icone SVG dinamiche e badge fascia oraria (`Alba`, `Mattina`, `Pomeriggio`, `Sera`, `Notte`), modale previsioni 3 giorni, ricerca manuale con autocomplete e refresh manuale/orario.
+5. **Personalizzazione HUD Separata (`Aspetto`):**
+   - Modale con anteprima live e salvataggio persistente in 4 sezioni:
+     1. **Modalità Tema:** `Chiaro`, `Scuro`, `Sistema`.
      2. **5 Layout indipendenti:** `classic`, `command`, `terminal`, `tower`, `overview`.
-     3. **5 Combinazioni colori:** `holo-cyan`, `mark-gold`, `quantum-green`, `ultron-crimson`, `aether-minimal` (con anteprime adattate a chiaro/scuro).
+     3. **5 Combinazioni colori:** `holo-cyan`, `mark-gold`, `quantum-green`, `ultron-crimson`, `aether-minimal`.
      4. **5 Font di visualizzazione:** `holo-hud`, `cyber-tech`, `minimal-modern`, `tactical-sci`, `high-readability`.
-6. **Impostazioni & Rilevamento Utente (`⚙️`):**
-   - Nome utente rilevato automaticamente dall'account loggato nel sistema operativo (estraendo solo il primo nome se composto da Nome e Cognome), con eventuale override manuale nelle Impostazioni e fallback su `NOME_UTENTE` in `.env`.
-   - Modale `⚙️` per configurare e salvare in `memoria_atlas.json` `GEMINI_API_KEY` e `NOME_UTENTE`, con pulsante `↩️` per azzerare il singolo campo e `Reset` globale per tornare ai valori di fallback in `.env`.
-   - Selettore `GEMINI_MODEL` nell'intestazione del widget `💬 CHAT` (formato `Model Name (model-code)`), ripulito lasciando solo gli **11 modelli chat funzionanti** via `/api/gemini/models`, preselezionato da `gemini_model` in `memoria_atlas.json` se valido (altrimenti fallback su `gemini-flash-latest`) e salvato istantaneamente al cambio.
-7. **Log, Riavvio e Spegnimento:**
-   - Cartella `logs/` con file `atlas_AAAA-MM-GG_HH-MM-SS.log`, rotazione a 5 MB (max 3 backup) e conservazione ultimi 15 file.
-   - Menu azioni in alto a destra (`☰`) con tutte le azioni principali, incluso **Riavvia server** (`POST /api/restart` con attesa automatica e reload pagina) e **Spegni ATLAS** (modale di conferma dedicata `Vuoi spegnere ATLAS?` e `POST /api/shutdown`).
+6. **Provider AI, Modelli & Diagnostica di Sistema:**
+   - Chiavi API gestite esclusivamente lato server tramite variabili d'ambiente (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`); la modale **Provider AI** mostra lo stato di configurazione in sola lettura senza esporre né richiedere chiavi nel browser.
+   - Selettore `#cfg-model` sotto il nucleo olografico con discovery dinamico via `/api/ai/models` raggruppato per `<optgroup>`.
+   - Diagnostica di sistema in tempo reale (`/api/status`) tramite API native Node.js (CPU, RAM, disco e uptime).
+7. **Riavvio e Spegnimento:**
+   - Menu azioni in alto a destra (`☰`) con tutte le azioni principali, inclusi **Riavvia server** (`POST /api/restart`, reset cache e reload) e **Spegni ATLAS** (modale di conferma dedicata `#shutdown-modal` e `POST /api/shutdown`).
 
 ---
 
-## 3. Nota per la Sincronizzazione tra PC
-- **Non caricare su repository pubblici:** `.env` (contiene la chiave API).
-- **Non copiare/sincronizzare tra PC (si ricreano da soli):** `venv/`, `venv_linux/`, `logs/`, `__pycache__/`, `voices/` (i modelli Piper si riscaricano automaticamente al primo utilizzo).
-  - **Importante per `venv/`:** non va mai copiato da un altro PC perché contiene percorsi assoluti del vecchio utente/Python. Se presente per errore dopo una copia, va eliminato prima di avviare `avvia_atlas.bat`.
-- Su un nuovo PC Windows basta copiare la cartella (senza `venv/`), creare/copiare `.env` con la propria chiave Gemini e fare doppio clic su `avvia_atlas.bat` (oppure eseguire `.\avvia_atlas.ps1` da PowerShell).
-- Su un PC Linux basta copiare la cartella (senza `venv/` e `venv_linux/`), creare/copiare `.env` ed eseguire `chmod +x avvia_atlas.sh && ./avvia_atlas.sh` (creerà `venv_linux/` in automatico).
-- **Ambiente attuale verificato:** Python `3.15.2` (`venv\`) su Windows con tutte le dipendenze di `requirements.txt` (escluso `piper-tts` tramite marker `python_version < "3.15"` per assenza di `onnxruntime` su 3.15) e `requirements-build.txt` (`pywebview`, `pyinstaller`) installate e funzionanti; restano attive tutte le 6 voci online **Edge TTS**. (Su altro PC verificato anche Python `3.14.7` con `piper-tts` attivo.)
+## 3. Avvio e Ambiente di Esecuzione
+- **Prerequisiti:** **Node.js 22+** e `npm`.
+- **Variabili d'ambiente:** copiare `.env.example` in `.env` (oppure configurare i segreti nell'ambiente di hosting) impostando `GEMINI_API_KEY` e, facoltativamente, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`. Non caricare mai `.env` su repository pubblici.
+- **Comandi principali:**
+  - `npm install` — installa le dipendenze Node.js (`express`, `dotenv`, `@google/genai`, `typescript`).
+  - `npm run dev` / `npm start` — avvia il server ATLAS su `http://0.0.0.0:3000`.
+  - `npm run build` / `npm run lint` — verifica i tipi TypeScript (`tsc --noEmit`).
+- **Cartelle da non sincronizzare:** `node_modules/`, `logs/`, `memoria_atlas.json`, `.env`.
 
 ---
 
@@ -158,6 +148,11 @@ Il progetto è già strutturato con **Backend API REST (Python/Flask)** separato
 - **Header Widget Meteo (`templates/index.html`, `static/style.css`):** spostato `#weather-city` sotto il titolo `METEO LOCALE` (`.weather-title-group`), mantenendo titolo e pulsanti sempre allineati su una sola riga (`white-space: nowrap`, `flex-wrap: nowrap`) sia su desktop che su mobile.
 - **Refresh Meteo Manuale & Orario (`templates/index.html`, `static/style.css`, `static/app.js`):** aggiunto il pulsante `#btn-weather-refresh` (con animazione `.is-refreshing`) e un timer automatico ogni ora (`setInterval` 60 min); in modalità GPS riesegue la localizzazione prima di aggiornare il meteo, mentre in modalità manuale aggiorna solo i dati meteo della località visualizzata.
 - **Adattamento Altezza, Larghezza & Proiezione Nucleo (`templates/index.html`, `static/style.css`):** impostato `align-self: start` su `.card-diag` e `.card-weather` nei layout desktop, ottimizzata la griglia `layout-terminal` a 3 righe (`auto minmax(0, 1fr) auto`) per eliminare gli spazi vuoti tra i widget, aggiunto `.orb-brand-group` + `.core-info-group` per mantenere `ATLAS` centrato sotto il nucleo in tutti i layout (incluso `tower`) e rimosso il limite `max-width: 1600px` su `.hud-grid` (`max-width: 100%`) per sfruttare l'intera larghezza della finestra.
+
+## 3.14 Aggiornamenti Successivi (01/12/2026 — Migrazione Backend Node.js 22 / TypeScript)
+- **Porting Backend da Python/Flask a Node.js/Express TypeScript (`server.ts`, `src/brain.ts`, `package.json`, `tsconfig.json`, `metadata.json`):** rimossi i vecchi sorgenti Python (`server.py`, `brain.py`, `atlas.py`, `desktop_app.py`, `requirements*.txt`) e riscritti tutti gli endpoint REST e SSE su Express in ascolto diretto su `0.0.0.0:3000` (esecuzione nativa `node server.ts` su Node.js 22, senza conflitti con `PORT=8080` del proxy e con bind immediato all'avvio).
+- **Integrazione `@google/genai` & Gemini TTS (`src/brain.ts`, `templates/index.html`, `static/app.js`):** adottato l'SDK ufficiale `@google/genai` lato server con modello predefinito `gemini-4-hydrogen`, supporto a `thinkingLevel` (`LOW`/`HIGH`) per la modalità **Rapido**/**Profondo**, sintesi vocale server-side con `gemini-3.8-flash-lite-tts` (`Kore`, `Zephyr`, `Charon`, `Fenrir`, `Puck`) e fallback automatico su `window.speechSynthesis`.
+- **Sicurezza Chiavi API & Metadati (`templates/index.html`, `static/app.js`, `.env.example`, `metadata.json`):** rimossi gli input delle API Key dal browser sostituendo la modale con lo stato dei provider in sola lettura basato sulle variabili d'ambiente server, aggiunta `GEMINI_API_KEY` a `.env.example` e sincronizzati i meta tag HTML con `metadata.json`.
 
 ---
 
