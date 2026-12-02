@@ -36,8 +36,16 @@ const chatsModal = document.getElementById("chats-modal");
 const btnCloseChats = document.getElementById("btn-close-chats");
 const savedChatsList = document.getElementById("saved-chats-list");
 const btnAddMemory = document.getElementById("btn-add-memory");
-const btnTogglePanels = document.getElementById("btn-toggle-panels");
-const leftCol = document.getElementById("left-col");
+const widgetsMenuWrap = document.getElementById("widgets-menu-wrap");
+const btnWidgetsMenu = document.getElementById("btn-widgets-menu");
+const widgetsMenuDropdown = document.getElementById("widgets-menu-dropdown");
+const btnOpenSystem = document.getElementById("btn-open-system");
+const btnOpenWeather = document.getElementById("btn-open-weather");
+const systemModal = document.getElementById("system-modal");
+const btnCloseSystem = document.getElementById("btn-close-system");
+const weatherModal = document.getElementById("weather-modal");
+const btnCloseWeather = document.getElementById("btn-close-weather");
+const weatherMini = document.getElementById("weather-mini");
 const btnOpenVoices = document.getElementById("btn-open-voices");
 const btnCloseVoices = document.getElementById("btn-close-voices");
 const voiceModal = document.getElementById("voice-modal");
@@ -90,6 +98,13 @@ const topMenuDropdown = document.getElementById("top-menu-dropdown");
 // 2. Menu Superiore, Thinking Mode & Stato Nucleo Olografico
 // ============================================================================
 
+/** Chiude il menu a tendina degli elementi da visualizzare. */
+function closeWidgetsMenu() {
+  if (!widgetsMenuDropdown || !btnWidgetsMenu) return;
+  widgetsMenuDropdown.classList.add("hidden");
+  btnWidgetsMenu.setAttribute("aria-expanded", "false");
+}
+
 /** Chiude il menu a tendina della barra superiore e i relativi sottomenu. */
 function closeTopMenu() {
   if (!topMenuDropdown || !btnTopMenu) return;
@@ -97,11 +112,37 @@ function closeTopMenu() {
   btnTopMenu.setAttribute("aria-expanded", "false");
 }
 
+if (btnWidgetsMenu && widgetsMenuDropdown) {
+  btnWidgetsMenu.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (typeof closeModelMenu === "function") closeModelMenu();
+    if (typeof closeNotifMenu === "function") closeNotifMenu();
+    closeTopMenu();
+    const isHidden = widgetsMenuDropdown.classList.toggle("hidden");
+    btnWidgetsMenu.setAttribute("aria-expanded", String(!isHidden));
+  });
+
+  widgetsMenuDropdown.querySelectorAll(".top-menu-item").forEach((item) => {
+    item.addEventListener("click", () => closeWidgetsMenu());
+  });
+
+  document.addEventListener("click", (e) => {
+    if (widgetsMenuWrap && !widgetsMenuWrap.contains(e.target)) {
+      closeWidgetsMenu();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeWidgetsMenu();
+  });
+}
+
 if (btnTopMenu && topMenuDropdown) {
   btnTopMenu.addEventListener("click", (e) => {
     e.stopPropagation();
     if (typeof closeModelMenu === "function") closeModelMenu();
     if (typeof closeNotifMenu === "function") closeNotifMenu();
+    closeWidgetsMenu();
     const isHidden = topMenuDropdown.classList.toggle("hidden");
     btnTopMenu.setAttribute("aria-expanded", String(!isHidden));
   });
@@ -415,6 +456,7 @@ function closeNotifMenu() {
 function openNotifMenu() {
   if (!notifDropdown || !btnNotifications) return;
   if (typeof closeTopMenu === "function") closeTopMenu();
+  if (typeof closeWidgetsMenu === "function") closeWidgetsMenu();
   if (typeof closeModelMenu === "function") closeModelMenu();
   notifDropdown.classList.remove("hidden");
   btnNotifications.setAttribute("aria-expanded", "true");
@@ -1252,12 +1294,6 @@ if (chatsModal) {
   });
 }
 
-if (btnTogglePanels) {
-  btnTogglePanels.addEventListener("click", () => {
-    leftCol.classList.toggle("open");
-  });
-}
-
 // ============================================================================
 // 7. Riconoscimento Vocale (Web Speech API)
 // ============================================================================
@@ -1324,13 +1360,33 @@ async function loadStats() {
     document.getElementById("disk-val").textContent = `${s.disk_used_gb}/${s.disk_total_gb} GB`;
     document.getElementById("batt-val").textContent =
       s.battery_percent !== null ? `${s.battery_percent}%${s.battery_plugged ? " ⚡" : ""}` : "AC";
-
-    const hrs = String(Math.floor(s.uptime_seconds / 3600)).padStart(2, "0");
-    const mins = String(Math.floor((s.uptime_seconds % 3600) / 60)).padStart(2, "0");
-    const secs = String(s.uptime_seconds % 60).padStart(2, "0");
-    document.getElementById("uptime-val").textContent = `${hrs}:${mins}:${secs}`;
   } catch { }
 }
+
+/** Apre la modale Diagnostica Sistema e aggiorna subito le metriche. */
+function openSystemModal() {
+  if (!systemModal) return;
+  systemModal.classList.remove("hidden");
+  loadStats();
+}
+
+/** Chiude la modale Diagnostica Sistema. */
+function closeSystemModal() {
+  if (systemModal) systemModal.classList.add("hidden");
+}
+
+if (btnOpenSystem) btnOpenSystem.addEventListener("click", openSystemModal);
+if (btnCloseSystem) btnCloseSystem.addEventListener("click", closeSystemModal);
+if (systemModal) {
+  systemModal.addEventListener("click", (e) => {
+    if (e.target === systemModal) closeSystemModal();
+  });
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && systemModal && !systemModal.classList.contains("hidden")) {
+    closeSystemModal();
+  }
+});
 
 // ============================================================================
 // 9. Meteo, GPS, Atmosfera & Previsioni
@@ -1482,16 +1538,14 @@ async function fetchWeather(params = "") {
     document.getElementById("weather-feels").textContent = `${w.feels_like_c}°C`;
     document.getElementById("weather-hum").textContent = `${w.humidity}%`;
     document.getElementById("weather-wind").textContent = `${w.wind_kmph} km/h`;
-    document.getElementById("weather-mini").textContent = `${miniEmoji} ${w.temp_c}°C ${w.citta}`;
+    if (weatherMini) weatherMini.textContent = `${miniEmoji} ${w.temp_c}°C ${w.citta}`;
+    renderForecastList(w);
   } catch { }
 }
 
-const btnWeatherForecast = document.getElementById("btn-weather-forecast");
-const forecastModal = document.getElementById("forecast-modal");
-const btnCloseForecast = document.getElementById("btn-close-forecast");
 const forecastList = document.getElementById("forecast-list");
-const forecastCityEl = document.getElementById("forecast-city");
 
+/** Formattta l'etichetta della data per la lista previsioni. */
 function formatForecastDate(dateStr, idx) {
   if (!dateStr) return `Giorno ${idx + 1}`;
   const parts = dateStr.split("-");
@@ -1504,8 +1558,9 @@ function formatForecastDate(dateStr, idx) {
   return `${giorni[d.getDay()] || ""} · ${ddmm}`;
 }
 
-function renderForecastModal(weatherData) {
-  forecastCityEl.textContent = (weatherData && weatherData.citta) || "--";
+/** Popola la lista delle previsioni estese all'interno della modale Meteo. */
+function renderForecastList(weatherData) {
+  if (!forecastList) return;
   const forecast = (weatherData && weatherData.forecast) || [];
   forecastList.innerHTML = "";
   if (forecast.length === 0) {
@@ -1545,28 +1600,41 @@ function renderForecastModal(weatherData) {
   });
 }
 
-if (btnWeatherForecast) {
-  btnWeatherForecast.addEventListener("click", async () => {
-    forecastModal.classList.remove("hidden");
-    if (latestWeatherData && latestWeatherData.ok) {
-      renderForecastModal(latestWeatherData);
-      return;
-    }
+/** Apre la modale Meteo mostrando automaticamente anche le previsioni aggiornate. */
+async function openWeatherModal() {
+  if (!weatherModal) return;
+  weatherModal.classList.remove("hidden");
+  if (latestWeatherData && latestWeatherData.ok) {
+    renderForecastList(latestWeatherData);
+    return;
+  }
+  if (forecastList) {
     forecastList.innerHTML = `<li class="memory-empty">Caricamento previsioni in corso...</li>`;
-    await fetchWeather();
-    renderForecastModal(latestWeatherData);
-  });
+  }
+  await fetchWeather(lastWeatherParams);
+  renderForecastList(latestWeatherData);
 }
 
-if (btnCloseForecast) {
-  btnCloseForecast.addEventListener("click", () => forecastModal.classList.add("hidden"));
+/** Chiude la modale Meteo e l'eventuale barra di ricerca città aperta. */
+function closeWeatherModal() {
+  if (weatherModal) weatherModal.classList.add("hidden");
+  if (weatherSearchWrapper) weatherSearchWrapper.classList.add("hidden");
+  if (weatherSuggestions) weatherSuggestions.classList.add("hidden");
 }
 
-if (forecastModal) {
-  forecastModal.addEventListener("click", (e) => {
-    if (e.target === forecastModal) forecastModal.classList.add("hidden");
+if (btnOpenWeather) btnOpenWeather.addEventListener("click", openWeatherModal);
+if (weatherMini) weatherMini.addEventListener("click", openWeatherModal);
+if (btnCloseWeather) btnCloseWeather.addEventListener("click", closeWeatherModal);
+if (weatherModal) {
+  weatherModal.addEventListener("click", (e) => {
+    if (e.target === weatherModal) closeWeatherModal();
   });
 }
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && weatherModal && !weatherModal.classList.contains("hidden")) {
+    closeWeatherModal();
+  }
+});
 
 function tryNativeAndroidGpsFallback() {
   try {
@@ -1918,11 +1986,10 @@ const LAYOUTS_HUD = [
   {
     id: "classic",
     nome: "Classico 3 Colonne",
-    desc: "Widget a sinistra, Nucleo al centro",
+    desc: "Annotazioni a sinistra, Nucleo al centro",
     wfClass: "wf-classic",
     blocks: [
-      { area: "w1", label: "PC" },
-      { area: "w2", label: "MEM" },
+      { area: "w1", label: "MEM" },
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
     ],
@@ -1930,50 +1997,43 @@ const LAYOUTS_HUD = [
   {
     id: "command",
     nome: "Plancia Orizzontale",
-    desc: "Nucleo + Chat sopra, 3 widget sotto",
+    desc: "Nucleo + Chat sopra, Annotazioni sotto",
     wfClass: "wf-gold",
     blocks: [
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
-      { area: "w1", label: "PC" },
-      { area: "w2", label: "MET" },
-      { area: "w3", label: "MEM" },
+      { area: "w1", label: "MEM" },
     ],
   },
   {
     id: "terminal",
     nome: "Terminale Centrale",
-    desc: "Chat al centro, widget ai lati",
+    desc: "Chat al centro, Nucleo e Annotazioni ai lati",
     wfClass: "wf-quantum",
     blocks: [
       { area: "core", isCore: true },
-      { area: "w1", label: "PC" },
       { area: "chat", label: "CHAT" },
-      { area: "w2", label: "MET" },
-      { area: "w3", label: "MEM" },
+      { area: "w1", label: "MEM" },
     ],
   },
   {
     id: "tower",
     nome: "Torre Bicolonna",
-    desc: "Nucleo+Chat a sinistra, dati a destra",
+    desc: "Nucleo+Chat a sinistra, Annotazioni a destra",
     wfClass: "wf-ultron",
     blocks: [
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
-      { area: "w1", label: "PC" },
-      { area: "w2", label: "MEM" },
+      { area: "w1", label: "MEM" },
     ],
   },
   {
     id: "overview",
     nome: "Dashboard Top",
-    desc: "3 widget in alto, Nucleo+Chat sotto",
+    desc: "Annotazioni in alto, Nucleo+Chat sotto",
     wfClass: "wf-aether",
     blocks: [
-      { area: "w1", label: "PC" },
-      { area: "w2", label: "MET" },
-      { area: "w3", label: "MEM" },
+      { area: "w1", label: "MEM" },
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
     ],
@@ -2502,6 +2562,7 @@ function openModelMenu() {
   if (modelPickerTrigger.disabled || !modelPickerMenu.childElementCount) return;
 
   if (typeof closeTopMenu === "function") closeTopMenu();
+  if (typeof closeWidgetsMenu === "function") closeWidgetsMenu();
   if (typeof closeAllMsgMenus === "function") closeAllMsgMenus();
 
   modelPickerMenu.classList.remove("hidden");
@@ -2958,6 +3019,146 @@ if (btnConfirmShutdown) {
 // 15. Bootstrap & Inizializzazione HUD
 // ============================================================================
 
+/** Abilita il trascinamento dalla barra del titolo per tutte le modali in vista Desktop. */
+function initDraggableModals() {
+  const desktopMq = window.matchMedia("(min-width: 1025px)");
+  const DRAG_MARGIN = 12;
+  const modalPairs = [];
+
+  const applyModalOffset = (card, x, y) => {
+    card.dataset.dragX = String(x);
+    card.dataset.dragY = String(y);
+    card.style.transform = x === 0 && y === 0
+      ? ""
+      : `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+  };
+
+  const resetModalPosition = (card) => {
+    applyModalOffset(card, 0, 0);
+    card.classList.remove("is-dragging");
+  };
+
+  const computeDragBounds = (card, baseX, baseY) => {
+    const rect = card.getBoundingClientRect();
+    // Ricava i margini originali a offset zero per mantenere il card entro la viewport
+    const left0 = rect.left - baseX;
+    const right0 = rect.right - baseX;
+    const top0 = rect.top - baseY;
+    const bottom0 = rect.bottom - baseY;
+    const minX = DRAG_MARGIN - left0;
+    const maxX = window.innerWidth - DRAG_MARGIN - right0;
+    const minY = DRAG_MARGIN - top0;
+    const maxY = window.innerHeight - DRAG_MARGIN - bottom0;
+    return {
+      lowerX: Math.min(minX, maxX),
+      upperX: Math.max(minX, maxX),
+      lowerY: Math.min(minY, maxY),
+      upperY: Math.max(minY, maxY),
+    };
+  };
+
+  document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+    const card = backdrop.querySelector(".modal-card");
+    const header = card ? card.querySelector(":scope > .card-header") : null;
+    if (!card || !header) return;
+
+    modalPairs.push({ backdrop, card });
+
+    // Riporta la modale al centro quando viene chiusa
+    const observer = new MutationObserver(() => {
+      if (backdrop.classList.contains("hidden")) {
+        resetModalPosition(card);
+      }
+    });
+    observer.observe(backdrop, { attributes: true, attributeFilter: ["class"] });
+
+    // Evita che il rilascio fuori dal card al termine del drag chiuda il backdrop
+    backdrop.addEventListener("click", (e) => {
+      if (card.dataset.suppressBackdropClick === "1") {
+        delete card.dataset.suppressBackdropClick;
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    }, true);
+
+    // Doppio clic sulla barra del titolo per ricentrare rapidamente la modale
+    header.addEventListener("dblclick", (e) => {
+      if (!desktopMq.matches || e.target.closest("button, a, input, select, textarea")) return;
+      resetModalPosition(card);
+    });
+
+    header.addEventListener("pointerdown", (e) => {
+      if (!desktopMq.matches || e.button !== 0 || e.target.closest("button, a, input, select, textarea")) {
+        return;
+      }
+
+      const baseX = Number(card.dataset.dragX || 0);
+      const baseY = Number(card.dataset.dragY || 0);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const bounds = computeDragBounds(card, baseX, baseY);
+      let moved = false;
+
+      card.classList.add("is-dragging");
+      document.body.classList.add("modal-dragging");
+      try {
+        header.setPointerCapture?.(e.pointerId);
+      } catch { }
+
+      const onPointerMove = (moveEvent) => {
+        const dx = moveEvent.clientX - startX;
+        const dy = moveEvent.clientY - startY;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+          moved = true;
+        }
+        const nextX = Math.min(bounds.upperX, Math.max(bounds.lowerX, baseX + dx));
+        const nextY = Math.min(bounds.upperY, Math.max(bounds.lowerY, baseY + dy));
+        applyModalOffset(card, nextX, nextY);
+      };
+
+      const onPointerEnd = (endEvent) => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerEnd);
+        window.removeEventListener("pointercancel", onPointerEnd);
+        try {
+          header.releasePointerCapture?.(endEvent.pointerId);
+        } catch { }
+        card.classList.remove("is-dragging");
+        document.body.classList.remove("modal-dragging");
+        if (moved) {
+          card.dataset.suppressBackdropClick = "1";
+          setTimeout(() => {
+            delete card.dataset.suppressBackdropClick;
+          }, 0);
+        }
+      };
+
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerEnd);
+      window.addEventListener("pointercancel", onPointerEnd);
+    });
+  });
+
+  window.addEventListener("resize", () => {
+    modalPairs.forEach(({ backdrop, card }) => {
+      if (!desktopMq.matches) {
+        resetModalPosition(card);
+        return;
+      }
+      if (!backdrop.classList.contains("hidden")) {
+        const curX = Number(card.dataset.dragX || 0);
+        const curY = Number(card.dataset.dragY || 0);
+        if (curX !== 0 || curY !== 0) {
+          const bounds = computeDragBounds(card, curX, curY);
+          const clampedX = Math.min(bounds.upperX, Math.max(bounds.lowerX, curX));
+          const clampedY = Math.min(bounds.upperY, Math.max(bounds.lowerY, curY));
+          applyModalOffset(card, clampedX, clampedY);
+        }
+      }
+    });
+  });
+}
+
 // Avvio iniziale: carica le impostazioni salvate sul server (con retry se il server sta finendo di avviarsi)
 async function fetchSettingsWithRetry(retries = 5, delayMs = 400) {
   for (let i = 0; i < retries; i++) {
@@ -3014,6 +3215,7 @@ async function initAtlas() {
   setInterval(() => loadWeather(), 600000);
 }
 
+initDraggableModals();
 initAtlas();
 
 if ("serviceWorker" in navigator && (location.protocol === "http:" || location.protocol === "https:")) {

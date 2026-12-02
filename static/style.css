@@ -473,10 +473,22 @@ body.mode-light .notif-item.warning .notif-level-tag {
   gap: 6px;
   font-size: 0.9rem;
   font-weight: 600;
+  color: var(--text);
+  font-family: var(--font-body);
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--bg-panel);
   border: 1px solid var(--cyan-dim);
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s, transform 0.15s;
+}
+
+.weather-mini:hover,
+.weather-mini:focus-visible {
+  border-color: var(--cyan);
+  box-shadow: 0 0 14px var(--cyan-dim);
+  transform: translateY(-1px);
+  outline: none;
 }
 
 .icon-btn {
@@ -623,7 +635,6 @@ body.mode-light .notif-item.warning .notif-level-tag {
   margin-bottom: 12px;
 }
 
-.uptime-badge,
 .badge-web {
   font-family: var(--font-body);
   font-size: 0.78rem;
@@ -1147,6 +1158,42 @@ body.mode-light .model-option.selected {
   color: var(--text-dim);
   font-size: 0.95rem;
   text-transform: capitalize;
+}
+
+.weather-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cyan-dim) transparent;
+}
+
+.weather-forecast-section {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--cyan-dim);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.weather-forecast-title {
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  color: var(--cyan);
+}
+
+.weather-forecast-list {
+  overflow-y: visible;
+}
+
+#weather-modal .modal-card {
+  max-width: 520px;
 }
 
 /* ========================================================================== */
@@ -2219,6 +2266,34 @@ body.mode-light .msg-edit-box textarea {
   box-shadow: 0 0 32px rgba(0, 229, 255, 0.25);
 }
 
+/* Trascinamento modali dalla barra del titolo (solo vista Desktop) */
+@media (min-width: 1025px) {
+  .modal-card > .card-header {
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+  }
+
+  .modal-card > .card-header button,
+  .modal-card > .card-header a {
+    cursor: pointer;
+  }
+
+  .modal-card.is-dragging {
+    will-change: transform;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55), 0 0 36px rgba(0, 229, 255, 0.35);
+  }
+
+  .modal-card.is-dragging > .card-header {
+    cursor: grabbing;
+  }
+
+  body.modal-dragging {
+    user-select: none;
+    cursor: grabbing;
+  }
+}
+
 .voice-list {
   list-style: none;
   overflow-y: auto;
@@ -2495,18 +2570,12 @@ body.mode-light .settings-status.err {
     display: contents;
   }
 
-  .card-diag {
-    grid-area: diag;
-    align-self: start;
-  }
-
-  .card-weather {
-    grid-area: weather;
-    align-self: start;
-  }
-
   .card-memory {
     grid-area: memory;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    overflow: hidden;
   }
 
   .center-col {
@@ -2521,40 +2590,38 @@ body.mode-light .settings-status.err {
     overflow: hidden;
   }
 
-  /* 1. Classic: 3 colonne classiche */
+  /* 1. Classic: 3 colonne (Annotazioni, Nucleo, Chat) */
   .hud-grid {
     grid-template-columns: 310px 1fr 390px;
-    grid-template-rows: auto auto minmax(0, 1fr);
-    grid-template-areas:
-      "diag core chat"
-      "weather core chat"
-      "memory core chat";
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "memory core chat";
     height: calc(100vh - 64px);
     max-height: calc(100vh - 64px);
     overflow: hidden;
   }
 
-  /* 2. Command: Plancia Orizzontale (Core + Chat sopra, 3 widget sotto) */
+  /* 2. Command: Plancia Orizzontale (Nucleo + Chat sopra, Annotazioni sotto) */
   body.layout-command .hud-grid {
-    grid-template-columns: 1fr 1fr 1.2fr;
+    grid-template-columns: 1fr 1.6fr;
     grid-template-rows: minmax(0, 1fr) auto;
     grid-template-areas:
-      "core chat chat"
-      "diag weather memory";
+      "core chat"
+      "memory memory";
+  }
+
+  body.layout-command .card-memory {
+    height: auto;
   }
 
   body.layout-command .memory-list {
     max-height: 120px;
   }
 
-  /* 3. Terminal: Chat al centro, Core+Diag a sinistra, Meteo+Memoria a destra */
+  /* 3. Terminal: Chat al centro, Nucleo a sinistra, Annotazioni a destra */
   body.layout-terminal .hud-grid {
     grid-template-columns: 300px 1fr 300px;
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "core chat weather"
-      "core chat memory"
-      "diag chat memory";
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "core chat memory";
   }
 
   body.layout-terminal .orb-wrapper {
@@ -2587,13 +2654,12 @@ body.mode-light .settings-status.err {
     height: 74px;
   }
 
-  /* 4. Tower: Torre Bicolonna (Core+Chat a sinistra, Widget a destra) */
+  /* 4. Tower: Torre Bicolonna (Core+Chat a sinistra, Annotazioni a destra) */
   body.layout-tower .hud-grid {
     grid-template-columns: 1.45fr 340px;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas:
-      "core diag"
-      "chat weather"
+      "core memory"
       "chat memory";
   }
 
@@ -2665,13 +2731,17 @@ body.mode-light .settings-status.err {
     height: 50px;
   }
 
-  /* 5. Overview: Dashboard Panoramica (3 Widget in alto, Core + Chat in basso) */
+  /* 5. Overview: Dashboard Panoramica (Annotazioni in alto, Core + Chat in basso) */
   body.layout-overview .hud-grid {
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: 1fr 1.6fr;
     grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas:
-      "diag weather memory"
-      "core chat chat";
+      "memory memory"
+      "core chat";
+  }
+
+  body.layout-overview .card-memory {
+    height: auto;
   }
 
   body.layout-overview .memory-list {
@@ -3062,33 +3132,33 @@ body.mode-light .weather-suggestions {
 }
 
 .wf-classic {
-  grid-template-columns: 1fr 1.1fr 1.2fr;
-  grid-template-rows: 1fr 1fr;
-  grid-template-areas: "w1 core chat" "w2 core chat";
+  grid-template-columns: 0.9fr 1fr 1.2fr;
+  grid-template-rows: 1fr;
+  grid-template-areas: "w1 core chat";
 }
 
 .wf-gold {
-  grid-template-columns: 1fr 1fr 1fr;
-  grid-template-rows: 1.4fr 0.8fr;
-  grid-template-areas: "core chat chat" "w1 w2 w3";
+  grid-template-columns: 1fr 1.4fr;
+  grid-template-rows: 1.4fr 0.7fr;
+  grid-template-areas: "core chat" "w1 w1";
 }
 
 .wf-quantum {
-  grid-template-columns: 1fr 1.4fr 1fr;
-  grid-template-rows: 1fr 1fr;
-  grid-template-areas: "core chat w2" "w1 chat w3";
+  grid-template-columns: 0.9fr 1.4fr 0.9fr;
+  grid-template-rows: 1fr;
+  grid-template-areas: "core chat w1";
 }
 
 .wf-ultron {
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: 1.4fr 0.9fr;
   grid-template-rows: 0.8fr 1fr;
-  grid-template-areas: "core w1" "chat w2";
+  grid-template-areas: "core w1" "chat w1";
 }
 
 .wf-aether {
-  grid-template-columns: 1fr 1fr 1fr;
-  grid-template-rows: 0.8fr 1.4fr;
-  grid-template-areas: "w1 w2 w3" "core chat chat";
+  grid-template-columns: 1fr 1.4fr;
+  grid-template-rows: 0.7fr 1.4fr;
+  grid-template-areas: "w1 w1" "core chat";
 }
 
 .theme-info strong {
@@ -3144,12 +3214,17 @@ body.mode-light .weather-suggestions {
     overflow-wrap: anywhere;
   }
 
-  .left-col {
-    display: none;
+  .center-col {
+    order: 1;
   }
 
-  .left-col.open {
+  .right-col {
+    order: 2;
+  }
+
+  .left-col {
     display: flex;
+    order: 3;
   }
 
   .orb-wrapper {

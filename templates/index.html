@@ -54,7 +54,26 @@
           </ul>
         </div>
       </div>
-      <button class="icon-btn mobile-only" id="btn-toggle-panels" title="Stato PC e Memoria"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>
+      <div class="top-menu-wrap widgets-menu-wrap" id="widgets-menu-wrap">
+        <button type="button" class="icon-btn top-menu-trigger" id="btn-widgets-menu" title="Elementi da visualizzare" aria-expanded="false" aria-haspopup="true" aria-controls="widgets-menu-dropdown">
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+          </svg>
+        </button>
+        <div class="top-menu-dropdown hidden" id="widgets-menu-dropdown" role="menu" aria-label="Elementi da visualizzare">
+          <button type="button" class="top-menu-item" id="btn-open-system" role="menuitem">
+            <span class="menu-icon"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span>
+            <span class="menu-label">Sistema</span>
+          </button>
+          <button type="button" class="top-menu-item" id="btn-open-weather" role="menuitem">
+            <span class="menu-icon"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M19.07 4.93l-1.41 1.41M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></svg></span>
+            <span class="menu-label">Meteo</span>
+          </button>
+        </div>
+      </div>
       <div class="top-menu-wrap" id="top-menu-wrap">
         <button class="icon-btn top-menu-trigger" id="btn-top-menu" title="Menu azioni" aria-expanded="false" aria-haspopup="true"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg></button>
         <div class="top-menu-dropdown hidden" id="top-menu-dropdown" role="menu">
@@ -78,70 +97,8 @@
 
   <!-- === 2. Griglia Principale HUD a 3 Colonne === -->
   <main class="hud-grid">
-    <!-- === 2.1 Colonna Sinistra: Diagnostica PC, Meteo & Memoria === -->
+    <!-- === 2.1 Colonna Sinistra: Annotazioni & Memoria === -->
     <section class="panel-col left-col" id="left-col">
-      <!-- Diagnostica Sistema -->
-      <div class="hud-card card-diag">
-        <div class="card-header">
-          <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>DIAGNOSTICA SISTEMA</span>
-          <span class="uptime-badge" id="uptime-val">00:00:00</span>
-        </div>
-        <div class="stat-row">
-          <div class="stat-label"><span class="stat-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg><span id="cpu-label">CPU</span></span><span id="cpu-val">--%</span></div>
-          <div class="progress-track">
-            <div class="progress-fill" id="cpu-bar" style="width: 0%"></div>
-          </div>
-        </div>
-        <div class="stat-row">
-          <div class="stat-label"><span class="stat-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 19v-3M10 19v-3M14 19v-3M18 19v-3M8 11V9M16 11V9M12 11V9M2 15h20M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/></svg>RAM</span><span id="ram-val">--%</span></div>
-          <div class="progress-track">
-            <div class="progress-fill" id="ram-bar" style="width: 0%"></div>
-          </div>
-        </div>
-        <div class="mini-metrics">
-          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>DISCO</small><strong id="disk-val">--</strong></div>
-          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>BATTERIA</small><strong id="batt-val">--</strong></div>
-        </div>
-      </div>
-
-      <!-- Meteo -->
-      <div class="hud-card card-weather" id="weather-card">
-        <div class="card-header weather-card-header">
-          <div class="weather-title-group">
-            <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M19.07 4.93l-1.41 1.41M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></svg>METEO LOCALE</span>
-            <span class="weather-city-sub" id="weather-city">--</span>
-          </div>
-          <div class="weather-header-actions">
-            <button class="small-btn" id="btn-weather-refresh" title="Aggiorna meteo"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
-            <button class="small-btn" id="btn-weather-forecast" title="Previsioni prossimi giorni"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></button>
-            <button class="small-btn" id="btn-weather-gps" title="Usa posizione GPS"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></button>
-            <button class="small-btn" id="btn-toggle-weather-search" title="Cambia località"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
-          </div>
-        </div>
-        <div class="weather-search-wrapper hidden" id="weather-search-wrapper">
-          <form class="weather-search-row" id="weather-search-form">
-            <input type="text" id="weather-city-input" placeholder="Cerca città (es. Milano)..." autocomplete="off" />
-            <button type="submit" class="small-btn">OK</button>
-          </form>
-          <ul class="weather-suggestions hidden" id="weather-suggestions"></ul>
-        </div>
-        <div class="weather-main">
-          <div class="weather-main-left">
-            <div class="weather-icon" id="weather-icon" aria-hidden="true"></div>
-            <div class="weather-temp" id="weather-temp">--°C</div>
-          </div>
-          <div class="weather-desc-wrap">
-            <div class="weather-desc" id="weather-desc">Caricamento...</div>
-            <div class="weather-phase-badge" id="weather-phase-badge">--</div>
-          </div>
-        </div>
-        <div class="mini-metrics">
-          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/></svg>PERCEPITA</small><strong id="weather-feels">--°C</strong></div>
-          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>UMIDITÀ</small><strong id="weather-hum">--%</strong></div>
-          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/></svg>VENTO</small><strong id="weather-wind">-- km/h</strong></div>
-        </div>
-      </div>
-
       <!-- Memoria a Lungo Termine -->
       <div class="hud-card memory-card card-memory">
         <div class="card-header">
@@ -187,7 +144,7 @@
       </div>
 
       <div class="core-info-group">
-        <div class="weather-mini" id="weather-mini">🌡️ --°C</div>
+        <button type="button" class="weather-mini" id="weather-mini" title="Apri dettagli meteo e previsioni">🌡️ --°C</button>
 
         <div class="core-model-wrap">
           <div class="model-picker is-disabled" id="model-picker">
@@ -282,20 +239,82 @@
     </div>
   </div>
 
-  <!-- 3.4 Modale Previsioni Meteo Estese -->
-  <div class="modal-backdrop hidden" id="forecast-modal">
-    <div class="hud-card modal-card">
+  <!-- 3.4 Modale Diagnostica Sistema -->
+  <div class="modal-backdrop hidden" id="system-modal">
+    <div class="hud-card modal-card card-diag">
       <div class="card-header">
-        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>PREVISIONI — <span id="forecast-city">--</span></span>
-        <button class="small-btn" id="btn-close-forecast"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+        <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>SISTEMA</span>
+        <button type="button" class="small-btn" id="btn-close-system" title="Chiudi"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
-      <ul class="voice-list" id="forecast-list">
-        <li class="memory-empty">Caricamento previsioni in corso...</li>
-      </ul>
+      <div class="stat-row">
+        <div class="stat-label"><span class="stat-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg><span id="cpu-label">CPU</span></span><span id="cpu-val">--%</span></div>
+        <div class="progress-track">
+          <div class="progress-fill" id="cpu-bar" style="width: 0%"></div>
+        </div>
+      </div>
+      <div class="stat-row">
+        <div class="stat-label"><span class="stat-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 19v-3M10 19v-3M14 19v-3M18 19v-3M8 11V9M16 11V9M12 11V9M2 15h20M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/></svg>RAM</span><span id="ram-val">--%</span></div>
+        <div class="progress-track">
+          <div class="progress-fill" id="ram-bar" style="width: 0%"></div>
+        </div>
+      </div>
+      <div class="mini-metrics">
+        <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>DISCO</small><strong id="disk-val">--</strong></div>
+        <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>BATTERIA</small><strong id="batt-val">--</strong></div>
+      </div>
     </div>
   </div>
 
-  <!-- 3.5 Modale Configurazione Chiavi API Provider -->
+  <!-- 3.5 Modale Meteo e Previsioni -->
+  <div class="modal-backdrop hidden" id="weather-modal">
+    <div class="hud-card modal-card card-weather" id="weather-card">
+      <div class="card-header weather-card-header">
+        <div class="weather-title-group">
+          <span class="card-title-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M19.07 4.93l-1.41 1.41M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></svg>METEO</span>
+          <span class="weather-city-sub" id="weather-city">--</span>
+        </div>
+        <div class="weather-header-actions">
+          <button type="button" class="small-btn" id="btn-weather-refresh" title="Aggiorna meteo"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
+          <button type="button" class="small-btn" id="btn-weather-gps" title="Usa posizione GPS"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></button>
+          <button type="button" class="small-btn" id="btn-toggle-weather-search" title="Cambia località"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+          <button type="button" class="small-btn" id="btn-close-weather" title="Chiudi"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+        </div>
+      </div>
+
+      <div class="weather-modal-body">
+        <div class="weather-search-wrapper hidden" id="weather-search-wrapper">
+          <form class="weather-search-row" id="weather-search-form">
+            <input type="text" id="weather-city-input" placeholder="Cerca città (es. Milano)..." autocomplete="off" />
+            <button type="submit" class="small-btn">OK</button>
+          </form>
+          <ul class="weather-suggestions hidden" id="weather-suggestions"></ul>
+        </div>
+        <div class="weather-main">
+          <div class="weather-main-left">
+            <div class="weather-icon" id="weather-icon" aria-hidden="true"></div>
+            <div class="weather-temp" id="weather-temp">--°C</div>
+          </div>
+          <div class="weather-desc-wrap">
+            <div class="weather-desc" id="weather-desc">Caricamento...</div>
+            <div class="weather-phase-badge" id="weather-phase-badge">--</div>
+          </div>
+        </div>
+        <div class="mini-metrics">
+          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/></svg>PERCEPITA</small><strong id="weather-feels">--°C</strong></div>
+          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>UMIDITÀ</small><strong id="weather-hum">--%</strong></div>
+          <div class="mini-box"><small class="mini-lbl-ico"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/></svg>VENTO</small><strong id="weather-wind">-- km/h</strong></div>
+        </div>
+        <div class="weather-forecast-section">
+          <div class="weather-forecast-title">PREVISIONI PROSSIMI GIORNI</div>
+          <ul class="voice-list weather-forecast-list" id="forecast-list">
+            <li class="memory-empty">Caricamento previsioni in corso...</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3.6 Modale Configurazione Chiavi API Provider -->
   <div class="modal-backdrop hidden" id="settings-modal">
     <div class="hud-card modal-card">
       <div class="card-header">
@@ -374,7 +393,7 @@
     </div>
   </div>
 
-  <!-- 3.6 Modale Conferma Spegnimento Server -->
+  <!-- 3.7 Modale Conferma Spegnimento Server -->
   <div class="modal-backdrop hidden" id="shutdown-modal">
     <div class="hud-card modal-card modal-compact">
       <div class="card-header">
