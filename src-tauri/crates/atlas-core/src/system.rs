@@ -99,3 +99,24 @@ impl Default for SistemaService {
         Self::new()
     }
 }
+
+// ============================================================================
+// 2. Unit Test Telemetria Sistema
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_telemetria_bounds() {
+        let svc = SistemaService::new();
+        let st = svc.ottieni_stato();
+        assert!(st.cpu.is_finite());
+        assert!((0.0..=100.0).contains(&st.cpu));
+        assert!(st.ram_percent.is_finite());
+        assert!((0.0..=100.0).contains(&st.ram_percent));
+        assert!(st.ram_total_gb >= 0.0);
+        assert!(st.disk_total_gb >= 0.0);
+    }
+}

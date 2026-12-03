@@ -43,6 +43,9 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
       - name: Dipendenze Linux WebKit/GTK/AppIndicator
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -51,4 +54,4 @@ jobs:
       - run: npm --prefix frontend ci
       - run: npm run build:ui:tauri
       - run: cargo check --manifest-path src-tauri/Cargo.toml
-      - run: cargo test --manifest-path src-tauri/crates/atlas-core/Cargo.toml
+      - run: cargo test --manifest-path src-tauri/crates/atlas-core/Cargo.toml -- --nocapture

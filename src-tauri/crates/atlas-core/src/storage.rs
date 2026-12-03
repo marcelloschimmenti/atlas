@@ -610,3 +610,145 @@ impl MemoriaStore {
         self.salva(mem);
     }
 }
+
+// ============================================================================
+// 5. Unit Test Storage & Memoria
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn temp_test_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("atlas_storage_test_{}", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn test_default_e_persistenza_impostazioni() {
+        let dir = temp_test_dir();
+        let store = MemoriaStore::new(&dir);
+        let imp_def = store.impostazioni();
+        assert!(!imp_def.hotkey_attiva);
+        assert_eq!(imp_def.voce, "Kore");
+        assert!(imp_def.ragionamento_rapido);
+
+        let (agg, keys_changed) = store.aggiorna_impostazioni(&json!({
+            "nome_utente": "Marcello",
+            "hotkey_attiva": true,
+            "gemini_api_key": "AIzaTestKey1234567890",
+            "meteo": { "modo": "manuale", "citta": "Palermo", "lat": 38.1157, "lon": 13.3615, "nome": "Palermo" }
+        }));
+        assert!(keys_changed);
+        assert!(agg.hotkey_attiva);
+        assert_eq!(agg.nome_utente, "Marcello");
+
+        // Ricarica da una nuova istanza verificando persistenza su disco
+        let store2 = MemoriaStore::new(&dir);
+        let imp2 = store2.impostazioni();
+        assert_eq!(imp2.nome_utente, "Marcello");
+        assert!(imp2.hotkey_attiva);
+        assert_eq!(imp2.gemini_api_key, "AIzaTestKey1234567890");
+        assert_eq!(imp2.meteo.modo, "manuale");
+        assert_eq!(imp2.meteo.citta, "Palermo");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_retrocompatibilita_memoria_legacy() {
+        let dir = temp_test_dir();
+        fs::create_dir_all(&dir).expect("crea dir temporanea test");
+        let legacy_json = json!({
+            "fatti": [],
+            "conversazione": [],
+            "chat_salvate": [],
+            "impostazioni": {
+                "voce": "it-IT-DiegoNeural",
+                "nome_utente": "Luca"
+            }
+        });
+        fs::write(
+            dir.join("memoria_atlas.json"),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .expect("scrive json legacy");
+
+        let store = MemoriaStore::new(&dir);
+        let imp = store.impostazioni();
+        assert_eq!(imp.voce, "Charon");
+        assert_eq!(imp.nome_utente, "Luca");
+        assert!(!imp.hotkey_attiva);
+        assert_eq!(imp.hotkey_combo, DEFAULT_HOTKEY_COMBO);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_crud_fatti_e_chat_salvate() {
+        let dir = temp_test_dir();
+        let store = MemoriaStore::new(&dir);
+
+        let f1 = store.aggiungi_fatto("Primo appunto");
+        let f2 = store.aggiungi_fatto("Secondo appunto");
+        assert_eq!(f1.id, 1);
+        assert_eq!(f2.id, 2);
+        assert!(store.elimina_fatto(1));
+        assert!(!store.elimina_fatto(999));
+        assert_eq!(store.get_memory_payload().fatti.len(), 1);
+
+        store.registra_turno_chat("Ciao ATLAS", "Ciao, dimmi pure.");
+        assert_eq!(store.get_memory_payload().conversazione.len(), 2);
+
+        let new_res = store.nuova_chat();
+        let saved_id = new_res.salvata.expect("chat salvata").id;
+        assert!(store.get_memory_payload().conversazione.is_empty());
+
+        let elenco = store.ottieni_chat_salvate();
+        assert_eq!(elenco.chats.len(), 1);
+
+        let open_res = store.apri_chat_salvata(&saved_id);
+        assert!(open_res.ok);
+        assert_eq!(store.get_memory_payload().conversazione.len(), 2);
+
+        store.biforca_chat(1);
+        assert_eq!(store.get_memory_payload().conversazione.len(), 1);
+
+        store.tronca_conversazione(0);
+        assert!(store.get_memory_payload().conversazione.is_empty());
+
+        assert!(store.elimina_chat_salvata(&saved_id));
+        assert!(store.ottieni_chat_salvate().chats.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_validazione_chiavi_e_meteo() {
+        assert!(!chiave_valida(""));
+        assert!(!chiave_valida("   "));
+        assert!(!chiave_valida("INCOLLA_QUI_LA_TUA_CHIAVE"));
+        assert!(chiave_valida("gsk_test12345"));
+
+        let empty_manual = MeteoSetting {
+            modo: "manuale".to_string(),
+            citta: "".to_string(),
+            lat: None,
+            lon: None,
+            nome: "".to_string(),
+        };
+        assert!(valida_nodo_meteo(&empty_manual).is_none());
+
+        let valid_manual = MeteoSetting {
+            modo: "manuale".to_string(),
+            citta: "Roma".to_string(),
+            lat: None,
+            lon: None,
+            nome: "Roma".to_string(),
+        };
+        assert!(valida_nodo_meteo(&valid_manual).is_some());
+
+        let valid_auto = MeteoSetting::default();
+        assert!(valida_nodo_meteo(&valid_auto).is_some());
+    }
+}

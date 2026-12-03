@@ -795,3 +795,102 @@ impl ModelliService {
         ("gemini".to_string(), DEFAULT_GEMINI_MODEL.to_string())
     }
 }
+
+// ============================================================================
+// 5. Unit Test Discovery & Filtri Deprecazione
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_filtro_modelli_non_chat() {
+        assert!(modello_chat_valido("gemini-4-hydrogen"));
+        assert!(modello_chat_valido("gemini-3.1-flash-lite"));
+
+        assert!(!modello_chat_valido("gemini-3.8-flash-lite-tts"));
+        assert!(!modello_chat_valido("imagen-3.0-generate-002"));
+        assert!(!modello_chat_valido("veo-2.0-generate-001"));
+        assert!(!modello_chat_valido("text-embedding-004"));
+        assert!(!modello_chat_valido("gemini-2.5-flash-native-audio"));
+    }
+
+    #[test]
+    fn test_filtro_deprecazione_metadati_e_provider() {
+        assert!(ha_metadati_deprecazione(&json!({ "active": false })));
+        assert!(ha_metadati_deprecazione(&json!({ "deprecated": true })));
+        assert!(ha_metadati_deprecazione(&json!({ "status": "retired" })));
+        assert!(ha_metadati_deprecazione(&json!({ "deprecation_date": "2025-11-01" })));
+        assert!(ha_metadati_deprecazione(&json!({
+            "description": "This model is deprecated and will shut down soon"
+        })));
+        assert!(!ha_metadati_deprecazione(&json!({ "active": true })));
+
+        let empty = json!({});
+
+        // Gemini
+        assert!(modello_deprecato("gemini", "gemini-1.5-pro", &empty));
+        assert!(modello_deprecato("gemini", "gemini-2.0-flash", &empty));
+        assert!(modello_deprecato("gemini", "gemini-2.5-pro", &empty));
+        assert!(modello_deprecato("gemini", "gemini-pro", &empty));
+        assert!(!modello_deprecato("gemini", "gemini-4-hydrogen", &empty));
+        assert!(!modello_deprecato("gemini", "gemini-3.1-flash-lite", &empty));
+
+        // Groq
+        assert!(modello_deprecato("groq", "llama-3.3-70b-versatile", &empty));
+        assert!(modello_deprecato("groq", "mixtral-8x7b-32768", &empty));
+        assert!(modello_deprecato("groq", "gemma2-9b-it", &empty));
+        assert!(!modello_deprecato(
+            "groq",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            &empty
+        ));
+
+        // OpenAI
+        assert!(modello_deprecato("openai", "gpt-3.5-turbo", &empty));
+        assert!(modello_deprecato("openai", "gpt-4o", &empty));
+        assert!(modello_deprecato("openai", "gpt-4.1-mini", &empty));
+        assert!(modello_deprecato("openai", "gpt-5-mini", &empty));
+        assert!(modello_deprecato("openai", "o1", &empty));
+        assert!(modello_deprecato("openai", "o3", &empty));
+        assert!(!modello_deprecato("openai", "gpt-5.2", &empty));
+
+        // Anthropic
+        assert!(modello_deprecato("anthropic", "claude-3-5-sonnet-20241022", &empty));
+        assert!(modello_deprecato("anthropic", "claude-sonnet-4-20250514", &empty));
+        assert!(modello_deprecato("anthropic", "claude-opus-4", &empty));
+        assert!(!modello_deprecato("anthropic", "claude-sonnet-4-6", &empty));
+    }
+
+    #[test]
+    fn test_ordinamento_modelli_gemini() {
+        let mk = |id: &str| ModelloAi {
+            uid: format!("gemini::{id}"),
+            provider: "gemini".to_string(),
+            provider_label: provider_label("gemini").to_string(),
+            id: id.to_string(),
+            label: id.to_string(),
+        };
+
+        let mut list = vec![
+            mk("gemma-3-27b-it"),
+            mk("gemini-3.1-flash-lite"),
+            mk("gemini-4-hydrogen"),
+            mk("gemini-4.2-pro"),
+        ];
+        list.sort_by(confronta_modelli_gemini);
+
+        let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "gemini-4-hydrogen",
+                "gemini-4.2-pro",
+                "gemini-3.1-flash-lite",
+                "gemma-3-27b-it"
+            ]
+        );
+    }
+}

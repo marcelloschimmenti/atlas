@@ -215,3 +215,46 @@ impl Default for RegistroNotifiche {
         Self::new()
     }
 }
+
+// ============================================================================
+// 4. Unit Test Registro Notifiche
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_registrazione_dedup_e_offline() {
+        let reg = RegistroNotifiche::new();
+
+        // Senza chiavi compare avviso offline Chiavi API
+        let offline = reg.ottieni(false);
+        assert_eq!(offline.level, "error");
+        assert!(offline
+            .items
+            .iter()
+            .any(|n| n.messaggio == MSG_CHIAVI_API_OFFLINE));
+
+        // Stato online con nessun warning/error -> livello ok
+        reg.aggiorna_stato_ai(true);
+        let ok_res = reg.ottieni(true);
+        assert_eq!(ok_res.level, "ok");
+        assert_eq!(ok_res.counts.total, 0);
+
+        // Deduplicazione messaggi identici ravvicinati + ordine più recente in testa
+        reg.registra("warning", "Meteo", "Servizio lento");
+        reg.registra("warning", "Meteo", "Servizio   lento");
+        reg.registra("error", "AI Chat", "Quota esaurita");
+        let list = reg.ottieni(true);
+        assert_eq!(list.counts.error, 1);
+        assert_eq!(list.counts.warning, 1);
+        assert_eq!(list.items[0].messaggio, "Quota esaurita");
+        assert_eq!(list.level, "error");
+
+        // Pulizia notifiche
+        let cleared = reg.pulisci(true);
+        assert_eq!(cleared.counts.total, 0);
+        assert_eq!(cleared.level, "ok");
+    }
+}

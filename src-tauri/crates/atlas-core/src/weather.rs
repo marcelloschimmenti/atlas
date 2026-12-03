@@ -421,3 +421,25 @@ impl MeteoService {
         }
     }
 }
+
+// ============================================================================
+// 4. Unit Test Codici WMO & Query Meteo
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wmo_e_parse_query() {
+        assert_eq!(wmo_to_info(Some(0)), ("Sereno", "113"));
+        assert_eq!(wmo_to_info(Some(61)), ("Pioggia", "296"));
+        assert_eq!(wmo_to_info(Some(95)), ("Temporale", "200"));
+        assert_eq!(wmo_to_info(None), ("Variabile", "116"));
+
+        let parsed = parse_query_params("?citta=Forl%C3%AC&lat=44.22&lon=12.04");
+        assert_eq!(parsed.get("citta").map(String::as_str), Some("Forlì"));
+        assert_eq!(parsed.get("lat").map(String::as_str), Some("44.22"));
+        assert_eq!(parsed.get("lon").map(String::as_str), Some("12.04"));
+    }
+}

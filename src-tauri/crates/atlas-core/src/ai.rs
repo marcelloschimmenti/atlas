@@ -1138,3 +1138,80 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
         Ok(wrap_pcm_to_wav_if_needed(raw_bytes))
     }
 }
+
+// ============================================================================
+// 5. Unit Test Streaming Safe Slice, WAV & Parsing
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::FattoMemoria;
+
+    #[test]
+    fn test_safe_visible_len_tag_e_utf8() {
+        assert_eq!(safe_visible_len("[RICERCA:meteo roma]", true), 0);
+        assert_eq!(safe_visible_len("  [RIC", true), 0);
+
+        let s = "Città: 22°C — è sereno [AZIONE:MEM";
+        let cut = safe_visible_len(s, true);
+        assert!(s.is_char_boundary(cut));
+        assert_eq!(&s[..cut], "Città: 22°C — è sereno ");
+
+        let full = "Risposta completa.";
+        assert_eq!(safe_visible_len(full, true), full.len());
+    }
+
+    #[test]
+    fn test_wrap_pcm_to_wav_if_needed() {
+        let already_wav = b"RIFF\x24\x00\x00\x00WAVEfmt ".to_vec();
+        assert_eq!(wrap_pcm_to_wav_if_needed(already_wav.clone()), already_wav);
+
+        let pcm = vec![0xAAu8; 16];
+        let wav = wrap_pcm_to_wav_if_needed(pcm);
+        assert_eq!(wav.len(), 60);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 16);
+    }
+
+    #[test]
+    fn test_html_entities_e_ddg_url() {
+        let decoded = decode_html_entities("<b>ATLAS &amp; Co</b> &#39;Test&#39; &quot;OK&quot;");
+        assert_eq!(decoded, "ATLAS & Co 'Test' \"OK\"");
+
+        let ddg = "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Ftest&rut=1";
+        assert_eq!(clean_ddg_url(ddg), "https://example.com/test");
+    }
+
+    #[test]
+    fn test_system_instruction_con_memoria_e_meteo() {
+        let mut mem = MemoriaAtlas::default();
+        mem.impostazioni.nome_utente = "Giulia".to_string();
+        mem.fatti.push(FattoMemoria {
+            id: 1,
+            data: "03/12/2026 10:00".to_string(),
+            testo: "Preferisce risposte concise".to_string(),
+        });
+        let weather = WeatherData {
+            citta: "Palermo".to_string(),
+            temp_c: ValoreMetrico::Intero(21),
+            feels_like_c: ValoreMetrico::Intero(21),
+            humidity: ValoreMetrico::Intero(60),
+            wind_kmph: ValoreMetrico::Intero(12),
+            desc: "Sereno".to_string(),
+            weather_code: Some("113".to_string()),
+            gps: true,
+            manual: None,
+            forecast: Vec::new(),
+            ok: true,
+        };
+
+        let prompt = build_system_instruction(&mem, Some(&weather));
+        assert!(prompt.contains("Giulia"));
+        assert!(prompt.contains("Preferisce risposte concise"));
+        assert!(prompt.contains("Palermo"));
+        assert!(prompt.contains("21°C"));
+    }
+}
