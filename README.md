@@ -5,64 +5,60 @@
 
 ---
 
-## 1. Architettura Attuale
-Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeScript)** separato dal **Frontend (HTML/CSS/JS)**, mantenendo invariata l'interfaccia HUD e tutti gli endpoint API:
+## 1. Architettura Attuale (`v3.0.0`)
+Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS, affiancata dal fallback locale Node.js/Express e dal supporto sideloading iOS:
 
-- `src/brain.ts` — Cervello AI multi-provider (`@google/genai` per Google Gemini + connettori HTTP per Groq, OpenAI e Anthropic), memoria persistente, ricerca web (DuckDuckGo + Wikipedia), meteo (Open-Meteo + reverse geocoding), diagnostica di sistema (moduli nativi Node.js `os` e `fs.statfsSync`) e sintesi vocale server-side (**Gemini TTS** `gemini-3.8-flash-lite-tts`).
-- `server.ts` — Server Express in TypeScript eseguito nativamente su Node.js 22 (`0.0.0.0:3000`), con cache disabilitata su `/` e `/static/*`, rendering di `templates/index.html`, streaming SSE (`/api/chat/stream`), endpoint `/api/chat`, `/api/ai/models` (alias `/api/gemini/models`), `/api/chats*`, `/api/memory*`, `/api/weather*`, `/api/status`, `/api/settings`, `/api/voices*`, `/api/tts`, `/api/restart` e `/api/shutdown`.
-- `package.json`, `package-lock.json` & `tsconfig.json` — Gestione dipendenze npm di produzione (`express`, `@google/genai`) e `devDependencies` (`typescript`, `@types/express`, `@types/node`) con script `npm run dev` / `npm start` (`node server.ts`), `npm run build` e `npm run lint` (`tsc --noEmit`).
-- `avvia_atlas.bat`, `avvia_atlas.ps1`, `avvia_atlas.sh` — Launcher locali multipiattaforma per Node.js 22+ / `npm` (installano `node_modules` se assenti, avviano `node server.ts` e aprono `http://localhost:3000`).
-- `build_windows.ps1`, `build_windows_installer.ps1`, `installer_windows.iss`, `installer_windows.wxs`, `build_linux.sh`, `build_linux_packages.sh`, `build_android.ps1` — Script per generare pacchetti portabili autonomi Windows/Linux (con binario `node` integrato e sole dipendenze `--omit=dev`), gli installer Windows (`.exe` con Inno Setup 6 e `.msi` con WiX Toolset), i pacchetti Linux (`.deb` / `.rpm`) e l'APK Android.
-- `metadata.json` — Metadati dell'applicazione HUD (nome, descrizione, permessi `microphone`/`geolocation` e capability `MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API`).
-- `templates/index.html` — Interfaccia HUD responsive (desktop + smartphone) con pannello `💬 CHAT` (controlli `Nuova`, `Salvate`, `Azzera`), selettore multi-provider `#cfg-model` e toggle `#btn-thinking-mode` (`Rapido`/`Profondo`) sotto il nucleo olografico, menu azioni in alto a destra (`☰` con `Aspetto`, `Voci`, `Chiavi`/stato provider, `Riavvia server`, `Spegni ATLAS`) e modali dedicate.
-- `static/style.css` — Stili HUD con modalità `Chiaro`/`Scuro`/`Sistema`, 5 layout indipendenti (`@media (min-width: 1025px)`), 5 combinazioni colori, 5 preset di font, nucleo "Nebulosa", `color-scheme` e stili `<optgroup>`/`<option>` per `#cfg-model` e ottimizzazione mobile (`<= 1024px` e `<= 600px`).
-- `static/app.js` — Logica frontend (diagnostica live, meteo GPS/manuale con autocomplete, icone SVG e modale previsioni, chat in streaming SSE e chat salvate, selettore multi-provider `#cfg-model`, microfono browser, audio TTS con fallback `speechSynthesis`, modali Voci, Aspetto, Stato Provider AI e conferma spegnimento, riavvio server con auto-reload).
-- `static/mobile_standalone.js` — Motore standalone per l'app mobile Android (intercetta le chiamate `/api/*` usando `localStorage`, contatta direttamente i provider AI, Open-Meteo per meteo/previsioni, batteria del dispositivo e sintesi vocale).
-- `memoria_atlas.json` — Salva fatti a lungo termine (`fatti`), cronologia recente (`conversazione`), chat salvate (`chat_salvate`) e preferenze HUD/utente (`impostazioni`: `voce`, `ragionamento_rapido`, `modo_tema`, `layout`, `colore`, `font`, `meteo`, `ai_provider`, `ai_model`, `gemini_api_key`, `groq_api_key`, `openai_api_key`, `anthropic_api_key`, `nome_utente`).
-- `mobile_android/` — Progetto Capacitor Android (`com.atlas.assistant`) per l'app Android standalone.
-- `static/manifest.json`, `static/sw.js`, `static/icon.svg`, `static/icon-192.png`, `static/icon-512.png`, `static/atlas.ico` — Supporto PWA per Android/iOS e icone con design **Nebulosa**.
+- `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, 15 unit test offline):
+  - `src/types.rs` e `src/lib.rs`: schema dati compatibile con `memoria_atlas.json` e facciata thread-safe `AtlasCore` (inclusi `quick_ask` e `get_car_cards`).
+  - `src/storage.rs`: persistenza atomica locale di memoria a lungo termine (`fatti`), cronologia chat, `chat_salvate`, impostazioni HUD/utente (inclusa scorciatoia opzionale `hotkey_attiva`) e voci Gemini TTS.
+  - `src/models.rs`: discovery live parallela dei modelli da **Google Gemini**, **Groq**, **OpenAI** e **Anthropic** con paginazione, filtro modelli non-chat e deprecati, cache di sessione e nessuna lista hardcoded di fallback.
+  - `src/ai.rs`: streaming SSE nativo Rust multi-provider, ricerca web gratuita (DuckDuckGo HTML + fallback Wikipedia IT), parser `[AZIONE:...]` / `[RICERCA:...]` e sintesi vocale WAV **Gemini TTS** (`gemini-3.8-flash-lite-tts`).
+  - `src/weather.rs`, `src/system.rs` e `src/notifications.rs`: Open-Meteo + reverse geocoding (Nominatim/BigDataCloud), telemetria hardware `sysinfo` (CPU, RAM, disco, uptime) e registro notifiche/log.
+- `src-tauri/crates/atlas-ffi/` — **Bridge C-ABI nativo (`atlas_ffi.h` / `libatlas_ffi.so` / `libatlas_ffi.a`)**: espone `AtlasCore` tramite puntatori sicuri `extern "C"` (2 unit test offline) per alimentare **Android Auto (JNI)** e **Amazon Vega OS / Kepler (C++17)**.
+- `src-tauri/` — **Shell Nativa Tauri 2**: finestra desktop nativa con tema scuro `#04090f`, minimizzazione automatica nella **System Tray** (`Mostra / Nascondi ATLAS`, `Esci da ATLAS`), **scorciatoia globale da tastiera opzionale** (`CommandOrControl+Shift+Space`, disattivata di default in `capabilities/desktop.json`) e predisposizione Android/Fire TV (`android-firetv/patch-android-manifest.mjs`).
+- `frontend/` — **Frontend HUD React 19 + TypeScript + Vite (`55` moduli bundlati)**:
+  - `src/core/`: astrazione `AtlasTransport` con auto-rilevamento `TauriTransport` (IPC Rust) → `VegaTransport` (bridge Kepler) → `HttpTransport` (Express), registro dinamico `PluginRegistry` (`sidebar` / `modal` / `view`) e motore di navigazione spaziale **Modalità TV 10-foot D-pad** (`tvNavigation.ts` con auto-rilevamento Fire TV / Android TV / Vega OS).
+  - `src/ui/`: `App.tsx`, `Topbar.tsx` (Notifiche log, menu dinamico widget/plugin e menu `☰` con toggle `Modalità TV` e `Scorciatoia globale`), `HoloOrb.tsx`, `ChatPanel.tsx`, `DraggableModal.tsx` (modali desktop trascinabili), plugin built-in (`annotationsPlugin`, `systemPlugin`, `weatherPlugin`) e modali (`AppearanceModal`, `VoicesModal`, `SavedChatsModal`, `ApiKeysModal`, `ShutdownModal`).
+- `integrations/android-auto/` — Modulo **Android Auto** (`CarAppService`, `AtlasCarScreen` con `ListTemplate`/`MessageTemplate`, bridge Kotlin `AtlasCoreBridge.kt`, shim JNI `atlas_jni.c`, `automotive_app_desc.xml`).
+- `integrations/vega-os/` — Kit **Amazon Vega OS (Kepler)** per i nuovi dispositivi Amazon Fire TV senza Android (`AtlasVegaTurboModule.h` / `.cpp` C++17 RAII su `libatlas_ffi.a`, `manifest.toml` e guida `README.md`).
+- `server.ts` & `src/brain.ts` — Fallback locale **Node.js 22+ / Express / TypeScript** (`http://localhost:3000`) che serve automaticamente il bundle `static/dist/index.html` (o `templates/index.html` come fallback) ed espone le API REST/SSE.
+- `templates/index.html`, `static/` & `mobile_android/` — Asset HUD condivisi (`style.css`, icone Nebulosa), layer PWA e progetto Capacitor iOS per la build `.ipa` non firmata.
+- `.github/workflows/tauri-check.yml` & `.github/workflows/release.yml` — Verifica continua su `main` (`lint`, build duale Express/Tauri, dry-run Fire TV/Auto, `cargo check --workspace` e `cargo test --workspace` su Linux e Windows) e pipeline release multipiattaforma su tag `v*.*.*`.
+- `memoria_atlas.json` — Archivia in locale fatti a lungo termine (`fatti`), cronologia recente (`conversazione`), chat salvate (`chat_salvate`) e impostazioni utente/chiavi API (escluso da Git).
 
 ---
 
 ## 2. Funzionalità Già Implementate e Verificate
-1. **Cervello & Ragionamento Multi-Provider (Gemini, Groq, ChatGPT, Claude):**
-   - Gestisce cronologia conversazione e memoria a lungo termine (`[AZIONE:MEMORIZZA:...]`, `[AZIONE:IMPOSTA_NOME:...]`), oltre alle azioni `[AZIONE:STATO_PC]` e `[AZIONE:METEO:...]`.
-   - Integrazione nativa lato server con l'SDK `@google/genai` (modello predefinito `gemini-4-hydrogen`, con controllo `thinkingLevel` `LOW`/`HIGH` per la modalità **Rapido** / **Profondo**), più connettori HTTP per Groq, OpenAI e Anthropic configurabili dalla modale **Chiavi**.
-   - Streaming SSE in tempo reale su `/api/chat/stream` (con fallback automatico su `/api/chat`) e filtro in diretta dei tag `[RICERCA:...]` / `[AZIONE:...]`.
-2. **Ricerca Online Gratuita:**
-   - Quando servono dati aggiornati, ATLAS usa `[RICERCA:query]` interrogando DuckDuckGo HTML (con fallback su Wikipedia IT API), sintetizza i risultati e mostra i link delle fonti in chat.
-3. **Sintesi Vocale Ibrida (Gemini TTS + Fallback Browser):**
-   - **Gemini TTS (`gemini-3.8-flash-lite-tts`):** voci preconfigurate `Kore` (predefinita), `Zephyr`, `Charon`, `Fenrir` e `Puck` con output audio WAV lato server su `/api/tts`.
-   - Fallback automatico sulla sintesi vocale del browser (`window.speechSynthesis`, `it-IT`) qualora l'endpoint TTS non sia disponibile.
-   - Modale **Voci** per provare (`Prova`) e applicare la voce preferita (riproduzione vocale solo su richiesta tramite **Ascolta** o **Prova**).
-4. **Meteo Intelligente (Open-Meteo + Geocoding/Reverse Geocoding):**
-   - Configurazione centralizzata sul nodo `meteo` di `memoria_atlas.json` (validato all'avvio con `validaNodoMeteo` / `isValidMeteoNode`).
-   - Rilevamento automatico GPS dal browser (`📍`) con reverse geocoding (Nominatim + fallback BigDataCloud) e fallback predefinito su **Palermo**.
-   - Icone SVG dinamiche e badge fascia oraria (`Alba`, `Mattina`, `Pomeriggio`, `Sera`, `Notte`), modale previsioni 3 giorni, ricerca manuale con autocomplete e refresh manuale/orario.
-5. **Personalizzazione HUD Separata (`Aspetto`):**
-   - Modale con anteprima live e salvataggio persistente in 4 sezioni:
-     1. **Modalità Tema:** `Chiaro`, `Scuro`, `Sistema`.
-     2. **5 Layout indipendenti:** `classic`, `command`, `terminal`, `tower`, `overview`.
-     3. **5 Combinazioni colori:** `holo-cyan`, `mark-gold`, `quantum-green`, `ultron-crimson`, `aether-minimal`.
-     4. **5 Font di visualizzazione:** `holo-hud`, `cyber-tech`, `minimal-modern`, `tactical-sci`, `high-readability`.
-6. **Provider AI, Modelli & Diagnostica di Sistema:**
-   - Tutte le chiavi API (obbligatoria Google Gemini e opzionali Groq, OpenAI, Anthropic) sono configurate direttamente dall'interfaccia tramite la modale **Chiavi** (`☰ → Chiavi`) e salvate localmente in `memoria_atlas.json`, senza file `.env`.
-   - Selettore `#cfg-model` sotto il nucleo olografico con discovery dinamico via `/api/ai/models` raggruppato per `<optgroup>`.
-   - Diagnostica di sistema in tempo reale (`/api/status`) tramite API native Node.js (CPU, RAM, disco e uptime).
-7. **Riavvio e Spegnimento:**
-   - Menu azioni in alto a destra (`☰`) con tutte le azioni principali, inclusi **Riavvia server** (`POST /api/restart`, reset cache e reload) e **Spegni ATLAS** (modale di conferma dedicata `#shutdown-modal` e `POST /api/shutdown`).
+1. **Desktop Nativo, System Tray & Scorciatoia Opzionale (Tauri 2):**
+   - Finestra desktop nativa con icona nella **System Tray** (clic sinistro per mostrare/nascondere, menu tray per uscita reale, chiusura finestra minimizzata in tray).
+   - **Scorciatoia globale opzionale** (`Ctrl+Shift+Spazio` / `CommandOrControl+Shift+Space`), disattivata di default e attivabile/disattivabile dal menu `☰` su desktop.
+2. **Cervello & Sync Live Multi-Provider (Gemini, Groq, ChatGPT, Claude):**
+   - Unico backend Rust `atlas-core` senza limiti CORS su tutte le piattaforme (con fallback Express in dev browser).
+   - **Sincronizzazione live reale dei modelli** ad ogni avvio e salvataggio delle API Key senza liste hardcoded di fallback, con filtro automatico di modelli non-chat e deprecati e reset pulito dello stato UI.
+   - Streaming in tempo reale (`atlas://chat-stream` su Tauri IPC / SSE su HTTP), ricerca web gratuita (DuckDuckGo HTML + fallback Wikipedia IT) con link alle fonti, toggle **Rapido**/**Profondo**, memoria persistente (`[AZIONE:MEMORIZZA:...]`, `[AZIONE:IMPOSTA_NOME:...]`, `[AZIONE:STATO_PC]`, `[AZIONE:METEO:...]`) e sintesi vocale **Gemini TTS** (`Kore`, `Zephyr`, `Charon`, `Fenrir`, `Puck`) con fallback `speechSynthesis`.
+3. **Interfaccia HUD Modulare (`PluginRegistry`), Notifiche & Meteo Open-Meteo:**
+   - Architettura a plugin estensibile in `frontend/src/core/pluginRegistry.ts` per aggiungere nuove viste, widget sidebar e modali trascinabili senza modificare il core applicativo.
+   - Centro notifiche/log in topbar (`#btn-notifications`) con avviso automatico offline e contatori errori/avvisi.
+   - Widget **Meteo Locale** con Open-Meteo + previsioni 3 giorni + autocomplete + reverse geocoding GPS (Nominatim/BigDataCloud), **Diagnostica Sistema** (`sysinfo`), **Annotazioni** e modale **Aspetto** (`Chiaro`/`Scuro`/`Sistema`, 5 layout, 5 colori, 5 preset font).
+4. **Supporto Smart TV (Fire TV / Android TV / Vega OS) & Android Auto:**
+   - **Modalità TV (10-foot)** con navigazione spaziale telecomando **D-pad** e attivazione automatica su Fire Stick / Fire TV / Android TV / Amazon Vega OS.
+   - **Android Auto** tramite `CarAppService` nativo condiviso con la memoria locale del dispositivo.
 
 ---
 
-## 3. Avvio e Ambiente di Esecuzione
-- **Prerequisiti:** **Node.js 22+** (verificato localmente con `v26.14.0` LTS) e `npm`.
-- **Configurazione chiavi API:** al primo avvio (o dal menu `☰ → Chiavi`), inserire la propria chiave gratuita di Google Gemini (obbligatoria) ed eventualmente le chiavi opzionali di Groq, OpenAI o Anthropic direttamente nella modale, quindi salvare (`memoria_atlas.json` conserva i dati in locale ed è escluso da Git).
-- **Avvio rapido (consigliato):** doppio clic su `avvia_atlas.bat` (Windows), `.\avvia_atlas.ps1` (PowerShell) oppure `./avvia_atlas.sh` (Linux/macOS).
-- **Comandi principali:**
-  - `npm install` *(su Windows PowerShell usare `npm.cmd install` se l'ExecutionPolicy blocca gli script `.ps1`)* — installa le dipendenze Node.js (`express`, `@google/genai`, `typescript`, `@types/*`).
-  - `npm run dev` / `npm start` — avvia il server ATLAS su `http://0.0.0.0:3000`.
-  - `npm run build` / `npm run lint` — verifica i tipi TypeScript (`tsc --noEmit`).
-- **Cartelle e segreti da non sincronizzare su Git:** `node_modules/`, `dist/`, `dists/`, `logs/`, `memoria_atlas.json`, `*.jks`, `*.keystore`, `mobile_android/android/keystore.properties`.
+## 3. Avvio, Sviluppo e Test
+- **Prerequisiti:** **Node.js 22+** (`npm`) per il frontend/server Express; per compilare localmente la shell nativa desktop/Android è necessaria la toolchain **Rust** (`rustup` + build tools C++/Android NDK). Tutte le build ufficiali e i test Rust girano comunque automaticamente su GitHub Actions ad ogni push su `main`.
+- **Configurazione chiavi API:** al primo avvio (o da `☰ → Chiavi`), inserire la chiave Google Gemini e/o quelle opzionali (Groq, OpenAI, Anthropic); vengono salvate solo in locale in `memoria_atlas.json`.
+- **Avvio rapido server web (fallback Node/Express):** doppio clic su `avvia_atlas.bat` (Windows), `.\avvia_atlas.ps1` (PowerShell) oppure `./avvia_atlas.sh` (Linux/macOS), oppure `npm run dev`.
+- **Comandi principali di sviluppo e verifica:**
+  - `npm install` e `npm --prefix frontend install` — installano le dipendenze root e del frontend React 19 + Vite + Tauri CLI.
+  - `npm run dev:ui` — avvia Vite HMR in sviluppo (`http://localhost:5173`) con proxy verso `server.ts`.
+  - `npm run build:ui` / `npm run build:ui:tauri` — compila il bundle React 19 per Express (`static/dist/`) e per Tauri (`frontend/dist/`).
+  - `npm run lint` / `npm run lint:ui` — verifica statica TypeScript (`tsc --noEmit`) su backend Node e frontend React.
+  - `npm run tauri:dev` / `npm run tauri:build` — avvia o compila localmente la finestra nativa Tauri 2 dalla root del repository.
+  - `node src-tauri/android-firetv/patch-android-manifest.mjs --check` — verifica dry-run dell'integrazione Leanback Fire TV e Android Auto.
+  - `cargo test --manifest-path src-tauri/Cargo.toml --workspace` — esegue tutti gli unit test Rust (`atlas-core` + `atlas-ffi`).
+- **Cartelle e segreti da non committare su Git:** `node_modules/`, `frontend/node_modules/`, `frontend/dist/`, `static/dist/`, `src-tauri/target/`, `src-tauri/gen/`, `dist/`, `dists/`, `logs/`, `.env`, `memoria_atlas.json`, `*.jks`, `*.keystore`, `mobile_android/android/keystore.properties`.
 
 ---
 
@@ -185,16 +181,25 @@ Il progetto è strutturato con **Backend API REST (Node.js 22 / Express / TypeSc
 - **Fix WiX Toolset `5.0.2` & Compressione Linux (`.github/workflows/release.yml`, `build_windows_installer.ps1`, `build_linux_packages.sh`):** fissata la versione `5.0.2` di `wix` (risolvendo l'errore `WIX7015` della v7 sull'EULA OSMF) e velocizzata la compressione di `.deb` (`-Zxz -z2`) e `.rpm` (`_binary_payload w2T.xzdio`).
 - **Unificazione Job Windows & Linux (`.github/workflows/release.yml`, `build_windows_installer.ps1`, `build_linux_packages.sh`):** uniti i due job Windows nell'unico job `build-windows` (`Build Windows (.zip / .exe / .msi)`) e i due job Linux nell'unico job `build-linux` (`Build Linux (.tar.gz / .deb / .rpm)`), con i nuovi flag `-SkipPrepare` e `--skip-prepare` per riutilizzare la cartella già preparata senza ripetere `npm ci --omit=dev`.
 
+## 3.22 Aggiornamenti Successivi (02–03/12/2026 — v3.0.0: Architettura Unificata React 19 + Tauri 2 + Rust Core, Fire TV, Android Auto & Amazon Vega OS)
+- **Modali HUD, Widget Dinamici & Sync Modelli Reale (`frontend/`, `src/brain.ts`, `server.ts`):** introdotte le modali trascinabili, il menu dinamico widget/plugin in topbar, la modale unificata Meteo+Previsioni, il centro notifiche dei log e la sincronizzazione live dei modelli ad ogni avvio/salvataggio senza fallback hardcoded e con filtraggio dei modelli deprecati o non testuali.
+- **Fase 1 — Frontend Modulare React 19 + TypeScript + Vite (`frontend/`):** migrata l'interfaccia HUD a React 19 con `PluginRegistry` (`sidebar`/`modal`/`view`), `AtlasTransport`, `HttpTransport` e navigazione 10-foot **Modalità TV D-pad** (`tvNavigation.ts` + `tv.css`), preservando `templates/index.html` per il fallback legacy e iOS.
+- **Fase 2 — Backend Unificato Rust (`atlas-core`) & Shell Nativa Tauri 2 (`src-tauri/`):** creato il crate Rust condiviso `atlas-core` (AI multi-provider SSE, ricerca web, meteo, diagnostica `sysinfo`, memoria atomica e Gemini TTS senza limiti CORS, con 15 unit test), affiancato alla shell Tauri 2 (`TauriTransport`) dotata di finestra nativa, **System Tray** e **scorciatoia globale opzionale** (`capabilities/desktop.json`).
+- **Fase 3 — FFI C-ABI (`atlas-ffi`), Android / Fire TV, Android Auto & Amazon Vega OS:** creato il bridge C-ABI `atlas-ffi` (`atlas_ffi.h`, 2 unit test), lo script post-init `patch-android-manifest.mjs` per Fire TV Leanback e Android Auto, il modulo Kotlin `CarAppService` (`integrations/android-auto/`), il trasporto/bridge C++17 per Amazon Vega OS / Kepler (`integrations/vega-os/`, `VegaTransport`) e le pipeline aggiornate `.github/workflows/tauri-check.yml` e `.github/workflows/release.yml` (verificate 7/7 verdi con pubblicazione del tag `v3.0.0`).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
-- Continuare l'aggiunta di eventuali nuove funzionalità richieste dall'utente.
+- Arricchire ATLAS con nuovi **plugin/widget interattivi** registrati tramite `PluginRegistry` in `frontend/src/ui/plugins/`.
+- Valutare in una fase successiva l'aggiunta del supporto **Apple CarPlay** (al momento tralasciato in favore di Desktop, Android, Fire TV, Vega OS e Android Auto).
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v2.2.1`).
-- **Porting Multipiattaforma (attivo su GitHub Actions):**
-  - **Automazione Cloud Multipiattaforma (GitHub Actions):** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente tutte e 5 le piattaforme su runner gratuiti (`windows-latest`, `ubuntu-latest`, `macos-latest`) e pubblica gli artefatti nella GitHub Release:
-    - **Desktop Windows:** `Atlas-Windows-vX.Y.Z-x64.zip` portabile (`build_windows.ps1`) + `Atlas-Windows-vX.Y.Z-Setup.exe` e `Atlas-Windows-vX.Y.Z-Setup.msi` installer (`build_windows_installer.ps1` + `installer_windows.iss` / `installer_windows.wxs`).
-    - **Desktop Linux:** `Atlas-Linux-vX.Y.Z-x64.tar.gz` portabile (`build_linux.sh`) + `Atlas-Linux-vX.Y.Z-amd64.deb` e `Atlas-Linux-vX.Y.Z-x86_64.rpm` (`build_linux_packages.sh`).
-    - **Mobile Android:** `Atlas-vX.Y.Z.apk` (anche in locale con `build_android.ps1`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.0.0`).
+- **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
+  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica TypeScript, build Vite duale, dry-run Fire TV/Auto, `cargo check --workspace` e tutti i 17 unit test Rust su Linux e Windows.
+  - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
+    - **Desktop Windows (Tauri 2):** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS) e `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX).
+    - **Desktop Linux (Tauri 2):** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm` e `Atlas-Linux-vX.Y.Z-x86_64.AppImage`.
+    - **Desktop macOS (Tauri 2):** `Atlas-macOS-vX.Y.Z-arm64.dmg`.
+    - **Mobile Android + Fire TV (Leanback) + Android Auto:** `Atlas-Android-FireTV-Auto-vX.Y.Z.apk` firmato con i GitHub Secrets.
+    - **Amazon Vega OS / Kepler (nuovi dispositivi Fire TV):** `Atlas-VegaOS-Kit-vX.Y.Z.tar.gz` (`libatlas_ffi.a` ARM64 + header C + bridge C++17 + bundle UI `frontend/dist`).
     - **Mobile iOS:** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest` (opzioni 100% gratuite, senza account Apple Developer a pagamento).
-    - **Desktop macOS:** `Atlas-macOS-vX.Y.Z-arm64.dmg` via `macos-latest`.
