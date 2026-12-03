@@ -101,7 +101,7 @@ jobs:
         shell: pwsh
         run: |
           npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run tauri -- build --bundles nsis,msi
+          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles nsis,msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ver = "${{ steps.ver.outputs.version }}"
           New-Item -ItemType Directory -Force -Path dists/windows | Out-Null
@@ -168,7 +168,7 @@ jobs:
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run tauri -- build --bundles deb,rpm,appimage
+          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage
           mkdir -p dists/linux
           cp src-tauri/target/release/bundle/deb/*.deb "dists/linux/Atlas-Linux-v${VER}-amd64.deb"
           cp src-tauri/target/release/bundle/rpm/*.rpm "dists/linux/Atlas-Linux-v${VER}-x86_64.rpm"
@@ -229,7 +229,7 @@ jobs:
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run tauri -- build --bundles dmg
+          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles dmg
           mkdir -p dists/macos
           cp src-tauri/target/release/bundle/dmg/*.dmg "dists/macos/Atlas-macOS-v${VER}-arm64.dmg"
 
@@ -293,11 +293,12 @@ jobs:
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run tauri -- android init --ci
+          npm run build:ui:tauri
+          node frontend/node_modules/@tauri-apps/cli/tauri.js android init --ci
           node src-tauri/android-firetv/patch-android-manifest.mjs
-          npm --prefix frontend run tauri -- android build --apk
+          node frontend/node_modules/@tauri-apps/cli/tauri.js android build --apk
 
-          UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | head -n 1)"
           if [ -z "$UNSIGNED_APK" ]; then
             echo "::error::Nessun APK generato da Tauri Android build."
             exit 1
@@ -364,6 +365,7 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund

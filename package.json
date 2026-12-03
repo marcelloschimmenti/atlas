@@ -12,8 +12,8 @@
     "build:ui": "npm --prefix frontend run build",
     "build:ui:tauri": "npm --prefix frontend run build:tauri",
     "lint:ui": "npm --prefix frontend run lint",
-    "tauri:dev": "npm --prefix frontend run tauri -- dev",
-    "tauri:build": "npm --prefix frontend run tauri -- build"
+    "tauri:dev": "node frontend/node_modules/@tauri-apps/cli/tauri.js dev",
+    "tauri:build": "node frontend/node_modules/@tauri-apps/cli/tauri.js build"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
