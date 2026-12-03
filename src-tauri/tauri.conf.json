@@ -4,9 +4,9 @@
   "version": "2.2.1",
   "identifier": "com.atlas.assistant",
   "build": {
-    "beforeDevCommand": "node -e \"const fs=require('fs'),cp=require('child_process');const p=fs.existsSync('frontend/package.json');cp.execSync(p?'npm --prefix frontend run dev':'npm run dev',{stdio:'inherit'})\"",
+    "beforeDevCommand": "npm --prefix frontend run dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "node -e \"const fs=require('fs'),cp=require('child_process');const p=fs.existsSync('frontend/package.json');cp.execSync(p?'npm --prefix frontend run build:tauri':'npm run build:tauri',{stdio:'inherit'})\"",
+    "beforeBuildCommand": "npm --prefix frontend run build:tauri",
     "frontendDist": "../frontend/dist"
   },
   "app": {
