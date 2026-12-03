@@ -7,7 +7,7 @@ schema-version = 1
 
 [package]
 title = "ATLAS"
-version = "2.2.1"
+version = "3.0.0"
 id = "com.atlas.assistant"
 
 [components]

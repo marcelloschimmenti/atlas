@@ -18,9 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versione SemVer (es. 2.3.0)"
+        description: "Versione SemVer (es. 3.0.0)"
         required: true
-        default: "2.3.0"
+        default: "3.0.0"
 
 permissions:
   contents: write
