@@ -1,0 +1,929 @@
+/**
+ * ATLAS HUD Frontend - Applicazione Principale React 19
+ *
+ * Coordina trasporto dati, registro plugin/widget, stato nucleo olografico,
+ * chat in streaming SSE, meteo, telemetria, notifiche e personalizzazione HUD.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AtlasPluginContext, type AtlasPluginDataContext } from "../core/atlasContext";
+import { COLORI_HUD, DEFAULT_AI_UID, FONT_HUD, LAYOUTS_HUD } from "../core/constants";
+import { pluginRegistry } from "../core/pluginRegistry";
+import { getTransport } from "../core/transport";
+import { applyTvMode, getSavedTvMode, installTvNavigation } from "../core/tvNavigation";
+import type {
+  CatalogoModelliAi,
+  FattoMemoria,
+  FonteWeb,
+  ImpostazioniComplete,
+  LivelloNotifica,
+  MessaggioChat,
+  ModelloAi,
+  NotificaSistema,
+  OrbState,
+  SystemStats,
+  WeatherData,
+  WeatherSuggestion,
+} from "../core/types";
+import { ChatPanel } from "./components/ChatPanel";
+import { HoloOrb } from "./components/HoloOrb";
+import { Topbar } from "./components/Topbar";
+import { ApiKeysModal } from "./modals/ApiKeysModal";
+import { AppearanceModal, isLightModeActive, type AppearanceConfig } from "./modals/AppearanceModal";
+import { SavedChatsModal } from "./modals/SavedChatsModal";
+import { ShutdownModal } from "./modals/ShutdownModal";
+import { VoicesModal } from "./modals/VoicesModal";
+import { registerBuiltinPlugins } from "./plugins";
+
+// ============================================================================
+// 1. Costanti & Helper Stato Iniziale
+// ============================================================================
+
+const MSG_CHIAVI_API_OFFLINE =
+  "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
+
+function getSalutoIniziale(nomeUtente: string): string {
+  const ora = new Date().getHours();
+  const saluto = ora >= 5 && ora < 13 ? "Buongiorno" : ora >= 13 && ora < 18 ? "Buon pomeriggio" : "Buonasera";
+  return nomeUtente
+    ? `${saluto} ${nomeUtente}. I miei sistemi sono operativi e pronti ad assisterti.`
+    : "Ciao, sono Atlas, il tuo assistente digitale personale! Non ho ancora il piacere di conoscere il tuo nome: come posso chiamarti?";
+}
+
+function nowTimeHHMM(): string {
+  return new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+}
+
+function nowTimeHHMMSS(): string {
+  return new Date().toTimeString().slice(0, 8);
+}
+
+function applyAppearanceToDom(cfg: AppearanceConfig): void {
+  document.body.classList.toggle("mode-light", isLightModeActive(cfg.modeId));
+  LAYOUTS_HUD.forEach((l) => document.body.classList.remove(`layout-${l.id}`));
+  COLORI_HUD.forEach((c) => document.body.classList.remove(`color-${c.id}`));
+  FONT_HUD.forEach((f) => document.body.classList.remove(`font-${f.id}`));
+  if (cfg.layoutId && cfg.layoutId !== "classic") {
+    document.body.classList.add(`layout-${cfg.layoutId}`);
+  }
+  if (cfg.colorId && cfg.colorId !== "holo-cyan") {
+    document.body.classList.add(`color-${cfg.colorId}`);
+  }
+  if (cfg.fontId && cfg.fontId !== "holo-hud") {
+    document.body.classList.add(`font-${cfg.fontId}`);
+  }
+}
+
+// ============================================================================
+// 2. Componente Principale App
+// ============================================================================
+
+/** Componente radice dell'interfaccia olografica HUD di ATLAS. */
+export function App() {
+  registerBuiltinPlugins();
+
+  const [offlineShutdown, setOfflineShutdown] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+
+  // Stato AI & Modelli (parte sempre da elenco vuoto fino a sync completato)
+  const [aiControlsEnabled, setAiControlsEnabled] = useState(false);
+  const [aiOnline, setAiOnline] = useState(false);
+  const [models, setModels] = useState<ModelloAi[]>([]);
+  const [modelsTitle, setModelsTitle] = useState("Sincronizzazione modelli in corso...");
+  const [selectedModelUid, setSelectedModelUid] = useState(DEFAULT_AI_UID);
+  const [fastThinking, setFastThinking] = useState(true);
+
+  // Stato Nucleo & Voce
+  const [orbState, setOrbState] = useState<OrbState>("idle");
+  const [orbLabel, setOrbLabel] = useState("Pronto!");
+  const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Stato Notifiche & Log
+  const [serverNotifs, setServerNotifs] = useState<NotificaSistema[]>([]);
+  const [clientNotifs, setClientNotifs] = useState<NotificaSistema[]>([]);
+  const [offlineNotifDismissed, setOfflineNotifDismissed] = useState(false);
+  const offlineSinceRef = useRef<{ ts: number; ora: string }>({ ts: Date.now(), ora: nowTimeHHMMSS() });
+  const clientSeqRef = useRef(0);
+
+  // Stato Chat & Annotazioni
+  const [messages, setMessages] = useState<MessaggioChat[]>([]);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [facts, setFacts] = useState<FattoMemoria[]>([]);
+
+  // Stato Telemetria & Meteo
+  const [stats, setStats] = useState<SystemStats | null>(null);
+  const [weather, setWeather] = useState<WeatherData | null>(null);
+  const [weatherRefreshing, setWeatherRefreshing] = useState(false);
+  const weatherModeRef = useRef<"auto" | "manual">("auto");
+  const lastWeatherParamsRef = useRef("");
+
+  // Stato Modali & Plugin Aperti
+  const [activePluginModal, setActivePluginModal] = useState<string | null>(null);
+  const [themesOpen, setThemesOpen] = useState(false);
+  const [voicesOpen, setVoicesOpen] = useState(false);
+  const [chatsOpen, setChatsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInfoMsg, setSettingsInfoMsg] = useState("");
+  const [shutdownOpen, setShutdownOpen] = useState(false);
+
+  // Aspetto & Modalita' TV D-pad
+  const [savedAppearance, setSavedAppearance] = useState<AppearanceConfig>({
+    modeId: "scuro",
+    layoutId: "classic",
+    colorId: "holo-cyan",
+    fontId: "holo-hud",
+  });
+  const [tvMode, setTvMode] = useState<boolean>(() => getSavedTvMode());
+  const tvModeRef = useRef(tvMode);
+  tvModeRef.current = tvMode;
+
+  const sidebarPlugins = useMemo(() => pluginRegistry.getBySlot("sidebar"), []);
+  const menuPlugins = useMemo(() => pluginRegistry.getMenuPlugins(), []);
+  const modalPlugins = useMemo(() => pluginRegistry.getBySlot("modal"), []);
+
+  // Registra una notifica client deduplicando quelle identiche consecutive
+  const addClientNotification = useCallback((livello: LivelloNotifica, sorgente: string, messaggio: string) => {
+    const clean = String(messaggio || "").trim();
+    if (!clean) return;
+    setClientNotifs((prev) => {
+      const idx = prev.findIndex((n) => n.livello === livello && n.sorgente === sorgente && n.messaggio === clean);
+      const ora = nowTimeHHMMSS();
+      const ts = Date.now();
+      if (idx !== -1) {
+        const copy = [...prev];
+        const [item] = copy.splice(idx, 1);
+        return [{ ...item, timestamp: ts, ora }, ...copy];
+      }
+      clientSeqRef.current += 1;
+      return [{ id: clientSeqRef.current, livello, sorgente, messaggio: clean, timestamp: ts, ora }, ...prev].slice(0, 50);
+    });
+  }, []);
+
+  const updateOnlineIndicator = useCallback((online: boolean) => {
+    setAiOnline((prev) => {
+      if (!online && prev) {
+        setOfflineNotifDismissed(false);
+        offlineSinceRef.current = { ts: Date.now(), ora: nowTimeHHMMSS() };
+      } else if (online) {
+        setOfflineNotifDismissed(false);
+      }
+      return online;
+    });
+  }, []);
+
+  const refreshNotifications = useCallback(async () => {
+    try {
+      const data = await getTransport().getNotifications();
+      setServerNotifs(Array.isArray(data.items) ? data.items : []);
+    } catch { }
+  }, []);
+
+  const clearAllNotifications = useCallback(async () => {
+    setOfflineNotifDismissed(true);
+    setClientNotifs([]);
+    setServerNotifs([]);
+    try {
+      await getTransport().clearNotifications();
+    } catch { }
+  }, []);
+
+  // Combina notifiche server + client + avviso Offline se mancano chiavi API
+  const mergedNotifications = useMemo(() => {
+    const merged = [...serverNotifs, ...clientNotifs];
+    if (!aiOnline && !offlineNotifDismissed && !merged.some((n) => n.messaggio === MSG_CHIAVI_API_OFFLINE)) {
+      merged.push({
+        id: 0,
+        livello: "error",
+        sorgente: "Chiavi API",
+        messaggio: MSG_CHIAVI_API_OFFLINE,
+        timestamp: offlineSinceRef.current.ts,
+        ora: offlineSinceRef.current.ora,
+      });
+    }
+    merged.sort((a, b) => b.timestamp - a.timestamp || b.id - a.id);
+    return merged;
+  }, [serverNotifs, clientNotifs, aiOnline, offlineNotifDismissed]);
+
+  const healthLevel: "ok" | "warning" | "error" = useMemo(() => {
+    if (!aiOnline) return "error";
+    if (mergedNotifications.some((n) => n.livello === "error")) return "error";
+    if (mergedNotifications.some((n) => n.livello !== "error")) return "warning";
+    return "ok";
+  }, [aiOnline, mergedNotifications]);
+
+  // Applica il catalogo modelli ricevuto ripartendo sempre da stato pulito
+  const applyModelsCatalog = useCallback(
+    (data: CatalogoModelliAi, preferredUid = "") => {
+      const list = data.models || [];
+      const hasKey = Boolean(data.has_api_key);
+      if (!hasKey) {
+        setAiControlsEnabled(false);
+      }
+      if (!hasKey || list.length === 0) {
+        setModels([]);
+        setModelsTitle(
+          !hasKey
+            ? "Inserisci almeno una chiave API per selezionare un modello"
+            : "Nessun modello sincronizzato: verifica le chiavi API",
+        );
+        updateOnlineIndicator(false);
+        refreshNotifications();
+        return;
+      }
+
+      const unique: ModelloAi[] = [];
+      const seen = new Set<string>();
+      for (const m of list) {
+        const uid = m.uid || `gemini::${m.id}`;
+        if (seen.has(uid)) continue;
+        seen.add(uid);
+        unique.push({ ...m, uid });
+      }
+      setModels(unique);
+
+      const normalized = preferredUid && !preferredUid.includes("::") ? `gemini::${preferredUid}` : preferredUid;
+      const targetUid =
+        normalized && seen.has(normalized)
+          ? normalized
+          : seen.has(DEFAULT_AI_UID)
+            ? DEFAULT_AI_UID
+            : unique[0]?.uid || "";
+      setSelectedModelUid(targetUid);
+      setModelsTitle(
+        data.source === "api"
+          ? `Modello AI attivo (${unique.length} modelli disponibili)`
+          : "Nessun modello sincronizzato: verifica le chiavi API",
+      );
+      updateOnlineIndicator(Boolean(data.ai_online));
+      refreshNotifications();
+    },
+    [refreshNotifications, updateOnlineIndicator],
+  );
+
+  const loadAiModels = useCallback(
+    async (preferredUid = "", preloadedCatalog: CatalogoModelliAi | null = null, forceRefresh = false) => {
+      setModels([]);
+      setModelsTitle("Sincronizzazione modelli in corso...");
+      try {
+        const data = preloadedCatalog || (await getTransport().syncModels(forceRefresh));
+        applyModelsCatalog(data, preferredUid);
+      } catch {
+        setModels([]);
+        setModelsTitle("Impossibile sincronizzare l'elenco dei modelli online");
+        updateOnlineIndicator(false);
+        addClientNotification("warning", "Modelli AI", "Impossibile aggiornare l'elenco dei modelli online.");
+      }
+    },
+    [applyModelsCatalog, addClientNotification, updateOnlineIndicator],
+  );
+
+  // Sintesi vocale (Bridge nativo / Gemini TTS / Web Speech fallback)
+  const speakText = useCallback(async (text: string, voiceId: string | null = null) => {
+    if (!text) return;
+    const win = window as unknown as {
+      ATLAS_SPEAK_STANDALONE?: (t: string, onStart: () => void, onEnd: () => void) => void;
+    };
+    if (typeof win.ATLAS_SPEAK_STANDALONE === "function") {
+      win.ATLAS_SPEAK_STANDALONE(
+        text,
+        () => {
+          setOrbState("active");
+          setOrbLabel("ATLAS sta parlando...");
+        },
+        () => setOrbState("idle"),
+      );
+      return;
+    }
+
+    const speakFallback = () => {
+      if (!("speechSynthesis" in window)) {
+        setOrbState("idle");
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = "it-IT";
+        u.onend = () => setOrbState("idle");
+        u.onerror = () => setOrbState("idle");
+        window.speechSynthesis.speak(u);
+      } catch {
+        setOrbState("idle");
+      }
+    };
+
+    try {
+      if (currentAudioRef.current) {
+        currentAudioRef.current.pause();
+        currentAudioRef.current = null;
+      }
+      setOrbState("active");
+      setOrbLabel("ATLAS sta parlando...");
+      const blob = await getTransport().synthesizeTts(text, voiceId);
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      currentAudioRef.current = audio;
+      audio.preload = "auto";
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        setOrbState("idle");
+      };
+      await new Promise<void>((resolve) => {
+        audio.addEventListener("canplaythrough", () => resolve(), { once: true });
+        setTimeout(() => resolve(), 400);
+      });
+      await audio.play();
+    } catch {
+      speakFallback();
+    }
+  }, []);
+
+  // Caricamento memoria & conversazione iniziale
+  const loadMemory = useCallback(async (renderChat = false) => {
+    try {
+      const data = await getTransport().getMemory();
+      setFacts(data.fatti || []);
+      if (renderChat) {
+        const conv = data.conversazione || [];
+        if (conv.length === 0) {
+          const nome = String((window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE || "").trim();
+          setMessages([{ role: "model", text: getSalutoIniziale(nome), time: nowTimeHHMM() }]);
+        } else {
+          setMessages(conv);
+        }
+      }
+    } catch { }
+  }, []);
+
+  // Telemetria sistema
+  const refreshStats = useCallback(async () => {
+    try {
+      const s = await getTransport().getStats();
+      setStats(s);
+    } catch { }
+  }, []);
+
+  // Meteo & Geolocation
+  const fetchWeather = useCallback(async (params = "") => {
+    if (params) lastWeatherParamsRef.current = params;
+    try {
+      const w = await getTransport().getWeather(params);
+      if (params.includes("nome=") && !w.gps) w.manual = true;
+      setWeather(w);
+    } catch { }
+  }, []);
+
+  const loadWeatherByGpsOrDefault = useCallback(
+    async (isRefresh = false) => {
+      if (!isRefresh) await fetchWeather();
+      if (!("geolocation" in navigator)) {
+        if (isRefresh) await fetchWeather(lastWeatherParamsRef.current);
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            await fetchWeather(
+              `lat=${encodeURIComponent(pos.coords.latitude.toFixed(4))}&lon=${encodeURIComponent(pos.coords.longitude.toFixed(4))}`,
+            );
+            resolve();
+          },
+          async () => {
+            if (isRefresh) await fetchWeather(lastWeatherParamsRef.current);
+            resolve();
+          },
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: isRefresh ? 60000 : 300000 },
+        );
+      });
+    },
+    [fetchWeather],
+  );
+
+  const loadWeatherFromSettings = useCallback(
+    async (meteoRaw?: ImpostazioniComplete["meteo"] | null) => {
+      if (!meteoRaw || meteoRaw.modo !== "manuale") {
+        weatherModeRef.current = "auto";
+        await loadWeatherByGpsOrDefault(false);
+        return;
+      }
+      weatherModeRef.current = "manual";
+      if (meteoRaw.lat !== null && meteoRaw.lon !== null) {
+        await fetchWeather(
+          `lat=${encodeURIComponent(meteoRaw.lat)}&lon=${encodeURIComponent(meteoRaw.lon)}&nome=${encodeURIComponent(meteoRaw.nome || meteoRaw.citta || "")}`,
+        );
+      } else if (meteoRaw.citta) {
+        await fetchWeather(`citta=${encodeURIComponent(meteoRaw.citta)}`);
+      } else {
+        await fetchWeather("citta=Palermo");
+      }
+    },
+    [fetchWeather, loadWeatherByGpsOrDefault],
+  );
+
+  const refreshWeather = useCallback(async () => {
+    if (weatherRefreshing) return;
+    setWeatherRefreshing(true);
+    try {
+      if (weatherModeRef.current === "auto" || weather?.gps) {
+        await loadWeatherByGpsOrDefault(true);
+      } else {
+        await fetchWeather(lastWeatherParamsRef.current || "citta=Palermo");
+      }
+    } finally {
+      setWeatherRefreshing(false);
+    }
+  }, [weatherRefreshing, weather?.gps, loadWeatherByGpsOrDefault, fetchWeather]);
+
+  // Intercettore log client e navigazione TV D-pad
+  useEffect(() => {
+    applyTvMode(tvMode);
+    const uninstallTv = installTvNavigation(() => tvModeRef.current);
+
+    const origWarn = console.warn;
+    const origError = console.error;
+    let insideHook = false;
+    const fmt = (args: unknown[]) =>
+      args.map((a) => (a instanceof Error ? a.message : typeof a === "string" ? a : JSON.stringify(a))).join(" ");
+
+    console.warn = (...args: unknown[]) => {
+      if (!insideHook) {
+        insideHook = true;
+        try {
+          addClientNotification("warning", "Browser", fmt(args));
+        } finally {
+          insideHook = false;
+        }
+      }
+      origWarn.apply(console, args);
+    };
+    console.error = (...args: unknown[]) => {
+      if (!insideHook) {
+        insideHook = true;
+        try {
+          addClientNotification("error", "Browser", fmt(args));
+        } finally {
+          insideHook = false;
+        }
+      }
+      origError.apply(console, args);
+    };
+
+    const onWinErr = (ev: ErrorEvent) => {
+      addClientNotification("error", "Frontend", ev.message || "Errore JavaScript non gestito");
+    };
+    const onRej = (ev: PromiseRejectionEvent) => {
+      const r = ev.reason;
+      addClientNotification("error", "Frontend", r instanceof Error ? r.message : String(r || "Promise non gestita"));
+    };
+    window.addEventListener("error", onWinErr);
+    window.addEventListener("unhandledrejection", onRej);
+
+    return () => {
+      uninstallTv();
+      console.warn = origWarn;
+      console.error = origError;
+      window.removeEventListener("error", onWinErr);
+      window.removeEventListener("unhandledrejection", onRej);
+    };
+  }, [addClientNotification, tvMode]);
+
+  // Bootstrap iniziale ATLAS (con sync forzato modelli all'avvio)
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      setModels([]);
+      setModelsTitle("Sincronizzazione modelli in corso...");
+
+      let imp: ImpostazioniComplete | null = null;
+      for (let i = 0; i < 5; i += 1) {
+        try {
+          imp = await getTransport().getSettings(true);
+          break;
+        } catch {
+          if (i < 4) await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+      if (!active) return;
+
+      if (imp) {
+        if (imp.resolved) {
+          (window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE = imp.resolved.nome_utente || "";
+        }
+        setFastThinking(imp.ragionamento_rapido !== false);
+        const appCfg: AppearanceConfig = {
+          modeId: imp.modo_tema || "scuro",
+          layoutId: imp.layout || "classic",
+          colorId: imp.colore || imp.tema || "holo-cyan",
+          fontId: imp.font || "holo-hud",
+        };
+        setSavedAppearance(appCfg);
+        applyAppearanceToDom(appCfg);
+        loadWeatherFromSettings(imp.meteo || null);
+
+        const hasKey = Boolean(imp.resolved?.has_api_key);
+        setAiControlsEnabled(hasKey);
+        const activeUid =
+          imp.resolved?.ai_uid
+          || (imp.ai_provider && imp.ai_model ? `${imp.ai_provider}::${imp.ai_model}` : "")
+          || (imp.gemini_model ? `gemini::${imp.gemini_model}` : DEFAULT_AI_UID);
+
+        const syncedCatalog = imp.resolved?.models_catalog || null;
+        await loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
+        updateOnlineIndicator(Boolean(imp.resolved?.ai_online));
+
+        if (!hasKey) {
+          setSettingsInfoMsg("Configura almeno la chiave Google Gemini (o un altro provider) per iniziare.");
+          setSettingsOpen(true);
+        }
+      } else {
+        setAiControlsEnabled(false);
+        await fetchWeather();
+        await loadAiModels(DEFAULT_AI_UID, null, true);
+        updateOnlineIndicator(false);
+      }
+
+      refreshStats();
+      loadMemory(true);
+      refreshNotifications();
+    };
+
+    init();
+
+    const statsTimer = window.setInterval(() => {
+      refreshStats();
+      refreshNotifications();
+    }, 4000);
+    const weatherTimer = window.setInterval(() => {
+      refreshWeather();
+    }, 600000);
+
+    return () => {
+      active = false;
+      window.clearInterval(statsTimer);
+      window.clearInterval(weatherTimer);
+    };
+  }, [fetchWeather, loadAiModels, loadMemory, loadWeatherFromSettings, refreshNotifications, refreshStats, refreshWeather, updateOnlineIndicator]);
+
+  // Invio messaggio in streaming SSE
+  const sendMessage = useCallback(
+    async (rawText: string) => {
+      const text = rawText.trim();
+      if (!text || !aiControlsEnabled || isStreaming) return;
+      const userMsg: MessaggioChat = { role: "user", text, time: nowTimeHHMM() };
+      const streamId = `stream-${Date.now()}`;
+      setMessages((prev) => [
+        ...prev,
+        userMsg,
+        { id: streamId, role: "model", text: "", time: nowTimeHHMM() },
+      ]);
+      setIsStreaming(true);
+      setOrbState("thinking");
+      setOrbLabel("Sto elaborando...");
+
+      let fontiMeta: FonteWeb[] = [];
+      let fullReply = "";
+      try {
+        await getTransport().streamChat(text, weather, (evt) => {
+          if (evt.type === "meta") {
+            fontiMeta = evt.fonti || [];
+          } else if (evt.type === "delta" && evt.text) {
+            fullReply += evt.text;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === streamId ? { ...m, text: fullReply } : m)),
+            );
+          } else if (evt.type === "done") {
+            fullReply = evt.risposta ?? fullReply;
+            const finalFonti = evt.fonti || fontiMeta;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === streamId ? { id: undefined, role: "model", text: fullReply, time: nowTimeHHMM(), fonti: finalFonti } : m,
+              ),
+            );
+            if (evt.azione?.startsWith("MEMORIZZA")) loadMemory(false);
+            if (evt.nome_utente !== undefined) {
+              (window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE = evt.nome_utente;
+            }
+            speakText(fullReply);
+          } else if (evt.type === "error") {
+            throw new Error(evt.message || "Errore risposta AI");
+          }
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Errore di connessione con il server di ATLAS.";
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === streamId ? { id: undefined, role: "model", text: msg, time: nowTimeHHMM() } : m,
+          ),
+        );
+        addClientNotification("error", "Chat AI", msg);
+        setOrbState("idle");
+      } finally {
+        setIsStreaming(false);
+      }
+    },
+    [aiControlsEnabled, isStreaming, weather, loadMemory, speakText, addClientNotification],
+  );
+
+  // Context dati condivisi per tutti i plugin modulari
+  const pluginDataContext = useMemo<AtlasPluginDataContext>(
+    () => ({
+      stats,
+      refreshStats,
+      facts,
+      addFact: async (testo: string) => {
+        await getTransport().addMemory(testo);
+        await loadMemory(false);
+      },
+      deleteFact: async (id: number) => {
+        await getTransport().deleteMemory(id);
+        await loadMemory(false);
+      },
+      weather,
+      weatherRefreshing,
+      refreshWeather,
+      selectWeatherCity: async (city: string) => {
+        weatherModeRef.current = "manual";
+        await getTransport().saveSettings({ meteo: { modo: "manuale", citta: city, lat: null, lon: null, nome: city } });
+        await fetchWeather(`citta=${encodeURIComponent(city)}`);
+      },
+      selectWeatherSuggestion: async (item: WeatherSuggestion) => {
+        weatherModeRef.current = "manual";
+        await getTransport().saveSettings({
+          meteo: { modo: "manuale", citta: item.name, lat: item.lat, lon: item.lon, nome: item.name },
+        });
+        await fetchWeather(
+          `lat=${encodeURIComponent(item.lat)}&lon=${encodeURIComponent(item.lon)}&nome=${encodeURIComponent(item.name)}`,
+        );
+      },
+      useWeatherGps: async () => {
+        weatherModeRef.current = "auto";
+        await getTransport().saveSettings({ meteo: { modo: "auto", citta: "", lat: null, lon: null, nome: "" } });
+        await loadWeatherByGpsOrDefault(false);
+      },
+      suggestWeatherCities: (q: string) => getTransport().suggestCities(q),
+    }),
+    [stats, refreshStats, facts, loadMemory, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault],
+  );
+
+  if (offlineShutdown) {
+    return (
+      <div className="offline-screen">
+        <div className="brand-title">ATLAS</div>
+        <p style={{ color: "var(--text-dim)", fontSize: "1.1rem" }}>
+          Sistemi spenti correttamente. Puoi chiudere questa scheda.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <AtlasPluginContext.Provider value={pluginDataContext}>
+      <div className="hud-bg-grid" />
+
+      <Topbar
+        notifications={mergedNotifications}
+        menuPlugins={menuPlugins}
+        tvMode={tvMode}
+        restarting={restarting}
+        onRefreshNotifications={refreshNotifications}
+        onClearNotifications={clearAllNotifications}
+        onOpenPlugin={(id) => setActivePluginModal(id)}
+        onOpenThemes={() => setThemesOpen(true)}
+        onOpenVoices={() => setVoicesOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInfoMsg("");
+          setSettingsOpen(true);
+        }}
+        onToggleTvMode={() => {
+          const next = !tvMode;
+          setTvMode(next);
+          applyTvMode(next);
+        }}
+        onRestartServer={async () => {
+          setRestarting(true);
+          setOrbState("thinking");
+          setOrbLabel("Riavvio server ATLAS in corso...");
+          try {
+            await getTransport().restartServer();
+          } catch { }
+          await new Promise((r) => setTimeout(r, 1000));
+          for (let i = 0; i < 75; i += 1) {
+            try {
+              await getTransport().getSettings(false);
+              window.location.reload();
+              return;
+            } catch {
+              await new Promise((r) => setTimeout(r, 400));
+            }
+          }
+          setRestarting(false);
+          setOrbState("idle");
+          addClientNotification("error", "Sistema", "Riavvio non riuscito: controlla il server.");
+        }}
+        onOpenShutdown={() => setShutdownOpen(true)}
+      />
+
+      <main className="hud-grid">
+        <section className="panel-col left-col" id="left-col">
+          {sidebarPlugins.map((plugin) => {
+            const PluginComp = plugin.render;
+            return (
+              <PluginComp
+                key={plugin.id}
+                isOpen={true}
+                onClose={() => {}}
+                onOpenPlugin={(id) => setActivePluginModal(id)}
+              />
+            );
+          })}
+        </section>
+
+        <HoloOrb
+          orbState={orbState}
+          orbLabel={orbLabel}
+          aiOnline={aiOnline}
+          healthLevel={healthLevel}
+          weather={weather}
+          models={models}
+          modelsTitle={modelsTitle}
+          selectedUid={selectedModelUid}
+          aiControlsEnabled={aiControlsEnabled}
+          fastThinking={fastThinking}
+          onOpenWeather={() => setActivePluginModal("weather")}
+          onSelectModel={async (uid) => {
+            setSelectedModelUid(uid);
+            const sep = uid.indexOf("::");
+            const provider = sep !== -1 ? uid.slice(0, sep) : "gemini";
+            const model = sep !== -1 ? uid.slice(sep + 2) : uid;
+            try {
+              await getTransport().saveSettings({ ai_provider: provider, ai_model: model });
+            } catch { }
+          }}
+          onToggleThinking={async () => {
+            if (!aiControlsEnabled) return;
+            const next = !fastThinking;
+            setFastThinking(next);
+            try {
+              await getTransport().saveSettings({ ragionamento_rapido: next });
+            } catch { }
+          }}
+        />
+
+        <ChatPanel
+          messages={messages}
+          aiControlsEnabled={aiControlsEnabled}
+          isStreaming={isStreaming}
+          onSendMessage={sendMessage}
+          onNewChat={async () => {
+            try {
+              await getTransport().newChat();
+              setMessages([{ role: "model", text: "Nuova chat avviata. Come posso aiutarti?", time: nowTimeHHMM(), isSystem: true }]);
+            } catch { }
+          }}
+          onOpenSavedChats={() => setChatsOpen(true)}
+          onClearChat={async () => {
+            try {
+              await getTransport().clearChat();
+              setMessages([
+                {
+                  role: "model",
+                  text: "Cronologia conversazione azzerata. La memoria a lungo termine è intatta.",
+                  time: nowTimeHHMM(),
+                  isSystem: true,
+                },
+              ]);
+            } catch { }
+          }}
+          onEditMessage={async (idx, newText) => {
+            const keepCount = messages.slice(0, idx).filter((m) => !m.isSystem).length;
+            setMessages((prev) => prev.slice(0, idx));
+            try {
+              await getTransport().truncateChat(keepCount);
+            } catch { }
+            await sendMessage(newText);
+          }}
+          onRegenerateMessage={async (idx) => {
+            let userIdx = idx - 1;
+            while (userIdx >= 0 && messages[userIdx].role !== "user") userIdx -= 1;
+            if (userIdx < 0) return;
+            const promptText = messages[userIdx].text;
+            const keepCount = messages.slice(0, userIdx).filter((m) => !m.isSystem).length;
+            setMessages((prev) => prev.slice(0, userIdx));
+            try {
+              await getTransport().truncateChat(keepCount);
+            } catch { }
+            await sendMessage(promptText);
+          }}
+          onForkFromMessage={async (idx) => {
+            const keepCount = messages.slice(0, idx + 1).filter((m) => !m.isSystem).length;
+            try {
+              await getTransport().forkChat(keepCount);
+              setMessages((prev) => [
+                ...prev.slice(0, idx + 1),
+                {
+                  role: "model",
+                  text: "Nuova chat creata da questo punto. Puoi continuare la conversazione qui.",
+                  time: nowTimeHHMM(),
+                  isSystem: true,
+                },
+              ]);
+            } catch { }
+          }}
+          onSaveToNotes={async (text) => {
+            try {
+              await getTransport().addMemory(text);
+              await loadMemory(false);
+            } catch { }
+          }}
+          onSpeakText={(t) => speakText(t)}
+          onVoiceStatus={(state, label) => {
+            setOrbState(state);
+            setOrbLabel(label);
+          }}
+        />
+      </main>
+
+      {/* Plugin Modali Registrati (Sistema, Meteo & futuri plugin) */}
+      {modalPlugins.map((plugin) => {
+        const ModalComp = plugin.render;
+        return (
+          <ModalComp
+            key={plugin.id}
+            isOpen={activePluginModal === plugin.id}
+            onClose={() => setActivePluginModal((cur) => (cur === plugin.id ? null : cur))}
+            onOpenPlugin={(id) => setActivePluginModal(id)}
+          />
+        );
+      })}
+
+      <AppearanceModal
+        isOpen={themesOpen}
+        saved={savedAppearance}
+        onPreview={(cfg) => applyAppearanceToDom(cfg)}
+        onCancel={() => {
+          applyAppearanceToDom(savedAppearance);
+          setThemesOpen(false);
+        }}
+        onSave={async (cfg) => {
+          setSavedAppearance(cfg);
+          applyAppearanceToDom(cfg);
+          await getTransport().saveSettings({
+            modo_tema: cfg.modeId,
+            layout: cfg.layoutId,
+            colore: cfg.colorId,
+            font: cfg.fontId,
+          });
+          setThemesOpen(false);
+        }}
+      />
+
+      <VoicesModal
+        isOpen={voicesOpen}
+        onClose={() => setVoicesOpen(false)}
+        onPreviewVoice={(voiceId) => speakText("Sistemi ATLAS operativi. Come posso aiutarti oggi?", voiceId)}
+      />
+
+      <SavedChatsModal
+        isOpen={chatsOpen}
+        onClose={() => setChatsOpen(false)}
+        onOpenChat={async (chatId) => {
+          const data = await getTransport().openSavedChat(chatId);
+          const conv = data.chat?.messaggi || [];
+          setMessages(conv.length > 0 ? conv : [{ role: "model", text: "Chat caricata. Come posso aiutarti?", time: nowTimeHHMM() }]);
+        }}
+      />
+
+      <ApiKeysModal
+        isOpen={settingsOpen}
+        initialMessage={settingsInfoMsg}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsInfoMsg("");
+        }}
+        onSaved={async (imp) => {
+          setOfflineNotifDismissed(false);
+          setAiControlsEnabled(Boolean(imp.resolved?.has_api_key));
+          const activeUid = imp.resolved?.ai_uid || selectedModelUid || DEFAULT_AI_UID;
+          const syncedCatalog = imp.resolved?.models_catalog || null;
+          await loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
+          await refreshNotifications();
+        }}
+      />
+
+      <ShutdownModal
+        isOpen={shutdownOpen}
+        onClose={() => setShutdownOpen(false)}
+        onConfirm={async () => {
+          setShutdownOpen(false);
+          setOrbState("idle");
+          try {
+            await getTransport().shutdownServer();
+          } catch { }
+          window.open("", "_self");
+          window.close();
+          setOfflineShutdown(true);
+        }}
+      />
+    </AtlasPluginContext.Provider>
+  );
+}

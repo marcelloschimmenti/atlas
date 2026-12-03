@@ -1,0 +1,22 @@
+/**
+ * ATLAS HUD Frontend - Registrazione Centralizzata Plugin Predefiniti
+ *
+ * Registra i widget e le modali built-in nel PluginRegistry all'avvio
+ * dell'applicazione, rendendo immediata l'aggiunta di futuri plugin.
+ */
+
+import { pluginRegistry } from "../../core/pluginRegistry";
+import { annotationsPlugin } from "./annotationsPlugin";
+import { systemPlugin } from "./systemPlugin";
+import { weatherPlugin } from "./weatherPlugin";
+
+let registered = false;
+
+/** Registra una sola volta tutti i plugin integrati di ATLAS. */
+export function registerBuiltinPlugins(): void {
+  if (registered) return;
+  registered = true;
+  pluginRegistry.register(annotationsPlugin);
+  pluginRegistry.register(systemPlugin);
+  pluginRegistry.register(weatherPlugin);
+}

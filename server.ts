@@ -26,6 +26,7 @@ const HOST = "0.0.0.0";
 
 const STATIC_DIR = path.join(brain.BASE_DIR, "static");
 const TEMPLATE_PATH = path.join(brain.BASE_DIR, "templates", "index.html");
+const DIST_TEMPLATE_PATH = path.join(STATIC_DIR, "dist", "index.html");
 
 app.use(express.json({ limit: "2mb" }));
 
@@ -59,7 +60,11 @@ function getAssetVersion(): number {
   try {
     const cssStat = fs.statSync(path.join(STATIC_DIR, "style.css"));
     const jsStat = fs.statSync(path.join(STATIC_DIR, "app.js"));
-    return Math.floor(Math.max(cssStat.mtimeMs, jsStat.mtimeMs) / 1000);
+    let latest = Math.max(cssStat.mtimeMs, jsStat.mtimeMs);
+    if (fs.existsSync(DIST_TEMPLATE_PATH)) {
+      latest = Math.max(latest, fs.statSync(DIST_TEMPLATE_PATH).mtimeMs);
+    }
+    return Math.floor(latest / 1000);
   } catch {
     return Math.floor(Date.now() / 1000);
   }
@@ -67,7 +72,8 @@ function getAssetVersion(): number {
 
 app.get("/", (_req: Request, res: Response) => {
   try {
-    const rawHtml = fs.readFileSync(TEMPLATE_PATH, "utf-8");
+    const templateFile = fs.existsSync(DIST_TEMPLATE_PATH) ? DIST_TEMPLATE_PATH : TEMPLATE_PATH;
+    const rawHtml = fs.readFileSync(templateFile, "utf-8");
     const nomeUtente = brain.ottieniNomeUtente() || "Signore";
     const assetV = String(getAssetVersion());
     const safeJsonNome = JSON.stringify(nomeUtente).replace(/</g, "\\u003c");

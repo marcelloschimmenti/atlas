@@ -7,7 +7,10 @@
     "dev": "node server.ts",
     "build": "tsc --noEmit",
     "start": "node server.ts",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "dev:ui": "npm --prefix frontend run dev",
+    "build:ui": "npm --prefix frontend run build",
+    "lint:ui": "npm --prefix frontend run lint"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

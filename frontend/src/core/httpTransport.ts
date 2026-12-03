@@ -1,0 +1,208 @@
+/**
+ * ATLAS HUD Frontend - Implementazione Trasporto HTTP (`server.ts`)
+ *
+ * Implementa AtlasTransport tramite chiamate `fetch` senza cache (`no-store`)
+ * e lettura incrementale dello stream SSE per la chat in tempo reale.
+ */
+
+import type { AtlasTransport } from "./transport";
+import type {
+  CatalogoModelliAi,
+  ChatSalvataMeta,
+  FattoMemoria,
+  ImpostazioniComplete,
+  MemoriaPayload,
+  NotifichePayload,
+  StreamEvent,
+  SystemStats,
+  VoicesPayload,
+  WeatherData,
+  WeatherSuggestion,
+} from "./types";
+
+// ============================================================================
+// 1. Helper Richieste JSON Anti-Cache
+// ============================================================================
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    cache: "no-store",
+    ...init,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers || {}),
+    },
+  });
+  if (!resp.ok) {
+    let msg = `Errore HTTP ${resp.status}`;
+    try {
+      const errBody = await resp.json();
+      if (errBody && typeof errBody.errore === "string") msg = errBody.errore;
+    } catch { }
+    throw new Error(msg);
+  }
+  return (await resp.json()) as T;
+}
+
+// ============================================================================
+// 2. Implementazione HttpTransport
+// ============================================================================
+
+export class HttpTransport implements AtlasTransport {
+  async getSettings(forceRefresh = false): Promise<ImpostazioniComplete> {
+    const url = forceRefresh ? "/api/settings?force_refresh=1" : "/api/settings";
+    return requestJson<ImpostazioniComplete>(url);
+  }
+
+  async saveSettings(patch: Record<string, unknown>): Promise<ImpostazioniComplete> {
+    return requestJson<ImpostazioniComplete>("/api/settings", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async syncModels(forceRefresh = false): Promise<CatalogoModelliAi> {
+    return requestJson<CatalogoModelliAi>("/api/ai/models", {
+      method: "POST",
+      body: JSON.stringify({ force_refresh: forceRefresh }),
+    });
+  }
+
+  async streamChat(
+    message: string,
+    weatherContext: WeatherData | null,
+    onEvent: (evt: StreamEvent) => void,
+  ): Promise<void> {
+    const resp = await fetch("/api/chat/stream", {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message, weather_context: weatherContext }),
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error("Errore connessione stream AI");
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n\n");
+      buffer = lines.pop() || "";
+      for (const chunk of lines) {
+        const trimmed = chunk.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        try {
+          const evt = JSON.parse(trimmed.slice(5).trim()) as StreamEvent;
+          onEvent(evt);
+        } catch { }
+      }
+    }
+  }
+
+  async clearChat(): Promise<void> {
+    await requestJson("/api/chat/clear", { method: "POST" });
+  }
+
+  async truncateChat(keepCount: number): Promise<void> {
+    await requestJson("/api/chat/truncate", {
+      method: "POST",
+      body: JSON.stringify({ keep_count: keepCount }),
+    });
+  }
+
+  async forkChat(keepCount: number): Promise<void> {
+    await requestJson("/api/chat/fork", {
+      method: "POST",
+      body: JSON.stringify({ keep_count: keepCount }),
+    });
+  }
+
+  async getSavedChats(): Promise<{ chats: ChatSalvataMeta[]; active_id?: string | null }> {
+    return requestJson("/api/chats");
+  }
+
+  async newChat(): Promise<{ ok: boolean; salvata?: ChatSalvataMeta | null }> {
+    return requestJson("/api/chats/new", { method: "POST" });
+  }
+
+  async openSavedChat(chatId: string): Promise<{ ok: boolean; chat?: ChatSalvataMeta }> {
+    return requestJson(`/api/chats/${encodeURIComponent(chatId)}/open`, { method: "POST" });
+  }
+
+  async deleteSavedChat(chatId: string): Promise<{ eliminata: boolean }> {
+    return requestJson(`/api/chats/${encodeURIComponent(chatId)}`, { method: "DELETE" });
+  }
+
+  async getMemory(): Promise<MemoriaPayload> {
+    return requestJson("/api/memory");
+  }
+
+  async addMemory(testo: string): Promise<FattoMemoria> {
+    return requestJson("/api/memory", {
+      method: "POST",
+      body: JSON.stringify({ testo }),
+    });
+  }
+
+  async deleteMemory(fattoId: number): Promise<void> {
+    await requestJson(`/api/memory/${fattoId}`, { method: "DELETE" });
+  }
+
+  async getStats(): Promise<SystemStats> {
+    return requestJson("/api/status");
+  }
+
+  async getWeather(params = ""): Promise<WeatherData> {
+    const url = params ? `/api/weather?${params}` : "/api/weather";
+    return requestJson<WeatherData>(url);
+  }
+
+  async suggestCities(query: string): Promise<WeatherSuggestion[]> {
+    return requestJson(`/api/weather/suggest?q=${encodeURIComponent(query)}`);
+  }
+
+  async getVoices(): Promise<VoicesPayload> {
+    return requestJson("/api/voices");
+  }
+
+  async selectVoice(voiceId: string): Promise<{ ok: boolean; current: string }> {
+    return requestJson("/api/voices/select", {
+      method: "POST",
+      body: JSON.stringify({ voice: voiceId }),
+    });
+  }
+
+  async synthesizeTts(text: string, voiceId: string | null = null): Promise<Blob> {
+    const payload = voiceId ? { text, voice: voiceId } : { text };
+    const resp = await fetch("/api/tts", {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      throw new Error(`Errore TTS HTTP ${resp.status}`);
+    }
+    return await resp.blob();
+  }
+
+  async getNotifications(): Promise<NotifichePayload> {
+    return requestJson("/api/notifications");
+  }
+
+  async clearNotifications(): Promise<NotifichePayload> {
+    return requestJson("/api/notifications/clear", { method: "POST" });
+  }
+
+  async restartServer(): Promise<void> {
+    await fetch("/api/restart", { method: "POST", cache: "no-store" });
+  }
+
+  async shutdownServer(): Promise<void> {
+    await fetch("/api/shutdown", { method: "POST", cache: "no-store" });
+  }
+}

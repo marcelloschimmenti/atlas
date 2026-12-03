@@ -13,7 +13,9 @@ mobile_android/android/keystore.properties
 
 # === 2. Dipendenze, cache e build Node.js / TypeScript ===
 node_modules/
+frontend/node_modules/
 dist/
+static/dist/
 *.tsbuildinfo
 *.log
 

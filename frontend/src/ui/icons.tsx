@@ -1,0 +1,333 @@
+/**
+ * ATLAS HUD Frontend - Icone Vettoriali & Helper Atmosfera Meteo
+ *
+ * Raccoglie le icone SVG inline dell'HUD e i componenti meteo animabili
+ * con ID gradiente univoci per ogni istanza renderizzata.
+ */
+
+import { useId } from "react";
+
+// ============================================================================
+// 1. Helper Classificazione & Fase Giorno Meteo
+// ============================================================================
+
+export type WeatherCondition =
+  | "clear"
+  | "partly-cloudy"
+  | "cloudy"
+  | "rain"
+  | "storm"
+  | "snow"
+  | "fog";
+
+export interface WeatherPhase {
+  id: "alba" | "mattina" | "pomeriggio" | "sera" | "notte";
+  label: string;
+  isNight: boolean;
+}
+
+/** Determina la fascia oraria corrente per adattare sole/luna nelle icone meteo. */
+export function getWeatherPhase(date = new Date()): WeatherPhase {
+  const mins = date.getHours() * 60 + date.getMinutes();
+  if (mins >= 330 && mins < 510) return { id: "alba", label: "Alba", isNight: false };
+  if (mins >= 510 && mins < 750) return { id: "mattina", label: "Mattina", isNight: false };
+  if (mins >= 750 && mins < 1050) return { id: "pomeriggio", label: "Pomeriggio", isNight: false };
+  if (mins >= 1050 && mins < 1230) return { id: "sera", label: "Sera", isNight: true };
+  return { id: "notte", label: "Notte", isNight: true };
+}
+
+/** Classifica il codice WWO o la descrizione testuale in una condizione grafica. */
+export function classifyWeatherCondition(weatherCode?: string | number, desc = ""): WeatherCondition {
+  const code = Number(weatherCode);
+  const d = (desc || "").toLowerCase();
+  if ([200, 386, 389, 392, 395].includes(code) || d.includes("temporal") || d.includes("thunder")) {
+    return "storm";
+  }
+  if (
+    [179, 227, 230, 323, 326, 329, 332, 335, 338, 368, 371, 374, 377].includes(code)
+    || d.includes("neve")
+    || d.includes("snow")
+  ) {
+    return "snow";
+  }
+  if (
+    [176, 263, 266, 281, 284, 293, 296, 299, 302, 305, 308, 311, 314, 317, 320, 353, 356, 359, 362, 365].includes(code)
+    || d.includes("piogg")
+    || d.includes("rovesc")
+    || d.includes("rain")
+    || d.includes("drizzle")
+  ) {
+    return "rain";
+  }
+  if ([143, 248, 260].includes(code) || d.includes("nebbi") || d.includes("foschi") || d.includes("fog") || d.includes("mist")) {
+    return "fog";
+  }
+  if ([119, 122].includes(code) || d.includes("nuvolos") || d.includes("copert") || d.includes("overcast")) {
+    return "cloudy";
+  }
+  if (code === 116 || d.includes("poco nuvol") || d.includes("parzial") || d.includes("partly")) {
+    return "partly-cloudy";
+  }
+  return "clear";
+}
+
+/** Restituisce l'emoji sintetica per il banner `#weather-mini` sotto il nucleo. */
+export function getWeatherMiniEmoji(condition: WeatherCondition, isNight: boolean): string {
+  if (condition === "clear") return isNight ? "🌙" : "☀️";
+  if (condition === "partly-cloudy") return isNight ? "☁️" : "⛅";
+  if (condition === "cloudy") return "☁️";
+  if (condition === "rain") return "🌧️";
+  if (condition === "storm") return "⛈️";
+  if (condition === "snow") return "❄️";
+  return "🌫️";
+}
+
+/** Renderizza l'icona meteo SVG vettoriale ad alta definizione. */
+export function WeatherSvgIcon({ condition, isNight }: { condition: WeatherCondition; isNight: boolean }) {
+  const uid = useId().replace(/:/g, "");
+  const sunId = `sun-${uid}`;
+  const cloudId = `cloud-${uid}`;
+  const darkCloudId = `dcloud-${uid}`;
+
+  const cloudPath = (fill: string) => (
+    <path d="M18 46h28a10 10 0 0 0 1-20 13 13 0 0 0-25-3 9 9 0 0 0-4 23z" fill={fill} />
+  );
+
+  return (
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <defs>
+        <radialGradient id={sunId} cx="40%" cy="35%">
+          <stop offset="0%" stopColor="#fef08a" />
+          <stop offset="60%" stopColor="#f59e0b" />
+          <stop offset="100%" stopColor="#d97706" />
+        </radialGradient>
+        <linearGradient id={cloudId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#f8fafc" />
+          <stop offset="100%" stopColor="#94a3b8" />
+        </linearGradient>
+        <linearGradient id={darkCloudId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#94a3b8" />
+          <stop offset="100%" stopColor="#475569" />
+        </linearGradient>
+      </defs>
+
+      {condition === "clear" && isNight && (
+        <>
+          <path d="M36 14a16 16 0 1 0 18 22 13 13 0 0 1-18-22z" fill="#e2e8f0" stroke="#bae6fd" strokeWidth="1" />
+          <circle cx="48" cy="16" r="1.6" fill="#fff" />
+          <circle cx="16" cy="20" r="1.2" fill="#bae6fd" />
+        </>
+      )}
+
+      {condition === "clear" && !isNight && (
+        <>
+          <g stroke="#fbbf24" strokeWidth="2.4" strokeLinecap="round">
+            <line x1="32" y1="9" x2="32" y2="14" />
+            <line x1="32" y1="50" x2="32" y2="55" />
+            <line x1="9" y1="32" x2="14" y2="32" />
+            <line x1="50" y1="32" x2="55" y2="32" />
+            <line x1="16" y1="16" x2="20" y2="20" />
+            <line x1="44" y1="44" x2="48" y2="48" />
+            <line x1="48" y1="16" x2="44" y2="20" />
+            <line x1="20" y1="44" x2="16" y2="48" />
+          </g>
+          <circle cx="32" cy="32" r="13" fill={`url(#${sunId})`} />
+        </>
+      )}
+
+      {condition === "partly-cloudy" && (
+        <>
+          {isNight
+            ? <path d="M40 10a11 11 0 1 0 12 15 9 9 0 0 1-12-15z" fill="#e2e8f0" />
+            : <circle cx="42" cy="22" r="9.5" fill={`url(#${sunId})`} />}
+          {cloudPath(`url(#${cloudId})`)}
+        </>
+      )}
+
+      {condition === "cloudy" && (
+        <>
+          {cloudPath(`url(#${darkCloudId})`)}
+          <g transform="translate(4,4)">{cloudPath(`url(#${cloudId})`)}</g>
+        </>
+      )}
+
+      {condition === "rain" && (
+        <>
+          {cloudPath(`url(#${darkCloudId})`)}
+          <g stroke="#38bdf8" strokeWidth="2.5" strokeLinecap="round">
+            <line x1="22" y1="49" x2="19" y2="57" />
+            <line x1="32" y1="49" x2="29" y2="57" />
+            <line x1="42" y1="49" x2="39" y2="57" />
+          </g>
+        </>
+      )}
+
+      {condition === "storm" && (
+        <>
+          {cloudPath(`url(#${darkCloudId})`)}
+          <polygon points="33,44 25,54 31,54 28,62 39,50 33,50" fill="#facc15" />
+        </>
+      )}
+
+      {condition === "snow" && (
+        <>
+          {cloudPath(`url(#${cloudId})`)}
+          <g fill="#e0f2fe">
+            <circle cx="22" cy="52" r="2.3" />
+            <circle cx="32" cy="55" r="2.5" />
+            <circle cx="42" cy="52" r="2.3" />
+          </g>
+        </>
+      )}
+
+      {condition === "fog" && (
+        <>
+          {cloudPath(`url(#${darkCloudId})`)}
+          <g stroke="#cbd5e1" strokeWidth="2.4" strokeLinecap="round">
+            <line x1="14" y1="51" x2="50" y2="51" />
+            <line x1="18" y1="57" x2="46" y2="57" />
+          </g>
+        </>
+      )}
+    </svg>
+  );
+}
+
+// ============================================================================
+// 2. Icone SVG HUD Riutilizzabili
+// ============================================================================
+
+export function IconClose() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+      <line x1="18" y1="6" x2="6" y2="18" />
+      <line x1="6" y1="6" x2="18" y2="18" />
+    </svg>
+  );
+}
+
+export function IconBell() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    </svg>
+  );
+}
+
+export function IconWidgetsGrid() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+      <rect x="3" y="14" width="7" height="7" rx="1.5" />
+    </svg>
+  );
+}
+
+export function IconMenuLines() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+      <line x1="4" y1="6" x2="20" y2="6" />
+      <line x1="4" y1="12" x2="20" y2="12" />
+      <line x1="4" y1="18" x2="20" y2="18" />
+    </svg>
+  );
+}
+
+export function IconPulse() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+    </svg>
+  );
+}
+
+export function IconWeatherSun() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M19.07 4.93l-1.41 1.41M15.947 12.65a4 4 0 0 0-5.925-4.128" />
+      <path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z" />
+    </svg>
+  );
+}
+
+export function IconNotes() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+      <polyline points="14 2 14 8 20 8" />
+      <line x1="8" y1="13" x2="16" y2="13" />
+      <line x1="8" y1="17" x2="13" y2="17" />
+    </svg>
+  );
+}
+
+export function IconPalette() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+      <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+      <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+      <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+      <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+    </svg>
+  );
+}
+
+export function IconMic() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+      <line x1="12" y1="19" x2="12" y2="22" />
+    </svg>
+  );
+}
+
+export function IconKey() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="7.5" cy="15.5" r="5.5" />
+      <path d="m21 2-9.6 9.6" />
+      <path d="m15.5 7.5 3 3L22 7l-3-3" />
+    </svg>
+  );
+}
+
+export function IconTv() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="7" width="20" height="14" rx="2" />
+      <polyline points="17 2 12 7 7 2" />
+    </svg>
+  );
+}
+
+export function IconRefresh() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </svg>
+  );
+}
+
+export function IconPower() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+      <line x1="12" y1="2" x2="12" y2="12" />
+    </svg>
+  );
+}
+
+export function IconTrash() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+    </svg>
+  );
+}

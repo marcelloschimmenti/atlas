@@ -1,0 +1,218 @@
+/**
+ * ATLAS HUD Frontend - Tipi e Interfacce di Dominio
+ *
+ * Definisce i modelli dati condivisi tra trasporto backend/Tauri,
+ * store applicativo, plugin modulari e componenti React 19.
+ */
+
+// ============================================================================
+// 1. Tipi Conversazione, Memoria & AI
+// ============================================================================
+
+export interface FonteWeb {
+  title: string;
+  url: string;
+}
+
+export interface MessaggioChat {
+  id?: string;
+  role: "user" | "model";
+  text: string;
+  time: string;
+  fonti?: FonteWeb[];
+  isSystem?: boolean;
+}
+
+export interface ChatSalvataMeta {
+  id: string;
+  titolo: string;
+  creata_il?: string;
+  aggiornata_il?: string;
+  count?: number;
+  messaggi?: MessaggioChat[];
+}
+
+export interface FattoMemoria {
+  id: number;
+  data: string;
+  testo: string;
+}
+
+export interface MemoriaPayload {
+  fatti: FattoMemoria[];
+  conversazione: MessaggioChat[];
+  chat_salvate?: ChatSalvataMeta[];
+  chat_attiva_id?: string | null;
+}
+
+export interface ModelloAi {
+  uid: string;
+  provider: string;
+  provider_label: string;
+  id: string;
+  label: string;
+}
+
+export interface ProviderStato {
+  configured: boolean;
+  source?: string;
+  count: number;
+  error: string | null;
+}
+
+export interface CatalogoModelliAi {
+  models: ModelloAi[];
+  providers_status?: Record<string, ProviderStato>;
+  source: string;
+  has_api_key: boolean;
+  ai_online: boolean;
+}
+
+export interface StreamEvent {
+  type: "meta" | "delta" | "done" | "error";
+  text?: string;
+  risposta?: string;
+  fonti?: FonteWeb[];
+  azione?: string | null;
+  nome_utente?: string;
+  message?: string;
+}
+
+// ============================================================================
+// 2. Tipi Meteo, Sistema, Voci & Notifiche
+// ============================================================================
+
+export interface MeteoSetting {
+  modo: "auto" | "manuale";
+  citta: string;
+  lat: number | null;
+  lon: number | null;
+  nome: string;
+}
+
+export interface WeatherForecastDay {
+  date: string;
+  min_c: number | string;
+  max_c: number | string;
+  desc: string;
+  weather_code: string;
+  rain_chance: number;
+  wind_kmph: number | string;
+}
+
+export interface WeatherData {
+  citta: string;
+  temp_c: number | string;
+  feels_like_c: number | string;
+  humidity: number | string;
+  wind_kmph: number | string;
+  desc: string;
+  weather_code?: string;
+  gps: boolean;
+  manual?: boolean;
+  forecast: WeatherForecastDay[];
+  ok: boolean;
+}
+
+export interface WeatherSuggestion {
+  name: string;
+  admin1: string;
+  country: string;
+  lat: number;
+  lon: number;
+}
+
+export interface SystemStats {
+  cpu: number;
+  cpu_mode?: string;
+  ram_percent: number;
+  ram_used_gb: number;
+  ram_total_gb: number;
+  disk_used_gb: number;
+  disk_total_gb: number;
+  battery_percent: number | null;
+  battery_plugged: boolean;
+  uptime_seconds?: number;
+}
+
+export interface VoiceItem {
+  id: string;
+  label: string;
+}
+
+export interface VoicesPayload {
+  voices: VoiceItem[];
+  current: string;
+}
+
+export type LivelloNotifica = "warning" | "error";
+
+export interface NotificaSistema {
+  id: number;
+  livello: LivelloNotifica;
+  sorgente: string;
+  messaggio: string;
+  timestamp: number;
+  ora: string;
+}
+
+export interface NotifichePayload {
+  items: NotificaSistema[];
+  counts: {
+    error: number;
+    warning: number;
+    total: number;
+  };
+  level: "ok" | "warning" | "error";
+}
+
+// ============================================================================
+// 3. Tipi Impostazioni & Personalizzazione HUD
+// ============================================================================
+
+export interface ImpostazioniRisolte {
+  nome_utente: string;
+  nome_sistema: string;
+  nome_richiesto: boolean;
+  ai_provider: string;
+  ai_model: string;
+  ai_uid: string;
+  gemini_model: string;
+  citta_default: string;
+  meteo_valido: boolean;
+  has_api_key: boolean;
+  ai_online: boolean;
+  models_catalog?: CatalogoModelliAi;
+  providers: {
+    gemini: boolean;
+    groq: boolean;
+    openai: boolean;
+    anthropic: boolean;
+  };
+}
+
+export interface ImpostazioniComplete {
+  voce: string;
+  voce_attiva: boolean;
+  ragionamento_rapido: boolean;
+  modo_tema: string;
+  layout: string;
+  colore: string;
+  tema?: string;
+  font: string;
+  ai_provider: string;
+  ai_model: string;
+  gemini_model: string;
+  gemini_api_key: string;
+  groq_api_key: string;
+  openai_api_key: string;
+  anthropic_api_key: string;
+  nome_utente: string;
+  citta_default: string;
+  meteo: MeteoSetting;
+  resolved?: ImpostazioniRisolte;
+}
+
+export type ApiKeyFieldId = "gemini_api_key" | "groq_api_key" | "openai_api_key" | "anthropic_api_key";
+export type KeyValidationState = "empty" | "valid" | "invalid";
+export type OrbState = "idle" | "active" | "thinking";
