@@ -1,0 +1,84 @@
+/**
+ * ATLAS HUD Frontend - Astrazione Trasporto Dati (Backend / Tauri / Vega)
+ *
+ * Isola la UI e gli hook React 19 dal canale di comunicazione sottostante:
+ * nella Fase 1 usa HttpTransport verso Express, mentre in Fase 2/3 verra'
+ * sostituito con TauriTransport (IPC Rust) o TurboModule Vega OS senza modificare la UI.
+ */
+
+import type {
+  CatalogoModelliAi,
+  ChatSalvataMeta,
+  FattoMemoria,
+  ImpostazioniComplete,
+  MemoriaPayload,
+  NotifichePayload,
+  StreamEvent,
+  SystemStats,
+  VoicesPayload,
+  WeatherData,
+  WeatherSuggestion,
+} from "./types";
+import { HttpTransport } from "./httpTransport";
+import { isTauriRuntime, TauriTransport } from "./tauriTransport";
+import { isVegaRuntime, VegaTransport } from "./vegaTransport";
+
+// ============================================================================
+// 1. Contratto Unificato AtlasTransport
+// ============================================================================
+
+export interface AtlasTransport {
+  getSettings(forceRefresh?: boolean): Promise<ImpostazioniComplete>;
+  saveSettings(patch: Record<string, unknown>): Promise<ImpostazioniComplete>;
+  syncModels(forceRefresh?: boolean): Promise<CatalogoModelliAi>;
+  streamChat(
+    message: string,
+    weatherContext: WeatherData | null,
+    onEvent: (evt: StreamEvent) => void,
+  ): Promise<void>;
+  clearChat(): Promise<void>;
+  truncateChat(keepCount: number): Promise<void>;
+  forkChat(keepCount: number): Promise<void>;
+  getSavedChats(): Promise<{ chats: ChatSalvataMeta[]; active_id?: string | null }>;
+  newChat(): Promise<{ ok: boolean; salvata?: ChatSalvataMeta | null }>;
+  openSavedChat(chatId: string): Promise<{ ok: boolean; chat?: ChatSalvataMeta }>;
+  deleteSavedChat(chatId: string): Promise<{ eliminata: boolean }>;
+  getMemory(): Promise<MemoriaPayload>;
+  addMemory(testo: string): Promise<FattoMemoria>;
+  deleteMemory(fattoId: number): Promise<void>;
+  getStats(): Promise<SystemStats>;
+  getWeather(params?: string): Promise<WeatherData>;
+  suggestCities(query: string): Promise<WeatherSuggestion[]>;
+  getVoices(): Promise<VoicesPayload>;
+  selectVoice(voiceId: string): Promise<{ ok: boolean; current: string }>;
+  synthesizeTts(text: string, voiceId?: string | null): Promise<Blob>;
+  getNotifications(): Promise<NotifichePayload>;
+  clearNotifications(): Promise<NotifichePayload>;
+  restartServer(): Promise<void>;
+  shutdownServer(): Promise<void>;
+  isDesktopNative?(): boolean;
+  setGlobalShortcut?(
+    enabled: boolean,
+    shortcut?: string,
+  ): Promise<{ ok: boolean; enabled: boolean; shortcut: string; error?: string }>;
+}
+
+// ============================================================================
+// 2. Registro Trasporto Attivo
+// ============================================================================
+
+let activeTransport: AtlasTransport = isTauriRuntime()
+  ? new TauriTransport()
+  : isVegaRuntime()
+    ? new VegaTransport()
+    : new HttpTransport();
+
+/** Restituisce l'istanza corrente di AtlasTransport (HTTP, Tauri IPC o Bridge nativo). */
+export function getTransport(): AtlasTransport {
+  return activeTransport;
+}
+
+/** Sostituisce il trasporto attivo (usato da Tauri 2 o dal runtime Vega OS). */
+export function setTransport(transport: AtlasTransport): void {
+  activeTransport = transport;
+}

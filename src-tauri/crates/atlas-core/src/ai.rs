@@ -1,0 +1,1217 @@
+//! ATLAS Core - Motore AI Streaming SSE, Ricerca Web, Azioni e Gemini TTS
+//!
+//! Gestisce i connettori HTTP/SSE nativi verso Google Gemini, Groq, OpenAI
+//! e Anthropic senza limiti CORS, oltre alla ricerca web DuckDuckGo/Wikipedia,
+//! alle azioni contestuali e alla sintesi vocale WAV tramite Gemini TTS.
+
+use crate::models::ModelliService;
+use crate::notifications::RegistroNotifiche;
+use crate::storage::{
+    chiave_valida, format_date_time_now, normalize_voice_id, stile_voce_gemini, MemoriaStore,
+};
+use crate::system::SistemaService;
+use crate::types::{
+    AtlasError, AtlasResult, FonteWeb, MemoriaAtlas, MessaggioChat, StreamEvent, ValoreMetrico,
+    WeatherData,
+};
+use crate::weather::MeteoService;
+use base64::Engine;
+use futures_util::StreamExt;
+use regex::Regex;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+// ============================================================================
+// 1. Costanti & Regex di Dominio
+// ============================================================================
+
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+fn re_ricerca() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\[RICERCA:([^\]]+)\]").expect("regex ricerca valida"))
+}
+
+fn re_ricerca_all() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\[RICERCA:[^\]]*\]").expect("regex ricerca all valida"))
+}
+
+fn re_azione() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\[AZIONE:([^\]]+)\]").expect("regex azione valida"))
+}
+
+fn re_azione_all() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\[AZIONE:[^\]]*\]").expect("regex azione all valida"))
+}
+
+fn re_html_tags() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("regex html tags valida"))
+}
+
+fn re_ddg_title() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?is)class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+            .expect("regex ddg title valida")
+    })
+}
+
+fn re_ddg_snippet() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?is)class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>"#)
+            .expect("regex ddg snippet valida")
+    })
+}
+
+// ============================================================================
+// 2. Strutture Risposta & Servizio AI
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct RisultatoRicercaWeb {
+    pub title: String,
+    pub snippet: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone)]
+struct TurnoAi {
+    role: String,
+    text: String,
+}
+
+pub struct AiService {
+    client: reqwest::Client,
+    no_thinking_models: Mutex<HashSet<String>>,
+}
+
+// ============================================================================
+// 3. Helper Formattazione Prompt, HTML, Stream & WAV
+// ============================================================================
+
+fn format_metrico(v: &ValoreMetrico) -> String {
+    match v {
+        ValoreMetrico::Intero(n) => n.to_string(),
+        ValoreMetrico::Decimale(f) => format!("{f:.1}"),
+        ValoreMetrico::Testo(s) => s.clone(),
+    }
+}
+
+fn formatta_contesto_meteo(weather_opt: Option<&WeatherData>) -> String {
+    let Some(w) = weather_opt else {
+        return "Località GPS non disponibile al momento.".to_string();
+    };
+    if !w.ok {
+        return "Località GPS non disponibile al momento.".to_string();
+    }
+    if !w.gps && !w.manual.unwrap_or(false) {
+        return "Località GPS non ancora rilevata.".to_string();
+    }
+    let citta = if w.citta.trim().is_empty() {
+        "Località attuale"
+    } else {
+        w.citta.as_str()
+    };
+    let origine = if w.gps {
+        "GPS"
+    } else {
+        "impostazione manuale"
+    };
+    let mut righe = vec![
+        format!("Località attuale ({origine}): {citta}."),
+        format!(
+            "Meteo attuale: {}°C (percepita {}°C), {}, umidità {}%, vento {} km/h.",
+            format_metrico(&w.temp_c),
+            format_metrico(&w.feels_like_c),
+            w.desc,
+            format_metrico(&w.humidity),
+            format_metrico(&w.wind_kmph)
+        ),
+    ];
+    if !w.forecast.is_empty() {
+        let prev: Vec<String> = w
+            .forecast
+            .iter()
+            .take(3)
+            .map(|d| {
+                format!(
+                    "{}: {} ({}°/{}°C, pioggia {}%, vento {} km/h)",
+                    d.date,
+                    d.desc,
+                    format_metrico(&d.min_c),
+                    format_metrico(&d.max_c),
+                    d.rain_chance,
+                    format_metrico(&d.wind_kmph)
+                )
+            })
+            .collect();
+        righe.push(format!("Previsioni prossimi giorni: {}", prev.join("; ")));
+    }
+    righe.join("\n")
+}
+
+fn build_system_instruction(
+    mem: &MemoriaAtlas,
+    weather_opt: Option<&WeatherData>,
+) -> String {
+    let nome_utente = mem.impostazioni.nome_utente.trim();
+    let ora_attuale = format_date_time_now();
+    let fatti_testo = if mem.fatti.is_empty() {
+        "Nessun fatto memorizzato al momento.".to_string()
+    } else {
+        mem.fatti
+            .iter()
+            .rev()
+            .take(20)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|f| format!("- {}", f.testo))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let istruzione_nome = if nome_utente.is_empty() {
+        "Non conosci ancora il nome dell'utente. Se l'utente si presenta o dice come chiamarlo, rispondi chiamandolo con quel nome e aggiungi alla fine della risposta: [AZIONE:IMPOSTA_NOME:NomeUtente]".to_string()
+    } else {
+        format!(
+            "L'utente si chiama '{nome_utente}'. Conosci il suo nome, ma NON pronunciare né scrivere mai il suo nome nelle risposte (nemmeno nei saluti), a meno che non te lo chieda esplicitamente."
+        )
+    };
+
+    let contesto_meteo = formatta_contesto_meteo(weather_opt);
+
+    format!(
+        "Sei ATLAS, un assistente personale AI elegante, brillante e preciso. \
+Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre utile. \
+{istruzione_nome} Data e ora attuali: {ora_attuale}.\n\n\
+POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n\
+MEMORIA A LUNGO TERMINE (fatti e preferenze dell'utente):\n{fatti_testo}\n\n\
+REGOLE DI RAGIONAMENTO:\n\
+- Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).\n\
+- Se l'utente chiede che tempo fa o le previsioni senza specificare una città: se in POSIZIONE E METEO LOCALE hai i dati della località attuale, usali direttamente per rispondere; se invece la località GPS non è disponibile, chiedi gentilmente di quale località desidera le previsioni.\n\
+- Se la domanda richiede altre informazioni aggiornate, notizie, meteo di una città diversa o dati reali dal web che non conosci con certezza, rispondi SOLO con: [RICERCA:query ottimizzata per Google/DuckDuckGo]\n\
+- Se l'utente ti chiede di ricordare qualcosa di personale, preferenze o appunti, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]\n\
+- Se l'utente chiede di eseguire un comando sul PC, aggiungi alla fine uno di questi tag:\n\
+  [AZIONE:APRI_APP:nome] (notepad, calc, explorer, chrome, edge, paint)\n\
+  [AZIONE:APRI_URL:https://...]\n\
+  [AZIONE:STATO_PC]\n\
+  [AZIONE:METEO:citta]\n"
+    )
+}
+
+fn decode_html_entities(input: &str) -> String {
+    let no_tags = re_html_tags().replace_all(input, "");
+    let replaced = no_tags
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ");
+    replaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clean_ddg_url(raw_url: &str) -> String {
+    if let Some(pos) = raw_url.find("uddg=") {
+        let rest = &raw_url[pos + 5..];
+        let enc = rest.split('&').next().unwrap_or("");
+        if let Ok(dec) = urlencoding::decode(enc) {
+            if !dec.is_empty() {
+                return dec.to_string();
+            }
+        }
+    }
+    raw_url.to_string()
+}
+
+fn supports_thinking_level(model_id: &str) -> bool {
+    let low = model_id.to_lowercase();
+    low.starts_with("gemini-4-") || low.starts_with("gemini-3")
+}
+
+fn safe_visible_len(buf: &str, check_ricerca: bool) -> usize {
+    let stripped = buf.trim_start();
+    if check_ricerca {
+        let up = stripped.to_uppercase();
+        if up.len() < 10 && "[RICERCA:".starts_with(&up) {
+            return 0;
+        }
+        if up.starts_with("[RICERCA:") {
+            return 0;
+        }
+    }
+    if let Some(idx) = buf.rfind('[') {
+        if !buf[idx..].contains(']') {
+            let tail = buf[idx..].to_uppercase();
+            if "[AZIONE:".starts_with(&tail)
+                || tail.starts_with("[AZIONE:")
+                || "[RICERCA:".starts_with(&tail)
+                || tail.starts_with("[RICERCA:")
+            {
+                return idx;
+            }
+        }
+    }
+    buf.len()
+}
+
+fn wrap_pcm_to_wav_if_needed(raw: Vec<u8>) -> Vec<u8> {
+    if raw.len() >= 4 && &raw[..4] == b"RIFF" {
+        return raw;
+    }
+    let sample_rate: u32 = 24000;
+    let channels: u16 = 1;
+    let bits_per_sample: u16 = 16;
+    let byte_rate: u32 = sample_rate * u32::from(channels) * u32::from(bits_per_sample / 8);
+    let block_align: u16 = channels * (bits_per_sample / 8);
+    let data_size = raw.len() as u32;
+    let riff_size = 36u32.saturating_add(data_size);
+
+    let mut out = Vec::with_capacity(44 + raw.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_size.to_le_bytes());
+    out.extend_from_slice(&raw);
+    out
+}
+
+// ============================================================================
+// 4. Implementazione AiService (Ricerca Web, SSE Streaming & TTS)
+// ============================================================================
+
+impl AiService {
+    pub fn new(client: reqwest::Client) -> Self {
+        Self {
+            client,
+            no_thinking_models: Mutex::new(HashSet::new()),
+        }
+    }
+
+    fn is_no_thinking(&self, model: &str) -> bool {
+        let guard = match self.no_thinking_models.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.contains(model)
+    }
+
+    fn mark_no_thinking(&self, model: &str) {
+        let mut guard = match self.no_thinking_models.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.insert(model.to_string());
+    }
+
+    /** Esegue ricerca web gratuita su DuckDuckGo HTML con fallback Wikipedia IT. */
+    pub async fn cerca_online(&self, query: &str, max_results: usize) -> Vec<RisultatoRicercaWeb> {
+        let mut risultati = Vec::new();
+        let form_body = format!("q={}&kl=it-it", urlencoding::encode(query));
+
+        if let Ok(resp) = self
+            .client
+            .post("https://html.duckduckgo.com/html/")
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(form_body)
+            .timeout(Duration::from_secs(9))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    for block in html.split("class=\"result").skip(1) {
+                        let Some(tm) = re_ddg_title().captures(block) else {
+                            continue;
+                        };
+                        let Some(sm) = re_ddg_snippet().captures(block) else {
+                            continue;
+                        };
+                        let href_raw = tm.get(1).map(|m| m.as_str()).unwrap_or("");
+                        let title_raw = tm.get(2).map(|m| m.as_str()).unwrap_or("");
+                        let snip_raw = sm.get(1).map(|m| m.as_str()).unwrap_or("");
+                        let title = decode_html_entities(title_raw);
+                        let snippet = decode_html_entities(snip_raw);
+                        let url = clean_ddg_url(&decode_html_entities(href_raw));
+                        if !title.is_empty() && !snippet.is_empty() {
+                            risultati.push(RisultatoRicercaWeb {
+                                title,
+                                snippet,
+                                url,
+                            });
+                            if risultati.len() >= max_results {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if risultati.is_empty() {
+            let wiki_url = format!(
+                "https://it.wikipedia.org/api/rest_v1/page/summary/{}",
+                urlencoding::encode(query)
+            );
+            if let Ok(resp) = self
+                .client
+                .get(&wiki_url)
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(data) = resp.json::<Value>().await {
+                        if let Some(extract) = data.get("extract").and_then(|v| v.as_str()) {
+                            let title = data
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(query)
+                                .to_string();
+                            let page_url = data
+                                .get("content_urls")
+                                .and_then(|c| c.get("desktop"))
+                                .and_then(|d| d.get("page"))
+                                .and_then(|u| u.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            risultati.push(RisultatoRicercaWeb {
+                                title,
+                                snippet: extract.chars().take(400).collect(),
+                                url: page_url,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        risultati
+    }
+
+    async fn esegui_azione(
+        &self,
+        tag_azione: &str,
+        store: &MemoriaStore,
+        sistema: &SistemaService,
+        meteo: &MeteoService,
+        notifiche: &Arc<RegistroNotifiche>,
+    ) -> Option<String> {
+        let mut parts = tag_azione.splitn(2, ':');
+        let tipo = parts.next().unwrap_or("").trim().to_uppercase();
+        let arg = parts.next().unwrap_or("").trim();
+
+        match tipo.as_str() {
+            "STATO_PC" => {
+                let st = sistema.ottieni_stato();
+                Some(format!(
+                    "CPU al {}%, RAM al {}% ({}/{} GB).",
+                    st.cpu, st.ram_percent, st.ram_used_gb, st.ram_total_gb
+                ))
+            }
+            "METEO" => {
+                let q = if arg.is_empty() {
+                    store.citta_default()
+                } else {
+                    arg.to_string()
+                };
+                let query = format!("citta={}", urlencoding::encode(&q));
+                let m = meteo.ottieni_meteo(store, notifiche, &query).await;
+                if m.ok {
+                    Some(format!(
+                        "A {} ci sono {}°C, {}.",
+                        m.citta,
+                        format_metrico(&m.temp_c),
+                        m.desc
+                    ))
+                } else {
+                    Some("Servizio meteo temporaneamente non raggiungibile.".to_string())
+                }
+            }
+            "MEMORIZZA" if !arg.is_empty() => {
+                store.aggiungi_fatto(arg);
+                None
+            }
+            "IMPOSTA_NOME" if !arg.is_empty() => {
+                store.aggiorna_impostazioni(&json!({ "nome_utente": arg }));
+                None
+            }
+            "APRI_URL" if arg.starts_with("http://") || arg.starts_with("https://") => {
+                Some(format!("Puoi aprire il collegamento direttamente: {arg}"))
+            }
+            _ => None,
+        }
+    }
+
+    async fn stream_gemini(
+        &self,
+        api_key: &str,
+        model: &str,
+        system_instruction: &str,
+        turns: &[TurnoAi],
+        fast_mode: bool,
+        on_chunk: &mut (dyn FnMut(&str) + Send),
+    ) -> AtlasResult<bool> {
+        let contents: Vec<Value> = turns
+            .iter()
+            .map(|t| {
+                json!({
+                    "role": if t.role == "model" { "model" } else { "user" },
+                    "parts": [{ "text": t.text }]
+                })
+            })
+            .collect();
+
+        let use_thinking = supports_thinking_level(model) && !self.is_no_thinking(model);
+        let mut body = json!({
+            "systemInstruction": { "parts": [{ "text": system_instruction }] },
+            "contents": contents
+        });
+        if use_thinking {
+            body["generationConfig"] = json!({
+                "thinkingConfig": {
+                    "thinkingLevel": if fast_mode { "LOW" } else { "HIGH" }
+                }
+            });
+        }
+
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
+            urlencoding::encode(model),
+            urlencoding::encode(api_key)
+        );
+
+        let mut resp = self
+            .client
+            .post(&url)
+            .header("User-Agent", "aistudio-build")
+            .json(&body)
+            .send()
+            .await?;
+
+        if resp.status().as_u16() == 400 && use_thinking {
+            self.mark_no_thinking(model);
+            let fallback_body = json!({
+                "systemInstruction": { "parts": [{ "text": system_instruction }] },
+                "contents": turns.iter().map(|t| json!({
+                    "role": if t.role == "model" { "model" } else { "user" },
+                    "parts": [{ "text": t.text }]
+                })).collect::<Vec<_>>()
+            });
+            resp = self
+                .client
+                .post(&url)
+                .header("User-Agent", "aistudio-build")
+                .json(&fallback_body)
+                .send()
+                .await?;
+        }
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(AtlasError::Messaggio(format!("[{status}] {err_text}")));
+        }
+
+        let mut emitted = false;
+        let mut stream = resp.bytes_stream();
+        let mut line_buf: Vec<u8> = Vec::new();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res?;
+            line_buf.extend_from_slice(&chunk);
+            while let Some(pos) = line_buf.iter().position(|&b| b == b'\n') {
+                let raw_line: Vec<u8> = line_buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&raw_line);
+                let trimmed = line.trim();
+                if !trimmed.starts_with("data:") {
+                    continue;
+                }
+                let payload = trimmed[5..].trim();
+                if payload.is_empty() || payload == "[DONE]" {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(payload) {
+                    if let Some(parts) = val
+                        .get("candidates")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("content"))
+                        .and_then(|c| c.get("parts"))
+                        .and_then(|p| p.as_array())
+                    {
+                        for p in parts {
+                            if p.get("thought").and_then(|t| t.as_bool()) == Some(true) {
+                                continue;
+                            }
+                            if let Some(txt) = p.get("text").and_then(|t| t.as_str()) {
+                                if !txt.is_empty() {
+                                    emitted = true;
+                                    on_chunk(txt);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(emitted)
+    }
+
+    async fn stream_openai_compatible(
+        &self,
+        base_url: &str,
+        api_key: &str,
+        model: &str,
+        system_instruction: &str,
+        turns: &[TurnoAi],
+        on_chunk: &mut (dyn FnMut(&str) + Send),
+    ) -> AtlasResult<bool> {
+        let mut messages = vec![json!({ "role": "system", "content": system_instruction })];
+        for t in turns {
+            if t.text.is_empty() {
+                continue;
+            }
+            messages.push(json!({
+                "role": if t.role == "model" { "assistant" } else { "user" },
+                "content": t.text
+            }));
+        }
+
+        let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(api_key)
+            .json(&json!({
+                "model": model,
+                "messages": messages,
+                "stream": true
+            }))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(AtlasError::Messaggio(format!("[{status}] {err_text}")));
+        }
+
+        let mut emitted = false;
+        let mut stream = resp.bytes_stream();
+        let mut line_buf: Vec<u8> = Vec::new();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res?;
+            line_buf.extend_from_slice(&chunk);
+            while let Some(pos) = line_buf.iter().position(|&b| b == b'\n') {
+                let raw_line: Vec<u8> = line_buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&raw_line);
+                let trimmed = line.trim();
+                if !trimmed.starts_with("data:") {
+                    continue;
+                }
+                let payload = trimmed[5..].trim();
+                if payload.is_empty() || payload == "[DONE]" {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(payload) {
+                    if let Some(delta) = val
+                        .get("choices")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("delta"))
+                        .and_then(|d| d.get("content"))
+                        .and_then(|t| t.as_str())
+                    {
+                        if !delta.is_empty() {
+                            emitted = true;
+                            on_chunk(delta);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(emitted)
+    }
+
+    async fn stream_anthropic(
+        &self,
+        api_key: &str,
+        model: &str,
+        system_instruction: &str,
+        turns: &[TurnoAi],
+        on_chunk: &mut (dyn FnMut(&str) + Send),
+    ) -> AtlasResult<bool> {
+        let messages: Vec<Value> = turns
+            .iter()
+            .filter(|t| !t.text.is_empty())
+            .map(|t| {
+                json!({
+                    "role": if t.role == "model" { "assistant" } else { "user" },
+                    "content": t.text
+                })
+            })
+            .collect();
+
+        let resp = self
+            .client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&json!({
+                "model": model,
+                "max_tokens": 2048,
+                "system": system_instruction,
+                "messages": messages,
+                "stream": true
+            }))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(AtlasError::Messaggio(format!("[{status}] {err_text}")));
+        }
+
+        let mut emitted = false;
+        let mut stream = resp.bytes_stream();
+        let mut line_buf: Vec<u8> = Vec::new();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res?;
+            line_buf.extend_from_slice(&chunk);
+            while let Some(pos) = line_buf.iter().position(|&b| b == b'\n') {
+                let raw_line: Vec<u8> = line_buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&raw_line);
+                let trimmed = line.trim();
+                if !trimmed.starts_with("data:") {
+                    continue;
+                }
+                let payload = trimmed[5..].trim();
+                if payload.is_empty() {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(payload) {
+                    if val.get("type").and_then(|v| v.as_str()) == Some("content_block_delta") {
+                        if let Some(txt) = val
+                            .get("delta")
+                            .and_then(|d| d.get("text"))
+                            .and_then(|t| t.as_str())
+                        {
+                            if !txt.is_empty() {
+                                emitted = true;
+                                on_chunk(txt);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(emitted)
+    }
+
+    async fn stream_with_fallback(
+        &self,
+        store: &MemoriaStore,
+        modelli: &ModelliService,
+        notifiche: &Arc<RegistroNotifiche>,
+        system_instruction: &str,
+        turns: &[TurnoAi],
+        mut on_chunk: impl FnMut(&str) + Send,
+    ) -> AtlasResult<()> {
+        let imp = store.impostazioni();
+        let (provider, model) = modelli.modello_attivo(store, notifiche, None).await;
+        let fast_mode = imp.ragionamento_rapido;
+        let mut tentativi: Vec<(String, String)> = vec![(provider.clone(), model)];
+        if provider == "gemini" {
+            for fb in [
+                "gemini-4-hydrogen",
+                "gemini-3.1-flash-lite",
+                "gemini-flash-latest",
+            ] {
+                if !tentativi.iter().any(|(p, m)| p == "gemini" && m == fb) {
+                    tentativi.push(("gemini".to_string(), fb.to_string()));
+                }
+            }
+        }
+
+        let mut ultimo_errore = "Nessun provider AI disponibile".to_string();
+        for (prov, mod_id) in tentativi {
+            let res = match prov.as_str() {
+                "gemini" if chiave_valida(&imp.gemini_api_key) => {
+                    self.stream_gemini(
+                        imp.gemini_api_key.trim(),
+                        &mod_id,
+                        system_instruction,
+                        turns,
+                        fast_mode,
+                        &mut on_chunk,
+                    )
+                    .await
+                }
+                "groq" if chiave_valida(&imp.groq_api_key) => {
+                    self.stream_openai_compatible(
+                        "https://api.groq.com/openai/v1",
+                        imp.groq_api_key.trim(),
+                        &mod_id,
+                        system_instruction,
+                        turns,
+                        &mut on_chunk,
+                    )
+                    .await
+                }
+                "openai" if chiave_valida(&imp.openai_api_key) => {
+                    self.stream_openai_compatible(
+                        "https://api.openai.com/v1",
+                        imp.openai_api_key.trim(),
+                        &mod_id,
+                        system_instruction,
+                        turns,
+                        &mut on_chunk,
+                    )
+                    .await
+                }
+                "anthropic" if chiave_valida(&imp.anthropic_api_key) => {
+                    self.stream_anthropic(
+                        imp.anthropic_api_key.trim(),
+                        &mod_id,
+                        system_instruction,
+                        turns,
+                        &mut on_chunk,
+                    )
+                    .await
+                }
+                _ => continue,
+            };
+
+            match res {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(e) => {
+                    ultimo_errore = e.to_string();
+                }
+            }
+        }
+
+        Err(AtlasError::Messaggio(ultimo_errore))
+    }
+
+    /** Esegue la conversazione AI in streaming emettendo eventi `meta`, `delta` e `done`. */
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ragiona_e_rispondi_stream(
+        &self,
+        store: &MemoriaStore,
+        modelli: &ModelliService,
+        sistema: &SistemaService,
+        meteo: &MeteoService,
+        notifiche: &Arc<RegistroNotifiche>,
+        messaggio_utente: &str,
+        weather_context: Option<WeatherData>,
+        mut emit: impl FnMut(StreamEvent) + Send,
+    ) {
+        if !store.has_any_provider_key() {
+            emit(StreamEvent {
+                event_type: "done".to_string(),
+                text: None,
+                risposta: Some("Non risulta configurata nessuna API Key. Apri il menu ☰ → Chiavi per inserire e salvare la tua chiave Google Gemini (o di un altro provider).".to_string()),
+                fonti: Some(Vec::new()),
+                azione: None,
+                nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
+                message: None,
+            });
+            return;
+        }
+
+        let mem = store.carica();
+        let system_instruction = build_system_instruction(&mem, weather_context.as_ref());
+        let mut turns: Vec<TurnoAi> = mem
+            .conversazione
+            .iter()
+            .rev()
+            .take(14)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m: &MessaggioChat| TurnoAi {
+                role: m.role.clone(),
+                text: m.text.clone(),
+            })
+            .collect();
+        turns.push(TurnoAi {
+            role: "user".to_string(),
+            text: messaggio_utente.to_string(),
+        });
+
+        let mut raw_buf = String::new();
+        let mut emitted_len = 0usize;
+        let mut is_search = false;
+
+        let stream_res = self
+            .stream_with_fallback(
+                store,
+                modelli,
+                notifiche,
+                &system_instruction,
+                &turns,
+                |chunk| {
+                    raw_buf.push_str(chunk);
+                    if !is_search && raw_buf.trim_start().to_uppercase().starts_with("[RICERCA:") {
+                        is_search = true;
+                    }
+                    if is_search {
+                        return;
+                    }
+                    let clean_now = re_azione_all().replace_all(&raw_buf, "").into_owned();
+                    let safe_end = safe_visible_len(&clean_now, true);
+                    if safe_end > emitted_len
+                        && clean_now.is_char_boundary(emitted_len)
+                        && clean_now.is_char_boundary(safe_end)
+                    {
+                        let delta = &clean_now[emitted_len..safe_end];
+                        emitted_len = safe_end;
+                        if !delta.is_empty() {
+                            emit(StreamEvent {
+                                event_type: "delta".to_string(),
+                                text: Some(delta.to_string()),
+                                risposta: None,
+                                fonti: None,
+                                azione: None,
+                                nome_utente: None,
+                                message: None,
+                            });
+                        }
+                    }
+                },
+            )
+            .await;
+
+        if let Err(err) = stream_res {
+            let msg = err.to_string();
+            notifiche.registra("error", "AI Stream", &msg);
+            emit(StreamEvent {
+                event_type: "done".to_string(),
+                text: None,
+                risposta: Some(format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}")),
+                fonti: Some(Vec::new()),
+                azione: None,
+                nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
+                message: None,
+            });
+            return;
+        }
+
+        let mut fonti: Vec<FonteWeb> = Vec::new();
+        if let Some(cap) = re_ricerca().captures(&raw_buf) {
+            let query = cap.get(1).map(|m| m.as_str()).unwrap_or("").trim().to_string();
+            let risultati_web = self.cerca_online(&query, 4).await;
+            fonti = risultati_web
+                .iter()
+                .filter(|r| !r.url.is_empty())
+                .map(|r| FonteWeb {
+                    title: r.title.clone(),
+                    url: r.url.clone(),
+                })
+                .collect();
+
+            if !fonti.is_empty() {
+                emit(StreamEvent {
+                    event_type: "meta".to_string(),
+                    text: None,
+                    risposta: None,
+                    fonti: Some(fonti.clone()),
+                    azione: None,
+                    nome_utente: None,
+                    message: None,
+                });
+            }
+
+            let contesto_web = if risultati_web.is_empty() {
+                "Nessun risultato trovato online.".to_string()
+            } else {
+                risultati_web
+                    .iter()
+                    .map(|r| format!("- {}: {} (Fonte: {})", r.title, r.snippet, r.url))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+
+            turns.push(TurnoAi {
+                role: "model".to_string(),
+                text: raw_buf.clone(),
+            });
+            turns.push(TurnoAi {
+                role: "user".to_string(),
+                text: format!(
+                    "Ecco i risultati della ricerca online per '{query}':\n{contesto_web}\n\n\
+Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il tag [RICERCA:...]."
+                ),
+            });
+
+            raw_buf.clear();
+            emitted_len = 0;
+
+            if let Err(err) = self
+                .stream_with_fallback(
+                    store,
+                    modelli,
+                    notifiche,
+                    &system_instruction,
+                    &turns,
+                    |chunk| {
+                        raw_buf.push_str(chunk);
+                        let clean_step = re_azione_all().replace_all(&raw_buf, "").into_owned();
+                        let clean_now = re_ricerca_all().replace_all(&clean_step, "").into_owned();
+                        let safe_end = safe_visible_len(&clean_now, false);
+                        if safe_end > emitted_len
+                            && clean_now.is_char_boundary(emitted_len)
+                            && clean_now.is_char_boundary(safe_end)
+                        {
+                            let delta = &clean_now[emitted_len..safe_end];
+                            emitted_len = safe_end;
+                            if !delta.is_empty() {
+                                emit(StreamEvent {
+                                    event_type: "delta".to_string(),
+                                    text: Some(delta.to_string()),
+                                    risposta: None,
+                                    fonti: None,
+                                    azione: None,
+                                    nome_utente: None,
+                                    message: None,
+                                });
+                            }
+                        }
+                    },
+                )
+                .await
+            {
+                let msg = err.to_string();
+                notifiche.registra("error", "AI Stream", &msg);
+                emit(StreamEvent {
+                    event_type: "done".to_string(),
+                    text: None,
+                    risposta: Some(format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}")),
+                    fonti: Some(Vec::new()),
+                    azione: None,
+                    nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
+                    message: None,
+                });
+                return;
+            }
+        }
+
+        let azione_eseguita = re_azione()
+            .captures(&raw_buf)
+            .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+
+        let without_act = re_azione_all().replace_all(&raw_buf, "").into_owned();
+        let mut testo_pulito = re_ricerca_all()
+            .replace_all(&without_act, "")
+            .trim()
+            .to_string();
+
+        if let Some(ref act) = azione_eseguita {
+            if let Some(esito) = self
+                .esegui_azione(act, store, sistema, meteo, notifiche)
+                .await
+            {
+                if testo_pulito.is_empty() {
+                    testo_pulito = esito;
+                } else {
+                    testo_pulito = format!("{testo_pulito} {esito}");
+                }
+            }
+        }
+
+        store.registra_turno_chat(messaggio_utente, &testo_pulito);
+
+        emit(StreamEvent {
+            event_type: "done".to_string(),
+            text: None,
+            risposta: Some(testo_pulito),
+            fonti: Some(fonti),
+            azione: azione_eseguita,
+            nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
+            message: None,
+        });
+    }
+
+    /** Sintetizza un audio WAV mediante Google Gemini TTS (`gemini-3.8-flash-lite-tts`). */
+    pub async fn genera_audio(
+        &self,
+        store: &MemoriaStore,
+        testo: &str,
+        voce: Option<&str>,
+    ) -> AtlasResult<Vec<u8>> {
+        let imp = store.impostazioni();
+        let api_key = imp.gemini_api_key.trim();
+        if !chiave_valida(api_key) {
+            return Err(AtlasError::Messaggio(
+                "Chiave Google Gemini non configurata: impostala da menu ☰ → Chiavi.".to_string(),
+            ));
+        }
+
+        let voice_id = normalize_voice_id(voce.unwrap_or(&imp.voce));
+        let style = stile_voce_gemini(&voice_id);
+
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent?key={}",
+            urlencoding::encode(api_key)
+        );
+        let body = json!({
+            "contents": [{
+                "role": "user",
+                "parts": [{
+                    "text": testo,
+                    "speechMetadata": { "style": style }
+                }]
+            }],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {
+                            "voiceName": voice_id
+                        }
+                    }
+                }
+            }
+        });
+
+        let resp = self
+            .client
+            .post(&url)
+            .header("User-Agent", "aistudio-build")
+            .json(&body)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(AtlasError::Messaggio(format!(
+                "Errore Gemini TTS HTTP {status}: {err_text}"
+            )));
+        }
+
+        let data: Value = resp.json().await?;
+        let b64 = data
+            .get("candidates")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("content"))
+            .and_then(|c| c.get("parts"))
+            .and_then(|p| p.get(0))
+            .and_then(|p| p.get("inlineData"))
+            .and_then(|d| d.get("data"))
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| {
+                AtlasError::Messaggio("Nessun dato audio restituito dal modello TTS.".to_string())
+            })?;
+
+        let raw_bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| AtlasError::Messaggio(format!("Errore decodifica audio base64: {e}")))?;
+
+        Ok(wrap_pcm_to_wav_if_needed(raw_bytes))
+    }
+}
+
+// ============================================================================
+// 5. Unit Test Streaming Safe Slice, WAV & Parsing
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::FattoMemoria;
+
+    #[test]
+    fn test_safe_visible_len_tag_e_utf8() {
+        assert_eq!(safe_visible_len("[RICERCA:meteo roma]", true), 0);
+        assert_eq!(safe_visible_len("  [RIC", true), 0);
+
+        let s = "Città: 22°C — è sereno [AZIONE:MEM";
+        let cut = safe_visible_len(s, true);
+        assert!(s.is_char_boundary(cut));
+        assert_eq!(&s[..cut], "Città: 22°C — è sereno ");
+
+        let full = "Risposta completa.";
+        assert_eq!(safe_visible_len(full, true), full.len());
+    }
+
+    #[test]
+    fn test_wrap_pcm_to_wav_if_needed() {
+        let already_wav = b"RIFF\x24\x00\x00\x00WAVEfmt ".to_vec();
+        assert_eq!(wrap_pcm_to_wav_if_needed(already_wav.clone()), already_wav);
+
+        let pcm = vec![0xAAu8; 16];
+        let wav = wrap_pcm_to_wav_if_needed(pcm);
+        assert_eq!(wav.len(), 60);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 16);
+    }
+
+    #[test]
+    fn test_html_entities_e_ddg_url() {
+        let decoded = decode_html_entities("<b>ATLAS &amp; Co</b> &#39;Test&#39; &quot;OK&quot;");
+        assert_eq!(decoded, "ATLAS & Co 'Test' \"OK\"");
+
+        let ddg = "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Ftest&rut=1";
+        assert_eq!(clean_ddg_url(ddg), "https://example.com/test");
+    }
+
+    #[test]
+    fn test_system_instruction_con_memoria_e_meteo() {
+        let mut mem = MemoriaAtlas::default();
+        mem.impostazioni.nome_utente = "Giulia".to_string();
+        mem.fatti.push(FattoMemoria {
+            id: 1,
+            data: "03/12/2026 10:00".to_string(),
+            testo: "Preferisce risposte concise".to_string(),
+        });
+        let weather = WeatherData {
+            citta: "Palermo".to_string(),
+            temp_c: ValoreMetrico::Intero(21),
+            feels_like_c: ValoreMetrico::Intero(21),
+            humidity: ValoreMetrico::Intero(60),
+            wind_kmph: ValoreMetrico::Intero(12),
+            desc: "Sereno".to_string(),
+            weather_code: Some("113".to_string()),
+            gps: true,
+            manual: None,
+            forecast: Vec::new(),
+            ok: true,
+        };
+
+        let prompt = build_system_instruction(&mem, Some(&weather));
+        assert!(prompt.contains("Giulia"));
+        assert!(prompt.contains("Preferisce risposte concise"));
+        assert!(prompt.contains("Palermo"));
+        assert!(prompt.contains("21°C"));
+    }
+}

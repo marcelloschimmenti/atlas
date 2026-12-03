@@ -1,0 +1,30 @@
+# ==============================================================================
+# ATLAS - Manifest Applicativo Amazon Vega OS (Kepler SDK)
+# Configurazione per i nuovi dispositivi Fire TV / Fire Stick basati su Linux Vega OS.
+# ==============================================================================
+
+schema-version = 1
+
+[package]
+title = "ATLAS"
+version = "3.0.0"
+id = "com.atlas.assistant"
+
+[components]
+[[components.interactive]]
+id = "com.atlas.assistant.main"
+runtime-module = "/com.amazon.kepler.headless.runtime.loader_2@IKeplerScript_2_0"
+categories = ["com.amazon.category.main"]
+launch-type = "singleton"
+
+[wants]
+[[wants.privilege]]
+id = "com.amazon.network.privilege.net-info"
+
+[[wants.privilege]]
+id = "com.amazon.network.privilege.internet"
+
+[offers]
+[[offers.module]]
+id = "/com.atlas.assistant.core@IAtlasCore_1_0"
+includes-messages = ["AtlasVegaTurboModule"]

@@ -1,0 +1,437 @@
+//! ATLAS Core - Tipi, Modelli Dati ed Errori di Dominio
+//!
+//! Definisce le strutture dati condivise con parità 1:1 rispetto a
+//! `frontend/src/core/types.ts` e allo schema persistente `memoria_atlas.json`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use thiserror::Error;
+
+// ============================================================================
+// 1. Costanti Predefinite & Errori
+// ============================================================================
+
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-4-hydrogen";
+pub const DEFAULT_CITTA_METEO: &str = "Palermo";
+pub const DEFAULT_VOCE_ATLAS: &str = "Kore";
+pub const DEFAULT_HOTKEY_COMBO: &str = "CommandOrControl+Shift+Space";
+pub const MSG_CHIAVI_API_OFFLINE: &str =
+    "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
+
+#[derive(Debug, Error)]
+pub enum AtlasError {
+    #[error("Errore I/O memoria: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Errore serializzazione JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("Errore rete HTTP: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("{0}")]
+    Messaggio(String),
+}
+
+pub type AtlasResult<T> = Result<T, AtlasError>;
+
+/// Valore meteo numerico o segnaposto testuale ("--").
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ValoreMetrico {
+    Intero(i64),
+    Decimale(f64),
+    Testo(String),
+}
+
+// ============================================================================
+// 2. Tipi Conversazione, Memoria & Impostazioni
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FonteWeb {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessaggioChat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub role: String,
+    pub text: String,
+    pub time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fonti: Option<Vec<FonteWeb>>,
+    #[serde(rename = "isSystem", default, skip_serializing_if = "Option::is_none")]
+    pub is_system: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatSalvata {
+    pub id: String,
+    pub titolo: String,
+    #[serde(default)]
+    pub creata_il: String,
+    #[serde(default)]
+    pub aggiornata_il: String,
+    #[serde(default)]
+    pub messaggi: Vec<MessaggioChat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatSalvataMeta {
+    pub id: String,
+    pub titolo: String,
+    #[serde(default)]
+    pub creata_il: String,
+    #[serde(default)]
+    pub aggiornata_il: String,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messaggi: Option<Vec<MessaggioChat>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FattoMemoria {
+    pub id: u64,
+    pub data: String,
+    pub testo: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeteoSetting {
+    pub modo: String,
+    pub citta: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub nome: String,
+}
+
+impl Default for MeteoSetting {
+    fn default() -> Self {
+        Self {
+            modo: "auto".to_string(),
+            citta: String::new(),
+            lat: None,
+            lon: None,
+            nome: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Impostazioni {
+    pub voce: String,
+    pub voce_attiva: bool,
+    pub ragionamento_rapido: bool,
+    pub hotkey_attiva: bool,
+    pub hotkey_combo: String,
+    pub modo_tema: String,
+    pub layout: String,
+    pub colore: String,
+    pub font: String,
+    pub ai_provider: String,
+    pub ai_model: String,
+    pub gemini_model: String,
+    pub gemini_api_key: String,
+    pub groq_api_key: String,
+    pub openai_api_key: String,
+    pub anthropic_api_key: String,
+    pub nome_utente: String,
+    pub citta_default: String,
+    pub meteo: MeteoSetting,
+}
+
+impl Default for Impostazioni {
+    fn default() -> Self {
+        Self {
+            voce: DEFAULT_VOCE_ATLAS.to_string(),
+            voce_attiva: true,
+            ragionamento_rapido: true,
+            hotkey_attiva: false,
+            hotkey_combo: DEFAULT_HOTKEY_COMBO.to_string(),
+            modo_tema: "scuro".to_string(),
+            layout: "classic".to_string(),
+            colore: "holo-cyan".to_string(),
+            font: "holo-hud".to_string(),
+            ai_provider: "gemini".to_string(),
+            ai_model: DEFAULT_GEMINI_MODEL.to_string(),
+            gemini_model: DEFAULT_GEMINI_MODEL.to_string(),
+            gemini_api_key: String::new(),
+            groq_api_key: String::new(),
+            openai_api_key: String::new(),
+            anthropic_api_key: String::new(),
+            nome_utente: String::new(),
+            citta_default: DEFAULT_CITTA_METEO.to_string(),
+            meteo: MeteoSetting::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoriaAtlas {
+    pub fatti: Vec<FattoMemoria>,
+    pub conversazione: Vec<MessaggioChat>,
+    pub chat_salvate: Vec<ChatSalvata>,
+    pub chat_attiva_id: Option<String>,
+    pub voce: Option<String>,
+    pub impostazioni: Impostazioni,
+}
+
+impl Default for MemoriaAtlas {
+    fn default() -> Self {
+        Self {
+            fatti: Vec::new(),
+            conversazione: Vec::new(),
+            chat_salvate: Vec::new(),
+            chat_attiva_id: None,
+            voce: Some(DEFAULT_VOCE_ATLAS.to_string()),
+            impostazioni: Impostazioni::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoriaPayload {
+    pub fatti: Vec<FattoMemoria>,
+    pub conversazione: Vec<MessaggioChat>,
+    pub chat_salvate: Vec<ChatSalvataMeta>,
+    pub chat_attiva_id: Option<String>,
+}
+
+// ============================================================================
+// 3. Tipi Modelli AI & Streaming
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelloAi {
+    pub uid: String,
+    pub provider: String,
+    pub provider_label: String,
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderStato {
+    pub configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub count: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogoModelliAi {
+    pub models: Vec<ModelloAi>,
+    pub providers_status: HashMap<String, ProviderStato>,
+    pub source: String,
+    pub has_api_key: bool,
+    pub ai_online: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamEvent {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risposta: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fonti: Option<Vec<FonteWeb>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub azione: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nome_utente: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProvidersFlag {
+    pub gemini: bool,
+    pub groq: bool,
+    pub openai: bool,
+    pub anthropic: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImpostazioniRisolte {
+    pub nome_utente: String,
+    pub nome_sistema: String,
+    pub nome_richiesto: bool,
+    pub ai_provider: String,
+    pub ai_model: String,
+    pub ai_uid: String,
+    pub gemini_model: String,
+    pub citta_default: String,
+    pub meteo_valido: bool,
+    pub has_api_key: bool,
+    pub ai_online: bool,
+    pub models_catalog: CatalogoModelliAi,
+    pub providers: ProvidersFlag,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImpostazioniComplete {
+    #[serde(flatten)]
+    pub base: Impostazioni,
+    pub resolved: ImpostazioniRisolte,
+}
+
+// ============================================================================
+// 4. Tipi Meteo, Sistema, Voci & Notifiche
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeatherForecastDay {
+    pub date: String,
+    pub min_c: ValoreMetrico,
+    pub max_c: ValoreMetrico,
+    pub desc: String,
+    pub weather_code: String,
+    pub rain_chance: i64,
+    pub wind_kmph: ValoreMetrico,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeatherData {
+    pub citta: String,
+    pub temp_c: ValoreMetrico,
+    pub feels_like_c: ValoreMetrico,
+    pub humidity: ValoreMetrico,
+    pub wind_kmph: ValoreMetrico,
+    pub desc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_code: Option<String>,
+    pub gps: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual: Option<bool>,
+    #[serde(default)]
+    pub forecast: Vec<WeatherForecastDay>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeatherSuggestion {
+    pub name: String,
+    pub admin1: String,
+    pub country: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemStats {
+    pub cpu: f64,
+    pub ram_percent: f64,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub disk_percent: f64,
+    pub disk_used_gb: f64,
+    pub disk_total_gb: f64,
+    pub battery_percent: Option<f64>,
+    pub battery_plugged: Option<bool>,
+    pub uptime_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceItem {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoicesPayload {
+    pub voices: Vec<VoiceItem>,
+    pub current: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificaSistema {
+    pub id: u64,
+    pub livello: String,
+    pub sorgente: String,
+    pub messaggio: String,
+    pub timestamp: i64,
+    pub ora: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConteggioNotifiche {
+    pub error: usize,
+    pub warning: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotifichePayload {
+    pub items: Vec<NotificaSistema>,
+    pub counts: ConteggioNotifiche,
+    pub level: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedChatsResponse {
+    pub chats: Vec<ChatSalvataMeta>,
+    pub active_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewChatResponse {
+    pub ok: bool,
+    pub salvata: Option<ChatSalvataMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenSavedChatResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ChatSalvataMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteChatResponse {
+    pub eliminata: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelectVoiceResponse {
+    pub ok: bool,
+    pub current: String,
+}
+
+// ============================================================================
+// 5. Tipi Android Auto, Vega OS & FFI Rapida
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickAskResponse {
+    pub ok: bool,
+    pub risposta: String,
+    #[serde(default)]
+    pub fonti: Vec<FonteWeb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub azione: Option<String>,
+    pub nome_utente: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarCardItem {
+    pub id: String,
+    pub titolo: String,
+    pub sottotitolo: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarCardsPayload {
+    pub ai_online: bool,
+    pub has_api_key: bool,
+    pub citta_default: String,
+    pub cards: Vec<CarCardItem>,
+}

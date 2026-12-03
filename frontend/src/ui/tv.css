@@ -1,0 +1,30 @@
+/* ========================================================================== */
+/* ATLAS HUD - Stili Modalita' TV (10-foot UI & Navigazione D-pad)            */
+/* Ottimizza leggibilita' a distanza e feedback di focus su Fire TV / TV Box  */
+/* ========================================================================== */
+
+body.mode-tv {
+  font-size: 18px;
+}
+
+body.mode-tv .hud-grid {
+  padding: 22px 28px;
+  gap: 22px;
+}
+
+body.mode-tv button:focus-visible,
+body.mode-tv input:focus-visible,
+body.mode-tv textarea:focus-visible,
+body.mode-tv select:focus-visible,
+body.mode-tv [tabindex]:focus-visible {
+  outline: 3px solid var(--amber);
+  outline-offset: 3px;
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.55);
+}
+
+body.mode-tv .small-btn,
+body.mode-tv .ctrl-btn,
+body.mode-tv .icon-btn,
+body.mode-tv .top-menu-item {
+  min-height: 40px;
+}

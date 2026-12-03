@@ -1,13 +1,19 @@
 {
   "name": "atlas-hud",
-  "version": "2.2.1",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "node server.ts",
     "build": "tsc --noEmit",
     "start": "node server.ts",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "dev:ui": "npm --prefix frontend run dev",
+    "build:ui": "npm --prefix frontend run build",
+    "build:ui:tauri": "npm --prefix frontend run build:tauri",
+    "lint:ui": "npm --prefix frontend run lint",
+    "tauri:dev": "node frontend/node_modules/@tauri-apps/cli/tauri.js dev",
+    "tauri:build": "node frontend/node_modules/@tauri-apps/cli/tauri.js build"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

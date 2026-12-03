@@ -1,0 +1,258 @@
+/**
+ * ATLAS HUD Frontend - Implementazione Trasporto Nativo Amazon Vega OS (Kepler)
+ *
+ * Collega la UI React 19 al bridge nativo esposto dal TurboModule C++
+ * (`AtlasVegaTurboModule` -> `libatlas_ffi.a`), attivo automaticamente
+ * quando `window.__ATLAS_VEGA_BRIDGE__` e' iniettato dal runtime Amazon Vega.
+ */
+
+import type { AtlasTransport } from "./transport";
+import type {
+  CatalogoModelliAi,
+  ChatSalvataMeta,
+  FattoMemoria,
+  FonteWeb,
+  ImpostazioniComplete,
+  MemoriaPayload,
+  NotifichePayload,
+  StreamEvent,
+  SystemStats,
+  VoicesPayload,
+  WeatherData,
+  WeatherSuggestion,
+} from "./types";
+
+// ============================================================================
+// 1. Contratto Bridge C++ / TurboModule Vega OS & Helper
+// ============================================================================
+
+export interface AtlasVegaBridge {
+  getSettingsJson(forceRefresh: boolean): string | Promise<string>;
+  saveSettingsJson(patchJson: string): string | Promise<string>;
+  syncModelsJson(forceRefresh: boolean): string | Promise<string>;
+  quickAskJson(prompt: string): string | Promise<string>;
+  getWeatherJson(params: string): string | Promise<string>;
+  getMemoryJson(): string | Promise<string>;
+  addMemoryJson(testo: string): string | Promise<string>;
+  deleteMemoryJson(fattoId: number): string | Promise<string>;
+  getStatsJson(): string | Promise<string>;
+  getNotificationsJson(): string | Promise<string>;
+  synthesizeTtsB64Json(text: string, voiceOpt?: string): string | Promise<string>;
+  getSavedChatsJson?(): string | Promise<string>;
+  newChatJson?(): string | Promise<string>;
+  openSavedChatJson?(chatId: string): string | Promise<string>;
+  deleteSavedChatJson?(chatId: string): string | Promise<string>;
+  clearChat?(): void | Promise<void>;
+  truncateChat?(keepCount: number): void | Promise<void>;
+  forkChat?(keepCount: number): void | Promise<void>;
+  suggestCitiesJson?(query: string): string | Promise<string>;
+  getVoicesJson?(): string | Promise<string>;
+  selectVoiceJson?(voiceId: string): string | Promise<string>;
+  clearNotificationsJson?(): string | Promise<string>;
+}
+
+declare global {
+  interface Window {
+    __ATLAS_VEGA_BRIDGE__?: AtlasVegaBridge;
+  }
+}
+
+/** Verifica se l'app e' in esecuzione all'interno del runtime Amazon Vega OS (Kepler). */
+export function isVegaRuntime(): boolean {
+  if (typeof window !== "undefined" && window.__ATLAS_VEGA_BRIDGE__) {
+    return true;
+  }
+  if (typeof navigator !== "undefined") {
+    return /\b(Kepler|VegaOS)\b/i.test(navigator.userAgent || "");
+  }
+  return false;
+}
+
+async function resolveBridgeJson<T>(res: string | Promise<string>): Promise<T> {
+  const raw = await res;
+  const parsed = JSON.parse(raw) as T & { ok?: boolean; error?: string };
+  if (parsed && typeof parsed === "object" && parsed.ok === false && typeof parsed.error === "string") {
+    throw new Error(parsed.error);
+  }
+  return parsed;
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const buffer = new ArrayBuffer(bin.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+// ============================================================================
+// 2. Implementazione VegaTransport
+// ============================================================================
+
+export class VegaTransport implements AtlasTransport {
+  private get bridge(): AtlasVegaBridge {
+    const b = typeof window !== "undefined" ? window.__ATLAS_VEGA_BRIDGE__ : undefined;
+    if (!b) {
+      throw new Error("Bridge nativo Amazon Vega OS (__ATLAS_VEGA_BRIDGE__) non disponibile.");
+    }
+    return b;
+  }
+
+  isDesktopNative(): boolean {
+    return false;
+  }
+
+  async getSettings(forceRefresh = false): Promise<ImpostazioniComplete> {
+    return resolveBridgeJson<ImpostazioniComplete>(this.bridge.getSettingsJson(forceRefresh));
+  }
+
+  async saveSettings(patch: Record<string, unknown>): Promise<ImpostazioniComplete> {
+    return resolveBridgeJson<ImpostazioniComplete>(
+      this.bridge.saveSettingsJson(JSON.stringify(patch)),
+    );
+  }
+
+  async syncModels(forceRefresh = false): Promise<CatalogoModelliAi> {
+    return resolveBridgeJson<CatalogoModelliAi>(this.bridge.syncModelsJson(forceRefresh));
+  }
+
+  async streamChat(
+    message: string,
+    _weatherContext: WeatherData | null,
+    onEvent: (evt: StreamEvent) => void,
+  ): Promise<void> {
+    const res = await resolveBridgeJson<{
+      ok: boolean;
+      risposta: string;
+      fonti?: FonteWeb[];
+      azione?: string | null;
+      nome_utente?: string;
+    }>(this.bridge.quickAskJson(message));
+
+    if (res.fonti && res.fonti.length > 0) {
+      onEvent({ type: "meta", fonti: res.fonti });
+    }
+    if (res.risposta) {
+      onEvent({ type: "delta", text: res.risposta });
+    }
+    onEvent({
+      type: "done",
+      risposta: res.risposta,
+      fonti: res.fonti || [],
+      azione: res.azione ?? null,
+      nome_utente: res.nome_utente,
+    });
+  }
+
+  async clearChat(): Promise<void> {
+    await this.bridge.clearChat?.();
+  }
+
+  async truncateChat(keepCount: number): Promise<void> {
+    await this.bridge.truncateChat?.(keepCount);
+  }
+
+  async forkChat(keepCount: number): Promise<void> {
+    await this.bridge.forkChat?.(keepCount);
+  }
+
+  async getSavedChats(): Promise<{ chats: ChatSalvataMeta[]; active_id?: string | null }> {
+    if (!this.bridge.getSavedChatsJson) {
+      return { chats: [], active_id: null };
+    }
+    return resolveBridgeJson(this.bridge.getSavedChatsJson());
+  }
+
+  async newChat(): Promise<{ ok: boolean; salvata?: ChatSalvataMeta | null }> {
+    if (!this.bridge.newChatJson) {
+      return { ok: true, salvata: null };
+    }
+    return resolveBridgeJson(this.bridge.newChatJson());
+  }
+
+  async openSavedChat(chatId: string): Promise<{ ok: boolean; chat?: ChatSalvataMeta }> {
+    if (!this.bridge.openSavedChatJson) {
+      return { ok: false };
+    }
+    return resolveBridgeJson(this.bridge.openSavedChatJson(chatId));
+  }
+
+  async deleteSavedChat(chatId: string): Promise<{ eliminata: boolean }> {
+    if (!this.bridge.deleteSavedChatJson) {
+      return { eliminata: false };
+    }
+    return resolveBridgeJson(this.bridge.deleteSavedChatJson(chatId));
+  }
+
+  async getMemory(): Promise<MemoriaPayload> {
+    return resolveBridgeJson<MemoriaPayload>(this.bridge.getMemoryJson());
+  }
+
+  async addMemory(testo: string): Promise<FattoMemoria> {
+    return resolveBridgeJson<FattoMemoria>(this.bridge.addMemoryJson(testo));
+  }
+
+  async deleteMemory(fattoId: number): Promise<void> {
+    await resolveBridgeJson(this.bridge.deleteMemoryJson(fattoId));
+  }
+
+  async getStats(): Promise<SystemStats> {
+    return resolveBridgeJson<SystemStats>(this.bridge.getStatsJson());
+  }
+
+  async getWeather(params = ""): Promise<WeatherData> {
+    return resolveBridgeJson<WeatherData>(this.bridge.getWeatherJson(params));
+  }
+
+  async suggestCities(query: string): Promise<WeatherSuggestion[]> {
+    if (!this.bridge.suggestCitiesJson) return [];
+    return resolveBridgeJson<WeatherSuggestion[]>(this.bridge.suggestCitiesJson(query));
+  }
+
+  async getVoices(): Promise<VoicesPayload> {
+    if (!this.bridge.getVoicesJson) {
+      return {
+        current: "Kore",
+        voices: [{ id: "Kore", label: "Kore — Donna (Chiara ed elegante, Gemini TTS)" }],
+      };
+    }
+    return resolveBridgeJson<VoicesPayload>(this.bridge.getVoicesJson());
+  }
+
+  async selectVoice(voiceId: string): Promise<{ ok: boolean; current: string }> {
+    if (!this.bridge.selectVoiceJson) {
+      await this.saveSettings({ voce: voiceId });
+      return { ok: true, current: voiceId };
+    }
+    return resolveBridgeJson(this.bridge.selectVoiceJson(voiceId));
+  }
+
+  async synthesizeTts(text: string, voiceId: string | null = null): Promise<Blob> {
+    const res = await resolveBridgeJson<{ ok: boolean; mimetype?: string; audio_b64: string }>(
+      this.bridge.synthesizeTtsB64Json(text, voiceId || ""),
+    );
+    const bytes = decodeBase64ToBytes(res.audio_b64);
+    return new Blob([bytes], { type: res.mimetype || "audio/wav" });
+  }
+
+  async getNotifications(): Promise<NotifichePayload> {
+    return resolveBridgeJson<NotifichePayload>(this.bridge.getNotificationsJson());
+  }
+
+  async clearNotifications(): Promise<NotifichePayload> {
+    if (this.bridge.clearNotificationsJson) {
+      return resolveBridgeJson<NotifichePayload>(this.bridge.clearNotificationsJson());
+    }
+    return { items: [], counts: { error: 0, warning: 0, total: 0 }, level: "ok" };
+  }
+
+  async restartServer(): Promise<void> {
+    window.location.reload();
+  }
+
+  async shutdownServer(): Promise<void> {
+    window.close();
+  }
+}

@@ -1,8 +1,12 @@
 # ============================================================================
-# ATLAS HUD - Pipeline CI/CD Multipiattaforma (GitHub Actions)
-# Esegue la verifica TypeScript (`lint`), compila i pacchetti per
-# Windows (.zip/.exe/.msi), Linux (.tar.gz/.deb/.rpm), Android (.apk),
-# macOS (.app/.dmg) e iOS (.ipa), quindi pubblica la GitHub Release su tag v*.*.*.
+# ATLAS HUD - Pipeline CI/CD Multipiattaforma Tauri 2 + FFI (GitHub Actions)
+# Verifica TypeScript/Rust/Unit Test, quindi compila i pacchetti nativi per:
+#   - Windows (.exe NSIS / .msi WiX)
+#   - Linux (.deb / .rpm / .AppImage)
+#   - macOS (.dmg)
+#   - Android + Amazon Fire TV (Leanback) + Android Auto (.apk firmato)
+#   - Amazon Vega OS / Kepler Kit ARM64 (libatlas_ffi.a + bridge C++ + dist)
+#   - iOS (.ipa non firmato per sideloading)
 # ============================================================================
 
 name: Release Multipiattaforma ATLAS
@@ -14,17 +18,17 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versione SemVer (es. 1.2.0)"
+        description: "Versione SemVer (es. 3.0.0)"
         required: true
-        default: "1.2.0"
+        default: "3.0.0"
 
 permissions:
   contents: write
 
 jobs:
-  # === Job 1: Verifica statica TypeScript (`tsc --noEmit`) ===
+  # === Job 1: Verifica TypeScript, Build Frontend, Patch Script & Unit Test Rust ===
   lint:
-    name: Verifica TypeScript
+    name: Verifica TypeScript & Workspace Rust
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -36,14 +40,32 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Installa dipendenze e verifica TypeScript
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Dipendenze Linux per check workspace
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
+
+      - name: Verifica lint, build duale UI, dry-run Fire TV e unit test Rust
         run: |
           npm ci --no-audit --no-fund
+          npm --prefix frontend ci --no-audit --no-fund
           npm run lint
+          npm --prefix frontend run lint
+          npm run build:ui:tauri
+          node src-tauri/android-firetv/patch-android-manifest.mjs --check
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture
 
-  # === Job 2: Build Windows (portabile .zip + installer .exe / .msi) ===
+  # === Job 2: Build Windows Tauri 2 (.exe NSIS / .msi WiX) ===
   build-windows:
-    name: Build Windows (.zip / .exe / .msi)
+    name: Build Windows Tauri 2 (.exe / .msi)
     needs: [lint]
     runs-on: windows-latest
     steps:
@@ -54,9 +76,16 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
-          cache: "npm"
 
-      - name: Determina versione SemVer
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Determina versione SemVer e aggiorna manifest
         id: ver
         shell: pwsh
         run: |
@@ -66,58 +95,21 @@ jobs:
             $ver = "${{ github.ref_name }}".TrimStart("v")
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='$ver';fs.writeFileSync(p,JSON.stringify(c,null,2));"
 
-      - name: Installa Inno Setup 6
+      - name: Compila installer nativi Windows Tauri 2
         shell: pwsh
         run: |
-          $iscc = @(
-            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-            "C:\Program Files\Inno Setup 6\ISCC.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE -ne 0) {
-              winget install -e --id JRSoftware.InnoSetup --silent --accept-source-agreements --accept-package-agreements
-            }
-            $iscc = @(
-              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-              "C:\Program Files\Inno Setup 6\ISCC.exe",
-              (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
-            ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          }
-          if (-not $iscc) {
-            throw "Impossibile trovare ISCC.exe dopo l'installazione di Inno Setup 6."
-          }
-          Split-Path $iscc -Parent | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Installa WiX Toolset
-        shell: pwsh
-        run: |
-          $toolsDir = Join-Path $env:USERPROFILE ".dotnet\tools"
-          $wix = Get-Command wix.exe -ErrorAction SilentlyContinue
-          if (-not $wix -and -not (Test-Path (Join-Path $toolsDir "wix.exe"))) {
-            dotnet tool install --global wix --version 5.0.2
-            if ($LASTEXITCODE -ne 0) {
-              throw "Errore durante l'installazione di WiX Toolset."
-            }
-          }
-          if (Test-Path $toolsDir) {
-            $toolsDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          }
-
-      - name: Compila pacchetto portabile e installer Windows
-        shell: pwsh
-        run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          powershell -ExecutionPolicy Bypass -File .\build_windows.ps1 -Version $ver
+          npm --prefix frontend ci --no-audit --no-fund
+          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles nsis,msi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell -ExecutionPolicy Bypass -File .\build_windows_installer.ps1 -Version $ver -SkipPrepare
-
-      - name: Carica artefatto Windows (.zip)
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/windows/Atlas-Windows-v${{ steps.ver.outputs.version }}-x64.zip
-          archive: false
+          $ver = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dists/windows | Out-Null
+          $exe = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          $msi = Get-ChildItem -Path src-tauri/target/release/bundle/msi -Filter *.msi | Select-Object -First 1
+          if (-not $exe -or -not $msi) { throw "Installer Windows non trovati dopo tauri build." }
+          Copy-Item $exe.FullName "dists/windows/Atlas-Windows-v${ver}-Setup.exe" -Force
+          Copy-Item $msi.FullName "dists/windows/Atlas-Windows-v${ver}-Setup.msi" -Force
 
       - name: Carica artefatto Installer Windows (.exe)
         uses: actions/upload-artifact@v7
@@ -131,9 +123,9 @@ jobs:
           path: dists/windows/Atlas-Windows-v${{ steps.ver.outputs.version }}-Setup.msi
           archive: false
 
-  # === Job 3: Build Linux (portabile .tar.gz + pacchetti .deb / .rpm) ===
+  # === Job 3: Build Linux Tauri 2 (.deb / .rpm / .AppImage) ===
   build-linux:
-    name: Build Linux (.tar.gz / .deb / .rpm)
+    name: Build Linux Tauri 2 (.deb / .rpm / .AppImage)
     needs: [lint]
     runs-on: ubuntu-latest
     steps:
@@ -144,9 +136,21 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
-          cache: "npm"
 
-      - name: Determina versione SemVer
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Installa dipendenze Tauri & packaging Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev rpm
+
+      - name: Determina versione SemVer e aggiorna manifest
         id: ver
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -155,24 +159,20 @@ jobs:
             VER="${GITHUB_REF_NAME#v}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
 
-      - name: Installa strumenti per pacchetti RPM
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rpm
-
-      - name: Compila archivio portabile e pacchetti .deb / .rpm
+      - name: Compila pacchetti nativi Linux Tauri 2
+        env:
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           VER="${{ steps.ver.outputs.version }}"
-          chmod +x build_linux.sh build_linux_packages.sh
-          ./build_linux.sh "$VER"
-          ./build_linux_packages.sh "$VER" --skip-prepare
-
-      - name: Carica artefatto Linux (.tar.gz)
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x64.tar.gz
-          archive: false
+          npm --prefix frontend ci --no-audit --no-fund
+          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage
+          mkdir -p dists/linux
+          cp src-tauri/target/release/bundle/deb/*.deb "dists/linux/Atlas-Linux-v${VER}-amd64.deb"
+          cp src-tauri/target/release/bundle/rpm/*.rpm "dists/linux/Atlas-Linux-v${VER}-x86_64.rpm"
+          cp src-tauri/target/release/bundle/appimage/*.AppImage "dists/linux/Atlas-Linux-v${VER}-x86_64.AppImage"
 
       - name: Carica artefatto Linux (.deb)
         uses: actions/upload-artifact@v7
@@ -186,97 +186,15 @@ jobs:
           path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x86_64.rpm
           archive: false
 
-  # === Job 4: Build Android APK (Capacitor + Gradle, parallelo al lint) ===
-  build-android:
-    name: Build Android (.apk)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: mobile_android/package-lock.json
-
-      - name: Setup Java 21 LTS
-        uses: actions/setup-java@v5
-        with:
-          distribution: "temurin"
-          java-version: "21"
-          cache: "gradle"
-
-      - name: Determina versione SemVer
-        id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VER="${{ github.event.inputs.version }}"
-          else
-            VER="${GITHUB_REF_NAME#v}"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-
-      - name: Prepara asset web standalone e icona
-        run: |
-          mkdir -p mobile_android/www/static
-          cp -R static/* mobile_android/www/static/
-          python3 - <<'PY'
-          from pathlib import Path
-          tpl = Path("templates/index.html").read_text(encoding="utf-8")
-          tpl = tpl.replace("{{ asset_v }}", "1")
-          tpl = tpl.replace("{{ nome_utente | tojson }}", '""')
-          tpl = tpl.replace("{{ nome_utente }}", "Utente")
-          tpl = tpl.replace('href="/static/', 'href="static/')
-          tpl = tpl.replace('src="/static/', 'src="static/')
-          tpl = tpl.replace('href="/manifest.json"', 'href="static/manifest.json"')
-          tpl = tpl.replace(
-              '<script src="static/app.js?v=1"></script>',
-              '<script>window.ATLAS_STANDALONE = true;</script>\n  <script src="static/mobile_standalone.js?v=1"></script>\n  <script src="static/app.js?v=1"></script>'
-          )
-          Path("mobile_android/www/index.html").write_text(tpl, encoding="utf-8")
-          PY
-
-      - name: Compila APK con Capacitor e Gradle
-        working-directory: mobile_android
-        env:
-          ATLAS_KEYSTORE_BASE64: ${{ secrets.ATLAS_KEYSTORE_BASE64 }}
-          ATLAS_KEYSTORE_PASSWORD: ${{ secrets.ATLAS_KEYSTORE_PASSWORD }}
-          ATLAS_KEY_ALIAS: ${{ secrets.ATLAS_KEY_ALIAS }}
-          ATLAS_KEY_PASSWORD: ${{ secrets.ATLAS_KEY_PASSWORD }}
-        run: |
-          VER="${{ steps.ver.outputs.version }}"
-          IFS='.' read -r MAJ MIN PAT <<< "${VER%%-*}"
-          VER_CODE=$((10#${MAJ:-0} * 10000 + 10#${MIN:-0} * 100 + 10#${PAT:-0}))
-          if [ "$VER_CODE" -lt 9 ]; then VER_CODE=9; fi
-          sed -i "s/versionName \"[^\"]*\"/versionName \"${VER}\"/" android/app/build.gradle
-          sed -i "s/versionCode [0-9]\+/versionCode ${VER_CODE}/" android/app/build.gradle
-          npm ci
-          npx cap sync android
-          cd android
-          chmod +x gradlew
-          mkdir -p ../../dists/android
-          if [ -n "$ATLAS_KEYSTORE_BASE64" ]; then
-            echo "$ATLAS_KEYSTORE_BASE64" | base64 -d > app/atlas-release.jks
-            export ATLAS_KEYSTORE_FILE="$(pwd)/app/atlas-release.jks"
-            ./gradlew assembleRelease
-            cp app/build/outputs/apk/release/app-release.apk "../../dists/android/Atlas-v${VER}.apk"
-            rm -f app/atlas-release.jks
-          else
-            echo "::error::Secret ATLAS_KEYSTORE_BASE64 non configurato. Configura i GitHub Secrets per firmare l'APK."
-            exit 1
-          fi
-
-      - name: Carica artefatto Android
+      - name: Carica artefatto Linux (.AppImage)
         uses: actions/upload-artifact@v7
         with:
-          path: dists/android/Atlas-v${{ steps.ver.outputs.version }}.apk
+          path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x86_64.AppImage
           archive: false
 
-  # === Job 5: Build macOS (.app e .dmg Apple Silicon / Intel) ===
+  # === Job 4: Build macOS Tauri 2 (.dmg) ===
   build-macos:
-    name: Build macOS (.app / .dmg)
+    name: Build macOS Tauri 2 (.dmg)
     needs: [lint]
     runs-on: macos-latest
     steps:
@@ -287,7 +205,161 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
-          cache: "npm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Determina versione SemVer e aggiorna manifest
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
+
+      - name: Compila immagine disco .dmg Tauri 2
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          npm --prefix frontend ci --no-audit --no-fund
+          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles dmg
+          mkdir -p dists/macos
+          cp src-tauri/target/release/bundle/dmg/*.dmg "dists/macos/Atlas-macOS-v${VER}-arm64.dmg"
+
+      - name: Carica artefatto macOS
+        uses: actions/upload-artifact@v7
+        with:
+          path: dists/macos/Atlas-macOS-v${{ steps.ver.outputs.version }}-arm64.dmg
+          archive: false
+
+  # === Job 5: Build Android + Amazon Fire TV (Leanback) + Android Auto (.apk firmato) ===
+  build-android:
+    name: Build Android / Fire TV / Auto (.apk)
+    needs: [lint]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21 LTS
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "21"
+          cache: "gradle"
+
+      - name: Setup Android SDK & NDK (preinstallati su runner Linux)
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager non trovato in ${SDK_DIR}/cmdline-tools"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          NDK_DIR="${SDK_DIR}/ndk/27.2.12479018"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "${SDK_DIR}/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Setup Rust con target Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Determina versione SemVer e aggiorna manifest
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
+
+      - name: Inizializza Tauri Android, applica patch Fire TV / Auto e compila APK firmato
+        env:
+          ATLAS_KEYSTORE_BASE64: ${{ secrets.ATLAS_KEYSTORE_BASE64 }}
+          ATLAS_KEYSTORE_PASSWORD: ${{ secrets.ATLAS_KEYSTORE_PASSWORD }}
+          ATLAS_KEY_ALIAS: ${{ secrets.ATLAS_KEY_ALIAS }}
+          ATLAS_KEY_PASSWORD: ${{ secrets.ATLAS_KEY_PASSWORD }}
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          npm --prefix frontend ci --no-audit --no-fund
+          npm run build:ui:tauri
+          node frontend/node_modules/@tauri-apps/cli/tauri.js android init --ci
+          node src-tauri/android-firetv/patch-android-manifest.mjs
+          node frontend/node_modules/@tauri-apps/cli/tauri.js android build --apk
+
+          UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | head -n 1)"
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "::error::Nessun APK generato da Tauri Android build."
+            exit 1
+          fi
+
+          mkdir -p dists/android
+          if [ -n "$ATLAS_KEYSTORE_BASE64" ]; then
+            echo "$ATLAS_KEYSTORE_BASE64" | base64 -d > atlas-release.jks
+            "${ANDROID_HOME}/build-tools/35.0.0/zipalign" -f -p 4 "$UNSIGNED_APK" aligned.apk
+            "${ANDROID_HOME}/build-tools/35.0.0/apksigner" sign \
+              --ks atlas-release.jks \
+              --ks-pass "pass:${ATLAS_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ATLAS_KEY_ALIAS}" \
+              --key-pass "pass:${ATLAS_KEY_PASSWORD}" \
+              --out "dists/android/Atlas-Android-FireTV-Auto-v${VER}.apk" \
+              aligned.apk
+            rm -f atlas-release.jks aligned.apk
+          else
+            echo "::error::Secret ATLAS_KEYSTORE_BASE64 non configurato."
+            exit 1
+          fi
+
+      - name: Carica artefatto Android / Fire TV / Auto
+        uses: actions/upload-artifact@v7
+        with:
+          path: dists/android/Atlas-Android-FireTV-Auto-v${{ steps.ver.outputs.version }}.apk
+          archive: false
+
+  # === Job 6: Compilazione Kit Amazon Vega OS ARM64 (libatlas_ffi.a + C++ + UI dist) ===
+  build-vega-core:
+    name: Build Amazon Vega OS Kit (.tar.gz)
+    needs: [lint]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Setup Rust con target ARM64 Vega/Linux
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Installa cross-compilatore ARM64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
       - name: Determina versione SemVer
         id: ver
@@ -299,80 +371,32 @@ jobs:
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Crea bundle Atlas.app portabile
+      - name: Compila libatlas_ffi.a ARM64 & impacchetta Kit Vega OS
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
         run: |
           VER="${{ steps.ver.outputs.version }}"
-          APP_DIR="dists/macos/Atlas-v${VER}.app"
-          RES_DIR="${APP_DIR}/Contents/Resources"
-          MACOS_DIR="${APP_DIR}/Contents/MacOS"
-          mkdir -p "$RES_DIR" "$MACOS_DIR"
+          npm --prefix frontend ci --no-audit --no-fund
+          npm run build:ui:tauri
+          cargo build --manifest-path src-tauri/crates/atlas-ffi/Cargo.toml --release --target aarch64-unknown-linux-gnu
 
-          cp "$(command -v node)" "${RES_DIR}/node"
-          chmod +x "${RES_DIR}/node"
-          for f in server.ts package.json package-lock.json metadata.json; do
-            if [ -f "$f" ]; then cp "$f" "${RES_DIR}/$f"; fi
-          done
-          for d in src templates static; do
-            if [ -d "$d" ]; then cp -R "$d" "${RES_DIR}/$d"; fi
-          done
-          (cd "${RES_DIR}" && npm ci --omit=dev --no-audit --no-fund && rm -f package-lock.json)
+          KIT_DIR="build_vega_tmp/Atlas-VegaOS-Kit-v${VER}"
+          mkdir -p "${KIT_DIR}/lib/aarch64-linux-gnu" "${KIT_DIR}/include" "${KIT_DIR}/ui" dists/vega
+          cp src-tauri/target/aarch64-unknown-linux-gnu/release/libatlas_ffi.a "${KIT_DIR}/lib/aarch64-linux-gnu/"
+          cp src-tauri/crates/atlas-ffi/include/atlas_ffi.h "${KIT_DIR}/include/"
+          cp -R integrations/vega-os/* "${KIT_DIR}/"
+          cp -R frontend/dist/* "${KIT_DIR}/ui/"
+          tar -czf "dists/vega/Atlas-VegaOS-Kit-v${VER}.tar.gz" -C build_vega_tmp "Atlas-VegaOS-Kit-v${VER}"
 
-          cat <<EOF > "${APP_DIR}/Contents/Info.plist"
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleExecutable</key><string>Atlas</string>
-            <key>CFBundleIdentifier</key><string>com.atlas.assistant</string>
-            <key>CFBundleName</key><string>ATLAS</string>
-            <key>CFBundleVersion</key><string>${VER}</string>
-            <key>CFBundleShortVersionString</key><string>${VER}</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-          </dict>
-          </plist>
-          EOF
-
-          cat <<'EOF' > "${MACOS_DIR}/Atlas"
-          #!/usr/bin/env bash
-          CONTENTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-          RES_DIR="${CONTENTS_DIR}/Resources"
-          cd "$RES_DIR" || exit 1
-          (
-            for _ in $(seq 1 40); do
-              if "${RES_DIR}/node" -e "fetch('http://127.0.0.1:3000/api/settings').then(r => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1))" >/dev/null 2>&1; then
-                open "http://localhost:3000" >/dev/null 2>&1 &
-                break
-              fi
-              sleep 0.25
-            done
-          ) &
-          export ATLAS_MANAGED_RESTART=1
-          while true; do
-            "${RES_DIR}/node" "${RES_DIR}/server.ts"
-            EXIT_CODE=$?
-            if [ "$EXIT_CODE" -eq 75 ]; then
-              continue
-            fi
-            exit "$EXIT_CODE"
-          done
-          EOF
-          chmod +x "${MACOS_DIR}/Atlas"
-
-      - name: Crea immagine disco .dmg
-        run: |
-          VER="${{ steps.ver.outputs.version }}"
-          hdiutil create -volname "ATLAS v${VER}" \
-            -srcfolder "dists/macos/Atlas-v${VER}.app" \
-            -ov -format UDZO \
-            "dists/macos/Atlas-macOS-v${VER}-arm64.dmg"
-
-      - name: Carica artefatto macOS
+      - name: Carica artefatto Kit Amazon Vega OS
         uses: actions/upload-artifact@v7
         with:
-          path: dists/macos/Atlas-macOS-v${{ steps.ver.outputs.version }}-arm64.dmg
+          path: dists/vega/Atlas-VegaOS-Kit-v${{ steps.ver.outputs.version }}.tar.gz
           archive: false
 
-  # === Job 6: Build iOS (.ipa non firmato per sideloading) ===
+  # === Job 7: Build iOS (.ipa non firmato per sideloading) ===
   build-ios:
     name: Build iOS (.ipa non firmato)
     runs-on: macos-latest
@@ -456,10 +480,10 @@ jobs:
           path: dists/ios/Atlas-iOS-unsigned-v${{ steps.ver.outputs.version }}.ipa
           archive: false
 
-  # === Job 7: Pubblicazione GitHub Release con tutti gli artefatti ===
+  # === Job 8: Pubblicazione GitHub Release con tutti gli artefatti ===
   release:
     name: Pubblica GitHub Release
-    needs: [build-windows, build-linux, build-android, build-macos, build-ios]
+    needs: [build-windows, build-linux, build-macos, build-android, build-vega-core, build-ios]
     if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
