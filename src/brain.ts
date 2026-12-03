@@ -165,47 +165,90 @@ const PROVIDER_LABELS: Record<string, string> = {
   anthropic: "Claude (Anthropic)",
 };
 
-const FALLBACK_MODELLI_GEMINI: Array<{ id: string; label: string }> = [
-  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
-  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite" },
-  { id: "gemini-flash-latest", label: "Gemini Flash Latest" },
-  { id: "gemini-flash-lite-latest", label: "Gemini Flash-Lite Latest" },
-];
-
-const FALLBACK_MODELLI_CLAUDE: Array<{ id: string; label: string }> = [
-  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
-  { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-  { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
-];
-
 const MODELLI_NON_CHAT_KEYWORDS = [
   "tts",
   "image",
-  "transcribe",
+  "imagen",
+  "veo",
   "lyria",
   "robotics",
   "computer-use",
   "nano-banana",
-  "deep-research",
-  "antigravity",
-  "omni",
-  "gemma",
+  "transcribe",
   "embedding",
+  "aqa",
   "live",
+  "native-audio",
+  "antigravity",
+  "deep-research",
+  "omni",
+  "customtools",
   "decision",
 ];
 
-const MODELLI_DISMESSI_O_QUOTA_ZERO = [
+const DEPRECATED_META_RE =
+  /\b(deprecated|discontinued|retired|decommissioned|shut\s*down|no longer supported|end[- ]of[- ]life)\b/i;
+
+const GEMINI_DEPRECATED_PREFIXES = [
   "gemini-1.",
   "gemini-2.0-",
   "gemini-2.5-",
-  "gemini-pro",
-  "gemini-3.1-pro",
-  "gemini-4-argon",
-  "gemini-4-carbon",
-  "gemini-4-neon",
+  "gemma-1",
+  "gemma-2",
 ];
+
+const GEMINI_DEPRECATED_EXACT = new Set(["gemini-pro", "gemini-pro-vision"]);
+
+const GROQ_DEPRECATED_PREFIXES = [
+  "groq/compound",
+  "llama3-",
+  "llama-3.1-",
+  "llama-3.2-",
+  "llama-3.3-",
+  "qwen/qwen3.6-",
+  "qwen/qwen3-32b",
+  "qwen-2.5-",
+  "qwen-qwq",
+  "mixtral-8x7b",
+  "mistral-saba-",
+  "gemma-7b",
+  "gemma2-9b",
+  "deepseek-r1-distill-",
+];
+
+const OPENAI_DEPRECATED_PREFIXES = [
+  "gpt-3.5",
+  "gpt-4-",
+  "gpt-4o",
+  "gpt-4.1",
+  "chatgpt-4o",
+  "o1",
+  "o3",
+  "o4-mini",
+];
+
+const OPENAI_DEPRECATED_RE = /^(?:gpt-4|gpt-5(?:$|-(?:mini|nano|pro|\d{4}-\d{2}-\d{2})))$/;
+
+const ANTHROPIC_DEPRECATED_PREFIXES = [
+  "claude-instant",
+  "claude-2",
+  "claude-3-",
+  "claude-opus-4-0",
+  "claude-opus-4-1",
+  "claude-opus-4-2025",
+  "claude-opus-4-5",
+  "claude-sonnet-4-0",
+  "claude-sonnet-4-2025",
+  "claude-sonnet-4-5",
+  "claude-haiku-4-0",
+  "claude-haiku-4-2025",
+];
+
+const ANTHROPIC_DEPRECATED_EXACT = new Set([
+  "claude-opus-4",
+  "claude-sonnet-4",
+  "claude-haiku-4",
+]);
 
 const VOCI_GEMINI: Array<{ id: string; label: string; style: string }> = [
   {
@@ -254,17 +297,21 @@ let modelliGeminiCache: {
   data: { models: Array<{ id: string; label: string }>; source: string; error: string | null } | null;
 } = { key: "", ts: 0, data: null };
 
+interface CatalogoModelliAi {
+  models: ModelloAi[];
+  providers_status: Record<string, { configured: boolean; source?: string; count: number; error: string | null }>;
+  source: string;
+  has_api_key: boolean;
+  ai_online: boolean;
+}
+
 let multiModelliCache: {
   sig: string;
   ts: number;
-  data: {
-    models: ModelloAi[];
-    providers_status: Record<string, { configured: boolean; source?: string; count: number; error: string | null }>;
-    source: string;
-    has_api_key: boolean;
-    ai_online: boolean;
-  } | null;
+  data: CatalogoModelliAi | null;
 } = { sig: "", ts: 0, data: null };
+
+let multiSyncInFlight: { sig: string; promise: Promise<CatalogoModelliAi> } | null = null;
 
 const MAX_NOTIFICHE = 100;
 const MSG_CHIAVI_API_OFFLINE =
@@ -457,12 +504,89 @@ function createGeminiClient(): GoogleGenAI {
   });
 }
 
+/** Verifica che un modello Gemini supporti la chat testuale escludendo le varianti non testuali. */
 function modelloChatValido(modelId: string): boolean {
   const mid = (modelId || "").toLowerCase().trim();
-  if (!mid || !mid.startsWith("gemini-")) return false;
+  if (!mid) return false;
   if (MODELLI_NON_CHAT_KEYWORDS.some((k) => mid.includes(k))) return false;
-  if (MODELLI_DISMESSI_O_QUOTA_ZERO.some((pref) => mid.startsWith(pref))) return false;
   return true;
+}
+
+/** Rileva dai metadati restituiti dal provider se un modello è disattivato o deprecato. */
+function haMetadatiDeprecazione(raw: Record<string, unknown> | null | undefined): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  if (raw.active === false || raw.deprecated === true || raw.is_deprecated === true) {
+    return true;
+  }
+  const state = String(raw.state ?? raw.status ?? "").trim().toLowerCase();
+  if (state && /^(deprecated|retired|decommissioned|sunset|inactive)$/.test(state)) {
+    return true;
+  }
+  const dateFields = [
+    raw.deprecation_date,
+    raw.deprecationTime,
+    raw.deprecated_at,
+    raw.retirement_date,
+    raw.shutdown_date,
+    raw.sunset_date,
+  ];
+  if (dateFields.some((val) => (typeof val === "string" ? val.trim().length > 0 : Boolean(val)))) {
+    return true;
+  }
+  const desc = typeof raw.description === "string" ? raw.description : "";
+  return Boolean(desc && DEPRECATED_META_RE.test(desc));
+}
+
+/** Verifica se un modello linguistico è deprecato tramite metadati API o regole per provider. */
+function modelloDeprecato(
+  provider: "gemini" | "groq" | "openai" | "anthropic",
+  modelId: string,
+  raw?: Record<string, unknown> | null,
+): boolean {
+  if (haMetadatiDeprecazione(raw)) return true;
+  const low = (modelId || "").toLowerCase().trim();
+  if (!low) return true;
+
+  if (provider === "gemini") {
+    return GEMINI_DEPRECATED_EXACT.has(low) || GEMINI_DEPRECATED_PREFIXES.some((p) => low.startsWith(p));
+  }
+  if (provider === "groq") {
+    return GROQ_DEPRECATED_PREFIXES.some((p) => low.startsWith(p));
+  }
+  if (provider === "openai") {
+    return OPENAI_DEPRECATED_RE.test(low) || OPENAI_DEPRECATED_PREFIXES.some((p) => low.startsWith(p));
+  }
+  return ANTHROPIC_DEPRECATED_EXACT.has(low) || ANTHROPIC_DEPRECATED_PREFIXES.some((p) => low.startsWith(p));
+}
+
+/** Estrae la tupla numerica di versione da un ID modello Gemini o Gemma. */
+function estraiVersioneModello(modelId: string): number[] {
+  const m = modelId.toLowerCase().match(/^(?:gemini|gemma)-(\d+(?:\.\d+)*)/);
+  if (!m) return [];
+  return m[1].split(".").map((n) => Number(n) || 0);
+}
+
+/** Ordina i modelli Gemini mettendo il modello predefinito per primo e poi per versione decrescente. */
+function confrontaModelliGemini(a: { id: string }, b: { id: string }): number {
+  if (a.id === DEFAULT_GEMINI_MODEL && b.id !== DEFAULT_GEMINI_MODEL) return -1;
+  if (b.id === DEFAULT_GEMINI_MODEL && a.id !== DEFAULT_GEMINI_MODEL) return 1;
+
+  const aIsGem = a.id.toLowerCase().startsWith("gemini-");
+  const bIsGem = b.id.toLowerCase().startsWith("gemini-");
+  if (aIsGem !== bIsGem) return aIsGem ? -1 : 1;
+
+  const va = estraiVersioneModello(a.id);
+  const vb = estraiVersioneModello(b.id);
+  if (va.length > 0 && vb.length === 0) return -1;
+  if (vb.length > 0 && va.length === 0) return 1;
+
+  const maxLen = Math.max(va.length, vb.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const diff = (vb[i] ?? 0) - (va[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+
+  return a.id.localeCompare(b.id, undefined, { numeric: true });
 }
 
 async function fetchJsonWithTimeout(url: string, init?: RequestInit, timeoutMs = 10000): Promise<{ status: number; ok: boolean; data: any; text: string }> {
@@ -487,7 +611,7 @@ async function fetchJsonWithTimeout(url: string, init?: RequestInit, timeoutMs =
 // 5. Discovery Modelli Multi-Provider
 // ============================================================================
 
-/** Recupera e filtra i modelli chat disponibili su Google Gemini (con cache 5 minuti). */
+/** Recupera e filtra i modelli chat disponibili su Google Gemini (cache di sessione). */
 export async function ottieniModelliGemini(forceRefresh = false): Promise<{
   models: Array<{ id: string; label: string }>;
   source: string;
@@ -496,28 +620,32 @@ export async function ottieniModelliGemini(forceRefresh = false): Promise<{
   const chiave = ottieniGeminiApiKey();
   if (!chiaveValida(chiave)) {
     return {
-      models: FALLBACK_MODELLI_GEMINI,
-      source: "fallback",
+      models: [],
+      source: "none",
       error: "Chiave API Gemini non configurata",
     };
+  }
+
+  if (forceRefresh) {
+    modelliGeminiCache = { key: "", ts: 0, data: null };
   }
 
   const ora = Date.now();
   if (
     !forceRefresh &&
     modelliGeminiCache.data &&
-    modelliGeminiCache.key === chiave &&
-    ora - modelliGeminiCache.ts < 300_000
+    modelliGeminiCache.key === chiave
   ) {
     return modelliGeminiCache.data;
   }
 
   try {
     const modelli: Array<{ id: string; label: string }> = [];
+    const seenIds = new Set<string>();
     let pageToken = "";
     let safetyPages = 0;
 
-    while (safetyPages < 5) {
+    while (safetyPages < 10) {
       safetyPages += 1;
       let url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(chiave)}&pageSize=100`;
       if (pageToken) {
@@ -525,15 +653,17 @@ export async function ottieniModelliGemini(forceRefresh = false): Promise<{
       }
       const resp = await fetchJsonWithTimeout(url, undefined, 10000);
       if (!resp.ok) {
+        modelliGeminiCache = { key: "", ts: 0, data: null };
         const msg = resp.data?.error?.message || resp.text || `HTTP ${resp.status}`;
-        return { models: FALLBACK_MODELLI_GEMINI, source: "fallback", error: msg };
+        return { models: [], source: "error", error: msg };
       }
       for (const m of resp.data?.models || []) {
         const methods: string[] = m?.supportedGenerationMethods || [];
         if (!methods.includes("generateContent")) continue;
         const rawName = String(m?.name || "");
         const modelId = rawName.replace(/^models\//, "").trim();
-        if (!modelloChatValido(modelId)) continue;
+        if (!modelloChatValido(modelId) || modelloDeprecato("gemini", modelId, m) || seenIds.has(modelId)) continue;
+        seenIds.add(modelId);
         const display = String(m?.displayName || modelId).trim();
         modelli.push({ id: modelId, label: display });
       }
@@ -541,28 +671,28 @@ export async function ottieniModelliGemini(forceRefresh = false): Promise<{
       if (!pageToken) break;
     }
 
-    if (!modelli.some((m) => m.id === DEFAULT_GEMINI_MODEL)) {
-      modelli.unshift({ id: DEFAULT_GEMINI_MODEL, label: "Gemini 4 Hydrogen" });
-    }
-
-    modelli.sort((a, b) => {
-      if (a.id === DEFAULT_GEMINI_MODEL) return -1;
-      if (b.id === DEFAULT_GEMINI_MODEL) return 1;
-      return a.id.localeCompare(b.id);
+    // Rimuove varianti `-preview` se Google espone gia' l'ID stabile equivalente
+    const filtrati = modelli.filter((m) => {
+      if (!m.id.endsWith("-preview")) return true;
+      const stableId = m.id.slice(0, -"-preview".length);
+      return !seenIds.has(stableId);
     });
+    filtrati.sort(confrontaModelliGemini);
 
-    const risultato = { models: modelli, source: "api", error: null };
+    const risultato = { models: filtrati, source: "api", error: null };
     modelliGeminiCache = { key: chiave, ts: ora, data: risultato };
     return risultato;
   } catch (err) {
+    modelliGeminiCache = { key: "", ts: 0, data: null };
     return {
-      models: FALLBACK_MODELLI_GEMINI,
-      source: "fallback",
+      models: [],
+      source: "error",
       error: err instanceof Error ? err.message : String(err),
     };
   }
 }
 
+/** Recupera l'elenco reale dei modelli chat attivi dal provider Groq. */
 async function ottieniModelliGroq(apiKey: string): Promise<[ModelloAi[], string | null]> {
   if (!chiaveValida(apiKey)) return [[], "Chiave Groq non configurata"];
   try {
@@ -574,11 +704,14 @@ async function ottieniModelliGroq(apiKey: string): Promise<[ModelloAi[], string 
     if (!resp.ok) {
       return [[], resp.data?.error?.message || resp.text];
     }
-    const skip = ["whisper", "tts", "guard", "playai", "safeguard", "distil-whisper", "compound", "qwen3.6", "llama3-"];
+    const skip = ["whisper", "distil-whisper", "tts", "orpheus", "playai", "prompt-guard", "llama-guard", "safeguard"];
+    const seenIds = new Set<string>();
     const modelli: ModelloAi[] = [];
     for (const m of resp.data?.data || []) {
       const mid = String(m?.id || "").trim();
-      if (!mid || skip.some((k) => mid.toLowerCase().includes(k))) continue;
+      if (!mid || seenIds.has(mid) || skip.some((k) => mid.toLowerCase().includes(k))) continue;
+      if (modelloDeprecato("groq", mid, m)) continue;
+      seenIds.add(mid);
       modelli.push({
         uid: `groq::${mid}`,
         provider: "groq",
@@ -587,13 +720,14 @@ async function ottieniModelliGroq(apiKey: string): Promise<[ModelloAi[], string 
         label: mid,
       });
     }
-    modelli.sort((a, b) => a.id.localeCompare(b.id));
+    modelli.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
     return [modelli, null];
   } catch (err) {
     return [[], err instanceof Error ? err.message : String(err)];
   }
 }
 
+/** Recupera tutti i modelli chat reali disponibili tramite la chiave OpenAI configurata. */
 async function ottieniModelliOpenAi(apiKey: string): Promise<[ModelloAi[], string | null]> {
   if (!chiaveValida(apiKey)) return [[], "Chiave OpenAI non configurata"];
   try {
@@ -605,15 +739,32 @@ async function ottieniModelliOpenAi(apiKey: string): Promise<[ModelloAi[], strin
     if (!resp.ok) {
       return [[], resp.data?.error?.message || resp.text];
     }
-    const skip = ["audio", "realtime", "transcribe", "tts", "image", "dall-e", "whisper", "embedding", "moderation", "sora", "search-api", "codex"];
-    const deprecated = ["gpt-3.5", "gpt-4-", "gpt-4o", "gpt-4.1", "o1", "o3-mini", "o4-mini"];
+    const skip = [
+      "audio",
+      "realtime",
+      "transcribe",
+      "tts",
+      "image",
+      "dall-e",
+      "whisper",
+      "embedding",
+      "moderation",
+      "sora",
+      "search-api",
+      "instruct",
+      "codex",
+      "babbage",
+      "davinci",
+    ];
+    const seenIds = new Set<string>();
     const modelli: ModelloAi[] = [];
     for (const m of resp.data?.data || []) {
       const mid = String(m?.id || "").trim();
       const low = mid.toLowerCase();
-      if (!mid || skip.some((k) => low.includes(k))) continue;
-      if (deprecated.some((p) => low.startsWith(p))) continue;
-      if (!low.startsWith("gpt-") && !low.startsWith("o3") && !low.startsWith("chatgpt-")) continue;
+      if (!mid || seenIds.has(mid) || skip.some((k) => low.includes(k))) continue;
+      if (!low.startsWith("gpt-") && !low.startsWith("chatgpt-") && !/^o\d/.test(low)) continue;
+      if (modelloDeprecato("openai", mid, m)) continue;
+      seenIds.add(mid);
       modelli.push({
         uid: `openai::${mid}`,
         provider: "openai",
@@ -622,179 +773,208 @@ async function ottieniModelliOpenAi(apiKey: string): Promise<[ModelloAi[], strin
         label: mid,
       });
     }
-    modelli.sort((a, b) => a.id.localeCompare(b.id));
+    modelli.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
     return [modelli, null];
   } catch (err) {
     return [[], err instanceof Error ? err.message : String(err)];
   }
 }
 
+/** Recupera con paginazione completa tutti i modelli disponibili tramite la chiave Anthropic. */
 async function ottieniModelliAnthropic(apiKey: string): Promise<[ModelloAi[], string | null]> {
   if (!chiaveValida(apiKey)) return [[], "Chiave Anthropic non configurata"];
-  const fallback: ModelloAi[] = FALLBACK_MODELLI_CLAUDE.map((m) => ({
-    uid: `anthropic::${m.id}`,
-    provider: "anthropic",
-    provider_label: PROVIDER_LABELS.anthropic,
-    id: m.id,
-    label: m.label,
-  }));
   try {
-    const resp = await fetchJsonWithTimeout(
-      "https://api.anthropic.com/v1/models",
-      {
-        headers: {
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-        },
-      },
-      8000,
-    );
-    if (!resp.ok) {
-      return [fallback, resp.data?.error?.message || resp.text];
-    }
-    const deprecated = ["claude-3-", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4"];
+    const seenIds = new Set<string>();
     const modelli: ModelloAi[] = [];
-    for (const m of resp.data?.data || []) {
-      const mid = String(m?.id || "").trim();
-      if (!mid || deprecated.some((p) => mid.toLowerCase().startsWith(p))) continue;
-      modelli.push({
-        uid: `anthropic::${mid}`,
-        provider: "anthropic",
-        provider_label: PROVIDER_LABELS.anthropic,
-        id: mid,
-        label: String(m?.display_name || mid).trim(),
-      });
+    let afterId = "";
+    let safetyPages = 0;
+
+    while (safetyPages < 10) {
+      safetyPages += 1;
+      let url = "https://api.anthropic.com/v1/models?limit=100";
+      if (afterId) {
+        url += `&after_id=${encodeURIComponent(afterId)}`;
+      }
+      const resp = await fetchJsonWithTimeout(
+        url,
+        {
+          headers: {
+            "x-api-key": apiKey,
+            "anthropic-version": "2023-06-01",
+          },
+        },
+        8000,
+      );
+      if (!resp.ok) {
+        return [[], resp.data?.error?.message || resp.text || `HTTP ${resp.status}`];
+      }
+      for (const m of resp.data?.data || []) {
+        const mid = String(m?.id || "").trim();
+        if (!mid || seenIds.has(mid) || modelloDeprecato("anthropic", mid, m)) continue;
+        seenIds.add(mid);
+        modelli.push({
+          uid: `anthropic::${mid}`,
+          provider: "anthropic",
+          provider_label: PROVIDER_LABELS.anthropic,
+          id: mid,
+          label: String(m?.display_name || mid).trim(),
+        });
+      }
+      if (!resp.data?.has_more || !resp.data?.last_id) break;
+      afterId = String(resp.data.last_id);
     }
-    modelli.sort((a, b) => a.id.localeCompare(b.id));
-    return [modelli.length ? modelli : fallback, null];
+
+    modelli.sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }));
+    return [modelli, null];
   } catch (err) {
-    return [fallback, err instanceof Error ? err.message : String(err)];
+    return [[], err instanceof Error ? err.message : String(err)];
   }
 }
 
-/** Aggrega i modelli disponibili da tutti i provider configurati sul server. */
-export async function ottieniTuttiModelliAi(forceRefresh = false) {
+/** Aggrega in parallelo i modelli reali disponibili da tutti i provider configurati sul server. */
+export async function ottieniTuttiModelliAi(forceRefresh = false): Promise<CatalogoModelliAi> {
   const gKey = ottieniGeminiApiKey();
   const grKey = ottieniGroqApiKey();
   const oaKey = ottieniOpenAiApiKey();
   const anKey = ottieniAnthropicApiKey();
 
   const sig = `${gKey}|${grKey}|${oaKey}|${anKey}`;
-  const ora = Date.now();
-  if (!forceRefresh && multiModelliCache.data && multiModelliCache.sig === sig && ora - multiModelliCache.ts < 180_000) {
+  if (forceRefresh) {
+    modelliGeminiCache = { key: "", ts: 0, data: null };
+    multiModelliCache = { sig: "", ts: 0, data: null };
+  }
+  if (!forceRefresh && multiModelliCache.data && multiModelliCache.sig === sig) {
     return multiModelliCache.data;
   }
 
-  const tutti: ModelloAi[] = [];
-  const providers_status: Record<string, { configured: boolean; source?: string; count: number; error: string | null }> = {};
+  if (multiSyncInFlight && multiSyncInFlight.sig === sig) {
+    return multiSyncInFlight.promise;
+  }
 
-  if (chiaveValida(gKey)) {
-    const gemRes = await ottieniModelliGemini(forceRefresh);
-    const gemModels: ModelloAi[] = gemRes.models.map((m) => ({
-      uid: `gemini::${m.id}`,
-      provider: "gemini",
-      provider_label: PROVIDER_LABELS.gemini,
-      id: m.id,
-      label: m.label,
-    }));
-    tutti.push(...gemModels);
-    providers_status.gemini = {
-      configured: true,
-      source: gemRes.source,
-      count: gemModels.length,
-      error: gemRes.error,
+  const syncPromise = (async (): Promise<CatalogoModelliAi> => {
+    const ora = Date.now();
+    const providers_status: Record<string, { configured: boolean; source?: string; count: number; error: string | null }> = {};
+
+    const [gemTask, groqTask, oaTask, anTask] = await Promise.all([
+      chiaveValida(gKey) ? ottieniModelliGemini(forceRefresh) : Promise.resolve(null),
+      chiaveValida(grKey) ? ottieniModelliGroq(grKey) : Promise.resolve(null),
+      chiaveValida(oaKey) ? ottieniModelliOpenAi(oaKey) : Promise.resolve(null),
+      chiaveValida(anKey) ? ottieniModelliAnthropic(anKey) : Promise.resolve(null),
+    ]);
+
+    const tutti: ModelloAi[] = [];
+    const seenUids = new Set<string>();
+    const aggiungiModelli = (lista: ModelloAi[]) => {
+      for (const m of lista) {
+        if (seenUids.has(m.uid)) continue;
+        seenUids.add(m.uid);
+        tutti.push(m);
+      }
     };
-    if (gemRes.error) {
-      registraNotifica("error", PROVIDER_LABELS.gemini, gemRes.error);
-    }
-  } else {
-    providers_status.gemini = { configured: false, count: 0, error: "Chiave non configurata" };
-  }
 
-  if (chiaveValida(grKey)) {
-    const [grModels, grErr] = await ottieniModelliGroq(grKey);
-    tutti.push(...grModels);
-    providers_status.groq = {
-      configured: true,
-      source: grErr ? "error" : "api",
-      count: grModels.length,
-      error: grErr,
-    };
-    if (grErr) {
-      registraNotifica("error", PROVIDER_LABELS.groq, grErr);
-    }
-  } else {
-    providers_status.groq = { configured: false, count: 0, error: "Chiave non configurata" };
-  }
-
-  if (chiaveValida(oaKey)) {
-    const [oaModels, oaErr] = await ottieniModelliOpenAi(oaKey);
-    tutti.push(...oaModels);
-    providers_status.openai = {
-      configured: true,
-      source: oaErr ? "error" : "api",
-      count: oaModels.length,
-      error: oaErr,
-    };
-    if (oaErr) {
-      registraNotifica("error", PROVIDER_LABELS.openai, oaErr);
-    }
-  } else {
-    providers_status.openai = { configured: false, count: 0, error: "Chiave non configurata" };
-  }
-
-  if (chiaveValida(anKey)) {
-    const [anModels, anErr] = await ottieniModelliAnthropic(anKey);
-    tutti.push(...anModels);
-    providers_status.anthropic = {
-      configured: true,
-      source: anErr ? "fallback" : "api",
-      count: anModels.length,
-      error: anErr,
-    };
-    if (anErr) {
-      registraNotifica("error", PROVIDER_LABELS.anthropic, anErr);
-    }
-  } else {
-    providers_status.anthropic = { configured: false, count: 0, error: "Chiave non configurata" };
-  }
-
-  const has_api_key = hasAnyProviderKey();
-  const ai_online = Object.values(providers_status).some(
-    (p) => p.configured && p.source === "api" && !p.error,
-  );
-  if (!ai_online && (!aiOnlineVerificato || ultimoStatoAiOnline)) {
-    apiKeysOfflineDismissed = false;
-    apiKeysOfflineTs = ora;
-    apiKeysOfflineOra = formatTimeWithSecondsNow();
-  } else if (ai_online) {
-    apiKeysOfflineDismissed = false;
-  }
-  aiOnlineVerificato = true;
-  ultimoStatoAiOnline = ai_online;
-
-  let source = "api";
-  if (!has_api_key) {
-    source = "none";
-  } else if (tutti.length === 0) {
-    source = "fallback";
-    for (const m of FALLBACK_MODELLI_GEMINI) {
-      tutti.push({
+    if (gemTask) {
+      const gemModels: ModelloAi[] = gemTask.models.map((m) => ({
         uid: `gemini::${m.id}`,
         provider: "gemini",
         provider_label: PROVIDER_LABELS.gemini,
         id: m.id,
         label: m.label,
-      });
+      }));
+      aggiungiModelli(gemModels);
+      providers_status.gemini = {
+        configured: true,
+        source: gemTask.source,
+        count: gemModels.length,
+        error: gemTask.error,
+      };
+      if (gemTask.error) {
+        registraNotifica("error", PROVIDER_LABELS.gemini, gemTask.error);
+      }
+    } else {
+      providers_status.gemini = { configured: false, count: 0, error: "Chiave non configurata" };
+    }
+
+    if (groqTask) {
+      const [grModels, grErr] = groqTask;
+      aggiungiModelli(grModels);
+      providers_status.groq = {
+        configured: true,
+        source: grErr ? "error" : "api",
+        count: grModels.length,
+        error: grErr,
+      };
+      if (grErr) {
+        registraNotifica("error", PROVIDER_LABELS.groq, grErr);
+      }
+    } else {
+      providers_status.groq = { configured: false, count: 0, error: "Chiave non configurata" };
+    }
+
+    if (oaTask) {
+      const [oaModels, oaErr] = oaTask;
+      aggiungiModelli(oaModels);
+      providers_status.openai = {
+        configured: true,
+        source: oaErr ? "error" : "api",
+        count: oaModels.length,
+        error: oaErr,
+      };
+      if (oaErr) {
+        registraNotifica("error", PROVIDER_LABELS.openai, oaErr);
+      }
+    } else {
+      providers_status.openai = { configured: false, count: 0, error: "Chiave non configurata" };
+    }
+
+    if (anTask) {
+      const [anModels, anErr] = anTask;
+      aggiungiModelli(anModels);
+      providers_status.anthropic = {
+        configured: true,
+        source: anErr ? "error" : "api",
+        count: anModels.length,
+        error: anErr,
+      };
+      if (anErr) {
+        registraNotifica("error", PROVIDER_LABELS.anthropic, anErr);
+      }
+    } else {
+      providers_status.anthropic = { configured: false, count: 0, error: "Chiave non configurata" };
+    }
+
+    const has_api_key = hasAnyProviderKey();
+    const ai_online = Object.values(providers_status).some(
+      (p) => p.configured && p.source === "api" && !p.error,
+    );
+    if (!ai_online && (!aiOnlineVerificato || ultimoStatoAiOnline)) {
+      apiKeysOfflineDismissed = false;
+      apiKeysOfflineTs = ora;
+      apiKeysOfflineOra = formatTimeWithSecondsNow();
+    } else if (ai_online) {
+      apiKeysOfflineDismissed = false;
+    }
+    aiOnlineVerificato = true;
+    ultimoStatoAiOnline = ai_online;
+
+    const source = !has_api_key ? "none" : (ai_online ? "api" : "error");
+
+    const risultato: CatalogoModelliAi = { models: tutti, providers_status, source, has_api_key, ai_online };
+    multiModelliCache = { sig, ts: ora, data: risultato };
+    return risultato;
+  })();
+
+  multiSyncInFlight = { sig, promise: syncPromise };
+  try {
+    return await syncPromise;
+  } finally {
+    if (multiSyncInFlight?.promise === syncPromise) {
+      multiSyncInFlight = null;
     }
   }
-
-  const risultato = { models: tutti, providers_status, source, has_api_key, ai_online };
-  multiModelliCache = { sig, ts: ora, data: risultato };
-  return risultato;
 }
 
-export async function ottieniModelloAiAttivo(): Promise<[string, string]> {
+/** Determina la coppia [provider, modello] attiva coerentemente con il catalogo sincronizzato. */
+export async function ottieniModelloAiAttivo(modelsOverride?: ModelloAi[]): Promise<[string, string]> {
   const imp = ottieniImpostazioni();
   let provider = (imp.ai_provider || "gemini").trim().toLowerCase();
   if (!(provider in PROVIDER_LABELS)) provider = "gemini";
@@ -804,7 +984,7 @@ export async function ottieniModelloAiAttivo(): Promise<[string, string]> {
     modello = (imp.gemini_model || "").trim();
   }
 
-  const tutti = (await ottieniTuttiModelliAi()).models || [];
+  const tutti = modelsOverride ?? (await ottieniTuttiModelliAi()).models ?? [];
   const uidAtteso = modello ? `${provider}::${modello}` : "";
   if (uidAtteso && tutti.some((m) => m.uid === uidAtteso)) {
     return [provider, modello];
@@ -872,14 +1052,12 @@ export function ottieniCittaDefault(): string {
   return DEFAULT_CITTA_METEO;
 }
 
-/** Restituisce tutte le impostazioni salvate arricchite dallo stato risolto di provider e meteo. */
-export async function ottieniImpostazioniComplete() {
+/** Restituisce tutte le impostazioni salvate arricchite dallo stato risolto di provider, modelli e meteo. */
+export async function ottieniImpostazioniComplete(forceRefresh = false) {
   const imp = { ...ottieniImpostazioni() };
   const meteoValido = validaNodoMeteo(imp.meteo);
-  const [catalog, [activeProvider, activeModel]] = await Promise.all([
-    ottieniTuttiModelliAi(),
-    ottieniModelloAiAttivo(),
-  ]);
+  const catalog = await ottieniTuttiModelliAi(forceRefresh);
+  const [activeProvider, activeModel] = await ottieniModelloAiAttivo(catalog.models);
   const nomeUtente = ottieniNomeUtente();
 
   const hasGemini = chiaveValida(ottieniGeminiApiKey());
@@ -895,12 +1073,13 @@ export async function ottieniImpostazioniComplete() {
       nome_richiesto: !nomeUtente,
       ai_provider: activeProvider,
       ai_model: activeModel,
-      ai_uid: `${activeProvider}::${activeModel}`,
+      ai_uid: catalog.models.length > 0 ? `${activeProvider}::${activeModel}` : "",
       gemini_model: activeProvider === "gemini" ? activeModel : DEFAULT_GEMINI_MODEL,
       citta_default: ottieniCittaDefault(),
       meteo_valido: meteoValido !== null,
       has_api_key: hasGemini || hasGroq || hasOpenAi || hasAnthropic,
       ai_online: Boolean(catalog.ai_online),
+      models_catalog: catalog,
       providers: {
         gemini: hasGemini,
         groq: hasGroq,
@@ -2548,6 +2727,7 @@ export async function generaAudio(testo: string, voce?: string | null): Promise<
 export function resetCaches(): void {
   modelliGeminiCache = { key: "", ts: 0, data: null };
   multiModelliCache = { sig: "", ts: 0, data: null };
+  multiSyncInFlight = null;
   aiOnlineVerificato = false;
   ultimoStatoAiOnline = false;
   apiKeysOfflineDismissed = false;

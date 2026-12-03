@@ -2702,19 +2702,39 @@ function renderModelPickerMenu(models) {
   });
 }
 
+/** Svuota completamente i controlli di selezione modello ripartendo da elenco vuoto. */
+function clearAiModelsUI(titleText = "") {
+  if (typeof closeModelMenu === "function") closeModelMenu();
+  if (cfgModel) {
+    cfgModel.innerHTML = "";
+    cfgModel.disabled = true;
+    if (titleText) cfgModel.title = titleText;
+  }
+  if (modelPickerMenu) modelPickerMenu.innerHTML = "";
+  if (modelPickerLabel) modelPickerLabel.textContent = "";
+  if (modelPicker) modelPicker.classList.add("is-disabled");
+  if (modelPickerTrigger) {
+    modelPickerTrigger.disabled = true;
+    if (titleText) modelPickerTrigger.title = titleText;
+  }
+}
+
 /** Carica i modelli AI disponibili dai provider configurati e popola il selettore HUD. */
-async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = false) {
+async function loadAiModels(selectedUid = "", preloadedCatalog = null, forceRefresh = false) {
   if (!cfgModel) return;
-  cfgModel.disabled = true;
-  if (modelPickerTrigger) modelPickerTrigger.disabled = true;
+  clearAiModelsUI("Sincronizzazione modelli in corso...");
   try {
-    const payload = { force_refresh: forceRefresh };
-    const r = await fetch("/api/ai/models", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await r.json();
+    let data = preloadedCatalog && typeof preloadedCatalog === "object" ? preloadedCatalog : null;
+    if (!data) {
+      const payload = { force_refresh: forceRefresh };
+      const r = await fetch("/api/ai/models", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      data = await r.json();
+    }
     const models = data.models || [];
     const hasKey = data.has_api_key !== undefined ? Boolean(data.has_api_key) : aiControlsEnabled;
     if (!hasKey) {
@@ -2726,9 +2746,11 @@ async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = 
       if (modelPickerMenu) modelPickerMenu.innerHTML = "";
       if (modelPickerLabel) modelPickerLabel.textContent = "";
       if (modelPicker) modelPicker.classList.add("is-disabled");
-      const noKeyTitle = "Inserisci almeno una chiave API per selezionare un modello";
-      cfgModel.title = noKeyTitle;
-      if (modelPickerTrigger) modelPickerTrigger.title = noKeyTitle;
+      const emptyTitle = !hasKey
+        ? "Inserisci almeno una chiave API per selezionare un modello"
+        : "Nessun modello sincronizzato: verifica le chiavi API";
+      cfgModel.title = emptyTitle;
+      if (modelPickerTrigger) modelPickerTrigger.title = emptyTitle;
       updateOnlineIndicator(false);
       fetchServerNotifications();
       return;
@@ -2774,9 +2796,8 @@ async function loadAiModels(selectedUid = "", customKeys = null, forceRefresh = 
     updateOnlineIndicator(Boolean(data.ai_online));
     fetchServerNotifications();
   } catch {
-    const errTitle = "Modello AI attivo (impossibile aggiornare la lista online)";
-    cfgModel.title = errTitle;
-    if (modelPickerTrigger) modelPickerTrigger.title = errTitle;
+    const errTitle = "Impossibile sincronizzare l'elenco dei modelli online";
+    clearAiModelsUI(errTitle);
     updateOnlineIndicator(false);
     addClientNotification("warning", "Modelli AI", "Impossibile aggiornare l'elenco dei modelli online.");
   } finally {
@@ -2840,7 +2861,8 @@ if (settingsForm) {
         || DEFAULT_AI_UID;
       offlineNotifDismissed = false;
       setAiControlsEnabled(Boolean(imp.resolved && imp.resolved.has_api_key));
-      await loadAiModels(activeUid, null, true);
+      const syncedCatalog = imp.resolved && imp.resolved.models_catalog ? imp.resolved.models_catalog : null;
+      await loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
       await fetchServerNotifications();
 
       if (settingsStatus) {
@@ -3160,10 +3182,11 @@ function initDraggableModals() {
 }
 
 // Avvio iniziale: carica le impostazioni salvate sul server (con retry se il server sta finendo di avviarsi)
-async function fetchSettingsWithRetry(retries = 5, delayMs = 400) {
+async function fetchSettingsWithRetry(retries = 5, delayMs = 400, forceRefresh = false) {
+  const url = forceRefresh ? "/api/settings?force_refresh=1" : "/api/settings";
   for (let i = 0; i < retries; i++) {
     try {
-      const r = await fetch("/api/settings", { cache: "no-store" });
+      const r = await fetch(url, { cache: "no-store" });
       if (r.ok) return await r.json();
     } catch { }
     if (i < retries - 1) {
@@ -3175,7 +3198,8 @@ async function fetchSettingsWithRetry(retries = 5, delayMs = 400) {
 
 async function initAtlas() {
   updateWeatherAtmosphere("", "");
-  const imp = await fetchSettingsWithRetry();
+  clearAiModelsUI("Sincronizzazione modelli in corso...");
+  const imp = await fetchSettingsWithRetry(5, 400, true);
   if (imp) {
     if (imp.resolved) {
       window.NOME_UTENTE = imp.resolved.nome_utente || "";
@@ -3194,7 +3218,8 @@ async function initAtlas() {
     const activeUid = (imp.resolved && imp.resolved.ai_uid)
       || (imp.ai_provider && imp.ai_model ? `${imp.ai_provider}::${imp.ai_model}` : "")
       || (imp.gemini_model ? `gemini::${imp.gemini_model}` : DEFAULT_AI_UID);
-    loadAiModels(activeUid, null, true);
+    const syncedCatalog = imp.resolved && imp.resolved.models_catalog ? imp.resolved.models_catalog : null;
+    loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
     updateOnlineIndicator(Boolean(imp.resolved && imp.resolved.ai_online));
     if (!hasAnyKey) {
       openSettingsModal("Configura almeno la chiave Google Gemini (o un altro provider) per iniziare.");

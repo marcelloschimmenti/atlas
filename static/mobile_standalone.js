@@ -15,10 +15,65 @@
   // ==========================================================================
 
   const STORAGE_KEY = "atlas_standalone_v1";
-  const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
+  const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
   const DEFAULT_CITTA_METEO = "Palermo";
-  const NON_CHAT_KW = ["tts", "image", "transcribe", "lyria", "robotics", "computer-use", "nano-banana", "deep-research", "antigravity", "omni", "gemma"];
-  const DEPRECATED_PREFIXES = ["gemini-1.", "gemini-2.0-", "gemini-2.5-", "gemini-pro-latest", "gemini-3.1-pro", "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon"];
+  const NON_CHAT_KW = [
+    "tts",
+    "image",
+    "imagen",
+    "veo",
+    "lyria",
+    "robotics",
+    "computer-use",
+    "nano-banana",
+    "transcribe",
+    "embedding",
+    "aqa",
+    "live",
+    "native-audio",
+    "antigravity",
+    "deep-research",
+    "omni",
+    "customtools",
+    "decision",
+  ];
+  const DEPRECATED_META_RE =
+    /\b(deprecated|discontinued|retired|decommissioned|shut\s*down|no longer supported|end[- ]of[- ]life)\b/i;
+  const GEMINI_DEPRECATED_PREFIXES = ["gemini-1.", "gemini-2.0-", "gemini-2.5-", "gemma-1", "gemma-2"];
+  const GEMINI_DEPRECATED_EXACT = new Set(["gemini-pro", "gemini-pro-vision"]);
+  const GROQ_DEPRECATED_PREFIXES = [
+    "groq/compound",
+    "llama3-",
+    "llama-3.1-",
+    "llama-3.2-",
+    "llama-3.3-",
+    "qwen/qwen3.6-",
+    "qwen/qwen3-32b",
+    "qwen-2.5-",
+    "qwen-qwq",
+    "mixtral-8x7b",
+    "mistral-saba-",
+    "gemma-7b",
+    "gemma2-9b",
+    "deepseek-r1-distill-",
+  ];
+  const OPENAI_DEPRECATED_PREFIXES = ["gpt-3.5", "gpt-4-", "gpt-4o", "gpt-4.1", "chatgpt-4o", "o1", "o3", "o4-mini"];
+  const OPENAI_DEPRECATED_RE = /^(?:gpt-4|gpt-5(?:$|-(?:mini|nano|pro|\d{4}-\d{2}-\d{2})))$/;
+  const ANTHROPIC_DEPRECATED_PREFIXES = [
+    "claude-instant",
+    "claude-2",
+    "claude-3-",
+    "claude-opus-4-0",
+    "claude-opus-4-1",
+    "claude-opus-4-2025",
+    "claude-opus-4-5",
+    "claude-sonnet-4-0",
+    "claude-sonnet-4-2025",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-0",
+    "claude-haiku-4-2025",
+  ];
+  const ANTHROPIC_DEPRECATED_EXACT = new Set(["claude-opus-4", "claude-sonnet-4", "claude-haiku-4"]);
 
   const PROVIDER_LABELS = {
     gemini: "Google Gemini",
@@ -26,26 +81,6 @@
     openai: "ChatGPT (OpenAI)",
     anthropic: "Claude (Anthropic)",
   };
-
-  const CLAUDE_FALLBACK = [
-    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
-    { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-    { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
-  ];
-
-  const GEMINI_FALLBACK = [
-    { id: "gemini-flash-latest", label: "Gemini Flash Latest" },
-    { id: "gemini-flash-lite-latest", label: "Gemini Flash-Lite Latest" },
-    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
-    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
-    { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash" },
-    { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },
-    { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
-    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" },
-    { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite" },
-    { id: "gemini-3-flash-preview", label: "Gemini 3 Flash Preview" },
-  ];
 
   const START_TS = Date.now();
   const realFetch = window.fetch.bind(window);
@@ -130,26 +165,82 @@
     return Boolean(s && !s.startsWith("INCOLLA_QUI"));
   }
 
+  function hasDeprecatedMeta(raw) {
+    if (!raw || typeof raw !== "object") return false;
+    if (raw.active === false || raw.deprecated === true || raw.is_deprecated === true) return true;
+    const state = String(raw.state ?? raw.status ?? "").trim().toLowerCase();
+    if (state && /^(deprecated|retired|decommissioned|sunset|inactive)$/.test(state)) return true;
+    const dateFields = [raw.deprecation_date, raw.deprecationTime, raw.deprecated_at, raw.retirement_date, raw.shutdown_date, raw.sunset_date];
+    if (dateFields.some((v) => (typeof v === "string" ? v.trim().length > 0 : Boolean(v)))) return true;
+    const desc = typeof raw.description === "string" ? raw.description : "";
+    return Boolean(desc && DEPRECATED_META_RE.test(desc));
+  }
+
+  function isModelDeprecated(provider, modelId, raw) {
+    if (hasDeprecatedMeta(raw)) return true;
+    const low = String(modelId || "").toLowerCase().trim();
+    if (!low) return true;
+    if (provider === "gemini") return GEMINI_DEPRECATED_EXACT.has(low) || GEMINI_DEPRECATED_PREFIXES.some((p) => low.startsWith(p));
+    if (provider === "groq") return GROQ_DEPRECATED_PREFIXES.some((p) => low.startsWith(p));
+    if (provider === "openai") return OPENAI_DEPRECATED_RE.test(low) || OPENAI_DEPRECATED_PREFIXES.some((p) => low.startsWith(p));
+    return ANTHROPIC_DEPRECATED_EXACT.has(low) || ANTHROPIC_DEPRECATED_PREFIXES.some((p) => low.startsWith(p));
+  }
+
   function isValidGeminiId(id) {
     const low = String(id || "").toLowerCase().trim();
-    if (!low.startsWith("gemini-")) return false;
+    if (!low) return false;
     if (NON_CHAT_KW.some((k) => low.includes(k))) return false;
-    if (DEPRECATED_PREFIXES.some((p) => low.startsWith(p))) return false;
     return true;
   }
 
-  function buildSettingsResponse(mem) {
+  function extractModelVersion(id) {
+    const m = String(id || "").toLowerCase().match(/^(?:gemini|gemma)-(\d+(?:\.\d+)*)/);
+    return m ? m[1].split(".").map((n) => Number(n) || 0) : [];
+  }
+
+  function compareGeminiModels(a, b) {
+    if (a.id === DEFAULT_GEMINI_MODEL && b.id !== DEFAULT_GEMINI_MODEL) return -1;
+    if (b.id === DEFAULT_GEMINI_MODEL && a.id !== DEFAULT_GEMINI_MODEL) return 1;
+    const aIsGem = a.id.toLowerCase().startsWith("gemini-");
+    const bIsGem = b.id.toLowerCase().startsWith("gemini-");
+    if (aIsGem !== bIsGem) return aIsGem ? -1 : 1;
+    const va = extractModelVersion(a.id);
+    const vb = extractModelVersion(b.id);
+    if (va.length > 0 && vb.length === 0) return -1;
+    if (vb.length > 0 && va.length === 0) return 1;
+    const maxLen = Math.max(va.length, vb.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      const diff = (vb[i] ?? 0) - (va[i] ?? 0);
+      if (diff !== 0) return diff;
+    }
+    return a.id.localeCompare(b.id, undefined, { numeric: true });
+  }
+
+  function buildSettingsResponse(mem, catalog = null) {
     const imp = { ...mem.impostazioni };
     const nome = String(imp.nome_utente || "").trim();
-    const prov = String(imp.ai_provider || "gemini").trim() || "gemini";
-    const mod = String(imp.ai_model || imp.gemini_model || DEFAULT_GEMINI_MODEL).trim();
+    let prov = String(imp.ai_provider || "gemini").trim() || "gemini";
+    let mod = String(imp.ai_model || imp.gemini_model || DEFAULT_GEMINI_MODEL).trim();
+    const list = catalog && Array.isArray(catalog.models) ? catalog.models : [];
+    if (list.length > 0) {
+      const expectedUid = mod ? `${prov}::${mod}` : "";
+      if (!expectedUid || !list.some((m) => m.uid === expectedUid)) {
+        const match = list.find((m) => m.provider === prov)
+          || list.find((m) => m.uid === `gemini::${DEFAULT_GEMINI_MODEL}`)
+          || list[0];
+        if (match) {
+          prov = match.provider;
+          mod = match.id;
+        }
+      }
+    }
     imp.resolved = {
       nome_utente: nome,
       nome_sistema: "",
       nome_richiesto: !nome,
       ai_provider: prov,
       ai_model: mod,
-      ai_uid: `${prov}::${mod}`,
+      ai_uid: list.length > 0 ? `${prov}::${mod}` : "",
       gemini_model: prov === "gemini" ? mod : DEFAULT_GEMINI_MODEL,
       citta_default: (imp.meteo && imp.meteo.modo === "manuale" && (imp.meteo.nome || imp.meteo.citta)) || DEFAULT_CITTA_METEO,
       meteo_valido: true,
@@ -159,7 +250,8 @@
         imp.openai_api_key,
         imp.anthropic_api_key,
       ].some(validKey),
-      ai_online: lastAiOnline,
+      ai_online: catalog ? Boolean(catalog.ai_online) : lastAiOnline,
+      models_catalog: catalog || undefined,
       providers: {
         gemini: validKey(imp.gemini_api_key),
         groq: validKey(imp.groq_api_key),
@@ -202,7 +294,10 @@
 
     const sig = `${gKey}|${grKey}|${oaKey}|${anKey}`;
     const now = Date.now();
-    if (!forceRefresh && _modelsCache.data && _modelsCache.sig === sig && (now - _modelsCache.ts) < 180000) {
+    if (forceRefresh) {
+      _modelsCache = { ts: 0, sig: "", data: null };
+    }
+    if (!forceRefresh && _modelsCache.data && _modelsCache.sig === sig) {
       return _modelsCache.data;
     }
 
@@ -227,47 +322,56 @@
     if (validKey(gKey)) {
       tasks.push((async () => {
         const gemModels = [];
+        const seenIds = new Set();
         try {
-          const r = await fetchWithTimeout(
-            `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(gKey.trim())}&pageSize=100`,
-            {},
-            8000
-          );
-          if (r.ok) {
-            hasWorkingProvider = true;
+          let pageToken = "";
+          for (let page = 0; page < 10; page += 1) {
+            let url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(gKey.trim())}&pageSize=100`;
+            if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
+            const r = await fetchWithTimeout(url, {}, 10000);
+            if (!r.ok) {
+              pushStandaloneNotif("error", PROVIDER_LABELS.gemini, `HTTP ${r.status}`);
+              return [];
+            }
             const d = await r.json();
+            hasWorkingProvider = true;
             (d.models || []).forEach((m) => {
               if (!(m.supportedGenerationMethods || []).includes("generateContent")) return;
               const id = String(m.name || "").replace(/^models\//, "").trim();
-              if (!isValidGeminiId(id)) return;
+              if (!isValidGeminiId(id) || isModelDeprecated("gemini", id, m) || seenIds.has(id)) return;
+              seenIds.add(id);
               gemModels.push({ uid: `gemini::${id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, id, label: m.displayName || id });
             });
-          } else {
-            pushStandaloneNotif("error", PROVIDER_LABELS.gemini, `HTTP ${r.status}`);
+            pageToken = String(d.nextPageToken || "");
+            if (!pageToken) break;
           }
+          const filtered = gemModels.filter((m) => !m.id.endsWith("-preview") || !seenIds.has(m.id.slice(0, -"-preview".length)));
+          filtered.sort(compareGeminiModels);
+          return filtered;
         } catch (err) {
           pushStandaloneNotif("error", PROVIDER_LABELS.gemini, err?.message || "Errore rete Gemini");
+          return [];
         }
-        if (!gemModels.length) {
-          GEMINI_FALLBACK.forEach((m) => gemModels.push({ uid: `gemini::${m.id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, ...m }));
-        }
-        return gemModels;
       })());
     }
 
     if (validKey(grKey)) {
       tasks.push((async () => {
         const list = [];
+        const seenIds = new Set();
+        const skip = ["whisper", "distil-whisper", "tts", "orpheus", "playai", "prompt-guard", "llama-guard", "safeguard"];
         try {
           const r = await fetchWithTimeout("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${grKey.trim()}` } }, 8000);
           if (r.ok) {
             hasWorkingProvider = true;
             const d = await r.json();
             (d.data || []).forEach((m) => {
-              const id = (m.id || "").trim();
-              if (!id || /whisper|tts|guard|playai|safeguard|compound|qwen3\.6|llama3-/i.test(id)) return;
+              const id = String(m.id || "").trim();
+              if (!id || seenIds.has(id) || skip.some((k) => id.toLowerCase().includes(k)) || isModelDeprecated("groq", id, m)) return;
+              seenIds.add(id);
               list.push({ uid: `groq::${id}`, provider: "groq", provider_label: PROVIDER_LABELS.groq, id, label: id });
             });
+            list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
           } else {
             pushStandaloneNotif("error", PROVIDER_LABELS.groq, `HTTP ${r.status}`);
           }
@@ -281,19 +385,23 @@
     if (validKey(oaKey)) {
       tasks.push((async () => {
         const list = [];
+        const seenIds = new Set();
+        const skip = ["audio", "realtime", "transcribe", "tts", "image", "dall-e", "whisper", "embedding", "moderation", "sora", "search-api", "instruct", "codex", "babbage", "davinci"];
         try {
           const r = await fetchWithTimeout("https://api.openai.com/v1/models", { headers: { Authorization: `Bearer ${oaKey.trim()}` } }, 8000);
           if (r.ok) {
             hasWorkingProvider = true;
             const d = await r.json();
             (d.data || []).forEach((m) => {
-              const id = (m.id || "").trim();
+              const id = String(m.id || "").trim();
               const low = id.toLowerCase();
-              if (!id || /audio|realtime|transcribe|tts|image|dall-e|whisper|embedding|moderation|sora|search-api|codex/.test(low)) return;
-              if (/^(gpt-3\.5|gpt-4-|gpt-4o|gpt-4\.1|o1|o3-mini|o4-mini)/.test(low)) return;
-              if (!/^(gpt-|o3|chatgpt-)/.test(low)) return;
+              if (!id || seenIds.has(id) || skip.some((k) => low.includes(k))) return;
+              if (!low.startsWith("gpt-") && !low.startsWith("chatgpt-") && !/^o\d/.test(low)) return;
+              if (isModelDeprecated("openai", id, m)) return;
+              seenIds.add(id);
               list.push({ uid: `openai::${id}`, provider: "openai", provider_label: PROVIDER_LABELS.openai, id, label: id });
             });
+            list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
           } else {
             pushStandaloneNotif("error", PROVIDER_LABELS.openai, `HTTP ${r.status}`);
           }
@@ -304,13 +412,58 @@
       })());
     }
 
-    const chunks = await Promise.all(tasks);
-    chunks.forEach((c) => models.push(...c));
-
     if (validKey(anKey)) {
-      CLAUDE_FALLBACK.forEach((m) => models.push({ uid: `anthropic::${m.id}`, provider: "anthropic", provider_label: PROVIDER_LABELS.anthropic, ...m }));
-      hasWorkingProvider = true;
+      tasks.push((async () => {
+        const list = [];
+        const seenIds = new Set();
+        try {
+          let afterId = "";
+          for (let page = 0; page < 10; page += 1) {
+            let url = "https://api.anthropic.com/v1/models?limit=100";
+            if (afterId) url += `&after_id=${encodeURIComponent(afterId)}`;
+            const r = await fetchWithTimeout(
+              url,
+              {
+                headers: {
+                  "x-api-key": anKey.trim(),
+                  "anthropic-version": "2023-06-01",
+                },
+              },
+              8000
+            );
+            if (!r.ok) {
+              pushStandaloneNotif("error", PROVIDER_LABELS.anthropic, `HTTP ${r.status}`);
+              return [];
+            }
+            const d = await r.json();
+            hasWorkingProvider = true;
+            (d.data || []).forEach((m) => {
+              const id = String(m.id || "").trim();
+              if (!id || seenIds.has(id) || isModelDeprecated("anthropic", id, m)) return;
+              seenIds.add(id);
+              list.push({ uid: `anthropic::${id}`, provider: "anthropic", provider_label: PROVIDER_LABELS.anthropic, id, label: String(m.display_name || id).trim() });
+            });
+            if (!d.has_more || !d.last_id) break;
+            afterId = String(d.last_id);
+          }
+          list.sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }));
+        } catch (err) {
+          pushStandaloneNotif("error", PROVIDER_LABELS.anthropic, err?.message || "Errore rete Anthropic");
+        }
+        return list;
+      })());
     }
+
+    const chunks = await Promise.all(tasks);
+    const seenUids = new Set();
+    chunks.forEach((c) => {
+      c.forEach((m) => {
+        if (!seenUids.has(m.uid)) {
+          seenUids.add(m.uid);
+          models.push(m);
+        }
+      });
+    });
 
     if (!hasWorkingProvider && (!aiOnlineChecked || lastAiOnline)) {
       offlineNotifDismissed = false;
@@ -321,10 +474,7 @@
     }
     aiOnlineChecked = true;
     lastAiOnline = hasWorkingProvider;
-    const source = models.length > 0 ? "api" : "fallback";
-    if (!models.length) {
-      GEMINI_FALLBACK.forEach((m) => models.push({ uid: `gemini::${m.id}`, provider: "gemini", provider_label: PROVIDER_LABELS.gemini, ...m }));
-    }
+    const source = hasWorkingProvider ? "api" : "error";
     const res = { models, source, has_api_key: true, ai_online: lastAiOnline };
     _modelsCache = { ts: now, sig, data: res };
     return res;
@@ -622,12 +772,13 @@
     contents.push({ role: "user", parts: [{ text: msg }] });
 
     try {
+      const cached = await fetchModels();
       const attempts = [[prov, mod]];
-      if (prov === "gemini") {
-        GEMINI_FALLBACK.forEach((fb) => {
-          if (fb.id !== mod) attempts.push(["gemini", fb.id]);
-        });
-      }
+      (cached.models || []).forEach((item) => {
+        if (item.provider === prov && item.id !== mod && attempts.length < 4) {
+          attempts.push([item.provider, item.id]);
+        }
+      });
       let reply = null;
       let lastErr = null;
       for (const [p, m] of attempts) {
@@ -719,12 +870,13 @@
         contents.push({ role: "user", parts: [{ text: msg }] });
 
         try {
+          const cached = await fetchModels();
           const attempts = [[prov, mod]];
-          if (prov === "gemini") {
-            GEMINI_FALLBACK.forEach((fb) => {
-              if (fb.id !== mod) attempts.push(["gemini", fb.id]);
-            });
-          }
+          (cached.models || []).forEach((item) => {
+            if (item.provider === prov && item.id !== mod && attempts.length < 4) {
+              attempts.push([item.provider, item.id]);
+            }
+          });
           let reply = null;
           let lastErr = null;
           let rawBuf = "";
@@ -971,19 +1123,23 @@
 
     if (path === "/api/settings") {
       const mem = loadMem();
+      let isKeySave = false;
       if (method === "POST") {
         Object.assign(mem.impostazioni, body);
         if (body.ai_model !== undefined && mem.impostazioni.ai_provider === "gemini") {
           mem.impostazioni.gemini_model = mem.impostazioni.ai_model;
         }
-        if ("gemini_api_key" in body || "groq_api_key" in body || "openai_api_key" in body || "anthropic_api_key" in body) {
+        isKeySave = "gemini_api_key" in body || "groq_api_key" in body || "openai_api_key" in body || "anthropic_api_key" in body;
+        if (isKeySave) {
           _modelsCache = { ts: 0, sig: "", data: null };
           aiOnlineChecked = false;
           offlineNotifDismissed = false;
         }
         saveMem(mem);
       }
-      return jsonResp(buildSettingsResponse(mem));
+      const forceSync = isKeySave || urlObj.searchParams.get("force_refresh") === "1" || urlObj.searchParams.get("force_refresh") === "true";
+      const catalog = await fetchModels({}, forceSync);
+      return jsonResp(buildSettingsResponse(mem, catalog));
     }
 
     if (path === "/api/ai/models" || path === "/api/gemini/models") {

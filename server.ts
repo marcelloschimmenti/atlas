@@ -29,9 +29,9 @@ const TEMPLATE_PATH = path.join(brain.BASE_DIR, "templates", "index.html");
 
 app.use(express.json({ limit: "2mb" }));
 
-// Disabilita la cache su "/" e "/static/*" per riflettere subito gli aggiornamenti UI
+// Disabilita la cache su "/", "/static/*" e "/api/*" per riflettere sempre i dati live
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path === "/" || req.path.startsWith("/static/")) {
+  if (req.path === "/" || req.path.startsWith("/static/") || req.path.startsWith("/api/")) {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
     res.setHeader("Pragma", "no-cache");
   }
@@ -243,14 +243,20 @@ app.delete("/api/chats/:chatId", (req: Request, res: Response) => {
 // 5. Endpoint Impostazioni & Modelli AI
 // ============================================================================
 
-app.get("/api/settings", async (_req: Request, res: Response) => {
-  res.json(await brain.ottieniImpostazioniComplete());
+app.get("/api/settings", async (req: Request, res: Response) => {
+  const forceRefresh = req.query.force_refresh === "1" || req.query.force_refresh === "true";
+  res.json(await brain.ottieniImpostazioniComplete(forceRefresh));
 });
 
 app.post("/api/settings", async (req: Request, res: Response) => {
   const dati = req.body && typeof req.body === "object" ? req.body : {};
+  const isKeySave =
+    "gemini_api_key" in dati ||
+    "groq_api_key" in dati ||
+    "openai_api_key" in dati ||
+    "anthropic_api_key" in dati;
   brain.aggiornaImpostazioni(dati);
-  res.json(await brain.ottieniImpostazioniComplete());
+  res.json(await brain.ottieniImpostazioniComplete(isKeySave));
 });
 
 const handleAiModels = async (req: Request, res: Response) => {
@@ -383,5 +389,8 @@ server = app.listen(PORT, HOST, () => {
   console.log(`ATLAS HUD active on http://localhost:${PORT}`);
   brain.salvaENuovaChat().catch((err) => {
     console.error("Error archiving previous chat on startup:", err);
+  });
+  brain.ottieniTuttiModelliAi(true).catch((err) => {
+    console.error("Error syncing AI models on startup:", err);
   });
 });

@@ -1,39 +1,40 @@
-# Segreti e dati personali utente
+# ============================================================================
+# ATLAS — Regole di Esclusione Git Principali
+# Definisce segreti, dati utente, dipendenze, artefatti temporanei e build locali.
+# ============================================================================
+
+# === 1. Segreti e dati personali utente ===
 .env
+.env.*
 memoria_atlas.json
 *.jks
 *.keystore
 mobile_android/android/keystore.properties
 
-# Dipendenze e build Node.js / TypeScript
+# === 2. Dipendenze, cache e build Node.js / TypeScript ===
 node_modules/
 dist/
+*.tsbuildinfo
+*.log
 
-# Ambienti virtuali e cache Python (legacy)
-venv/
-venv_linux/
-__pycache__/
-*.py[cod]
-
-# File generati a runtime
-logs/
-voices/
+# === 3. Cartelle temporanee di packaging e distribuzioni locali ===
 build_win_tmp/
 build_linux_tmp/
 build_deb_tmp/
 build_rpm_tmp/
+dists/
 
-# IDE
-.idea/
-
-# Capacitor / Android generati automaticamente
+# === 4. Capacitor / Mobile Android e iOS generati ===
 mobile_android/node_modules/
 mobile_android/www/
+mobile_android/ios/
 mobile_android/android/.gradle/
 mobile_android/android/build/
 mobile_android/android/app/build/
-mobile_android/android/capacitor-cordova-android-plugins/build/
+mobile_android/android/capacitor-cordova-android-plugins/
 mobile_android/android/local.properties
 
-# Build locali di distribuzione (create al volo dagli script; ufficiali su GitHub Releases)
-dists/
+# === 5. IDE e file di sistema ===
+.idea/
+.DS_Store
+Thumbs.db
