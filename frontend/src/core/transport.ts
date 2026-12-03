@@ -21,6 +21,7 @@ import type {
 } from "./types";
 import { HttpTransport } from "./httpTransport";
 import { isTauriRuntime, TauriTransport } from "./tauriTransport";
+import { isVegaRuntime, VegaTransport } from "./vegaTransport";
 
 // ============================================================================
 // 1. Contratto Unificato AtlasTransport
@@ -68,7 +69,9 @@ export interface AtlasTransport {
 
 let activeTransport: AtlasTransport = isTauriRuntime()
   ? new TauriTransport()
-  : new HttpTransport();
+  : isVegaRuntime()
+    ? new VegaTransport()
+    : new HttpTransport();
 
 /** Restituisce l'istanza corrente di AtlasTransport (HTTP, Tauri IPC o Bridge nativo). */
 export function getTransport(): AtlasTransport {

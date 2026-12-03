@@ -5,7 +5,7 @@
 # ==============================================================================
 
 [workspace]
-members = [".", "crates/atlas-core"]
+members = [".", "crates/atlas-core", "crates/atlas-ffi"]
 resolver = "2"
 
 [package]

@@ -1,7 +1,7 @@
 # ==============================================================================
-# ATLAS CI - Verifica Frontend React 19 + Crate Rust & Shell Tauri 2
-# Esegue lint TypeScript, build Vite duale (Express + Tauri) e `cargo check`
-# multipiattaforma senza generare pacchetti di rilascio.
+# ATLAS CI - Verifica Frontend React 19 + Workspace Rust Tauri 2 & FFI
+# Esegue lint TypeScript, build Vite duale, dry-run Fire TV / Android Auto,
+# compilazione workspace Rust e unit test su Ubuntu e Windows.
 # ==============================================================================
 
 name: Verifica React + Tauri 2
@@ -15,22 +15,23 @@ on:
       - feat/react-tauri-architecture
 
 jobs:
-  # === 1. Verifica Frontend & Backend Node ===
+  # === 1. Verifica Frontend, Backend Node & Script Android/Fire TV ===
   frontend-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: "22"
       - run: npm ci
       - run: npm --prefix frontend ci
       - run: npm run lint
       - run: npm --prefix frontend run lint
       - run: npm run build:ui
       - run: npm run build:ui:tauri
+      - run: node src-tauri/android-firetv/patch-android-manifest.mjs --check
 
-  # === 2. Verifica Compilazione Rust atlas-core + Tauri 2 ===
+  # === 2. Verifica Compilazione Workspace Rust (atlas-tauri + atlas-core + atlas-ffi) ===
   tauri-check:
     needs: frontend-check
     strategy:
@@ -38,10 +39,10 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -53,5 +54,5 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
       - run: npm --prefix frontend ci
       - run: npm run build:ui:tauri
-      - run: cargo check --manifest-path src-tauri/Cargo.toml
-      - run: cargo test --manifest-path src-tauri/crates/atlas-core/Cargo.toml -- --nocapture
+      - run: cargo check --manifest-path src-tauri/Cargo.toml --workspace
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture

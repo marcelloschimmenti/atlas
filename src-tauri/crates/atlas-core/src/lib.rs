@@ -19,10 +19,11 @@ use crate::storage::{
 };
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasResult, CatalogoModelliAi, DeleteChatResponse, FattoMemoria, ImpostazioniComplete,
-    ImpostazioniRisolte, MemoriaPayload, NewChatResponse, NotifichePayload, OpenSavedChatResponse,
-    ProvidersFlag, SavedChatsResponse, SelectVoiceResponse, StreamEvent, SystemStats,
-    VoicesPayload, WeatherData, WeatherSuggestion, DEFAULT_GEMINI_MODEL,
+    AtlasResult, CarCardItem, CarCardsPayload, CatalogoModelliAi, DeleteChatResponse, FattoMemoria,
+    ImpostazioniComplete, ImpostazioniRisolte, MemoriaPayload, NewChatResponse, NotifichePayload,
+    OpenSavedChatResponse, ProvidersFlag, QuickAskResponse, SavedChatsResponse,
+    SelectVoiceResponse, StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion,
+    DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use serde_json::{json, Value};
@@ -247,5 +248,164 @@ impl AtlasCore {
     pub async fn reset_caches(&self) {
         self.modelli.reset_cache().await;
         self.notifiche.reset_stato_ai();
+    }
+
+    /** Esegue una domanda sincrona (usata da Android Auto, Vega OS e FFI) raccogliendo lo stream finale. */
+    pub async fn quick_ask(
+        &self,
+        message: &str,
+        weather_context: Option<WeatherData>,
+    ) -> QuickAskResponse {
+        let mut finale: Option<QuickAskResponse> = None;
+        let mut testo_acc = String::new();
+        let nome_fallback = self.store.impostazioni().nome_utente.trim().to_string();
+
+        self.stream_chat(message, weather_context, |evt| match evt.event_type.as_str() {
+            "delta" => {
+                if let Some(t) = evt.text {
+                    testo_acc.push_str(&t);
+                }
+            }
+            "done" => {
+                let risp = evt.risposta.unwrap_or_else(|| testo_acc.clone());
+                finale = Some(QuickAskResponse {
+                    ok: self.store.has_any_provider_key(),
+                    risposta: risp,
+                    fonti: evt.fonti.unwrap_or_default(),
+                    azione: evt.azione,
+                    nome_utente: evt.nome_utente.unwrap_or_else(|| nome_fallback.clone()),
+                });
+            }
+            "error" => {
+                finale = Some(QuickAskResponse {
+                    ok: false,
+                    risposta: evt
+                        .message
+                        .unwrap_or_else(|| "Errore elaborazione richiesta.".to_string()),
+                    fonti: Vec::new(),
+                    azione: None,
+                    nome_utente: nome_fallback.clone(),
+                });
+            }
+            _ => {}
+        })
+        .await;
+
+        finale.unwrap_or(QuickAskResponse {
+            ok: !testo_acc.is_empty(),
+            risposta: testo_acc,
+            fonti: Vec::new(),
+            azione: None,
+            nome_utente: nome_fallback,
+        })
+    }
+
+    /** Compone le schede essenziali e sicure alla guida per Android Auto / modalita' auto. */
+    pub fn get_car_cards(&self) -> CarCardsPayload {
+        let has_key = self.store.has_any_provider_key();
+        let notif = self.get_notifications();
+        let ai_online = has_key && notif.level != "error";
+        let citta_default = self.store.citta_default();
+        let mem = self.store.get_memory_payload();
+        let stats = self.get_stats();
+
+        let mut cards = Vec::new();
+        cards.push(CarCardItem {
+            id: "stato-atlas".to_string(),
+            titolo: if has_key {
+                "ATLAS Pronto".to_string()
+            } else {
+                "Configura Chiavi API".to_string()
+            },
+            sottotitolo: if has_key {
+                format!(
+                    "Località: {} · CPU {}% · RAM {}%",
+                    citta_default, stats.cpu, stats.ram_percent
+                )
+            } else {
+                "Apri ATLAS dal telefono per inserire la chiave AI".to_string()
+            },
+            prompt: Some("Dammi un briefing rapido dello stato di sistema e della giornata.".to_string()),
+        });
+
+        cards.push(CarCardItem {
+            id: "meteo-rapido".to_string(),
+            titolo: format!("Meteo · {citta_default}"),
+            sottotitolo: "Chiedi condizioni attuali e previsioni in vivavoce".to_string(),
+            prompt: Some("Che tempo fa oggi?".to_string()),
+        });
+
+        cards.push(CarCardItem {
+            id: "telemetria-rapida".to_string(),
+            titolo: "Diagnostica Sistema".to_string(),
+            sottotitolo: format!(
+                "RAM {:.1}/{:.1} GB · Disco {:.1}/{:.1} GB",
+                stats.ram_used_gb, stats.ram_total_gb, stats.disk_used_gb, stats.disk_total_gb
+            ),
+            prompt: Some("Stato del sistema".to_string()),
+        });
+
+        if mem.fatti.is_empty() {
+            cards.push(CarCardItem {
+                id: "appunti-vuoti".to_string(),
+                titolo: "Annotazioni".to_string(),
+                sottotitolo: "Nessun appunto memorizzato finora".to_string(),
+                prompt: Some("Leggi le mie annotazioni".to_string()),
+            });
+        } else {
+            for fatto in mem.fatti.iter().rev().take(3) {
+                let breve: String = fatto.testo.chars().take(72).collect();
+                cards.push(CarCardItem {
+                    id: format!("nota-{}", fatto.id),
+                    titolo: format!("Appunto · {}", fatto.data),
+                    sottotitolo: breve,
+                    prompt: Some(format!("Riassumi questo mio appunto: {}", fatto.testo)),
+                });
+            }
+        }
+
+        CarCardsPayload {
+            ai_online,
+            has_api_key: has_key,
+            citta_default,
+            cards,
+        }
+    }
+}
+
+// ============================================================================
+// 2. Unit Test Facciata AtlasCore
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    fn temp_core_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("atlas_core_facade_{}", Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn test_quick_ask_senza_chiavi_e_car_cards() {
+        let dir = temp_core_dir();
+        let core = AtlasCore::new(&dir);
+
+        let ask = core.quick_ask("Che tempo fa oggi?", None).await;
+        assert!(!ask.ok);
+        assert!(ask.risposta.contains("API Key"));
+
+        core.add_memory("Comprare caffè prima di rientrare");
+        let car = core.get_car_cards();
+        assert!(!car.has_api_key);
+        assert!(car.cards.len() >= 4);
+        assert!(car
+            .cards
+            .iter()
+            .any(|c| c.sottotitolo.contains("Comprare caffè")));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

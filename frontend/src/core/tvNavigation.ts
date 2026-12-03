@@ -6,23 +6,35 @@
  * visibili della modale attiva o della plancia principale.
  */
 
+import { isVegaRuntime } from "./vegaTransport";
+
 // ============================================================================
-// 1. Persistenza Preferenza Modalita' TV
+// 1. Persistenza Preferenza & Rilevamento Dispositivi TV / Fire TV / Vega
 // ============================================================================
 
 const TV_MODE_STORAGE_KEY = "atlas_tv_mode";
 
-/** Legge la preferenza salvata per la modalita' TV (o auto-rileva TV Android/Fire). */
+/** Rileva automaticamente ambienti TV 10-foot (Amazon Fire TV, Android TV, Vega OS). */
+export function detectTvEnvironment(): boolean {
+  if (isVegaRuntime()) {
+    return true;
+  }
+  if (typeof navigator !== "undefined") {
+    return /\b(AFT\w*|FireTV|Android TV|BRAVIA|SHIELD|SmartTV|Kepler|VegaOS)\b/i.test(
+      navigator.userAgent || "",
+    );
+  }
+  return false;
+}
+
+/** Legge la preferenza salvata per la modalita' TV (o auto-rileva TV Android/Fire/Vega). */
 export function getSavedTvMode(): boolean {
   try {
     const raw = localStorage.getItem(TV_MODE_STORAGE_KEY);
     if (raw === "1") return true;
     if (raw === "0") return false;
   } catch { }
-  if (typeof navigator !== "undefined") {
-    return /\b(AFT|FireTV|Android TV|BRAVIA|SmartTV|Vega)\b/i.test(navigator.userAgent || "");
-  }
-  return false;
+  return detectTvEnvironment();
 }
 
 /** Applica o rimuove la classe `mode-tv` sul documento e salva la scelta in localStorage. */

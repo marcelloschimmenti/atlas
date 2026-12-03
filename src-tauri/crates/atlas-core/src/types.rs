@@ -403,3 +403,35 @@ pub struct SelectVoiceResponse {
     pub ok: bool,
     pub current: String,
 }
+
+// ============================================================================
+// 5. Tipi Android Auto, Vega OS & FFI Rapida
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickAskResponse {
+    pub ok: bool,
+    pub risposta: String,
+    #[serde(default)]
+    pub fonti: Vec<FonteWeb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub azione: Option<String>,
+    pub nome_utente: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarCardItem {
+    pub id: String,
+    pub titolo: String,
+    pub sottotitolo: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarCardsPayload {
+    pub ai_online: bool,
+    pub has_api_key: bool,
+    pub citta_default: String,
+    pub cards: Vec<CarCardItem>,
+}

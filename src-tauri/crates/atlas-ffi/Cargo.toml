@@ -1,0 +1,20 @@
+# ==============================================================================
+# ATLAS FFI - Bridge Nativo C-ABI per Android Auto (JNI) & Amazon Vega OS (C++)
+# Espone un'interfaccia C stabile e gratuita sopra `atlas-core`.
+# ==============================================================================
+
+[package]
+name = "atlas-ffi"
+version = "2.2.1"
+edition = "2021"
+description = "Bridge C-ABI condiviso per Android Auto (JNI) e Amazon Vega OS (TurboModule C++)"
+
+[lib]
+name = "atlas_ffi"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+atlas-core = { path = "../atlas-core" }
+base64 = "0.22"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
