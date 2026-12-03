@@ -331,3 +331,20 @@ export function IconTrash() {
     </svg>
   );
 }
+
+export function IconKeyboard() {
+  return (
+    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="5" width="20" height="14" rx="2" />
+      <line x1="6" y1="9" x2="6.01" y2="9" />
+      <line x1="10" y1="9" x2="10.01" y2="9" />
+      <line x1="14" y1="9" x2="14.01" y2="9" />
+      <line x1="18" y1="9" x2="18.01" y2="9" />
+      <line x1="6" y1="13" x2="6.01" y2="13" />
+      <line x1="10" y1="13" x2="10.01" y2="13" />
+      <line x1="14" y1="13" x2="14.01" y2="13" />
+      <line x1="18" y1="13" x2="18.01" y2="13" />
+      <line x1="7" y1="16" x2="17" y2="16" />
+    </svg>
+  );
+}

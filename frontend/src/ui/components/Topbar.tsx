@@ -12,6 +12,7 @@ import type { NotificaSistema } from "../../core/types";
 import {
   IconBell,
   IconKey,
+  IconKeyboard,
   IconMenuLines,
   IconMic,
   IconPalette,
@@ -30,6 +31,8 @@ export interface TopbarProps {
   notifications: NotificaSistema[];
   menuPlugins: AtlasPluginDefinition[];
   tvMode: boolean;
+  isDesktopNative?: boolean;
+  hotkeyEnabled?: boolean;
   restarting: boolean;
   onRefreshNotifications: () => void;
   onClearNotifications: () => void;
@@ -38,6 +41,7 @@ export interface TopbarProps {
   onOpenVoices: () => void;
   onOpenSettings: () => void;
   onToggleTvMode: () => void;
+  onToggleHotkey?: () => void;
   onRestartServer: () => void;
   onOpenShutdown: () => void;
 }
@@ -53,6 +57,8 @@ export function Topbar({
   notifications,
   menuPlugins,
   tvMode,
+  isDesktopNative = false,
+  hotkeyEnabled = false,
   restarting,
   onRefreshNotifications,
   onClearNotifications,
@@ -61,6 +67,7 @@ export function Topbar({
   onOpenVoices,
   onOpenSettings,
   onToggleTvMode,
+  onToggleHotkey,
   onRestartServer,
   onOpenShutdown,
 }: TopbarProps) {
@@ -274,6 +281,24 @@ export function Topbar({
                 <span className="menu-icon"><IconTv /></span>
                 <span className="menu-label">Modalità TV ({tvMode ? "ON" : "OFF"})</span>
               </button>
+              {isDesktopNative && onToggleHotkey && (
+                <button
+                  type="button"
+                  className="top-menu-item"
+                  id="btn-toggle-hotkey"
+                  role="menuitem"
+                  title="Attiva o disattiva la scorciatoia globale da tastiera (Ctrl+Shift+Spazio)"
+                  onClick={() => {
+                    setOpenMenu("none");
+                    onToggleHotkey();
+                  }}
+                >
+                  <span className="menu-icon"><IconKeyboard /></span>
+                  <span className="menu-label">
+                    Scorciatoia globale ({hotkeyEnabled ? "ON" : "OFF"})
+                  </span>
+                </button>
+              )}
               <div className="top-menu-divider" />
               <button
                 type="button"

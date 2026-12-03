@@ -7,6 +7,7 @@
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import "../../static/style.css";
 import { App } from "./ui/App";
 import "./ui/tv.css";
 

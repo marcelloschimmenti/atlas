@@ -11,11 +11,14 @@ memoria_atlas.json
 *.keystore
 mobile_android/android/keystore.properties
 
-# === 2. Dipendenze, cache e build Node.js / TypeScript ===
+# === 2. Dipendenze, cache e build Node.js / TypeScript / Tauri ===
 node_modules/
 frontend/node_modules/
+frontend/dist/
 dist/
 static/dist/
+src-tauri/target/
+src-tauri/gen/
 *.tsbuildinfo
 *.log
 

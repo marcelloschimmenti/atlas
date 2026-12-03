@@ -49,6 +49,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 // ============================================================================
 
 export class HttpTransport implements AtlasTransport {
+  isDesktopNative(): boolean {
+    return false;
+  }
+
   async getSettings(forceRefresh = false): Promise<ImpostazioniComplete> {
     const url = forceRefresh ? "/api/settings?force_refresh=1" : "/api/settings";
     return requestJson<ImpostazioniComplete>(url);

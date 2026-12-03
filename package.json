@@ -10,7 +10,10 @@
     "lint": "tsc --noEmit",
     "dev:ui": "npm --prefix frontend run dev",
     "build:ui": "npm --prefix frontend run build",
-    "lint:ui": "npm --prefix frontend run lint"
+    "build:ui:tauri": "npm --prefix frontend run build:tauri",
+    "lint:ui": "npm --prefix frontend run lint",
+    "tauri:dev": "npm --prefix frontend run tauri -- dev",
+    "tauri:build": "npm --prefix frontend run tauri -- build"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

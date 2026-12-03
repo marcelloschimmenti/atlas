@@ -136,6 +136,9 @@ export function App() {
   const [tvMode, setTvMode] = useState<boolean>(() => getSavedTvMode());
   const tvModeRef = useRef(tvMode);
   tvModeRef.current = tvMode;
+  const [hotkeyEnabled, setHotkeyEnabled] = useState(false);
+  const [hotkeyCombo, setHotkeyCombo] = useState("CommandOrControl+Shift+Space");
+  const isDesktopNative = useMemo(() => Boolean(getTransport().isDesktopNative?.()), []);
 
   const sidebarPlugins = useMemo(() => pluginRegistry.getBySlot("sidebar"), []);
   const menuPlugins = useMemo(() => pluginRegistry.getMenuPlugins(), []);
@@ -346,7 +349,10 @@ export function App() {
       if (renderChat) {
         const conv = data.conversazione || [];
         if (conv.length === 0) {
-          const nome = String((window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE || "").trim();
+          const winNome = String((window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE || "").trim();
+          const attrNome = String(document.body?.getAttribute("data-user") || "").trim();
+          const rawNome = winNome || attrNome;
+          const nome = rawNome && !rawNome.includes("{{") ? rawNome : "";
           setMessages([{ role: "model", text: getSalutoIniziale(nome), time: nowTimeHHMM() }]);
         } else {
           setMessages(conv);
@@ -510,6 +516,8 @@ export function App() {
           (window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE = imp.resolved.nome_utente || "";
         }
         setFastThinking(imp.ragionamento_rapido !== false);
+        setHotkeyEnabled(Boolean(imp.hotkey_attiva));
+        if (imp.hotkey_combo) setHotkeyCombo(imp.hotkey_combo);
         const appCfg: AppearanceConfig = {
           modeId: imp.modo_tema || "scuro",
           layoutId: imp.layout || "classic",
@@ -684,6 +692,8 @@ export function App() {
         notifications={mergedNotifications}
         menuPlugins={menuPlugins}
         tvMode={tvMode}
+        isDesktopNative={isDesktopNative}
+        hotkeyEnabled={hotkeyEnabled}
         restarting={restarting}
         onRefreshNotifications={refreshNotifications}
         onClearNotifications={clearAllNotifications}
@@ -698,6 +708,23 @@ export function App() {
           const next = !tvMode;
           setTvMode(next);
           applyTvMode(next);
+        }}
+        onToggleHotkey={async () => {
+          const next = !hotkeyEnabled;
+          try {
+            const res = await getTransport().setGlobalShortcut?.(next, hotkeyCombo);
+            if (res && !res.ok) {
+              addClientNotification("warning", "Scorciatoia", res.error || "Scorciatoia globale occupata o non disponibile.");
+              setHotkeyEnabled(Boolean(res.enabled));
+              return;
+            }
+            const actualEnabled = res ? res.enabled : next;
+            setHotkeyEnabled(actualEnabled);
+            await getTransport().saveSettings({ hotkey_attiva: actualEnabled, hotkey_combo: res?.shortcut || hotkeyCombo });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Impossibile aggiornare la scorciatoia globale.";
+            addClientNotification("warning", "Scorciatoia", msg);
+          }
         }}
         onRestartServer={async () => {
           setRestarting(true);

@@ -195,6 +195,8 @@ export interface ImpostazioniComplete {
   voce: string;
   voce_attiva: boolean;
   ragionamento_rapido: boolean;
+  hotkey_attiva?: boolean;
+  hotkey_combo?: string;
   modo_tema: string;
   layout: string;
   colore: string;

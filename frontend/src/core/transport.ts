@@ -20,6 +20,7 @@ import type {
   WeatherSuggestion,
 } from "./types";
 import { HttpTransport } from "./httpTransport";
+import { isTauriRuntime, TauriTransport } from "./tauriTransport";
 
 // ============================================================================
 // 1. Contratto Unificato AtlasTransport
@@ -54,13 +55,20 @@ export interface AtlasTransport {
   clearNotifications(): Promise<NotifichePayload>;
   restartServer(): Promise<void>;
   shutdownServer(): Promise<void>;
+  isDesktopNative?(): boolean;
+  setGlobalShortcut?(
+    enabled: boolean,
+    shortcut?: string,
+  ): Promise<{ ok: boolean; enabled: boolean; shortcut: string; error?: string }>;
 }
 
 // ============================================================================
 // 2. Registro Trasporto Attivo
 // ============================================================================
 
-let activeTransport: AtlasTransport = new HttpTransport();
+let activeTransport: AtlasTransport = isTauriRuntime()
+  ? new TauriTransport()
+  : new HttpTransport();
 
 /** Restituisce l'istanza corrente di AtlasTransport (HTTP, Tauri IPC o Bridge nativo). */
 export function getTransport(): AtlasTransport {
