@@ -42,6 +42,45 @@ import { registerBuiltinPlugins } from "./plugins";
 const MSG_CHIAVI_API_OFFLINE =
   "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
 
+interface AtlasAndroidBridge {
+  getLocation?: () => string;
+  getDeviceStats?: () => string;
+  startVoiceRecognition?: () => boolean;
+}
+
+function getAtlasAndroidBridge(): AtlasAndroidBridge | undefined {
+  return (window as unknown as { AtlasAndroid?: AtlasAndroidBridge }).AtlasAndroid;
+}
+
+function readAndroidLocation(): { lat: number; lon: number } | null {
+  try {
+    const raw = getAtlasAndroidBridge()?.getLocation?.();
+    if (!raw) return null;
+    const data = JSON.parse(raw) as { lat?: unknown; lon?: unknown };
+    if (typeof data.lat === "number" && typeof data.lon === "number" && Number.isFinite(data.lat) && Number.isFinite(data.lon)) {
+      return { lat: data.lat, lon: data.lon };
+    }
+  } catch { }
+  return null;
+}
+
+function readAndroidDeviceStats(): { battery_percent?: number; battery_plugged?: boolean } | null {
+  try {
+    const raw = getAtlasAndroidBridge()?.getDeviceStats?.();
+    if (!raw) return null;
+    const data = JSON.parse(raw) as { battery_percent?: unknown; battery_plugged?: unknown };
+    const out: { battery_percent?: number; battery_plugged?: boolean } = {};
+    if (typeof data.battery_percent === "number" && Number.isFinite(data.battery_percent)) {
+      out.battery_percent = data.battery_percent;
+    }
+    if (typeof data.battery_plugged === "boolean") {
+      out.battery_plugged = data.battery_plugged;
+    }
+    return out;
+  } catch { }
+  return null;
+}
+
 function getSalutoIniziale(nomeUtente: string): string {
   const ora = new Date().getHours();
   const saluto = ora >= 5 && ora < 13 ? "Buongiorno" : ora >= 13 && ora < 18 ? "Buon pomeriggio" : "Buonasera";
@@ -369,6 +408,15 @@ export function App() {
   const refreshStats = useCallback(async () => {
     try {
       const s = await getTransport().getStats();
+      if (s.battery_percent == null) {
+        const nativeStats = readAndroidDeviceStats();
+        if (nativeStats?.battery_percent !== undefined) {
+          s.battery_percent = nativeStats.battery_percent;
+        }
+        if (nativeStats?.battery_plugged !== undefined) {
+          s.battery_plugged = nativeStats.battery_plugged;
+        }
+      }
       setStats(s);
     } catch { }
   }, []);
@@ -387,8 +435,20 @@ export function App() {
   const loadWeatherByGpsOrDefault = useCallback(
     async (isRefresh = false) => {
       if (!isRefresh) await fetchWeather();
+      const tryNativeLocation = async () => {
+        const nativeLoc = readAndroidLocation();
+        if (nativeLoc) {
+          await fetchWeather(
+            `lat=${encodeURIComponent(nativeLoc.lat.toFixed(4))}&lon=${encodeURIComponent(nativeLoc.lon.toFixed(4))}`,
+          );
+          return true;
+        }
+        return false;
+      };
       if (!("geolocation" in navigator)) {
-        if (isRefresh) await fetchWeather(lastWeatherParamsRef.current);
+        if (!(await tryNativeLocation()) && isRefresh) {
+          await fetchWeather(lastWeatherParamsRef.current);
+        }
         return;
       }
       await new Promise<void>((resolve) => {
@@ -400,7 +460,9 @@ export function App() {
             resolve();
           },
           async () => {
-            if (isRefresh) await fetchWeather(lastWeatherParamsRef.current);
+            if (!(await tryNativeLocation()) && isRefresh) {
+              await fetchWeather(lastWeatherParamsRef.current);
+            }
             resolve();
           },
           { enableHighAccuracy: false, timeout: 10000, maximumAge: isRefresh ? 60000 : 300000 },

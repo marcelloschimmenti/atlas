@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v3.0.1`)
+## 1. Architettura Attuale (`v3.0.2`)
 Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS, affiancata dal fallback locale Node.js/Express e dal supporto sideloading iOS:
 
 - `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, 15 unit test offline):
@@ -192,13 +192,17 @@ Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 
 - **Cache coordinate GPS per frazioni locali (`src-tauri/crates/atlas-core/src/weather.rs`, `src/brain.ts`):** sostituita la cache solo-nome della località GPS con la cache completa `(lat, lon, nome)` (`ultima_posizione_gps` / `ultimaPosizioneGps`), eliminando i falsi avvisi meteo quando Open-Meteo Geocoding non riconosce frazioni risolte via reverse geocoding.
 - **Cooldown anti-raffica modelli (`src-tauri/crates/atlas-core/src/models.rs`, `src/brain.ts`):** aggiunto cooldown di `15s` su `force_refresh` a firma chiavi invariata e stato `ai_online`, evitando doppie richieste a Gemini in React `StrictMode` pur mantenendo l'azzeramento immediato della cache al cambio chiavi.
 
+## 3.24 Aggiornamenti Successivi (04/12/2026 — v3.0.2: Icona Adattiva & Permessi Sensori Android)
+- **Icona adattiva ATLAS su Android (`src-tauri/android-firetv/patch-android-manifest.mjs`):** integrata nella fase post-init di Tauri Android la copia automatica delle icone Nebulosa (`mipmap-mdpi` → `mipmap-xxxhdpi`), dei descriptor adattivi `mipmap-anydpi-v26/ic_launcher*.xml` e dello sfondo `#050a14` (`values/ic_launcher_background.xml`), rimuovendo i residui dell'icona predefinita di Tauri.
+- **Permessi sensori & bridge nativo Android (`src-tauri/android-firetv/MainActivity.kt`, `patch-android-manifest.mjs`, `frontend/src/ui/App.tsx`, `frontend/src/ui/components/ChatPanel.tsx`):** dichiarati nel manifest Android `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, feature hardware opzionali (`required="false"` per compatibilità Fire TV) e `<queries>` per `TTS_SERVICE` / `RecognitionService`; aggiunto il bridge Kotlin `window.AtlasAndroid` su `TauriActivity` per dettatura vocale nativa con richiesta permesso microfono runtime, fallback GPS `LocationManager` e lettura reale della batteria.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Arricchire ATLAS con nuovi **plugin/widget interattivi** registrati tramite `PluginRegistry` in `frontend/src/ui/plugins/`.
 - Valutare in una fase successiva l'aggiunta del supporto **Apple CarPlay** (al momento tralasciato in favore di Desktop, Android, Fire TV, Vega OS e Android Auto).
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.0.1`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.0.2`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica TypeScript, build Vite duale, dry-run Fire TV/Auto, `cargo check --workspace` e tutti i 17 unit test Rust su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:

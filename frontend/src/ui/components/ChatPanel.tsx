@@ -153,9 +153,28 @@ export function ChatPanel({
   const handleVoiceInput = () => {
     if (!aiControlsEnabled) return;
     const win = window as unknown as {
+      AtlasAndroid?: { startVoiceRecognition?: () => boolean };
+      __atlasAndroidVoiceResult?: (text: string) => void;
+      __atlasAndroidVoiceError?: (msg?: string) => void;
       SpeechRecognition?: new () => any;
       webkitSpeechRecognition?: new () => any;
     };
+    if (typeof win.AtlasAndroid?.startVoiceRecognition === "function") {
+      win.__atlasAndroidVoiceResult = (text: string) => {
+        setListening(false);
+        onVoiceStatus("idle", "Pronto!");
+        const clean = String(text || "").trim();
+        if (clean) onSendMessage(clean);
+      };
+      win.__atlasAndroidVoiceError = (msg?: string) => {
+        setListening(false);
+        onVoiceStatus("idle", msg || "Microfono non disponibile (usa la tastiera)");
+      };
+      setListening(true);
+      onVoiceStatus("active", "In ascolto...");
+      win.AtlasAndroid.startVoiceRecognition();
+      return;
+    }
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
       onVoiceStatus("idle", "Microfono non supportato su questo browser (usa la tastiera)");

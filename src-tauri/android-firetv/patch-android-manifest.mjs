@@ -23,10 +23,52 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, "../..");
 const ANDROID_GEN_DIR = path.join(ROOT_DIR, "src-tauri", "gen", "android");
 const AUTO_SRC_DIR = path.join(ROOT_DIR, "integrations", "android-auto");
+const MAIN_ACTIVITY_SRC = path.join(__dirname, "MainActivity.kt");
+const ANDROID_RES_SRC_DIR = path.join(ROOT_DIR, "mobile_android", "android", "app", "src", "main", "res");
 
-const LEANBACK_FEATURES = [
+const ANDROID_PERMISSIONS = [
+  `<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />`,
+  `<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />`,
+  `<uses-permission android:name="android.permission.RECORD_AUDIO" />`,
+  `<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />`,
+];
+
+const OPTIONAL_FEATURES = [
   `<uses-feature android:name="android.software.leanback" android:required="false" />`,
   `<uses-feature android:name="android.hardware.touchscreen" android:required="false" />`,
+  `<uses-feature android:name="android.hardware.location.gps" android:required="false" />`,
+  `<uses-feature android:name="android.hardware.microphone" android:required="false" />`,
+];
+
+const ANDROID_QUERY_ACTIONS = [
+  "android.intent.action.TTS_SERVICE",
+  "android.speech.RecognitionService",
+];
+
+const ICON_DENSITIES = [
+  "mipmap-mdpi",
+  "mipmap-hdpi",
+  "mipmap-xhdpi",
+  "mipmap-xxhdpi",
+  "mipmap-xxxhdpi",
+];
+
+const ICON_FILES_PER_DENSITY = [
+  "ic_launcher.png",
+  "ic_launcher_round.png",
+  "ic_launcher_foreground.png",
+];
+
+const STATIC_ICON_FILES = [
+  "values/ic_launcher_background.xml",
+  "mipmap-anydpi-v26/ic_launcher.xml",
+  "mipmap-anydpi-v26/ic_launcher_round.xml",
+];
+
+const STALE_TAURI_ICON_FILES = [
+  "drawable/ic_launcher_background.xml",
+  "drawable-v24/ic_launcher_foreground.xml",
+  "drawable/ic_launcher_foreground.xml",
 ];
 
 const LEANBACK_CATEGORY = `<category android:name="android.intent.category.LEANBACK_LAUNCHER" />`;
@@ -51,14 +93,39 @@ const CAR_APP_GRADLE_DEP = `    implementation("androidx.car.app:app:1.4.0")`;
 // 2. Funzioni Pure di Patching Manifest & Gradle
 // ============================================================================
 
-/** Inserisce le feature Leanback e la configurazione Android Auto nel testo XML del manifest. */
+/** Inserisce permessi sensori, feature opzionali, queries, Leanback e Android Auto nel manifest XML. */
 export function patchManifestXml(xmlInput) {
   let xml = xmlInput;
 
-  for (const feat of LEANBACK_FEATURES) {
+  for (const perm of ANDROID_PERMISSIONS) {
+    const permName = perm.match(/android:name="([^"]+)"/)?.[1];
+    if (permName && !xml.includes(permName)) {
+      xml = xml.replace(/<application\b/, `    ${perm}\n    <application`);
+    }
+  }
+
+  for (const feat of OPTIONAL_FEATURES) {
     const featName = feat.match(/android:name="([^"]+)"/)?.[1];
     if (featName && !xml.includes(featName)) {
-      xml = xml.replace(/<application\b/, `    ${feat}\n\n    <application`);
+      xml = xml.replace(/<application\b/, `    ${feat}\n    <application`);
+    }
+  }
+
+  const missingActions = ANDROID_QUERY_ACTIONS.filter((act) => !xml.includes(act));
+  if (missingActions.length > 0) {
+    const intentsBlock = missingActions
+      .map(
+        (act) =>
+          `        <intent>\n            <action android:name="${act}" />\n        </intent>`,
+      )
+      .join("\n");
+    if (/<\/queries>/.test(xml)) {
+      xml = xml.replace(/<\/queries>/, `${intentsBlock}\n    </queries>`);
+    } else {
+      xml = xml.replace(
+        /<application\b/,
+        `    <queries>\n${intentsBlock}\n    </queries>\n\n    <application`,
+      );
     }
   }
 
@@ -110,14 +177,32 @@ function runSelfCheck() {
   if (patched !== patchedTwice) {
     throw new Error("patchManifestXml non e' idempotente.");
   }
+
+  const manifestWithQueries = sampleManifest.replace(
+    "<application",
+    `<queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n        </intent>\n    </queries>\n    <application`,
+  );
+  const patchedWithQueries = patchManifestXml(manifestWithQueries);
+  if (patchManifestXml(patchedWithQueries) !== patchedWithQueries) {
+    throw new Error("patchManifestXml con <queries> preesistente non e' idempotente.");
+  }
+
   for (const needle of [
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.MODIFY_AUDIO_SETTINGS",
     "android.software.leanback",
     "android.hardware.touchscreen",
+    "android.hardware.location.gps",
+    "android.hardware.microphone",
+    "android.intent.action.TTS_SERVICE",
+    "android.speech.RecognitionService",
     "android.intent.category.LEANBACK_LAUNCHER",
     "com.google.android.gms.car.application",
     "com.atlas.assistant.auto.AtlasCarAppService",
   ]) {
-    if (!patched.includes(needle)) {
+    if (!patched.includes(needle) || !patchedWithQueries.includes(needle)) {
       throw new Error(`Patch manifest incompleta: manca '${needle}'.`);
     }
   }
@@ -129,6 +214,25 @@ function runSelfCheck() {
   }
   if (patchAppGradle(patchedGradle) !== patchedGradle) {
     throw new Error("patchAppGradle non e' idempotente.");
+  }
+
+  if (!fs.existsSync(MAIN_ACTIVITY_SRC)) {
+    throw new Error(`MainActivity.kt mancante: ${MAIN_ACTIVITY_SRC}`);
+  }
+
+  for (const rel of STATIC_ICON_FILES) {
+    const full = path.join(ANDROID_RES_SRC_DIR, rel);
+    if (!fs.existsSync(full)) {
+      throw new Error(`Risorsa icona adattiva mancante: ${full}`);
+    }
+  }
+  for (const density of ICON_DENSITIES) {
+    for (const fileName of ICON_FILES_PER_DENSITY) {
+      const full = path.join(ANDROID_RES_SRC_DIR, density, fileName);
+      if (!fs.existsSync(full)) {
+        throw new Error(`Icona Android mancante: ${full}`);
+      }
+    }
   }
 
   for (const rel of [
@@ -147,6 +251,32 @@ function runSelfCheck() {
   console.log("PATCH_ANDROID_MANIFEST_CHECK_OK");
 }
 
+function copyAdaptiveIcons(resDestDir) {
+  for (const rel of STATIC_ICON_FILES) {
+    const src = path.join(ANDROID_RES_SRC_DIR, rel);
+    const dst = path.join(resDestDir, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+  }
+  for (const density of ICON_DENSITIES) {
+    const dstDir = path.join(resDestDir, density);
+    fs.mkdirSync(dstDir, { recursive: true });
+    for (const fileName of ICON_FILES_PER_DENSITY) {
+      fs.copyFileSync(
+        path.join(ANDROID_RES_SRC_DIR, density, fileName),
+        path.join(dstDir, fileName),
+      );
+    }
+  }
+  // Rimuove eventuali XML default di Tauri che sovrascriverebbero le risorse icone ATLAS
+  for (const rel of STALE_TAURI_ICON_FILES) {
+    const stalePath = path.join(resDestDir, rel);
+    if (fs.existsSync(stalePath)) {
+      fs.rmSync(stalePath, { force: true });
+    }
+  }
+}
+
 function applyToGeneratedAndroid() {
   if (!fs.existsSync(ANDROID_GEN_DIR)) {
     throw new Error(
@@ -154,7 +284,8 @@ function applyToGeneratedAndroid() {
     );
   }
 
-  const manifestPath = path.join(ANDROID_GEN_DIR, "app", "src", "main", "AndroidManifest.xml");
+  const mainDir = path.join(ANDROID_GEN_DIR, "app", "src", "main");
+  const manifestPath = path.join(mainDir, "AndroidManifest.xml");
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`Manifest Android non trovato in '${manifestPath}'.`);
   }
@@ -164,26 +295,24 @@ function applyToGeneratedAndroid() {
     fs.writeFileSync(manifestPath, nextXml, "utf-8");
   }
 
+  // Copia icone adattive ATLAS e pulisce residui default Tauri
+  const resDestDir = path.join(mainDir, "res");
+  copyAdaptiveIcons(resDestDir);
+
   // Copia descrittore Android Auto
-  const xmlDestDir = path.join(ANDROID_GEN_DIR, "app", "src", "main", "res", "xml");
+  const xmlDestDir = path.join(resDestDir, "xml");
   fs.mkdirSync(xmlDestDir, { recursive: true });
   fs.copyFileSync(
     path.join(AUTO_SRC_DIR, "res", "xml", "automotive_app_desc.xml"),
     path.join(xmlDestDir, "automotive_app_desc.xml"),
   );
 
-  // Copia sorgenti Kotlin Android Auto
-  const ktDestDir = path.join(
-    ANDROID_GEN_DIR,
-    "app",
-    "src",
-    "main",
-    "java",
-    "com",
-    "atlas",
-    "assistant",
-    "auto",
-  );
+  // Copia MainActivity.kt (bridge sensori GPS/microfono/batteria) e modulo Kotlin Android Auto
+  const appKtDir = path.join(mainDir, "java", "com", "atlas", "assistant");
+  fs.mkdirSync(appKtDir, { recursive: true });
+  fs.copyFileSync(MAIN_ACTIVITY_SRC, path.join(appKtDir, "MainActivity.kt"));
+
+  const ktDestDir = path.join(appKtDir, "auto");
   fs.mkdirSync(ktDestDir, { recursive: true });
   for (const ktFile of ["AtlasCoreBridge.kt", "AtlasCarAppService.kt", "AtlasCarScreen.kt"]) {
     fs.copyFileSync(
@@ -202,7 +331,7 @@ function applyToGeneratedAndroid() {
     }
   }
 
-  console.log("AndroidManifest, Fire TV Leanback e modulo Android Auto integrati con successo.");
+  console.log("AndroidManifest, icone ATLAS, sensori MainActivity, Fire TV e Android Auto integrati.");
 }
 
 const isCheck = process.argv.includes("--check");
