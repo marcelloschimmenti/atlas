@@ -58,7 +58,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 
   - `npm run tauri:dev` / `npm run tauri:build` — avvia o compila localmente la finestra nativa Tauri 2 dalla root del repository.
   - `node src-tauri/android-firetv/patch-android-manifest.mjs --check` — verifica dry-run dell'integrazione Leanback Fire TV e Android Auto.
   - `cargo test --manifest-path src-tauri/Cargo.toml --workspace` — esegue tutti gli unit test Rust (`atlas-core` + `atlas-ffi`).
-- **Cartelle e segreti da non committare su Git:** `node_modules/`, `frontend/node_modules/`, `frontend/dist/`, `static/dist/`, `src-tauri/target/`, `src-tauri/gen/`, `dist/`, `dists/`, `logs/`, `.env`, `memoria_atlas.json`, `*.jks`, `*.keystore`, `mobile_android/android/keystore.properties`.
+- **Cartelle e segreti da non committare su Git:** `node_modules/`, `frontend/node_modules/`, `frontend/dist/`, `static/dist/`, `src-tauri/target/`, `src-tauri/gen/`, `dist/`, `dists/`, `logs/`, `.env`, `memoria_atlas.json`, `*.jks`, `*.keystore`.
 
 ---
 

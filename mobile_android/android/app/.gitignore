@@ -1,8 +1,0 @@
-# ============================================================================
-# ATLAS Mobile Android (Modulo App) — Regole di Esclusione Locali
-# Esclude la cartella di build del modulo app e qualsiasi keystore temporaneo.
-# ============================================================================
-
-/build/
-*.jks
-*.keystore

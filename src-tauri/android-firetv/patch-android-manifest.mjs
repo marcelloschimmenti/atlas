@@ -24,7 +24,7 @@ const ROOT_DIR = path.resolve(__dirname, "../..");
 const ANDROID_GEN_DIR = path.join(ROOT_DIR, "src-tauri", "gen", "android");
 const AUTO_SRC_DIR = path.join(ROOT_DIR, "integrations", "android-auto");
 const MAIN_ACTIVITY_SRC = path.join(__dirname, "MainActivity.kt");
-const ANDROID_RES_SRC_DIR = path.join(ROOT_DIR, "mobile_android", "android", "app", "src", "main", "res");
+const ANDROID_RES_SRC_DIR = path.join(__dirname, "res");
 
 const ANDROID_PERMISSIONS = [
   `<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />`,
