@@ -603,3 +603,113 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");
 }
+
+// ============================================================================
+// 5. Bridge JNI Android Auto (integrato in libatlas_tauri_lib.so)
+// ============================================================================
+
+#[cfg(target_os = "android")]
+mod android_auto_jni {
+    use atlas_core::AtlasCore;
+    use jni::objects::{JObject, JString};
+    use jni::sys::{jlong, jstring};
+    use jni::JNIEnv;
+    use serde::Serialize;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+    use tokio::runtime::Runtime;
+
+    fn shared_runtime() -> Option<&'static Runtime> {
+        static RT: OnceLock<Option<Runtime>> = OnceLock::new();
+        RT.get_or_init(|| Runtime::new().ok()).as_ref()
+    }
+
+    fn json_to_jstring<'local, T: Serialize>(env: &mut JNIEnv<'local>, value: &T) -> jstring {
+        let json_str = serde_json::to_string(value)
+            .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"Serializzazione JSON: {e}\"}}"));
+        env.new_string(json_str)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    fn error_jstring<'local>(env: &mut JNIEnv<'local>, msg: &str) -> jstring {
+        let json_str = serde_json::json!({ "ok": false, "error": msg }).to_string();
+        env.new_string(json_str)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    /** Inizializza `AtlasCore` sulla directory dati condivisa Android e restituisce il puntatore opaco. */
+    #[no_mangle]
+    pub extern "system" fn Java_com_atlas_assistant_auto_AtlasCoreBridge_nativeInit<'local>(
+        mut env: JNIEnv<'local>,
+        _thiz: JObject<'local>,
+        data_dir: JString<'local>,
+    ) -> jlong {
+        let dir = env
+            .get_string(&data_dir)
+            .ok()
+            .map(|s| s.to_string_lossy().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("atlas_data"));
+
+        let core = Box::new(AtlasCore::new(dir));
+        Box::into_raw(core) as jlong
+    }
+
+    /** Libera l'istanza `AtlasCore` allocata per la sessione Android Auto. */
+    #[no_mangle]
+    pub extern "system" fn Java_com_atlas_assistant_auto_AtlasCoreBridge_nativeFree<'local>(
+        _env: JNIEnv<'local>,
+        _thiz: JObject<'local>,
+        handle_ptr: jlong,
+    ) {
+        if handle_ptr != 0 {
+            unsafe {
+                drop(Box::from_raw(handle_ptr as *mut AtlasCore));
+            }
+        }
+    }
+
+    /** Restituisce in JSON le schede rapide sicure alla guida generate da `atlas-core`. */
+    #[no_mangle]
+    pub extern "system" fn Java_com_atlas_assistant_auto_AtlasCoreBridge_nativeGetCarCards<'local>(
+        mut env: JNIEnv<'local>,
+        _thiz: JObject<'local>,
+        handle_ptr: jlong,
+    ) -> jstring {
+        if handle_ptr == 0 {
+            return error_jstring(&mut env, "Handle AtlasCore nullo");
+        }
+        let core = unsafe { &*(handle_ptr as *const AtlasCore) };
+        let cards = core.get_car_cards();
+        json_to_jstring(&mut env, &cards)
+    }
+
+    /** Esegue una richiesta testuale rapida su `atlas-core` per la risposta in auto. */
+    #[no_mangle]
+    pub extern "system" fn Java_com_atlas_assistant_auto_AtlasCoreBridge_nativeQuickAsk<'local>(
+        mut env: JNIEnv<'local>,
+        _thiz: JObject<'local>,
+        handle_ptr: jlong,
+        prompt: JString<'local>,
+    ) -> jstring {
+        if handle_ptr == 0 {
+            return error_jstring(&mut env, "Handle AtlasCore nullo");
+        }
+        let prompt_str = match env.get_string(&prompt) {
+            Ok(s) => s.to_string_lossy().trim().to_string(),
+            Err(_) => String::new(),
+        };
+        if prompt_str.is_empty() {
+            return error_jstring(&mut env, "Prompt vuoto");
+        }
+        let Some(rt) = shared_runtime() else {
+            return error_jstring(&mut env, "Runtime Tokio Android Auto non disponibile");
+        };
+        let core = unsafe { &*(handle_ptr as *const AtlasCore) };
+        let reply = rt.block_on(core.quick_ask(&prompt_str, None));
+        json_to_jstring(&mut env, &reply)
+    }
+}

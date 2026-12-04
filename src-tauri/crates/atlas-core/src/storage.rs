@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 use uuid::Uuid;
 
 // ============================================================================
@@ -27,6 +28,20 @@ use uuid::Uuid;
 // ============================================================================
 
 const SCHEMA_VERSION: u32 = 1;
+type StorageStamp = [(u128, u64); 4];
+
+fn file_stamp(path: &Path) -> (u128, u64) {
+    let Ok(meta) = fs::metadata(path) else {
+        return (0, 0);
+    };
+    let nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    (nanos, meta.len())
+}
 
 pub struct VoceMeta {
     pub id: &'static str,
@@ -68,10 +83,11 @@ pub const VOCI_GEMINI: &[VoceMeta] = &[
 
 pub struct MemoriaStore {
     db_path: PathBuf,
+    wal_path: PathBuf,
     legacy_json_path: PathBuf,
     vault: SecretVault,
     db_lock: Mutex<()>,
-    cache: Mutex<Option<MemoriaAtlas>>,
+    cache: Mutex<Option<(StorageStamp, MemoriaAtlas)>>,
 }
 
 // ============================================================================
@@ -255,6 +271,7 @@ fn open_connection(db_path: &Path) -> AtlasResult<Connection> {
         .map_err(|e| AtlasError::Messaggio(format!("Errore apertura SQLite: {e}")))?;
     conn.execute_batch(
         "
+        PRAGMA busy_timeout = 5000;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
@@ -348,6 +365,7 @@ impl MemoriaStore {
         let _ = fs::create_dir_all(dir);
         let store = Self {
             db_path: dir.join("atlas.db"),
+            wal_path: dir.join("atlas.db-wal"),
             legacy_json_path: dir.join("memoria_atlas.json"),
             vault: SecretVault::new(dir),
             db_lock: Mutex::new(()),
@@ -587,14 +605,28 @@ impl MemoriaStore {
         let _ = Self::write_mem_to_db(&mut conn, &def, Some(false));
     }
 
-    /** Carica la memoria completa unendo SQLite e segreti dal Vault cifrato. */
+    fn storage_stamp(&self) -> StorageStamp {
+        [
+            file_stamp(&self.db_path),
+            file_stamp(&self.wal_path),
+            file_stamp(self.vault.vault_path()),
+            file_stamp(self.vault.device_key_path()),
+        ]
+    }
+
+    /** Carica la memoria completa unendo SQLite e segreti dal Vault cifrato (con invalidazione real-time su disco). */
     pub fn carica(&self) -> MemoriaAtlas {
-        let mut cache_guard = match self.cache.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(mem) = cache_guard.as_ref() {
-            return mem.clone();
+        let current_stamp = self.storage_stamp();
+        {
+            let cache_guard = match self.cache.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some((cached_stamp, mem)) = cache_guard.as_ref() {
+                if *cached_stamp == current_stamp {
+                    return mem.clone();
+                }
+            }
         }
 
         let _db_guard = match self.db_lock.lock() {
@@ -605,20 +637,18 @@ impl MemoriaStore {
             Ok(conn) => self.read_mem_from_db(&conn),
             Err(_) => MemoriaAtlas::default(),
         };
-        *cache_guard = Some(mem.clone());
+        let fresh_stamp = self.storage_stamp();
+        let mut cache_guard = match self.cache.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *cache_guard = Some((fresh_stamp, mem.clone()));
         mem
     }
 
     /** Salva la memoria in RAM, le chiavi nel Vault cifrato e i dati in SQLite. */
     pub fn salva(&self, mem: MemoriaAtlas) {
         let norm = Self::normalize(mem);
-        {
-            let mut cache_guard = match self.cache.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            *cache_guard = Some(norm.clone());
-        }
 
         let _db_guard = match self.db_lock.lock() {
             Ok(g) => g,
@@ -628,6 +658,12 @@ impl MemoriaStore {
         if let Ok(mut conn) = open_connection(&self.db_path) {
             let _ = Self::write_mem_to_db(&mut conn, &norm, None);
         }
+        let stamp = self.storage_stamp();
+        let mut cache_guard = match self.cache.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *cache_guard = Some((stamp, norm));
     }
 
     pub fn impostazioni(&self) -> Impostazioni {
@@ -1311,6 +1347,9 @@ impl MemoriaStore {
         let mut secrets = self.vault.load_secrets();
         mutator(&mut secrets);
         self.vault.save_secrets(&secrets)?;
+        if let Ok(mut cache_guard) = self.cache.lock() {
+            *cache_guard = None;
+        }
         Ok(secrets)
     }
 
@@ -1548,5 +1587,31 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir_src);
         let _ = fs::remove_dir_all(&dir_dst);
+    }
+
+    #[test]
+    fn test_condivisione_realtime_tra_due_store() {
+        let dir = temp_test_dir();
+        let store_a = MemoriaStore::new(&dir);
+        let store_b = MemoriaStore::new(&dir);
+
+        // Popola cache di A prima che B modifichi DB e Vault
+        let _ = store_a.carica();
+
+        store_b.aggiorna_impostazioni(&json!({
+            "gemini_api_key": "AIzaRealtimeSharedKey",
+            "nome_utente": "Marcello"
+        }));
+        store_b.aggiungi_fatto("Nota sincronizzata in tempo reale");
+        store_b.registra_turno_chat("Ciao", "Risposta condivisa");
+
+        let view_a = store_a.carica();
+        assert_eq!(view_a.impostazioni.gemini_api_key, "AIzaRealtimeSharedKey");
+        assert_eq!(view_a.impostazioni.nome_utente, "Marcello");
+        assert_eq!(view_a.fatti.len(), 1);
+        assert_eq!(view_a.fatti[0].testo, "Nota sincronizzata in tempo reale");
+        assert_eq!(view_a.conversazione.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

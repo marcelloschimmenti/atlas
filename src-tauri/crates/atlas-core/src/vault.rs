@@ -208,6 +208,11 @@ impl SecretVault {
         &self.vault_path
     }
 
+    /** Restituisce il percorso del file chiave di dispositivo `.atlas_device.key`. */
+    pub fn device_key_path(&self) -> &Path {
+        &self.device_key_path
+    }
+
     /** Indica se il file `vault.enc` è già stato creato su disco. */
     pub fn exists(&self) -> bool {
         self.vault_path.exists()
@@ -233,16 +238,33 @@ impl SecretVault {
         }
     }
 
+    fn read_existing_file_device_key(&self) -> Option<[u8; 32]> {
+        if !self.device_key_path.exists() {
+            return None;
+        }
+        let raw = fs::read_to_string(&self.device_key_path).ok()?;
+        let bytes = B64.decode(raw.trim()).ok()?;
+        if bytes.len() != 32 {
+            return None;
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        Some(key)
+    }
+
+    fn ensure_device_key_file(&self, key: &[u8; 32]) {
+        if self.read_existing_file_device_key().as_ref() == Some(key) {
+            return;
+        }
+        let encoded = B64.encode(key);
+        if write_atomic_bytes(&self.device_key_path, encoded.as_bytes()).is_ok() {
+            set_private_file_permissions(&self.device_key_path);
+        }
+    }
+
     fn load_file_device_key(&self) -> AtlasResult<[u8; 32]> {
-        if self.device_key_path.exists() {
-            let raw = fs::read_to_string(&self.device_key_path)?;
-            if let Ok(bytes) = B64.decode(raw.trim()) {
-                if bytes.len() == 32 {
-                    let mut key = [0u8; 32];
-                    key.copy_from_slice(&bytes);
-                    return Ok(key);
-                }
-            }
+        if let Some(key) = self.read_existing_file_device_key() {
+            return Ok(key);
         }
         let key = generate_random_key_32();
         let encoded = B64.encode(key);
@@ -287,9 +309,21 @@ impl SecretVault {
         None
     }
 
+    #[cfg(all(feature = "os-keyring", not(test)))]
+    fn sync_os_keyring_key(&self, key: &[u8; 32]) {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
+            let _ = entry.set_password(&B64.encode(key));
+        }
+    }
+
+    #[cfg(not(all(feature = "os-keyring", not(test))))]
+    fn sync_os_keyring_key(&self, _key: &[u8; 32]) {}
+
     fn load_or_create_device_key(&self) -> AtlasResult<[u8; 32]> {
         if self.use_os_keyring {
             if let Some(key) = self.try_os_keyring_key() {
+                // Mantiene allineata la chiave su file per condivisione sicura con Express locale
+                self.ensure_device_key_file(&key);
                 self.set_keyring_active(true);
                 return Ok(key);
             }
@@ -312,10 +346,25 @@ impl SecretVault {
         let Ok(file) = serde_json::from_str::<VaultCipherFile>(&raw) else {
             return VaultSecrets::default();
         };
-        let Ok(plain) = decrypt_aes_gcm(&key, &file.nonce_b64, &file.ciphertext_b64) else {
-            return VaultSecrets::default();
-        };
-        serde_json::from_slice::<VaultSecrets>(&plain).unwrap_or_default()
+        if let Ok(plain) = decrypt_aes_gcm(&key, &file.nonce_b64, &file.ciphertext_b64) {
+            if let Ok(secrets) = serde_json::from_slice::<VaultSecrets>(&plain) {
+                return secrets;
+            }
+        }
+        // Fallback: se Express locale ha cifrato con `.atlas_device.key`, riallinea il portachiavi OS
+        if let Some(file_key) = self.read_existing_file_device_key() {
+            if file_key != key {
+                if let Ok(plain) = decrypt_aes_gcm(&file_key, &file.nonce_b64, &file.ciphertext_b64) {
+                    if let Ok(secrets) = serde_json::from_slice::<VaultSecrets>(&plain) {
+                        if self.use_os_keyring {
+                            self.sync_os_keyring_key(&file_key);
+                        }
+                        return secrets;
+                    }
+                }
+            }
+        }
+        VaultSecrets::default()
     }
 
     /** Cifra e salva su disco in modo atomico i segreti dell'utente. */
@@ -541,5 +590,23 @@ mod tests {
             open_backup_payload(&plain, None).expect("apertura backup non cifrato ok");
         assert!(!includes_keys);
         assert_eq!(opened["fatti"], json!([]));
+    }
+
+    #[test]
+    fn test_vault_chiave_file_condivisa() {
+        let dir = temp_vault_dir();
+        let vault1 = SecretVault::new(&dir);
+        let secrets = VaultSecrets {
+            gemini_api_key: "AIzaSharedVaultKey".to_string(),
+            ..VaultSecrets::default()
+        };
+        vault1.save_secrets(&secrets).expect("save vault1 ok");
+        assert!(vault1.device_key_path().exists());
+
+        let vault2 = SecretVault::new(&dir);
+        let loaded = vault2.load_secrets();
+        assert_eq!(loaded.gemini_api_key, "AIzaSharedVaultKey");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

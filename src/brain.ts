@@ -12,6 +12,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
@@ -22,26 +23,40 @@ import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const BASE_DIR = path.resolve(__dirname, "..");
-export const DATA_DIR = process.env.ATLAS_DATA_DIR
-  ? path.resolve(process.env.ATLAS_DATA_DIR)
-  : BASE_DIR;
 
-if (DATA_DIR !== BASE_DIR) {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  } catch {
-    // ignore if directory cannot be created
+function resolveSharedDataDir(): string {
+  const fromEnv = (process.env.ATLAS_DATA_DIR || "").trim();
+  if (fromEnv) return path.resolve(fromEnv);
+
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "com.atlas.assistant");
   }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "com.atlas.assistant");
+  }
+  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+  return path.join(xdgConfig, "com.atlas.assistant");
+}
+
+export const DATA_DIR = resolveSharedDataDir();
+
+try {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+} catch {
+  // ignore if directory cannot be created
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
 export const DEFAULT_CITTA_METEO = "Palermo";
 export const VOCE_ATLAS = "Kore";
 
+const FILE_DB = path.join(DATA_DIR, "atlas.db");
+const FILE_DB_WAL = path.join(DATA_DIR, "atlas.db-wal");
 const FILE_MEMORIA = path.join(DATA_DIR, "memoria_atlas.json");
+const FILE_ROOT_LEGACY_MEMORIA = path.join(BASE_DIR, "memoria_atlas.json");
 const FILE_VAULT = path.join(DATA_DIR, "vault.enc");
 const FILE_DEVICE_KEY = path.join(DATA_DIR, ".atlas_device.key");
-const FILE_CLOUD_META = path.join(DATA_DIR, "memoria_atlas.json.cloud_meta.json");
 const BACKUP_KDF_ITERATIONS = 210_000;
 const START_TIME = Date.now();
 
@@ -332,6 +347,8 @@ let apiKeysOfflineTs = Date.now();
 let apiKeysOfflineOra = "";
 
 let memoriaInMemory: MemoriaAtlas | null = null;
+let memoriaCacheStamp = "";
+let sqliteSchemaInitialized = false;
 
 function createDefaultImpostazioni(): Impostazioni {
   return {
@@ -532,6 +549,7 @@ function writeVaultFileNode(secrets: VaultSecretsNode): void {
   const tmp = `${FILE_VAULT}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(wrapper, null, 2), { encoding: "utf-8", mode: 0o600 });
   fs.renameSync(tmp, FILE_VAULT);
+  memoriaCacheStamp = "";
 }
 
 function saveVaultSecretsNode(imp: Impostazioni): void {
@@ -564,57 +582,291 @@ function sanitizeMemoriaForJson(memoria: MemoriaAtlas): MemoriaAtlas {
   return copy;
 }
 
-/** Carica la memoria persistente da disco unendola ai segreti cifrati nel Vault. */
+function fileStampNode(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath);
+    return `${Math.trunc(st.mtimeMs * 1000)}:${st.size}`;
+  } catch {
+    return "0:0";
+  }
+}
+
+function getStorageStampNode(): string {
+  return [
+    fileStampNode(FILE_DB),
+    fileStampNode(FILE_DB_WAL),
+    fileStampNode(FILE_VAULT),
+    fileStampNode(FILE_DEVICE_KEY),
+  ].join("|");
+}
+
+function withSqliteDbNode<T>(fn: (db: DatabaseSync) => T): T {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const db = new DatabaseSync(FILE_DB);
+  try {
+    db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+    `);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS kv_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS impostazioni (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        json_data TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS fatti (
+        id INTEGER PRIMARY KEY,
+        data TEXT NOT NULL,
+        testo TEXT NOT NULL
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS fatti_fts USING fts5(
+        fatto_id UNINDEXED,
+        testo
+      );
+      CREATE TABLE IF NOT EXISTS conversazione (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        json_data TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS chat_salvate (
+        id TEXT PRIMARY KEY,
+        titolo TEXT NOT NULL,
+        creata_il TEXT NOT NULL,
+        aggiornata_il TEXT NOT NULL,
+        messaggi_json TEXT NOT NULL
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(
+        chat_id UNINDEXED,
+        titolo,
+        contenuto
+      );
+    `);
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+function readMetaFlagNode(db: DatabaseSync, key: string): string | null {
+  const row = db.prepare("SELECT value FROM kv_meta WHERE key = ?").get(key) as
+    | { value?: string }
+    | undefined;
+  return typeof row?.value === "string" ? row.value : null;
+}
+
+function setMetaFlagNode(db: DatabaseSync, key: string, value: string): void {
+  db.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?, ?)").run(key, value);
+}
+
+function writeMemoriaToDbNode(db: DatabaseSync, mem: MemoriaAtlas, migrated?: boolean): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const clean = sanitizeMemoriaForJson(mem);
+    db.prepare("INSERT OR REPLACE INTO impostazioni (id, json_data) VALUES (1, ?)").run(
+      JSON.stringify(clean.impostazioni),
+    );
+
+    db.exec("DELETE FROM fatti; DELETE FROM fatti_fts;");
+    const insFact = db.prepare("INSERT INTO fatti (id, data, testo) VALUES (?, ?, ?)");
+    const insFactFts = db.prepare("INSERT INTO fatti_fts (fatto_id, testo) VALUES (?, ?)");
+    for (const f of clean.fatti) {
+      insFact.run(Number(f.id), f.data || "", f.testo || "");
+      insFactFts.run(String(f.id), f.testo || "");
+    }
+
+    db.exec("DELETE FROM conversazione;");
+    const insMsg = db.prepare("INSERT INTO conversazione (json_data) VALUES (?)");
+    for (const m of clean.conversazione) {
+      insMsg.run(JSON.stringify(m));
+    }
+
+    db.exec("DELETE FROM chat_salvate; DELETE FROM chat_fts;");
+    const insChat = db.prepare(
+      "INSERT INTO chat_salvate (id, titolo, creata_il, aggiornata_il, messaggi_json) VALUES (?, ?, ?, ?, ?)",
+    );
+    const insChatFts = db.prepare(
+      "INSERT INTO chat_fts (chat_id, titolo, contenuto) VALUES (?, ?, ?)",
+    );
+    for (const c of clean.chat_salvate) {
+      insChat.run(c.id, c.titolo || "", c.creata_il || "", c.aggiornata_il || "", JSON.stringify(c.messaggi || []));
+      const plain = (c.messaggi || []).map((m) => String(m.text || "").trim()).filter(Boolean).join("\n");
+      insChatFts.run(c.id, c.titolo || "", plain);
+    }
+
+    if (clean.chat_attiva_id) {
+      setMetaFlagNode(db, "chat_attiva_id", clean.chat_attiva_id);
+    } else {
+      db.exec("DELETE FROM kv_meta WHERE key = 'chat_attiva_id'");
+    }
+    setMetaFlagNode(db, "initialized", "1");
+    setMetaFlagNode(db, "schema_version", "1");
+    if (migrated !== undefined) {
+      setMetaFlagNode(db, "migrated_from_json", migrated ? "1" : "0");
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch { }
+    throw err;
+  }
+}
+
+function readMemoriaFromDbNode(db: DatabaseSync): MemoriaAtlas {
+  const impRow = db.prepare("SELECT json_data FROM impostazioni WHERE id = 1").get() as
+    | { json_data?: string }
+    | undefined;
+  let rawImp: unknown = {};
+  if (typeof impRow?.json_data === "string") {
+    try {
+      rawImp = JSON.parse(impRow.json_data);
+    } catch { }
+  }
+
+  const fattiRows = db.prepare("SELECT id, data, testo FROM fatti ORDER BY id ASC").all() as Array<{
+    id: number;
+    data: string;
+    testo: string;
+  }>;
+  const fatti: FattoMemoria[] = fattiRows.map((r) => ({
+    id: Math.max(0, Number(r.id)),
+    data: String(r.data || ""),
+    testo: String(r.testo || ""),
+  }));
+
+  const msgRows = db.prepare("SELECT json_data FROM conversazione ORDER BY seq ASC").all() as Array<{
+    json_data: string;
+  }>;
+  const conversazione: MessaggioChat[] = [];
+  for (const r of msgRows) {
+    try {
+      conversazione.push(JSON.parse(r.json_data) as MessaggioChat);
+    } catch { }
+  }
+
+  const chatRows = db
+    .prepare(
+      "SELECT id, titolo, creata_il, aggiornata_il, messaggi_json FROM chat_salvate ORDER BY aggiornata_il DESC",
+    )
+    .all() as Array<{
+    id: string;
+    titolo: string;
+    creata_il: string;
+    aggiornata_il: string;
+    messaggi_json: string;
+  }>;
+  const chat_salvate: ChatSalvata[] = chatRows.map((c) => {
+    let messaggi: MessaggioChat[] = [];
+    try {
+      messaggi = JSON.parse(c.messaggi_json) as MessaggioChat[];
+    } catch { }
+    return {
+      id: String(c.id),
+      titolo: String(c.titolo || ""),
+      creata_il: String(c.creata_il || ""),
+      aggiornata_il: String(c.aggiornata_il || ""),
+      messaggi,
+    };
+  });
+
+  const activeId = readMetaFlagNode(db, "chat_attiva_id");
+  const norm = normalizeMemoria({
+    fatti,
+    conversazione,
+    chat_salvate,
+    chat_attiva_id: activeId && activeId.trim() ? activeId : null,
+    impostazioni: rawImp,
+  });
+
+  // Applica sempre le chiavi dal Vault cifrato condiviso
+  const vault = loadVaultSecretsNode();
+  norm.impostazioni.gemini_api_key = vault.gemini_api_key;
+  norm.impostazioni.groq_api_key = vault.groq_api_key;
+  norm.impostazioni.openai_api_key = vault.openai_api_key;
+  norm.impostazioni.anthropic_api_key = vault.anthropic_api_key;
+  return norm;
+}
+
+function ensureSqliteInitializedNode(): void {
+  if (sqliteSchemaInitialized) return;
+  try {
+    withSqliteDbNode((db) => {
+      if (readMetaFlagNode(db, "initialized") === "1") {
+        sqliteSchemaInitialized = true;
+        return;
+      }
+
+      const legacyCandidates = FILE_ROOT_LEGACY_MEMORIA !== FILE_MEMORIA
+        ? [FILE_MEMORIA, FILE_ROOT_LEGACY_MEMORIA]
+        : [FILE_MEMORIA];
+
+      for (const candidate of legacyCandidates) {
+        if (!fs.existsSync(candidate)) continue;
+        try {
+          const raw = JSON.parse(fs.readFileSync(candidate, "utf-8"));
+          const norm = normalizeMemoria(raw);
+          saveVaultSecretsNode(norm.impostazioni);
+          writeMemoriaToDbNode(db, norm, true);
+          try {
+            const clean = sanitizeMemoriaForJson(norm);
+            fs.writeFileSync(`${candidate}.migrated`, JSON.stringify(clean, null, 2), "utf-8");
+            fs.unlinkSync(candidate);
+          } catch { }
+          sqliteSchemaInitialized = true;
+          return;
+        } catch { }
+      }
+
+      writeMemoriaToDbNode(db, createDefaultMemoria(), false);
+      sqliteSchemaInitialized = true;
+    });
+  } catch {
+    // Fallback in-memory se il filesystem non e' scrivibile
+  }
+}
+
+/** Carica la memoria persistente condivisa da SQLite (`atlas.db`) + Vault cifrato (`vault.enc`). */
 export function caricaMemoria(): MemoriaAtlas {
-  if (memoriaInMemory) {
+  ensureSqliteInitializedNode();
+  const currentStamp = getStorageStampNode();
+  if (memoriaInMemory && memoriaCacheStamp === currentStamp) {
     return structuredClone(memoriaInMemory);
   }
   try {
-    if (fs.existsSync(FILE_MEMORIA)) {
-      const raw = JSON.parse(fs.readFileSync(FILE_MEMORIA, "utf-8"));
-      const norm = normalizeMemoria(raw);
-      const hasPlainKeys =
-        chiaveValida(norm.impostazioni.gemini_api_key) ||
-        chiaveValida(norm.impostazioni.groq_api_key) ||
-        chiaveValida(norm.impostazioni.openai_api_key) ||
-        chiaveValida(norm.impostazioni.anthropic_api_key);
-      if (hasPlainKeys) {
-        saveVaultSecretsNode(norm.impostazioni);
-        try {
-          fs.writeFileSync(FILE_MEMORIA, JSON.stringify(sanitizeMemoriaForJson(norm), null, 2), "utf-8");
-        } catch { }
-      }
-      const vault = loadVaultSecretsNode();
-      if (!chiaveValida(norm.impostazioni.gemini_api_key)) norm.impostazioni.gemini_api_key = vault.gemini_api_key;
-      if (!chiaveValida(norm.impostazioni.groq_api_key)) norm.impostazioni.groq_api_key = vault.groq_api_key;
-      if (!chiaveValida(norm.impostazioni.openai_api_key)) norm.impostazioni.openai_api_key = vault.openai_api_key;
-      if (!chiaveValida(norm.impostazioni.anthropic_api_key)) norm.impostazioni.anthropic_api_key = vault.anthropic_api_key;
-      memoriaInMemory = norm;
-      return structuredClone(memoriaInMemory);
-    }
+    const loaded = withSqliteDbNode((db) => readMemoriaFromDbNode(db));
+    memoriaInMemory = loaded;
+    memoriaCacheStamp = getStorageStampNode();
+    return structuredClone(loaded);
   } catch {
-    // fallback to clean in-memory store
+    const def = createDefaultMemoria();
+    const vault = loadVaultSecretsNode();
+    def.impostazioni.gemini_api_key = vault.gemini_api_key;
+    def.impostazioni.groq_api_key = vault.groq_api_key;
+    def.impostazioni.openai_api_key = vault.openai_api_key;
+    def.impostazioni.anthropic_api_key = vault.anthropic_api_key;
+    memoriaInMemory = def;
+    return structuredClone(def);
   }
-  const def = createDefaultMemoria();
-  const vault = loadVaultSecretsNode();
-  def.impostazioni.gemini_api_key = vault.gemini_api_key;
-  def.impostazioni.groq_api_key = vault.groq_api_key;
-  def.impostazioni.openai_api_key = vault.openai_api_key;
-  def.impostazioni.anthropic_api_key = vault.anthropic_api_key;
-  memoriaInMemory = def;
-  return structuredClone(memoriaInMemory);
 }
 
-/** Salva i segreti nel Vault cifrato e persiste la memoria sanitizzata su disco. */
+/** Salva i segreti nel Vault cifrato condiviso e persiste i dati in SQLite (`atlas.db`). */
 export function salvaMemoria(memoria: MemoriaAtlas): void {
-  memoriaInMemory = structuredClone(memoria);
-  saveVaultSecretsNode(memoria.impostazioni);
+  ensureSqliteInitializedNode();
+  const norm = normalizeMemoria(memoria);
+  saveVaultSecretsNode(norm.impostazioni);
   try {
-    const clean = sanitizeMemoriaForJson(memoria);
-    fs.writeFileSync(FILE_MEMORIA, JSON.stringify(clean, null, 2), "utf-8");
+    withSqliteDbNode((db) => {
+      writeMemoriaToDbNode(db, norm);
+    });
   } catch {
     // ephemeral / read-only filesystem fallback stays in memory
   }
+  memoriaInMemory = structuredClone(norm);
+  memoriaCacheStamp = getStorageStampNode();
 }
 
 export function ottieniImpostazioni(): Impostazioni {
@@ -2908,7 +3160,7 @@ export function resetCaches(): void {
   apiKeysOfflineDismissed = false;
 }
 
-/** Restituisce stato dello storage e del Vault cifrato nel fallback Express. */
+/** Restituisce stato dello storage SQLite condiviso e del Vault cifrato. */
 export function ottieniStatoStorage() {
   const mem = caricaMemoria();
   const vault = loadVaultSecretsNode();
@@ -2919,56 +3171,131 @@ export function ottieniStatoStorage() {
     vault.anthropic_api_key,
   ].filter((k) => chiaveValida(k)).length;
 
+  let migratedFromJson = false;
+  let schemaVersion = 1;
+  try {
+    withSqliteDbNode((db) => {
+      migratedFromJson = readMetaFlagNode(db, "migrated_from_json") === "1";
+      const v = Number(readMetaFlagNode(db, "schema_version") || "1");
+      if (Number.isFinite(v) && v > 0) schemaVersion = v;
+    });
+  } catch { }
+
   return {
-    engine: "Node JSON + Vault AES-256-GCM",
-    db_file: "memoria_atlas.json",
-    vault_backend: "Vault locale cifrato AES-256-GCM",
+    engine: "SQLite (WAL + FTS5)",
+    db_file: "atlas.db",
+    vault_backend: "Vault condiviso AES-256-GCM",
     encrypted_vault: fs.existsSync(FILE_VAULT) || protectedKeysCount > 0,
-    migrated_from_json: false,
+    migrated_from_json: migratedFromJson,
     facts_count: mem.fatti.length,
     saved_chats_count: mem.chat_salvate.length,
     protected_keys_count: protectedKeysCount,
-    schema_version: 1,
+    schema_version: schemaVersion,
   };
 }
 
-/** Cerca annotazioni e chat salvate nel fallback Express. */
+/** Cerca annotazioni e chat salvate tramite indice FTS5 condiviso su SQLite. */
 export function cercaInMemoria(query: string, limit = 20) {
   const q = query.trim();
   const maxHits = Math.max(1, Math.min(50, limit));
   if (!q) return { query: q, hits: [] };
-  const low = q.toLowerCase();
-  const mem = caricaMemoria();
+
+  ensureSqliteInitializedNode();
   const hits: Array<{ kind: string; id: string; title: string; snippet: string; date: string }> = [];
+  const ftsQuery = q
+    .split(/\s+/)
+    .map((t) => t.replace(/["'`*]/g, "").trim())
+    .filter(Boolean)
+    .map((t) => `"${t}"*`)
+    .join(" ");
 
-  for (const f of [...mem.fatti].reverse()) {
-    if (f.testo.toLowerCase().includes(low)) {
-      hits.push({
-        kind: "fact",
-        id: String(f.id),
-        title: "Annotazione",
-        snippet: f.testo.slice(0, 140),
-        date: f.data,
-      });
-      if (hits.length >= maxHits) break;
-    }
+  try {
+    withSqliteDbNode((db) => {
+      if (ftsQuery) {
+        try {
+          const factRows = db
+            .prepare(
+              "SELECT f.id, f.data, f.testo FROM fatti_fts JOIN fatti f ON CAST(fatti_fts.fatto_id AS INTEGER) = f.id WHERE fatti_fts MATCH ? LIMIT ?",
+            )
+            .all(ftsQuery, maxHits) as Array<{ id: number; data: string; testo: string }>;
+          for (const r of factRows) {
+            hits.push({
+              kind: "fact",
+              id: String(r.id),
+              title: "Annotazione",
+              snippet: String(r.testo || "").slice(0, 140),
+              date: String(r.data || ""),
+            });
+          }
+
+          if (hits.length < maxHits) {
+            const rem = maxHits - hits.length;
+            const chatRows = db
+              .prepare(
+                "SELECT c.id, c.titolo, COALESCE(NULLIF(c.aggiornata_il, ''), c.creata_il) AS dt, f.contenuto FROM chat_fts f JOIN chat_salvate c ON f.chat_id = c.id WHERE chat_fts MATCH ? LIMIT ?",
+              )
+              .all(ftsQuery, rem) as Array<{
+              id: string;
+              titolo: string;
+              dt: string;
+              contenuto: string;
+            }>;
+            for (const c of chatRows) {
+              hits.push({
+                kind: "chat",
+                id: String(c.id),
+                title: String(c.titolo || ""),
+                snippet: String(c.contenuto || "").slice(0, 140),
+                date: String(c.dt || ""),
+              });
+            }
+          }
+          return;
+        } catch {
+          hits.length = 0;
+        }
+      }
+
+      const like = `%${q}%`;
+      const factRows = db
+        .prepare("SELECT id, data, testo FROM fatti WHERE testo LIKE ? ORDER BY id DESC LIMIT ?")
+        .all(like, maxHits) as Array<{ id: number; data: string; testo: string }>;
+      for (const r of factRows) {
+        hits.push({
+          kind: "fact",
+          id: String(r.id),
+          title: "Annotazione",
+          snippet: String(r.testo || "").slice(0, 140),
+          date: String(r.data || ""),
+        });
+      }
+      if (hits.length < maxHits) {
+        const rem = maxHits - hits.length;
+        const chatRows = db
+          .prepare(
+            "SELECT id, titolo, COALESCE(NULLIF(aggiornata_il, ''), creata_il) AS dt, messaggi_json FROM chat_salvate WHERE titolo LIKE ? OR messaggi_json LIKE ? ORDER BY aggiornata_il DESC LIMIT ?",
+          )
+          .all(like, like, rem) as Array<{
+          id: string;
+          titolo: string;
+          dt: string;
+          messaggi_json: string;
+        }>;
+        for (const c of chatRows) {
+          hits.push({
+            kind: "chat",
+            id: String(c.id),
+            title: String(c.titolo || ""),
+            snippet: String(c.messaggi_json || "").slice(0, 140),
+            date: String(c.dt || ""),
+          });
+        }
+      }
+    });
+    return { query: q, hits };
+  } catch {
+    return { query: q, hits };
   }
-
-  for (const c of mem.chat_salvate) {
-    if (hits.length >= maxHits) break;
-    const plain = (c.messaggi || []).map((m) => m.text).join(" ");
-    if (c.titolo.toLowerCase().includes(low) || plain.toLowerCase().includes(low)) {
-      hits.push({
-        kind: "chat",
-        id: c.id,
-        title: c.titolo,
-        snippet: plain.slice(0, 140),
-        date: c.aggiornata_il || c.creata_il,
-      });
-    }
-  }
-
-  return { query: q, hits };
 }
 
 /** Esporta annotazioni, chat e impostazioni (più chiavi se protette da passphrase) in `.atlasbak`. */
@@ -3178,30 +3505,24 @@ const cloudAuthState: {
 };
 
 function readCloudMetaNode(): { last_sync_at: string; last_sync_summary: string } {
+  ensureSqliteInitializedNode();
   try {
-    if (!fs.existsSync(FILE_CLOUD_META)) return { last_sync_at: "", last_sync_summary: "" };
-    const raw = JSON.parse(fs.readFileSync(FILE_CLOUD_META, "utf-8")) as {
-      last_sync_at?: string;
-      last_sync_summary?: string;
-    };
-    return {
-      last_sync_at: String(raw.last_sync_at || ""),
-      last_sync_summary: String(raw.last_sync_summary || ""),
-    };
+    return withSqliteDbNode((db) => ({
+      last_sync_at: readMetaFlagNode(db, "cloud_last_sync_at") || "",
+      last_sync_summary: readMetaFlagNode(db, "cloud_last_sync_summary") || "",
+    }));
   } catch {
     return { last_sync_at: "", last_sync_summary: "" };
   }
 }
 
 function writeCloudMetaNode(lastSyncAt: string, lastSyncSummary: string): void {
+  ensureSqliteInitializedNode();
   try {
-    const tmp = `${FILE_CLOUD_META}.tmp`;
-    fs.writeFileSync(
-      tmp,
-      JSON.stringify({ last_sync_at: lastSyncAt, last_sync_summary: lastSyncSummary }, null, 2),
-      "utf-8",
-    );
-    fs.renameSync(tmp, FILE_CLOUD_META);
+    withSqliteDbNode((db) => {
+      setMetaFlagNode(db, "cloud_last_sync_at", lastSyncAt);
+      setMetaFlagNode(db, "cloud_last_sync_summary", lastSyncSummary);
+    });
   } catch { }
 }
 

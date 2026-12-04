@@ -75,10 +75,14 @@ const LEANBACK_CATEGORY = `<category android:name="android.intent.category.LEANB
 
 const CAR_APP_META_DATA =
   `<meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />`;
+const CAR_APP_MIN_API_META_DATA =
+  `<meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1" />`;
 
 const CAR_APP_SERVICE_XML = [
   `        <service`,
   `            android:name="com.atlas.assistant.auto.AtlasCarAppService"`,
+  `            android:label="@string/app_name"`,
+  `            android:icon="@mipmap/ic_launcher"`,
   `            android:exported="true">`,
   `            <intent-filter>`,
   `                <action android:name="androidx.car.app.CarAppService" />`,
@@ -143,6 +147,13 @@ export function patchManifestXml(xmlInput) {
     );
   }
 
+  if (!xml.includes("androidx.car.app.minCarApiLevel")) {
+    xml = xml.replace(
+      /<\/application>/,
+      `        ${CAR_APP_MIN_API_META_DATA}\n    </application>`,
+    );
+  }
+
   return xml;
 }
 
@@ -200,6 +211,7 @@ function runSelfCheck() {
     "android.speech.RecognitionService",
     "android.intent.category.LEANBACK_LAUNCHER",
     "com.google.android.gms.car.application",
+    "androidx.car.app.minCarApiLevel",
     "com.atlas.assistant.auto.AtlasCarAppService",
   ]) {
     if (!patched.includes(needle) || !patchedWithQueries.includes(needle)) {

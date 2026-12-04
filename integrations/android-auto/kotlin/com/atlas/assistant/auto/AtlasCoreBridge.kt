@@ -1,8 +1,9 @@
 /**
- * ATLAS Android Auto - Ponte Kotlin Thread-Safe verso `libatlas_ffi.so`
+ * ATLAS Android Auto - Ponte Kotlin Thread-Safe verso `libatlas_tauri_lib.so` (o `libatlas_ffi.so`)
  *
- * Carica la libreria nativa `atlas_ffi` (compilata con `atlas-ffi`) e gestisce
- * il ciclo di vita dell'handle condiviso sulla directory dati Android dell'app.
+ * Carica la libreria nativa integrata nell'APK Tauri (`atlas_tauri_lib`, con fallback
+ * su `atlas_ffi` per build standalone) e gestisce il ciclo di vita dell'handle condiviso
+ * sulla stessa directory dati `atlas.db` + `vault.enc` dell'app Android.
  */
 package com.atlas.assistant.auto
 
@@ -45,16 +46,23 @@ class AtlasCoreBridge(context: Context) {
         private var nativeLoaded = false
 
         init {
-            try {
-                System.loadLibrary("atlas_ffi")
-                nativeLoaded = true
-            } catch (_: UnsatisfiedLinkError) {
-                nativeLoaded = false
+            nativeLoaded = loadFirstAvailable("atlas_tauri_lib", "atlas_ffi")
+        }
+
+        private fun loadFirstAvailable(vararg names: String): Boolean {
+            for (lib in names) {
+                try {
+                    System.loadLibrary(lib)
+                    return true
+                } catch (_: UnsatisfiedLinkError) {
+                    // Prova il prossimo nome libreria disponibile nell'APK
+                }
             }
+            return false
         }
     }
 
-    /** Verifica se la libreria nativa `libatlas_ffi.so` e' disponibile nell'APK. */
+    /** Verifica se la libreria nativa ATLAS e' disponibile nell'APK. */
     fun isNativeAvailable(): Boolean = nativeLoaded
 
     @Synchronized

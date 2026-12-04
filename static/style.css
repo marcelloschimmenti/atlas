@@ -2067,6 +2067,8 @@ body.mode-light .ctrl-btn.btn-danger {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  color: var(--text-dim);
+  transition: color 0.15s;
 }
 
 .msg-more-ico svg {
@@ -2134,6 +2136,10 @@ body.mode-light .msg-more-menu {
   color: var(--cyan);
 }
 
+.msg-more-item:hover .msg-more-ico {
+  color: var(--cyan);
+}
+
 .msg-edit-box {
   display: flex;
   flex-direction: column;
@@ -2180,12 +2186,24 @@ body.mode-light .msg-edit-box textarea {
 }
 
 .msg-sources a {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
   color: var(--cyan);
   text-decoration: none;
-  white-space: nowrap;
+}
+
+.msg-sources a svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.msg-sources a span {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-input-bar {

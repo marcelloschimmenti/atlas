@@ -2,7 +2,7 @@
  * ATLAS Android Auto - Servizio `CarAppService` & Sessione Auto
  *
  * Espone l'interfaccia certificata Android for Cars (`androidx.car.app`)
- * condividendo la stessa configurazione locale `memoria_atlas.json` dell'app Tauri.
+ * condividendo `atlas.db` e `vault.enc` dell'app Tauri tramite JNI nativo.
  */
 package com.atlas.assistant.auto
 

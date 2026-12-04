@@ -686,7 +686,8 @@ export function App() {
             if (evt.nome_utente !== undefined) {
               (window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE = evt.nome_utente;
             }
-            speakText(fullReply);
+            setOrbState("idle");
+            setOrbLabel("Pronto!");
           } else if (evt.type === "error") {
             throw new Error(evt.message || "Errore risposta AI");
           }
@@ -699,12 +700,13 @@ export function App() {
           ),
         );
         addClientNotification("error", "Chat AI", msg);
-        setOrbState("idle");
       } finally {
         setIsStreaming(false);
+        setOrbState("idle");
+        setOrbLabel("Pronto!");
       }
     },
-    [aiControlsEnabled, isStreaming, weather, loadMemory, speakText, addClientNotification],
+    [aiControlsEnabled, isStreaming, weather, loadMemory, addClientNotification],
   );
 
   const openSavedChatById = useCallback(async (chatId: string) => {

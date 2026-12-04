@@ -8,6 +8,22 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { FonteWeb, MessaggioChat } from "../../core/types";
+import {
+  IconBranch,
+  IconCheck,
+  IconCopy,
+  IconDownload,
+  IconEdit,
+  IconLink,
+  IconMail,
+  IconMoreHorizontal,
+  IconNotes,
+  IconPrinter,
+  IconRefresh,
+  IconSpeaker,
+  IconThumbDown,
+  IconThumbUp,
+} from "../icons";
 
 // ============================================================================
 // 1. Tipi Props ChatPanel
@@ -289,7 +305,8 @@ export function ChatPanel({
                           onEditMessage(idx, txt);
                         }}
                       >
-                        ✓ Invia
+                        <IconCheck />
+                        <span>Invia</span>
                       </button>
                     </div>
                   </div>
@@ -300,7 +317,8 @@ export function ChatPanel({
                     <strong>Fonti web:</strong>
                     {fonti.map((f, fIdx) => (
                       <a key={`${f.url}-${fIdx}`} href={f.url} target="_blank" rel="noopener noreferrer">
-                        🔗 {f.title}
+                        <IconLink />
+                        <span>{f.title}</span>
                       </a>
                     ))}
                   </div>
@@ -323,7 +341,8 @@ export function ChatPanel({
                               }
                             }}
                           >
-                            <span className="msg-act-label">{copiedIdx === idx ? "✓" : "Copia"}</span>
+                            {copiedIdx === idx ? <IconCheck /> : <IconCopy />}
+                            <span className="msg-act-label">{copiedIdx === idx ? "Copiato" : "Copia"}</span>
                           </button>
                           <button
                             type="button"
@@ -334,6 +353,7 @@ export function ChatPanel({
                               setEditDraft(m.text);
                             }}
                           >
+                            <IconEdit />
                             <span className="msg-act-label">Modifica</span>
                           </button>
                         </>
@@ -347,7 +367,7 @@ export function ChatPanel({
                               setRatings((r) => ({ ...r, [idx]: r[idx] === "up" ? undefined : "up" }))
                             }
                           >
-                            👍
+                            <IconThumbUp />
                           </button>
                           <button
                             type="button"
@@ -357,7 +377,7 @@ export function ChatPanel({
                               setRatings((r) => ({ ...r, [idx]: r[idx] === "down" ? undefined : "down" }))
                             }
                           >
-                            👎
+                            <IconThumbDown />
                           </button>
                           <button
                             type="button"
@@ -365,6 +385,7 @@ export function ChatPanel({
                             title="Rigenera risposta"
                             onClick={() => onRegenerateMessage(idx)}
                           >
+                            <IconRefresh />
                             <span className="msg-act-label">Rigenera</span>
                           </button>
                           <button
@@ -378,7 +399,8 @@ export function ChatPanel({
                               }
                             }}
                           >
-                            <span className="msg-act-label">{copiedIdx === idx ? "✓" : "Copia"}</span>
+                            {copiedIdx === idx ? <IconCheck /> : <IconCopy />}
+                            <span className="msg-act-label">{copiedIdx === idx ? "Copiato" : "Copia"}</span>
                           </button>
                           <div className="msg-more-wrap">
                             <button
@@ -390,7 +412,7 @@ export function ChatPanel({
                                 setOpenMoreIdx((cur) => (cur === idx ? null : idx));
                               }}
                             >
-                              ⋯
+                              <IconMoreHorizontal />
                             </button>
                             {openMoreIdx === idx && (
                               <div className="msg-more-menu">
@@ -402,6 +424,7 @@ export function ChatPanel({
                                     onForkFromMessage(idx);
                                   }}
                                 >
+                                  <span className="msg-more-ico"><IconBranch /></span>
                                   <span>Crea una nuova chat da qui</span>
                                 </button>
                                 <button
@@ -412,6 +435,7 @@ export function ChatPanel({
                                     onSpeakText(m.text);
                                   }}
                                 >
+                                  <span className="msg-more-ico"><IconSpeaker /></span>
                                   <span>Ascolta</span>
                                 </button>
                                 <button
@@ -422,6 +446,7 @@ export function ChatPanel({
                                     onSaveToNotes(m.text.slice(0, 280));
                                   }}
                                 >
+                                  <span className="msg-more-ico"><IconNotes /></span>
                                   <span>Salva in Annotazioni</span>
                                 </button>
                                 <button
@@ -438,6 +463,7 @@ export function ChatPanel({
                                     window.location.href = `mailto:?subject=${encodeURIComponent("Risposta da ATLAS")}&body=${encodeURIComponent(m.text)}`;
                                   }}
                                 >
+                                  <span className="msg-more-ico"><IconMail /></span>
                                   <span>Condividi / Bozza Email</span>
                                 </button>
                                 {fonti.length > 0 && (
@@ -449,6 +475,7 @@ export function ChatPanel({
                                       setHiddenSources((prev) => ({ ...prev, [idx]: !prev[idx] }));
                                     }}
                                   >
+                                    <span className="msg-more-ico"><IconLink /></span>
                                     <span>Visualizza/Nascondi fonti</span>
                                   </button>
                                 )}
@@ -460,6 +487,7 @@ export function ChatPanel({
                                     downloadMarkdown(m.text, fonti);
                                   }}
                                 >
+                                  <span className="msg-more-ico"><IconDownload /></span>
                                   <span>Scarica (.md)</span>
                                 </button>
                                 <button
@@ -470,6 +498,7 @@ export function ChatPanel({
                                     exportPdf(m.text, fonti);
                                   }}
                                 >
+                                  <span className="msg-more-ico"><IconPrinter /></span>
                                   <span>Converti in PDF</span>
                                 </button>
                               </div>
