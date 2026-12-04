@@ -19,7 +19,7 @@ use tokio::sync::Mutex as AsyncMutex;
 pub struct MeteoService {
     client: reqwest::Client,
     reverse_cache: AsyncMutex<HashMap<String, String>>,
-    ultima_citta_gps: AsyncMutex<Option<String>>,
+    ultima_posizione_gps: AsyncMutex<Option<(f64, f64, String)>>,
 }
 
 // ============================================================================
@@ -75,7 +75,7 @@ impl MeteoService {
         Self {
             client,
             reverse_cache: AsyncMutex::new(HashMap::new()),
-            ultima_citta_gps: AsyncMutex::new(None),
+            ultima_posizione_gps: AsyncMutex::new(None),
         }
     }
 
@@ -251,6 +251,7 @@ impl MeteoService {
         let nome_arg = map.get("nome").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
         let has_coords = lat_arg.is_some() && lon_arg.is_some();
+        let mut used_cached_gps = false;
         let mut target_lat = lat_arg;
         let mut target_lon = lon_arg;
         let mut fallback_label = nome_arg
@@ -258,7 +259,7 @@ impl MeteoService {
             .unwrap_or_else(|| "Posizione GPS".to_string());
 
         let citta_default = store.citta_default();
-        let last_gps = self.ultima_citta_gps.lock().await.clone();
+        let last_gps = self.ultima_posizione_gps.lock().await.clone();
 
         if !has_coords {
             let imp = store.impostazioni();
@@ -277,24 +278,43 @@ impl MeteoService {
                     } else {
                         citta_default.clone()
                     };
+                } else if !ms.citta.is_empty() {
+                    fallback_label = ms.citta.clone();
+                    if let Some((la, lo, nom)) = self.geocode_citta(&ms.citta).await {
+                        target_lat = Some(la);
+                        target_lon = Some(lo);
+                        fallback_label = nom;
+                    }
+                } else if let Some((la, lo, nom)) = last_gps {
+                    target_lat = Some(la);
+                    target_lon = Some(lo);
+                    fallback_label = nom;
+                    used_cached_gps = true;
                 } else {
-                    let q = if !ms.citta.is_empty() {
-                        ms.citta
-                    } else {
-                        last_gps.unwrap_or_else(|| citta_default.clone())
-                    };
-                    fallback_label = q.clone();
-                    if let Some((la, lo, nom)) = self.geocode_citta(&q).await {
+                    fallback_label = citta_default.clone();
+                    if let Some((la, lo, nom)) = self.geocode_citta(&citta_default).await {
+                        target_lat = Some(la);
+                        target_lon = Some(lo);
+                        fallback_label = nom;
+                    }
+                }
+            } else if citta_arg.is_none() {
+                if let Some((la, lo, nom)) = last_gps {
+                    // Riusa le coordinate GPS già risolte evitando fallimenti geocoding su frazioni locali
+                    target_lat = Some(la);
+                    target_lon = Some(lo);
+                    fallback_label = nom;
+                    used_cached_gps = true;
+                } else {
+                    fallback_label = citta_default.clone();
+                    if let Some((la, lo, nom)) = self.geocode_citta(&citta_default).await {
                         target_lat = Some(la);
                         target_lon = Some(lo);
                         fallback_label = nom;
                     }
                 }
             } else {
-                let q = citta_arg
-                    .map(|s| s.to_string())
-                    .or(last_gps)
-                    .unwrap_or_else(|| citta_default.clone());
+                let q = citta_arg.unwrap().to_string();
                 fallback_label = q.clone();
                 if let Some((la, lo, nom)) = self.geocode_citta(&q).await {
                     target_lat = Some(la);
@@ -327,7 +347,8 @@ impl MeteoService {
                         };
 
                         if has_coords && !nome_citta.is_empty() {
-                            *self.ultima_citta_gps.lock().await = Some(nome_citta.clone());
+                            *self.ultima_posizione_gps.lock().await =
+                                Some((lat, lon, nome_citta.clone()));
                         }
 
                         let (desc, wwo_code) = wmo_to_info(curr.get("weather_code").and_then(|v| v.as_i64()));
@@ -377,7 +398,7 @@ impl MeteoService {
                             wind_kmph: arrotonda_metrico(curr.get("wind_speed_10m")),
                             desc: desc.to_string(),
                             weather_code: Some(wwo_code.to_string()),
-                            gps: has_coords,
+                            gps: has_coords || used_cached_gps,
                             manual: None,
                             forecast,
                             ok: true,

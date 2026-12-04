@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
 // ============================================================================
@@ -136,8 +136,12 @@ pub fn provider_label(provider: &str) -> &'static str {
 // 2. Cache di Sessione & Mutex Coalescing
 // ============================================================================
 
+// Cooldown minimo per evitare chiamate ripetute a Gemini in React StrictMode o remount ravvicinati
+const FORCE_REFRESH_COOLDOWN: Duration = Duration::from_secs(15);
+
 struct CacheCatalogo {
     sig: String,
+    updated_at: Option<Instant>,
     data: Option<CatalogoModelliAi>,
 }
 
@@ -335,6 +339,7 @@ impl ModelliService {
             client,
             cache: AsyncMutex::new(CacheCatalogo {
                 sig: String::new(),
+                updated_at: None,
                 data: None,
             }),
         }
@@ -344,6 +349,7 @@ impl ModelliService {
     pub async fn reset_cache(&self) {
         let mut guard = self.cache.lock().await;
         guard.sig.clear();
+        guard.updated_at = None;
         guard.data = None;
     }
 
@@ -638,13 +644,22 @@ impl ModelliService {
         let sig = format!("{g_key}|{gr_key}|{oa_key}|{an_key}");
 
         let mut guard = self.cache.lock().await;
+        if guard.sig == sig {
+            if let Some(cached) = guard.data.clone() {
+                let within_cooldown = cached.ai_online
+                    && guard
+                        .updated_at
+                        .map(|ts| ts.elapsed() < FORCE_REFRESH_COOLDOWN)
+                        .unwrap_or(false);
+                if !force_refresh || within_cooldown {
+                    return cached;
+                }
+            }
+        }
         if force_refresh {
             guard.sig.clear();
+            guard.updated_at = None;
             guard.data = None;
-        } else if guard.sig == sig {
-            if let Some(cached) = guard.data.clone() {
-                return cached;
-            }
         }
 
         let (gem_res, groq_res, oa_res, an_res) = tokio::join!(
@@ -744,6 +759,7 @@ impl ModelliService {
         };
 
         guard.sig = sig;
+        guard.updated_at = Some(Instant::now());
         guard.data = Some(catalogo.clone());
         catalogo
     }

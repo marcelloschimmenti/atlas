@@ -88,6 +88,7 @@ export function App() {
   // Stato AI & Modelli (parte sempre da elenco vuoto fino a sync completato)
   const [aiControlsEnabled, setAiControlsEnabled] = useState(false);
   const [aiOnline, setAiOnline] = useState(false);
+  const [aiStatusChecked, setAiStatusChecked] = useState(false);
   const [models, setModels] = useState<ModelloAi[]>([]);
   const [modelsTitle, setModelsTitle] = useState("Sincronizzazione modelli in corso...");
   const [selectedModelUid, setSelectedModelUid] = useState(DEFAULT_AI_UID);
@@ -116,6 +117,8 @@ export function App() {
   const [weatherRefreshing, setWeatherRefreshing] = useState(false);
   const weatherModeRef = useRef<"auto" | "manual">("auto");
   const lastWeatherParamsRef = useRef("");
+  const weatherRefreshingRef = useRef(false);
+  const weatherGpsRef = useRef(false);
 
   // Stato Modali & Plugin Aperti
   const [activePluginModal, setActivePluginModal] = useState<string | null>(null);
@@ -163,6 +166,7 @@ export function App() {
   }, []);
 
   const updateOnlineIndicator = useCallback((online: boolean) => {
+    setAiStatusChecked(true);
     setAiOnline((prev) => {
       if (!online && prev) {
         setOfflineNotifDismissed(false);
@@ -193,7 +197,7 @@ export function App() {
   // Combina notifiche server + client + avviso Offline se mancano chiavi API
   const mergedNotifications = useMemo(() => {
     const merged = [...serverNotifs, ...clientNotifs];
-    if (!aiOnline && !offlineNotifDismissed && !merged.some((n) => n.messaggio === MSG_CHIAVI_API_OFFLINE)) {
+    if (aiStatusChecked && !aiOnline && !offlineNotifDismissed && !merged.some((n) => n.messaggio === MSG_CHIAVI_API_OFFLINE)) {
       merged.push({
         id: 0,
         livello: "error",
@@ -205,14 +209,14 @@ export function App() {
     }
     merged.sort((a, b) => b.timestamp - a.timestamp || b.id - a.id);
     return merged;
-  }, [serverNotifs, clientNotifs, aiOnline, offlineNotifDismissed]);
+  }, [serverNotifs, clientNotifs, aiStatusChecked, aiOnline, offlineNotifDismissed]);
 
   const healthLevel: "ok" | "warning" | "error" = useMemo(() => {
-    if (!aiOnline) return "error";
+    if (aiStatusChecked && !aiOnline) return "error";
     if (mergedNotifications.some((n) => n.livello === "error")) return "error";
     if (mergedNotifications.some((n) => n.livello !== "error")) return "warning";
     return "ok";
-  }, [aiOnline, mergedNotifications]);
+  }, [aiStatusChecked, aiOnline, mergedNotifications]);
 
   // Applica il catalogo modelli ricevuto ripartendo sempre da stato pulito
   const applyModelsCatalog = useCallback(
@@ -375,6 +379,7 @@ export function App() {
     try {
       const w = await getTransport().getWeather(params);
       if (params.includes("nome=") && !w.gps) w.manual = true;
+      weatherGpsRef.current = Boolean(w.gps);
       setWeather(w);
     } catch { }
   }, []);
@@ -427,18 +432,24 @@ export function App() {
   );
 
   const refreshWeather = useCallback(async () => {
-    if (weatherRefreshing) return;
+    if (weatherRefreshingRef.current) return;
+    weatherRefreshingRef.current = true;
     setWeatherRefreshing(true);
     try {
-      if (weatherModeRef.current === "auto" || weather?.gps) {
+      if (weatherModeRef.current === "auto" || weatherGpsRef.current) {
         await loadWeatherByGpsOrDefault(true);
       } else {
         await fetchWeather(lastWeatherParamsRef.current || "citta=Palermo");
       }
     } finally {
+      weatherRefreshingRef.current = false;
       setWeatherRefreshing(false);
     }
-  }, [weatherRefreshing, weather?.gps, loadWeatherByGpsOrDefault, fetchWeather]);
+  }, [loadWeatherByGpsOrDefault, fetchWeather]);
+
+  // Ref stabile per il timer orario senza alterare le dipendenze del bootstrap
+  const refreshWeatherRef = useRef(refreshWeather);
+  refreshWeatherRef.current = refreshWeather;
 
   // Intercettore log client e navigazione TV D-pad
   useEffect(() => {
@@ -562,7 +573,7 @@ export function App() {
       refreshNotifications();
     }, 4000);
     const weatherTimer = window.setInterval(() => {
-      refreshWeather();
+      refreshWeatherRef.current();
     }, 600000);
 
     return () => {
@@ -570,7 +581,7 @@ export function App() {
       window.clearInterval(statsTimer);
       window.clearInterval(weatherTimer);
     };
-  }, [fetchWeather, loadAiModels, loadMemory, loadWeatherFromSettings, refreshNotifications, refreshStats, refreshWeather, updateOnlineIndicator]);
+  }, [fetchWeather, loadAiModels, loadMemory, loadWeatherFromSettings, refreshNotifications, refreshStats, updateOnlineIndicator]);
 
   // Invio messaggio in streaming SSE
   const sendMessage = useCallback(

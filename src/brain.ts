@@ -287,7 +287,7 @@ const LEGACY_VOICE_MAP: Record<string, string> = {
   "de-DE-SeraphinaMultilingualNeural": "Zephyr",
 };
 
-let ultimaCittaGps: string | null = null;
+let ultimaPosizioneGps: { lat: number; lon: number; nome: string } | null = null;
 const reverseGeoCache = new Map<string, string>();
 const noThinkingConfigModels = new Set<string>();
 
@@ -839,12 +839,18 @@ export async function ottieniTuttiModelliAi(forceRefresh = false): Promise<Catal
   const anKey = ottieniAnthropicApiKey();
 
   const sig = `${gKey}|${grKey}|${oaKey}|${anKey}`;
+  // Cooldown minimo per evitare chiamate ripetute in React StrictMode o mount ravvicinati
+  const FORCE_REFRESH_COOLDOWN_MS = 15_000;
+  if (multiModelliCache.data && multiModelliCache.sig === sig) {
+    const withinCooldown =
+      multiModelliCache.data.ai_online && Date.now() - multiModelliCache.ts < FORCE_REFRESH_COOLDOWN_MS;
+    if (!forceRefresh || withinCooldown) {
+      return multiModelliCache.data;
+    }
+  }
   if (forceRefresh) {
     modelliGeminiCache = { key: "", ts: 0, data: null };
     multiModelliCache = { sig: "", ts: 0, data: null };
-  }
-  if (!forceRefresh && multiModelliCache.data && multiModelliCache.sig === sig) {
-    return multiModelliCache.data;
   }
 
   if (multiSyncInFlight && multiSyncInFlight.sig === sig) {
@@ -1717,6 +1723,7 @@ export async function ottieniMeteoDettagliato(opts?: {
   let targetLat: number | null = null;
   let targetLon: number | null = null;
   let fallbackLabel = "Posizione GPS";
+  let usedCachedGps = false;
 
   if (lat && lon) {
     const la = Number(String(lat).trim());
@@ -1734,14 +1741,29 @@ export async function ottieniMeteoDettagliato(opts?: {
         targetLat = meteoSalvato.lat;
         targetLon = meteoSalvato.lon;
         fallbackLabel = meteoSalvato.nome || meteoSalvato.citta || cittaDefault;
-      } else {
-        const queryTarget = (meteoSalvato.citta || ultimaCittaGps || cittaDefault).trim();
+      } else if (meteoSalvato.citta) {
+        const queryTarget = meteoSalvato.citta.trim();
         fallbackLabel = queryTarget;
         const geo = await geocodeCittaOpenMeteo(queryTarget);
         if (geo) [targetLat, targetLon, fallbackLabel] = geo;
+      } else if (ultimaPosizioneGps) {
+        targetLat = ultimaPosizioneGps.lat;
+        targetLon = ultimaPosizioneGps.lon;
+        fallbackLabel = ultimaPosizioneGps.nome;
+        usedCachedGps = true;
+      } else {
+        fallbackLabel = cittaDefault;
+        const geo = await geocodeCittaOpenMeteo(cittaDefault);
+        if (geo) [targetLat, targetLon, fallbackLabel] = geo;
       }
+    } else if (!citta && ultimaPosizioneGps) {
+      // Riusa le coordinate GPS già risolte evitando fallimenti geocoding su frazioni locali
+      targetLat = ultimaPosizioneGps.lat;
+      targetLon = ultimaPosizioneGps.lon;
+      fallbackLabel = ultimaPosizioneGps.nome;
+      usedCachedGps = true;
     } else {
-      const queryTarget = (citta || ultimaCittaGps || cittaDefault).trim();
+      const queryTarget = (citta || cittaDefault).trim();
       fallbackLabel = queryTarget;
       const geo = await geocodeCittaOpenMeteo(queryTarget);
       if (geo) [targetLat, targetLon, fallbackLabel] = geo;
@@ -1772,7 +1794,7 @@ export async function ottieniMeteoDettagliato(opts?: {
         }
 
         if (lat && lon && nomeCitta) {
-          ultimaCittaGps = nomeCitta;
+          ultimaPosizioneGps = { lat: targetLat, lon: targetLon, nome: nomeCitta };
         }
 
         const [desc, wwoCode] = wmoToInfo(curr.weather_code);
@@ -1815,7 +1837,7 @@ export async function ottieniMeteoDettagliato(opts?: {
           wind_kmph: windVal !== null && windVal !== undefined ? Math.round(windVal) : "--",
           desc,
           weather_code: wwoCode,
-          gps: Boolean(lat && lon),
+          gps: Boolean((lat && lon) || usedCachedGps),
           forecast: previsioni,
           ok: true,
         };
