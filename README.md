@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v3.0.0`)
+## 1. Architettura Attuale (`v3.0.1`)
 Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS, affiancata dal fallback locale Node.js/Express e dal supporto sideloading iOS:
 
 - `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, 15 unit test offline):
@@ -187,7 +187,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 
 - **Fase 2 — Backend Unificato Rust (`atlas-core`) & Shell Nativa Tauri 2 (`src-tauri/`):** creato il crate Rust condiviso `atlas-core` (AI multi-provider SSE, ricerca web, meteo, diagnostica `sysinfo`, memoria atomica e Gemini TTS senza limiti CORS, con 15 unit test), affiancato alla shell Tauri 2 (`TauriTransport`) dotata di finestra nativa, **System Tray** e **scorciatoia globale opzionale** (`capabilities/desktop.json`).
 - **Fase 3 — FFI C-ABI (`atlas-ffi`), Android / Fire TV, Android Auto & Amazon Vega OS:** creato il bridge C-ABI `atlas-ffi` (`atlas_ffi.h`, 2 unit test), lo script post-init `patch-android-manifest.mjs` per Fire TV Leanback e Android Auto, il modulo Kotlin `CarAppService` (`integrations/android-auto/`), il trasporto/bridge C++17 per Amazon Vega OS / Kepler (`integrations/vega-os/`, `VegaTransport`) e le pipeline aggiornate `.github/workflows/tauri-check.yml` e `.github/workflows/release.yml` (verificate 7/7 verdi con pubblicazione del tag `v3.0.0`).
 
-## 3.23 Aggiornamenti Successivi (04/12/2026 — Fix Bootstrap, Quota Gemini & Cache Meteo GPS)
+## 3.23 Aggiornamenti Successivi (04/12/2026 — v3.0.1: Fix Bootstrap, Quota Gemini & Cache Meteo GPS)
 - **Fix loop bootstrap & stato iniziale AI (`frontend/src/ui/App.tsx`):** stabilizzato `refreshWeather` tramite ref (`weatherRefreshingRef`, `weatherGpsRef`, `refreshWeatherRef`) per impedire il re-trigger ciclico del `useEffect` di avvio che esauriva la quota `Read API requests` di Google Gemini, e introdotto `aiStatusChecked` per evitare il falso stato `Chiavi API` prima del completamento della sincronizzazione iniziale.
 - **Cache coordinate GPS per frazioni locali (`src-tauri/crates/atlas-core/src/weather.rs`, `src/brain.ts`):** sostituita la cache solo-nome della località GPS con la cache completa `(lat, lon, nome)` (`ultima_posizione_gps` / `ultimaPosizioneGps`), eliminando i falsi avvisi meteo quando Open-Meteo Geocoding non riconosce frazioni risolte via reverse geocoding.
 - **Cooldown anti-raffica modelli (`src-tauri/crates/atlas-core/src/models.rs`, `src/brain.ts`):** aggiunto cooldown di `15s` su `force_refresh` a firma chiavi invariata e stato `ai_online`, evitando doppie richieste a Gemini in React `StrictMode` pur mantenendo l'azzeramento immediato della cache al cambio chiavi.
@@ -198,7 +198,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 
 - Arricchire ATLAS con nuovi **plugin/widget interattivi** registrati tramite `PluginRegistry` in `frontend/src/ui/plugins/`.
 - Valutare in una fase successiva l'aggiunta del supporto **Apple CarPlay** (al momento tralasciato in favore di Desktop, Android, Fire TV, Vega OS e Android Auto).
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.0.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.0.1`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica TypeScript, build Vite duale, dry-run Fire TV/Auto, `cargo check --workspace` e tutti i 17 unit test Rust su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
