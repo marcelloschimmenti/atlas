@@ -152,6 +152,89 @@ app.delete("/api/memory/:fattoId", (req: Request, res: Response) => {
   res.json({ eliminato: ok });
 });
 
+app.get("/api/storage/status", (_req: Request, res: Response) => {
+  res.json(brain.ottieniStatoStorage());
+});
+
+app.get("/api/memory/search", (req: Request, res: Response) => {
+  const q = typeof req.query.q === "string" ? req.query.q : "";
+  const limit = Number(req.query.limit ?? 20) || 20;
+  res.json(brain.cercaInMemoria(q, limit));
+});
+
+app.post("/api/backup/export", (req: Request, res: Response) => {
+  try {
+    const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : null;
+    const includeKeys = Boolean(req.body?.include_keys);
+    res.json(brain.esportaBackupAtlas(passphrase, includeKeys));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/backup/import", (req: Request, res: Response) => {
+  try {
+    const content = String(req.body?.content ?? "");
+    const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : null;
+    const mode = typeof req.body?.mode === "string" ? req.body.mode : "merge";
+    const result = brain.importaBackupAtlas(content, passphrase, mode);
+    if (result.keys_imported > 0) {
+      brain.resetCaches();
+    }
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.get("/api/cloud/status", (_req: Request, res: Response) => {
+  res.json(brain.ottieniStatoCloudSync());
+});
+
+app.post("/api/cloud/config", (req: Request, res: Response) => {
+  try {
+    const clientId = String(req.body?.client_id ?? "");
+    const clientSecret =
+      typeof req.body?.client_secret === "string" ? req.body.client_secret : null;
+    res.json(brain.configuraGoogleOAuth(clientId, clientSecret));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/cloud/auth/start", async (req: Request, res: Response) => {
+  try {
+    const flow = typeof req.body?.flow === "string" ? req.body.flow : "pkce";
+    res.json(await brain.avviaGoogleOAuth(flow));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/cloud/auth/cancel", (_req: Request, res: Response) => {
+  res.json({ ok: brain.annullaGoogleOAuth() });
+});
+
+app.post("/api/cloud/disconnect", (_req: Request, res: Response) => {
+  res.json(brain.disconnettiGoogle());
+});
+
+app.post("/api/cloud/sync", async (req: Request, res: Response) => {
+  try {
+    const action = typeof req.body?.action === "string" ? req.body.action : "sync";
+    const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : null;
+    const includeKeys = Boolean(req.body?.include_keys);
+    res.json(await brain.sincronizzaGoogleDrive(action, passphrase, includeKeys));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
 app.post("/api/chat", async (req: Request, res: Response) => {
   const messaggio = String(req.body?.message ?? "").trim();
   if (!messaggio) {

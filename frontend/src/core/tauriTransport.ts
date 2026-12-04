@@ -10,12 +10,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AtlasTransport } from "./transport";
 import type {
+  BackupExportResponse,
+  BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudSyncActionResponse,
+  CloudSyncStatus,
   FattoMemoria,
+  GoogleAuthStartResponse,
   ImpostazioniComplete,
   MemoriaPayload,
+  MemorySearchResult,
   NotifichePayload,
+  StorageStatus,
   StreamEvent,
   SystemStats,
   VoicesPayload,
@@ -117,6 +124,70 @@ export class TauriTransport implements AtlasTransport {
 
   async deleteMemory(fattoId: number): Promise<void> {
     await invoke("delete_memory", { fattoId });
+  }
+
+  async getStorageStatus(): Promise<StorageStatus> {
+    return invoke("get_storage_status");
+  }
+
+  async searchMemory(query: string, limit = 20): Promise<MemorySearchResult> {
+    return invoke("search_memory", { query, limit });
+  }
+
+  async exportBackup(passphrase: string | null, includeKeys: boolean): Promise<BackupExportResponse> {
+    return invoke("export_backup", { passphrase, includeKeys });
+  }
+
+  async importBackup(
+    content: string,
+    passphrase: string | null,
+    mode: "merge" | "replace",
+  ): Promise<BackupImportResponse> {
+    return invoke("import_backup", { content, passphrase, mode });
+  }
+
+  async getCloudSyncStatus(): Promise<CloudSyncStatus> {
+    return invoke("get_cloud_sync_status");
+  }
+
+  async configureGoogleOAuth(
+    clientId: string,
+    clientSecret: string | null = null,
+  ): Promise<CloudSyncStatus> {
+    return invoke("configure_google_oauth", { clientId, clientSecret });
+  }
+
+  async startGoogleAuth(flow: "pkce" | "device"): Promise<GoogleAuthStartResponse> {
+    return invoke("start_google_auth", { flow });
+  }
+
+  async cancelGoogleAuth(): Promise<boolean> {
+    return invoke("cancel_google_auth");
+  }
+
+  async disconnectGoogle(): Promise<CloudSyncStatus> {
+    return invoke("disconnect_google");
+  }
+
+  async syncGoogleDrive(
+    action: "sync" | "push" | "pull",
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncActionResponse> {
+    return invoke("sync_google_drive", { action, passphrase, includeKeys });
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    try {
+      const opened = await invoke<boolean>("open_external_url", { url });
+      if (!opened && typeof window !== "undefined") {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    } catch {
+      if (typeof window !== "undefined") {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    }
   }
 
   async getStats(): Promise<SystemStats> {

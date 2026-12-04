@@ -435,3 +435,94 @@ pub struct CarCardsPayload {
     pub citta_default: String,
     pub cards: Vec<CarCardItem>,
 }
+
+// ============================================================================
+// 6. Tipi Storage SQLite, Ricerca FTS5 & Backup Cifrato
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageStatus {
+    pub engine: String,
+    pub db_file: String,
+    pub vault_backend: String,
+    pub encrypted_vault: bool,
+    pub migrated_from_json: bool,
+    pub facts_count: usize,
+    pub saved_chats_count: usize,
+    pub protected_keys_count: usize,
+    pub schema_version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemorySearchHit {
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+    pub snippet: String,
+    pub date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemorySearchResult {
+    pub query: String,
+    pub hits: Vec<MemorySearchHit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupExportResponse {
+    pub ok: bool,
+    pub filename: String,
+    pub content: String,
+    pub encrypted: bool,
+    pub includes_keys: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupImportResponse {
+    pub ok: bool,
+    pub mode: String,
+    pub facts_imported: usize,
+    pub chats_imported: usize,
+    pub keys_imported: usize,
+}
+
+/// Stato della sincronizzazione cloud con Google Drive (`appDataFolder`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudSyncStatus {
+    pub provider: String,
+    pub configured: bool,
+    pub has_client_secret: bool,
+    pub client_id_preview: String,
+    pub connected: bool,
+    pub google_email: String,
+    pub auth_in_progress: bool,
+    pub auth_flow: String,
+    pub verification_url: String,
+    pub user_code: String,
+    pub auth_error: String,
+    pub last_sync_at: String,
+    pub last_sync_summary: String,
+}
+
+/// Risposta di avvio flusso Google OAuth (PKCE loopback o Device Flow).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoogleAuthStartResponse {
+    pub ok: bool,
+    pub flow: String,
+    pub auth_url: String,
+    pub verification_url: String,
+    pub user_code: String,
+    pub expires_in: u64,
+}
+
+/// Esito di una sincronizzazione o azione Google Drive (`sync`, `push`, `pull`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudSyncActionResponse {
+    pub ok: bool,
+    pub action: String,
+    pub message: String,
+    pub synced_at: String,
+    pub facts_imported: usize,
+    pub chats_imported: usize,
+    pub keys_imported: usize,
+}

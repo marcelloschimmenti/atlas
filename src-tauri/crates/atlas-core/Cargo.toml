@@ -5,13 +5,17 @@
 
 [package]
 name = "atlas-core"
-version = "3.0.2"
+version = "3.1.0"
 edition = "2021"
 description = "Core unificato di ATLAS (AI multi-provider, memoria persistente, meteo, TTS e telemetria)"
 
 [lib]
 name = "atlas_core"
 crate-type = ["rlib", "staticlib"]
+
+[features]
+default = []
+os-keyring = ["dep:keyring"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -26,3 +30,9 @@ base64 = "0.22"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 urlencoding = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha2 = "0.10"
+rand = "0.8"
+keyring = { version = "3", optional = true, features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }

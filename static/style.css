@@ -3338,3 +3338,342 @@ body.mode-light .weather-suggestions {
     max-width: none;
   }
 }
+
+/* ========================================================================== */
+/* Modale Memoria SQLite & Backup Cifrato                                     */
+/* ========================================================================== */
+
+.storage-modal-card {
+  max-width: 600px;
+  max-height: 86vh;
+  overflow: hidden;
+}
+
+.storage-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.storage-section {
+  flex-shrink: 0;
+  background: rgba(6, 16, 30, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.storage-section-title {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--cyan);
+}
+
+.storage-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.storage-stat-item {
+  background: rgba(4, 10, 20, 0.5);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.storage-stat-lbl {
+  font-size: 0.7rem;
+  color: var(--text-dim);
+}
+
+.storage-stat-val {
+  font-size: 0.8rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.storage-search-row,
+.storage-import-grid {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.storage-section input[type="text"],
+.storage-section input[type="password"],
+.storage-section select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  background: var(--input-bg, rgba(6, 14, 26, 0.85));
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.84rem;
+  outline: none;
+}
+
+.storage-section input[type="text"]:focus,
+.storage-section input[type="password"]:focus,
+.storage-section select:focus {
+  border-color: var(--cyan);
+}
+
+body.mode-light .storage-section {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+body.mode-light .storage-section input[type="text"],
+body.mode-light .storage-section input[type="password"],
+body.mode-light .storage-section select {
+  background: #ffffff;
+  color: var(--text);
+}
+
+.storage-search-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.storage-hit-item {
+  background: rgba(4, 10, 20, 0.55);
+  border: 1px solid rgba(56, 189, 248, 0.16);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.storage-hit-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+}
+
+.storage-hit-kind {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--cyan);
+}
+
+.storage-hit-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-hit-date,
+.storage-muted {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+
+.storage-hit-snippet {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.storage-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.storage-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.storage-file-btn {
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+@media (max-width: 600px) {
+  .storage-stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .storage-import-grid,
+  .cloud-config-inputs {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* ========================================================================== */
+/* 15. Sincronizzazione Cloud (Google OAuth + Drive E2EE)                     */
+/* ========================================================================== */
+
+.cloud-sync-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-status-pill {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: var(--text-dim);
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.cloud-status-pill.connected {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(0, 229, 255, 0.12);
+}
+
+.cloud-status-pill.pending {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.cloud-config-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-config-inputs {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cloud-config-inputs input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cloud-guide {
+  font-size: 0.76rem;
+  color: var(--text-dim);
+  border: 1px dashed rgba(148, 163, 184, 0.25);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.cloud-guide summary {
+  cursor: pointer;
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.cloud-guide ol {
+  margin: 8px 0 2px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cloud-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--cyan);
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+
+.cloud-auth-box,
+.cloud-connected-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(0, 229, 255, 0.24);
+  background: rgba(0, 229, 255, 0.05);
+}
+
+.cloud-auth-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.cloud-auth-actions,
+.cloud-auth-buttons,
+.cloud-sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.7);
+  border: 1px solid var(--amber);
+}
+
+.cloud-code-box code {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  letter-spacing: 2px;
+  color: var(--amber);
+  font-weight: 700;
+}
+
+.cloud-url-hint {
+  word-break: break-all;
+}

@@ -8,13 +8,20 @@
 
 import type { AtlasTransport } from "./transport";
 import type {
+  BackupExportResponse,
+  BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudSyncActionResponse,
+  CloudSyncStatus,
   FattoMemoria,
   FonteWeb,
+  GoogleAuthStartResponse,
   ImpostazioniComplete,
   MemoriaPayload,
+  MemorySearchResult,
   NotifichePayload,
+  StorageStatus,
   StreamEvent,
   SystemStats,
   VoicesPayload,
@@ -196,6 +203,84 @@ export class VegaTransport implements AtlasTransport {
 
   async deleteMemory(fattoId: number): Promise<void> {
     await resolveBridgeJson(this.bridge.deleteMemoryJson(fattoId));
+  }
+
+  async getStorageStatus(): Promise<StorageStatus> {
+    const mem = await this.getMemory();
+    return {
+      engine: "SQLite (WAL + FTS5)",
+      db_file: "atlas.db",
+      vault_backend: "Vault locale cifrato AES-256-GCM",
+      encrypted_vault: true,
+      migrated_from_json: false,
+      facts_count: mem.fatti.length,
+      saved_chats_count: mem.chat_salvate?.length ?? 0,
+      protected_keys_count: 0,
+      schema_version: 1,
+    };
+  }
+
+  async searchMemory(query: string, limit = 20): Promise<MemorySearchResult> {
+    const q = query.trim().toLowerCase();
+    if (!q) return { query, hits: [] };
+    const mem = await this.getMemory();
+    const hits = mem.fatti
+      .filter((f) => f.testo.toLowerCase().includes(q))
+      .slice(0, limit)
+      .map((f) => ({
+        kind: "fact",
+        id: String(f.id),
+        title: "Annotazione",
+        snippet: f.testo.slice(0, 140),
+        date: f.data,
+      }));
+    return { query, hits };
+  }
+
+  async exportBackup(): Promise<BackupExportResponse> {
+    throw new Error("Esportazione backup non disponibile su Amazon Vega OS.");
+  }
+
+  async importBackup(): Promise<BackupImportResponse> {
+    throw new Error("Ripristino backup non disponibile su Amazon Vega OS.");
+  }
+
+  async getCloudSyncStatus(): Promise<CloudSyncStatus> {
+    return {
+      provider: "google_drive",
+      configured: false,
+      has_client_secret: false,
+      client_id_preview: "",
+      connected: false,
+      google_email: "",
+      auth_in_progress: false,
+      auth_flow: "",
+      verification_url: "",
+      user_code: "",
+      auth_error: "",
+      last_sync_at: "",
+      last_sync_summary: "",
+    };
+  }
+
+  async configureGoogleOAuth(): Promise<CloudSyncStatus> {
+    throw new Error("Google Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
+  async startGoogleAuth(): Promise<GoogleAuthStartResponse> {
+    throw new Error("Google Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
+  async cancelGoogleAuth(): Promise<boolean> {
+    return false;
+  }
+
+  async disconnectGoogle(): Promise<CloudSyncStatus> {
+    return this.getCloudSyncStatus();
+  }
+
+  async syncGoogleDrive(): Promise<CloudSyncActionResponse> {
+    throw new Error("Google Cloud Sync non disponibile su Amazon Vega OS.");
   }
 
   async getStats(): Promise<SystemStats> {

@@ -7,12 +7,19 @@
  */
 
 import type {
+  BackupExportResponse,
+  BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudSyncActionResponse,
+  CloudSyncStatus,
   FattoMemoria,
+  GoogleAuthStartResponse,
   ImpostazioniComplete,
   MemoriaPayload,
+  MemorySearchResult,
   NotifichePayload,
+  StorageStatus,
   StreamEvent,
   SystemStats,
   VoicesPayload,
@@ -46,6 +53,25 @@ export interface AtlasTransport {
   getMemory(): Promise<MemoriaPayload>;
   addMemory(testo: string): Promise<FattoMemoria>;
   deleteMemory(fattoId: number): Promise<void>;
+  getStorageStatus(): Promise<StorageStatus>;
+  searchMemory(query: string, limit?: number): Promise<MemorySearchResult>;
+  exportBackup(passphrase: string | null, includeKeys: boolean): Promise<BackupExportResponse>;
+  importBackup(
+    content: string,
+    passphrase: string | null,
+    mode: "merge" | "replace",
+  ): Promise<BackupImportResponse>;
+  getCloudSyncStatus(): Promise<CloudSyncStatus>;
+  configureGoogleOAuth(clientId: string, clientSecret?: string | null): Promise<CloudSyncStatus>;
+  startGoogleAuth(flow: "pkce" | "device"): Promise<GoogleAuthStartResponse>;
+  cancelGoogleAuth(): Promise<boolean>;
+  disconnectGoogle(): Promise<CloudSyncStatus>;
+  syncGoogleDrive(
+    action: "sync" | "push" | "pull",
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncActionResponse>;
+  openExternalUrl?(url: string): Promise<void>;
   getStats(): Promise<SystemStats>;
   getWeather(params?: string): Promise<WeatherData>;
   suggestCities(query: string): Promise<WeatherSuggestion[]>;

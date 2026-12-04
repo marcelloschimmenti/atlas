@@ -1,23 +1,32 @@
-//! ATLAS Core - Persistenza `memoria_atlas.json`, Annotazioni, Chat e Voci
+//! ATLAS Core - Persistenza SQLite (`atlas.db` WAL + FTS5) & Vault Segreti
 //!
-//! Gestisce il caricamento/salvataggio atomico della memoria persistente in RAM
-//! e su disco, la validazione impostazioni, le annotazioni e l'elenco voci Gemini TTS.
+//! Gestisce la persistenza transazionale su SQLite di annotazioni, chat,
+//! conversazione attiva e preferenze (con ricerca full-text FTS5), la
+//! migrazione automatica dal vecchio `memoria_atlas.json`, la custodia delle
+//! chiavi API nel `SecretVault` cifrato e l'export/import `.atlasbak`.
 
 use crate::types::{
-    ChatSalvata, ChatSalvataMeta, FattoMemoria, Impostazioni, MemoriaAtlas, MemoriaPayload,
-    MessaggioChat, MeteoSetting, NewChatResponse, OpenSavedChatResponse, SavedChatsResponse,
-    VoiceItem, DEFAULT_CITTA_METEO, DEFAULT_GEMINI_MODEL, DEFAULT_HOTKEY_COMBO, DEFAULT_VOCE_ATLAS,
+    AtlasError, AtlasResult, BackupExportResponse, BackupImportResponse, ChatSalvata,
+    ChatSalvataMeta, FattoMemoria, Impostazioni, MemoriaAtlas, MemoriaPayload, MemorySearchHit,
+    MemorySearchResult, MessaggioChat, MeteoSetting, NewChatResponse, OpenSavedChatResponse,
+    SavedChatsResponse, StorageStatus, VoiceItem, DEFAULT_CITTA_METEO, DEFAULT_GEMINI_MODEL,
+    DEFAULT_HOTKEY_COMBO, DEFAULT_VOCE_ATLAS,
 };
+use crate::vault::{open_backup_payload, seal_backup_payload, SecretVault, VaultSecrets};
 use chrono::Local;
-use serde_json::Value;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 
 // ============================================================================
-// 1. Catalogo Voci Gemini TTS & Mappatura Legacy
+// 1. Catalogo Voci Gemini TTS & Costanti Schema
 // ============================================================================
+
+const SCHEMA_VERSION: u32 = 1;
 
 pub struct VoceMeta {
     pub id: &'static str,
@@ -54,16 +63,19 @@ pub const VOCI_GEMINI: &[VoceMeta] = &[
 ];
 
 // ============================================================================
-// 2. Store Persistente Thread-Safe
+// 2. Store Persistente SQLite + Vault Thread-Safe
 // ============================================================================
 
 pub struct MemoriaStore {
-    file_path: PathBuf,
+    db_path: PathBuf,
+    legacy_json_path: PathBuf,
+    vault: SecretVault,
+    db_lock: Mutex<()>,
     cache: Mutex<Option<MemoriaAtlas>>,
 }
 
 // ============================================================================
-// 3. Helper Puri di Validazione & Formattazione
+// 3. Helper Puri di Validazione, Formattazione & Ricerca
 // ============================================================================
 
 /** Verifica che una chiave API sia valorizzata e non sia il segnaposto di esempio. */
@@ -179,24 +191,175 @@ fn riassunto_chat(chat: &ChatSalvata, includi_messaggi: bool) -> ChatSalvataMeta
     }
 }
 
+fn sanitize_impostazioni_for_db(imp: &Impostazioni) -> Impostazioni {
+    let mut clean = imp.clone();
+    clean.gemini_api_key.clear();
+    clean.groq_api_key.clear();
+    clean.openai_api_key.clear();
+    clean.anthropic_api_key.clear();
+    clean
+}
+
+fn build_fts_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\"{}\"*", s.replace('"', "")))
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
+}
+
+fn make_snippet(text: &str, query: &str, max_chars: usize) -> String {
+    let compact: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = compact.chars().collect();
+    if chars.len() <= max_chars {
+        return compact;
+    }
+    let low = compact.to_lowercase();
+    let q_low = query.trim().to_lowercase();
+    if let Some(byte_idx) = low.find(&q_low) {
+        let char_idx = compact[..byte_idx].chars().count();
+        let start = char_idx.saturating_sub(max_chars / 3);
+        let end = (start + max_chars).min(chars.len());
+        let slice: String = chars[start..end].iter().collect();
+        return if start > 0 {
+            format!("...{slice}...")
+        } else {
+            format!("{slice}...")
+        };
+    }
+    let slice: String = chars[..max_chars].iter().collect();
+    format!("{slice}...")
+}
+
+fn chat_plain_content(messaggi: &[MessaggioChat]) -> String {
+    messaggi
+        .iter()
+        .map(|m| m.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // ============================================================================
-// 4. Metodi MemoriaStore
+// 4. Schema SQLite, Connessione & Migrazione Legacy
+// ============================================================================
+
+fn open_connection(db_path: &Path) -> AtlasResult<Connection> {
+    let conn = Connection::open(db_path)
+        .map_err(|e| AtlasError::Messaggio(format!("Errore apertura SQLite: {e}")))?;
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE IF NOT EXISTS kv_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS impostazioni (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            json_data TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS fatti (
+            id INTEGER PRIMARY KEY,
+            data TEXT NOT NULL,
+            testo TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS fatti_fts USING fts5(
+            fatto_id UNINDEXED,
+            testo
+        );
+        CREATE TABLE IF NOT EXISTS conversazione (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            json_data TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS chat_salvate (
+            id TEXT PRIMARY KEY,
+            titolo TEXT NOT NULL,
+            creata_il TEXT NOT NULL,
+            aggiornata_il TEXT NOT NULL,
+            messaggi_json TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(
+            chat_id UNINDEXED,
+            titolo,
+            contenuto
+        );
+        ",
+    )
+    .map_err(|e| AtlasError::Messaggio(format!("Errore inizializzazione schema SQLite: {e}")))?;
+    Ok(conn)
+}
+
+fn read_meta_flag(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM kv_meta WHERE key = ?1", params![key], |row| {
+        row.get::<_, String>(0)
+    })
+    .optional()
+    .ok()
+    .flatten()
+}
+
+fn set_meta_flag(tx: &rusqlite::Transaction<'_>, key: &str, value: &str) -> AtlasResult<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?1, ?2)",
+        params![key, value],
+    )
+    .map_err(|e| AtlasError::Messaggio(format!("Errore aggiornamento metadati SQLite: {e}")))?;
+    Ok(())
+}
+
+fn parse_legacy_json(raw: &str) -> Option<MemoriaAtlas> {
+    if let Ok(parsed) = serde_json::from_str::<MemoriaAtlas>(raw) {
+        return Some(parsed);
+    }
+    if let Ok(arr) = serde_json::from_str::<Vec<Value>>(raw) {
+        let fatti = arr
+            .into_iter()
+            .enumerate()
+            .map(|(idx, item)| FattoMemoria {
+                id: (idx + 1) as u64,
+                data: String::new(),
+                testo: item.as_str().map(str::to_string).unwrap_or_else(|| item.to_string()),
+            })
+            .collect();
+        return Some(MemoriaAtlas {
+            fatti,
+            ..MemoriaAtlas::default()
+        });
+    }
+    None
+}
+
+// ============================================================================
+// 5. Metodi MemoriaStore
 // ============================================================================
 
 impl MemoriaStore {
-    /** Crea lo store puntando al file `memoria_atlas.json` nella directory dati specificata. */
+    /** Crea lo store SQLite + Vault nella directory dati e migra l'eventuale JSON legacy. */
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         let dir = data_dir.as_ref();
         let _ = fs::create_dir_all(dir);
-        Self {
-            file_path: dir.join("memoria_atlas.json"),
+        let store = Self {
+            db_path: dir.join("atlas.db"),
+            legacy_json_path: dir.join("memoria_atlas.json"),
+            vault: SecretVault::new(dir),
+            db_lock: Mutex::new(()),
             cache: Mutex::new(None),
-        }
+        };
+        store.ensure_initialized_and_migrated();
+        store
     }
 
-    /** Restituisce il percorso completo su disco di `memoria_atlas.json`. */
+    /** Restituisce il percorso completo su disco del database SQLite `atlas.db`. */
     pub fn file_path(&self) -> &Path {
-        &self.file_path
+        &self.db_path
     }
 
     fn normalize(mut mem: MemoriaAtlas) -> MemoriaAtlas {
@@ -224,55 +387,246 @@ impl MemoriaStore {
         mem
     }
 
-    /** Carica `memoria_atlas.json` usando la cache in RAM o leggendo da disco. */
+    fn write_mem_to_db(conn: &mut Connection, mem: &MemoriaAtlas, migrated: Option<bool>) -> AtlasResult<()> {
+        let tx = conn
+            .transaction()
+            .map_err(|e| AtlasError::Messaggio(format!("Errore transazione SQLite: {e}")))?;
+
+        let clean_imp = sanitize_impostazioni_for_db(&mem.impostazioni);
+        let imp_json = serde_json::to_string(&clean_imp)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO impostazioni (id, json_data) VALUES (1, ?1)",
+            params![imp_json],
+        )
+        .map_err(|e| AtlasError::Messaggio(format!("Errore salvataggio impostazioni SQLite: {e}")))?;
+
+        tx.execute("DELETE FROM fatti", [])
+            .and_then(|_| tx.execute("DELETE FROM fatti_fts", []))
+            .map_err(|e| AtlasError::Messaggio(format!("Errore pulizia fatti SQLite: {e}")))?;
+        for fatto in &mem.fatti {
+            tx.execute(
+                "INSERT INTO fatti (id, data, testo) VALUES (?1, ?2, ?3)",
+                params![fatto.id as i64, fatto.data, fatto.testo],
+            )
+            .map_err(|e| AtlasError::Messaggio(format!("Errore inserimento fatto SQLite: {e}")))?;
+            tx.execute(
+                "INSERT INTO fatti_fts (fatto_id, testo) VALUES (?1, ?2)",
+                params![fatto.id.to_string(), fatto.testo],
+            )
+            .map_err(|e| AtlasError::Messaggio(format!("Errore indicizzazione fatto FTS5: {e}")))?;
+        }
+
+        tx.execute("DELETE FROM conversazione", [])
+            .map_err(|e| AtlasError::Messaggio(format!("Errore pulizia conversazione SQLite: {e}")))?;
+        for msg in &mem.conversazione {
+            let msg_json = serde_json::to_string(msg)?;
+            tx.execute(
+                "INSERT INTO conversazione (json_data) VALUES (?1)",
+                params![msg_json],
+            )
+            .map_err(|e| AtlasError::Messaggio(format!("Errore inserimento messaggio SQLite: {e}")))?;
+        }
+
+        tx.execute("DELETE FROM chat_salvate", [])
+            .and_then(|_| tx.execute("DELETE FROM chat_fts", []))
+            .map_err(|e| AtlasError::Messaggio(format!("Errore pulizia chat SQLite: {e}")))?;
+        for chat in &mem.chat_salvate {
+            let msg_json = serde_json::to_string(&chat.messaggi)?;
+            tx.execute(
+                "INSERT INTO chat_salvate (id, titolo, creata_il, aggiornata_il, messaggi_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![chat.id, chat.titolo, chat.creata_il, chat.aggiornata_il, msg_json],
+            )
+            .map_err(|e| AtlasError::Messaggio(format!("Errore salvataggio chat SQLite: {e}")))?;
+            let content = chat_plain_content(&chat.messaggi);
+            tx.execute(
+                "INSERT INTO chat_fts (chat_id, titolo, contenuto) VALUES (?1, ?2, ?3)",
+                params![chat.id, chat.titolo, content],
+            )
+            .map_err(|e| AtlasError::Messaggio(format!("Errore indicizzazione chat FTS5: {e}")))?;
+        }
+
+        if let Some(active_id) = mem.chat_attiva_id.as_deref() {
+            set_meta_flag(&tx, "chat_attiva_id", active_id)?;
+        } else {
+            tx.execute("DELETE FROM kv_meta WHERE key = 'chat_attiva_id'", [])
+                .map_err(|e| AtlasError::Messaggio(format!("Errore pulizia chat_attiva_id: {e}")))?;
+        }
+        set_meta_flag(&tx, "initialized", "1")?;
+        set_meta_flag(&tx, "schema_version", &SCHEMA_VERSION.to_string())?;
+        if let Some(m_flag) = migrated {
+            set_meta_flag(&tx, "migrated_from_json", if m_flag { "1" } else { "0" })?;
+        }
+
+        tx.commit()
+            .map_err(|e| AtlasError::Messaggio(format!("Errore commit SQLite: {e}")))?;
+        Ok(())
+    }
+
+    fn read_mem_from_db(&self, conn: &Connection) -> MemoriaAtlas {
+        let mut imp = conn
+            .query_row("SELECT json_data FROM impostazioni WHERE id = 1", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<Impostazioni>(&s).ok())
+            .unwrap_or_default();
+
+        // Applica sempre le chiavi dal Vault cifrato (mai dal DB SQLite)
+        let secrets = self.vault.load_secrets();
+        secrets.apply_to_impostazioni(&mut imp);
+
+        let mut fatti = Vec::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT id, data, testo FROM fatti ORDER BY id ASC") {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok(FattoMemoria {
+                    id: row.get::<_, i64>(0)?.max(0) as u64,
+                    data: row.get(1)?,
+                    testo: row.get(2)?,
+                })
+            }) {
+                for r in rows.flatten() {
+                    fatti.push(r);
+                }
+            }
+        }
+
+        let mut conversazione = Vec::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT json_data FROM conversazione ORDER BY seq ASC") {
+            if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                for raw_msg in rows.flatten() {
+                    if let Ok(msg) = serde_json::from_str::<MessaggioChat>(&raw_msg) {
+                        conversazione.push(msg);
+                    }
+                }
+            }
+        }
+
+        let mut chat_salvate = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, titolo, creata_il, aggiornata_il, messaggi_json FROM chat_salvate ORDER BY aggiornata_il DESC",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                let id: String = row.get(0)?;
+                let titolo: String = row.get(1)?;
+                let creata_il: String = row.get(2)?;
+                let aggiornata_il: String = row.get(3)?;
+                let msg_json: String = row.get(4)?;
+                let messaggi = serde_json::from_str::<Vec<MessaggioChat>>(&msg_json).unwrap_or_default();
+                Ok(ChatSalvata {
+                    id,
+                    titolo,
+                    creata_il,
+                    aggiornata_il,
+                    messaggi,
+                })
+            }) {
+                for c in rows.flatten() {
+                    chat_salvate.push(c);
+                }
+            }
+        }
+
+        let chat_attiva_id = read_meta_flag(conn, "chat_attiva_id").filter(|s| !s.is_empty());
+        let voce = Some(imp.voce.clone());
+
+        Self::normalize(MemoriaAtlas {
+            fatti,
+            conversazione,
+            chat_salvate,
+            chat_attiva_id,
+            voce,
+            impostazioni: imp,
+        })
+    }
+
+    fn save_secrets_preserving_oauth(&self, imp: &Impostazioni) {
+        let mut secrets = self.vault.load_secrets();
+        secrets.gemini_api_key = imp.gemini_api_key.trim().to_string();
+        secrets.groq_api_key = imp.groq_api_key.trim().to_string();
+        secrets.openai_api_key = imp.openai_api_key.trim().to_string();
+        secrets.anthropic_api_key = imp.anthropic_api_key.trim().to_string();
+        let _ = self.vault.save_secrets(&secrets);
+    }
+
+    fn ensure_initialized_and_migrated(&self) {
+        let _guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let Ok(mut conn) = open_connection(&self.db_path) else {
+            return;
+        };
+        let initialized = read_meta_flag(&conn, "initialized").as_deref() == Some("1");
+        if initialized {
+            return;
+        }
+
+        if self.legacy_json_path.exists() {
+            if let Ok(raw) = fs::read_to_string(&self.legacy_json_path) {
+                if let Some(parsed) = parse_legacy_json(&raw) {
+                    let norm = Self::normalize(parsed);
+                    self.save_secrets_preserving_oauth(&norm.impostazioni);
+                    if Self::write_mem_to_db(&mut conn, &norm, Some(true)).is_ok() {
+                        // Scrive copia sanitizzata senza chiavi API e rimuove il JSON legacy in chiaro
+                        let mut sanitized = norm.clone();
+                        sanitized.impostazioni = sanitize_impostazioni_for_db(&sanitized.impostazioni);
+                        if let Ok(clean_json) = serde_json::to_string_pretty(&sanitized) {
+                            let backup_path = self.legacy_json_path.with_extension("json.migrated");
+                            let _ = fs::write(backup_path, clean_json);
+                        }
+                        let _ = fs::remove_file(&self.legacy_json_path);
+                        return;
+                    }
+                }
+            }
+        }
+
+        let def = Self::normalize(MemoriaAtlas::default());
+        let _ = Self::write_mem_to_db(&mut conn, &def, Some(false));
+    }
+
+    /** Carica la memoria completa unendo SQLite e segreti dal Vault cifrato. */
     pub fn carica(&self) -> MemoriaAtlas {
-        let mut guard = match self.cache.lock() {
+        let mut cache_guard = match self.cache.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(mem) = guard.as_ref() {
+        if let Some(mem) = cache_guard.as_ref() {
             return mem.clone();
         }
 
-        if self.file_path.exists() {
-            if let Ok(raw) = fs::read_to_string(&self.file_path) {
-                if let Ok(parsed) = serde_json::from_str::<MemoriaAtlas>(&raw) {
-                    let norm = Self::normalize(parsed);
-                    *guard = Some(norm.clone());
-                    return norm;
-                }
-            }
-        }
-
-        let def = MemoriaAtlas::default();
-        *guard = Some(def.clone());
-        def
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let mem = match open_connection(&self.db_path) {
+            Ok(conn) => self.read_mem_from_db(&conn),
+            Err(_) => MemoriaAtlas::default(),
+        };
+        *cache_guard = Some(mem.clone());
+        mem
     }
 
-    /** Salva la memoria in RAM e persiste su disco in modo sicuro. */
+    /** Salva la memoria in RAM, le chiavi nel Vault cifrato e i dati in SQLite. */
     pub fn salva(&self, mem: MemoriaAtlas) {
         let norm = Self::normalize(mem);
         {
-            let mut guard = match self.cache.lock() {
+            let mut cache_guard = match self.cache.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            *guard = Some(norm.clone());
+            *cache_guard = Some(norm.clone());
         }
 
-        if let Some(parent) = self.file_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&norm) {
-            let tmp_path = self.file_path.with_extension("json.tmp");
-            if fs::write(&tmp_path, &json).is_ok() {
-                if fs::rename(&tmp_path, &self.file_path).is_err() {
-                    let _ = fs::write(&self.file_path, json);
-                    let _ = fs::remove_file(&tmp_path);
-                }
-            } else {
-                let _ = fs::write(&self.file_path, json);
-            }
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        self.save_secrets_preserving_oauth(&norm.impostazioni);
+        if let Ok(mut conn) = open_connection(&self.db_path) {
+            let _ = Self::write_mem_to_db(&mut conn, &norm, None);
         }
     }
 
@@ -609,10 +963,386 @@ impl MemoriaStore {
         }
         self.salva(mem);
     }
+
+    // --- Diagnostica Storage, Ricerca FTS5 & Backup Cifrato ---
+
+    /** Restituisce lo stato attuale dell'archivio SQLite e del Vault cifrato. */
+    pub fn storage_status(&self) -> StorageStatus {
+        let mem = self.carica();
+        let secrets = self.vault.load_secrets();
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let migrated = open_connection(&self.db_path)
+            .ok()
+            .and_then(|conn| read_meta_flag(&conn, "migrated_from_json"))
+            .as_deref()
+            == Some("1");
+
+        StorageStatus {
+            engine: "SQLite (WAL + FTS5)".to_string(),
+            db_file: self
+                .db_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("atlas.db")
+                .to_string(),
+            vault_backend: self.vault.backend_label(),
+            encrypted_vault: self.vault.exists() || secrets.count_configured_keys() > 0,
+            migrated_from_json: migrated,
+            facts_count: mem.fatti.len(),
+            saved_chats_count: mem.chat_salvate.len(),
+            protected_keys_count: secrets.count_configured_keys(),
+            schema_version: SCHEMA_VERSION,
+        }
+    }
+
+    /** Esegue ricerca full-text FTS5 su annotazioni e chat salvate (con fallback LIKE). */
+    pub fn search_memory(&self, query: &str, limit: usize) -> MemorySearchResult {
+        let clean_q = query.trim().to_string();
+        let max_hits = limit.clamp(1, 50);
+        if clean_q.is_empty() {
+            return MemorySearchResult {
+                query: clean_q,
+                hits: Vec::new(),
+            };
+        }
+
+        let _ = self.carica();
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let Ok(conn) = open_connection(&self.db_path) else {
+            return MemorySearchResult {
+                query: clean_q,
+                hits: Vec::new(),
+            };
+        };
+
+        let mut hits = Vec::new();
+        let fts_expr = build_fts_query(&clean_q);
+
+        // 1. Ricerca annotazioni
+        let mut fact_found = false;
+        if let Some(ref expr) = fts_expr {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT f.id, f.data, f.testo FROM fatti_fts JOIN fatti f ON f.id = CAST(fatti_fts.fatto_id AS INTEGER) WHERE fatti_fts MATCH ?1 ORDER BY bm25(fatti_fts) LIMIT ?2",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![expr, max_hits as i64], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                }) {
+                    for (id, data, testo) in rows.flatten() {
+                        fact_found = true;
+                        hits.push(MemorySearchHit {
+                            kind: "fact".to_string(),
+                            id: id.to_string(),
+                            title: "Annotazione".to_string(),
+                            snippet: make_snippet(&testo, &clean_q, 140),
+                            date: data,
+                        });
+                    }
+                }
+            }
+        }
+        if !fact_found {
+            let like_pat = format!("%{}%", clean_q.replace('%', "\\%").replace('_', "\\_"));
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, data, testo FROM fatti WHERE testo LIKE ?1 ESCAPE '\\' ORDER BY id DESC LIMIT ?2",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![like_pat, max_hits as i64], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                }) {
+                    for (id, data, testo) in rows.flatten() {
+                        hits.push(MemorySearchHit {
+                            kind: "fact".to_string(),
+                            id: id.to_string(),
+                            title: "Annotazione".to_string(),
+                            snippet: make_snippet(&testo, &clean_q, 140),
+                            date: data,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Ricerca chat salvate
+        let remaining = max_hits.saturating_sub(hits.len());
+        if remaining > 0 {
+            let mut chat_found = false;
+            if let Some(ref expr) = fts_expr {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT c.id, c.titolo, c.aggiornata_il, chat_fts.contenuto FROM chat_fts JOIN chat_salvate c ON c.id = chat_fts.chat_id WHERE chat_fts MATCH ?1 ORDER BY bm25(chat_fts) LIMIT ?2",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![expr, remaining as i64], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    }) {
+                        for (id, titolo, data, contenuto) in rows.flatten() {
+                            chat_found = true;
+                            hits.push(MemorySearchHit {
+                                kind: "chat".to_string(),
+                                id,
+                                title: titolo,
+                                snippet: make_snippet(&contenuto, &clean_q, 140),
+                                date: data,
+                            });
+                        }
+                    }
+                }
+            }
+            if !chat_found {
+                let like_pat = format!("%{}%", clean_q.replace('%', "\\%").replace('_', "\\_"));
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT id, titolo, aggiornata_il, messaggi_json FROM chat_salvate WHERE titolo LIKE ?1 ESCAPE '\\' OR messaggi_json LIKE ?1 ESCAPE '\\' ORDER BY aggiornata_il DESC LIMIT ?2",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![like_pat, remaining as i64], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    }) {
+                        for (id, titolo, data, msg_json) in rows.flatten() {
+                            let msgs = serde_json::from_str::<Vec<MessaggioChat>>(&msg_json).unwrap_or_default();
+                            let plain = chat_plain_content(&msgs);
+                            hits.push(MemorySearchHit {
+                                kind: "chat".to_string(),
+                                id,
+                                title: titolo,
+                                snippet: make_snippet(&plain, &clean_q, 140),
+                                date: data,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        hits.truncate(max_hits);
+        MemorySearchResult {
+            query: clean_q,
+            hits,
+        }
+    }
+
+    /** Esporta annotazioni, chat salvate, preferenze (e chiavi se cifrato) in `.atlasbak`. */
+    pub fn export_backup(
+        &self,
+        passphrase: Option<&str>,
+        include_keys: bool,
+    ) -> AtlasResult<BackupExportResponse> {
+        let mem = self.carica();
+        let clean_imp = sanitize_impostazioni_for_db(&mem.impostazioni);
+        let mut payload = json!({
+            "version": 1,
+            "exported_at": Local::now().to_rfc3339(),
+            "fatti": mem.fatti,
+            "chat_salvate": mem.chat_salvate,
+            "impostazioni": clean_imp,
+        });
+
+        if include_keys {
+            let secrets = self.vault.load_secrets();
+            payload["chiavi"] = json!({
+                "gemini_api_key": secrets.gemini_api_key,
+                "groq_api_key": secrets.groq_api_key,
+                "openai_api_key": secrets.openai_api_key,
+                "anthropic_api_key": secrets.anthropic_api_key,
+            });
+        }
+
+        let content = seal_backup_payload(&payload, passphrase, include_keys)?;
+        let encrypted = passphrase.map(str::trim).map(|s| !s.is_empty()).unwrap_or(false);
+        let date_tag = Local::now().format("%Y-%m-%d").to_string();
+
+        Ok(BackupExportResponse {
+            ok: true,
+            filename: format!("atlas-backup-{date_tag}.atlasbak"),
+            content,
+            encrypted,
+            includes_keys: include_keys,
+        })
+    }
+
+    /** Ripristina un backup `.atlasbak` in modalità `merge` (predefinita) o `replace`. */
+    pub fn import_backup(
+        &self,
+        raw_content: &str,
+        passphrase: Option<&str>,
+        mode: &str,
+    ) -> AtlasResult<BackupImportResponse> {
+        let (payload, _envelope_has_keys) = open_backup_payload(raw_content, passphrase)?;
+        let norm_mode = if mode.trim().eq_ignore_ascii_case("replace") {
+            "replace"
+        } else {
+            "merge"
+        };
+
+        let incoming_facts: Vec<FattoMemoria> = payload
+            .get("fatti")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let incoming_chats: Vec<ChatSalvata> = payload
+            .get("chat_salvate")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let incoming_imp: Option<Impostazioni> = payload
+            .get("impostazioni")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let incoming_keys = payload.get("chiavi").and_then(|v| v.as_object());
+
+        let mut mem = self.carica();
+        let mut facts_imported = 0usize;
+        let mut chats_imported = 0usize;
+        let mut keys_imported = 0usize;
+
+        if norm_mode == "replace" {
+            mem.fatti = incoming_facts
+                .into_iter()
+                .enumerate()
+                .map(|(idx, mut f)| {
+                    f.id = (idx + 1) as u64;
+                    f
+                })
+                .collect();
+            facts_imported = mem.fatti.len();
+
+            mem.chat_salvate = incoming_chats;
+            chats_imported = mem.chat_salvate.len();
+            mem.conversazione.clear();
+            mem.chat_attiva_id = None;
+
+            if let Some(imp_new) = incoming_imp {
+                let old_keys = VaultSecrets::from_impostazioni(&mem.impostazioni);
+                mem.impostazioni = imp_new;
+                old_keys.apply_to_impostazioni(&mut mem.impostazioni);
+            }
+        } else {
+            let mut existing_texts: HashSet<String> =
+                mem.fatti.iter().map(|f| f.testo.trim().to_lowercase()).collect();
+            let mut next_id = mem.fatti.iter().map(|f| f.id).max().unwrap_or(0);
+            for mut f in incoming_facts {
+                let clean = f.testo.trim().to_string();
+                if clean.is_empty() || !existing_texts.insert(clean.to_lowercase()) {
+                    continue;
+                }
+                next_id += 1;
+                f.id = next_id;
+                f.testo = clean;
+                mem.fatti.push(f);
+                facts_imported += 1;
+            }
+
+            for chat in incoming_chats {
+                if let Some(pos) = mem.chat_salvate.iter().position(|c| c.id == chat.id) {
+                    if chat.aggiornata_il > mem.chat_salvate[pos].aggiornata_il {
+                        mem.chat_salvate[pos] = chat;
+                        chats_imported += 1;
+                    }
+                } else {
+                    mem.chat_salvate.push(chat);
+                    chats_imported += 1;
+                }
+            }
+            mem.chat_salvate
+                .sort_by(|a, b| b.aggiornata_il.cmp(&a.aggiornata_il));
+        }
+
+        if let Some(kobj) = incoming_keys {
+            let apply_key = |field: &str, target: &mut String, count: &mut usize| {
+                if let Some(val) = kobj.get(field).and_then(|v| v.as_str()) {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        *target = trimmed.to_string();
+                        *count += 1;
+                    }
+                }
+            };
+            apply_key("gemini_api_key", &mut mem.impostazioni.gemini_api_key, &mut keys_imported);
+            apply_key("groq_api_key", &mut mem.impostazioni.groq_api_key, &mut keys_imported);
+            apply_key("openai_api_key", &mut mem.impostazioni.openai_api_key, &mut keys_imported);
+            apply_key("anthropic_api_key", &mut mem.impostazioni.anthropic_api_key, &mut keys_imported);
+        }
+
+        self.salva(mem);
+
+        Ok(BackupImportResponse {
+            ok: true,
+            mode: norm_mode.to_string(),
+            facts_imported,
+            chats_imported,
+            keys_imported,
+        })
+    }
+
+    /** Restituisce una copia dei segreti correnti dal Vault cifrato. */
+    pub fn get_vault_secrets(&self) -> VaultSecrets {
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        self.vault.load_secrets()
+    }
+
+    /** Aggiorna atomicamente i segreti nel Vault cifrato (inclusi token Google OAuth). */
+    pub fn update_vault_secrets<F>(&self, mutator: F) -> AtlasResult<VaultSecrets>
+    where
+        F: FnOnce(&mut VaultSecrets),
+    {
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let mut secrets = self.vault.load_secrets();
+        mutator(&mut secrets);
+        self.vault.save_secrets(&secrets)?;
+        Ok(secrets)
+    }
+
+    /** Legge un valore testuale dalla tabella `kv_meta` di SQLite. */
+    pub fn get_meta_value(&self, key: &str) -> Option<String> {
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let conn = open_connection(&self.db_path).ok()?;
+        read_meta_flag(&conn, key)
+    }
+
+    /** Salva un valore testuale nella tabella `kv_meta` di SQLite. */
+    pub fn set_meta_value(&self, key: &str, value: &str) -> AtlasResult<()> {
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let conn = open_connection(&self.db_path)?;
+        conn.execute(
+            "INSERT INTO kv_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| AtlasError::Messaggio(format!("Errore salvataggio metadato {key}: {e}")))?;
+        Ok(())
+    }
 }
 
 // ============================================================================
-// 5. Unit Test Storage & Memoria
+// 6. Unit Test Storage SQLite, Ricerca FTS5 & Backup
 // ============================================================================
 
 #[cfg(test)]
@@ -643,7 +1373,15 @@ mod tests {
         assert!(agg.hotkey_attiva);
         assert_eq!(agg.nome_utente, "Marcello");
 
-        // Ricarica da una nuova istanza verificando persistenza su disco
+        // Verifica che le chiavi API non siano mai scritte in chiaro dentro atlas.db
+        let db_bytes = fs::read(dir.join("atlas.db")).expect("legge atlas.db");
+        let needle = b"AIzaTestKey1234567890";
+        assert!(
+            !db_bytes.windows(needle.len()).any(|w| w == needle),
+            "La chiave API non deve comparire in chiaro dentro atlas.db"
+        );
+
+        // Ricarica da una nuova istanza verificando persistenza su SQLite + Vault
         let store2 = MemoriaStore::new(&dir);
         let imp2 = store2.impostazioni();
         assert_eq!(imp2.nome_utente, "Marcello");
@@ -651,6 +1389,10 @@ mod tests {
         assert_eq!(imp2.gemini_api_key, "AIzaTestKey1234567890");
         assert_eq!(imp2.meteo.modo, "manuale");
         assert_eq!(imp2.meteo.citta, "Palermo");
+
+        let status = store2.storage_status();
+        assert_eq!(status.protected_keys_count, 1);
+        assert!(status.encrypted_vault);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -660,12 +1402,13 @@ mod tests {
         let dir = temp_test_dir();
         fs::create_dir_all(&dir).expect("crea dir temporanea test");
         let legacy_json = json!({
-            "fatti": [],
+            "fatti": [{ "id": 1, "data": "01/12/2026 10:00", "testo": "Nota migrata" }],
             "conversazione": [],
             "chat_salvate": [],
             "impostazioni": {
                 "voce": "it-IT-DiegoNeural",
-                "nome_utente": "Luca"
+                "nome_utente": "Luca",
+                "gemini_api_key": "AIzaLegacyMigratedKey"
             }
         });
         fs::write(
@@ -678,8 +1421,13 @@ mod tests {
         let imp = store.impostazioni();
         assert_eq!(imp.voce, "Charon");
         assert_eq!(imp.nome_utente, "Luca");
+        assert_eq!(imp.gemini_api_key, "AIzaLegacyMigratedKey");
         assert!(!imp.hotkey_attiva);
         assert_eq!(imp.hotkey_combo, DEFAULT_HOTKEY_COMBO);
+        assert_eq!(store.get_memory_payload().fatti.len(), 1);
+        assert!(!dir.join("memoria_atlas.json").exists());
+        assert!(dir.join("memoria_atlas.json.migrated").exists());
+        assert!(store.storage_status().migrated_from_json);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -750,5 +1498,55 @@ mod tests {
 
         let valid_auto = MeteoSetting::default();
         assert!(valida_nodo_meteo(&valid_auto).is_some());
+    }
+
+    #[test]
+    fn test_fts5_search_e_backup_merge_replace() {
+        let dir_src = temp_test_dir();
+        let src = MemoriaStore::new(&dir_src);
+        src.aggiorna_impostazioni(&json!({
+            "gemini_api_key": "AIzaSourceBackupKey"
+        }));
+        src.aggiungi_fatto("Prenotare tagliando auto venerdì");
+        src.registra_turno_chat("Ricordami cosa comprare per la spesa", "Latte, caffè e pane.");
+        src.nuova_chat();
+
+        // Ricerca FTS5 su annotazioni e chat
+        let res_fact = src.search_memory("tagliando", 10);
+        assert!(res_fact.hits.iter().any(|h| h.kind == "fact"));
+        let res_chat = src.search_memory("caffè", 10);
+        assert!(res_chat.hits.iter().any(|h| h.kind == "chat"));
+
+        // Export cifrato con chiavi
+        let exported = src
+            .export_backup(Some("PassphraseRobusta1"), true)
+            .expect("export riuscito");
+        assert!(exported.encrypted);
+        assert!(exported.includes_keys);
+
+        // Import in modalità merge su secondo store
+        let dir_dst = temp_test_dir();
+        let dst = MemoriaStore::new(&dir_dst);
+        dst.aggiungi_fatto("Nota locale già presente");
+
+        let merged = dst
+            .import_backup(&exported.content, Some("PassphraseRobusta1"), "merge")
+            .expect("merge riuscito");
+        assert_eq!(merged.mode, "merge");
+        assert_eq!(merged.facts_imported, 1);
+        assert_eq!(merged.chats_imported, 1);
+        assert_eq!(merged.keys_imported, 1);
+        assert_eq!(dst.get_memory_payload().fatti.len(), 2);
+        assert_eq!(dst.impostazioni().gemini_api_key, "AIzaSourceBackupKey");
+
+        // Import in modalità replace rimpiazza la nota precedente
+        let replaced = dst
+            .import_backup(&exported.content, Some("PassphraseRobusta1"), "replace")
+            .expect("replace riuscito");
+        assert_eq!(replaced.mode, "replace");
+        assert_eq!(dst.get_memory_payload().fatti.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir_src);
+        let _ = fs::remove_dir_all(&dir_dst);
     }
 }

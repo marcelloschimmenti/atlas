@@ -4,14 +4,17 @@
 //! e predisposta per i futuri binding nativi (Android Auto UniFFI e Amazon Vega OS FFI).
 
 pub mod ai;
+pub mod cloud_sync;
 pub mod models;
 pub mod notifications;
 pub mod storage;
 pub mod system;
 pub mod types;
+pub mod vault;
 pub mod weather;
 
 use crate::ai::AiService;
+use crate::cloud_sync::CloudSyncService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::storage::{
@@ -19,11 +22,12 @@ use crate::storage::{
 };
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasResult, CarCardItem, CarCardsPayload, CatalogoModelliAi, DeleteChatResponse, FattoMemoria,
-    ImpostazioniComplete, ImpostazioniRisolte, MemoriaPayload, NewChatResponse, NotifichePayload,
-    OpenSavedChatResponse, ProvidersFlag, QuickAskResponse, SavedChatsResponse,
-    SelectVoiceResponse, StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion,
-    DEFAULT_GEMINI_MODEL,
+    AtlasResult, BackupExportResponse, BackupImportResponse, CarCardItem, CarCardsPayload,
+    CatalogoModelliAi, CloudSyncActionResponse, CloudSyncStatus, DeleteChatResponse, FattoMemoria,
+    GoogleAuthStartResponse, ImpostazioniComplete, ImpostazioniRisolte, MemoriaPayload,
+    MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, ProvidersFlag,
+    QuickAskResponse, SavedChatsResponse, SelectVoiceResponse, StorageStatus, StreamEvent,
+    SystemStats, VoicesPayload, WeatherData, WeatherSuggestion, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use serde_json::{json, Value};
@@ -35,12 +39,13 @@ use std::sync::Arc;
 // ============================================================================
 
 pub struct AtlasCore {
-    store: MemoriaStore,
+    store: Arc<MemoriaStore>,
     notifiche: Arc<RegistroNotifiche>,
     modelli: ModelliService,
     meteo: MeteoService,
     sistema: SistemaService,
     ai: AiService,
+    cloud_sync: CloudSyncService,
 }
 
 impl AtlasCore {
@@ -51,12 +56,13 @@ impl AtlasCore {
             .unwrap_or_else(|_| reqwest::Client::new());
 
         Self {
-            store: MemoriaStore::new(data_dir),
+            store: Arc::new(MemoriaStore::new(data_dir)),
             notifiche: Arc::new(RegistroNotifiche::new()),
             modelli: ModelliService::new(client.clone()),
             meteo: MeteoService::new(client.clone()),
             sistema: SistemaService::new(),
-            ai: AiService::new(client),
+            ai: AiService::new(client.clone()),
+            cloud_sync: CloudSyncService::new(client),
         }
     }
 
@@ -192,6 +198,90 @@ impl AtlasCore {
 
     pub fn delete_memory(&self, fatto_id: u64) {
         self.store.elimina_fatto(fatto_id);
+    }
+
+    /** Restituisce stato del database SQLite e del Vault cifrato. */
+    pub fn get_storage_status(&self) -> StorageStatus {
+        self.store.storage_status()
+    }
+
+    /** Esegue una ricerca full-text FTS5 su annotazioni e chat salvate. */
+    pub fn search_memory(&self, query: &str, limit: usize) -> MemorySearchResult {
+        self.store.search_memory(query, limit)
+    }
+
+    /** Esporta i dati locali (e le chiavi se protette da passphrase) in formato `.atlasbak`. */
+    pub fn export_backup(
+        &self,
+        passphrase: Option<&str>,
+        include_keys: bool,
+    ) -> AtlasResult<BackupExportResponse> {
+        self.store.export_backup(passphrase, include_keys)
+    }
+
+    /** Ripristina un backup `.atlasbak` aggiornando eventualmente la cache modelli. */
+    pub async fn import_backup(
+        &self,
+        content: &str,
+        passphrase: Option<&str>,
+        mode: &str,
+    ) -> AtlasResult<BackupImportResponse> {
+        let res = self.store.import_backup(content, passphrase, mode)?;
+        if res.keys_imported > 0 {
+            self.modelli.reset_cache().await;
+            self.notifiche.reset_stato_ai();
+        }
+        Ok(res)
+    }
+
+    /** Restituisce lo stato della configurazione e sincronizzazione Google Drive. */
+    pub fn get_cloud_sync_status(&self) -> CloudSyncStatus {
+        self.cloud_sync.get_status(&self.store)
+    }
+
+    /** Salva nel Vault il Client ID ed eventuale Client Secret Google OAuth 2.0. */
+    pub fn configure_google_oauth(
+        &self,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> AtlasResult<CloudSyncStatus> {
+        self.cloud_sync
+            .configure_oauth(&self.store, client_id, client_secret)
+    }
+
+    /** Avvia il flusso Google OAuth (`"pkce"` desktop o `"device"` per TV/mobile). */
+    pub async fn start_google_auth(&self, flow: &str) -> AtlasResult<GoogleAuthStartResponse> {
+        self.cloud_sync
+            .start_auth(Arc::clone(&self.store), flow)
+            .await
+    }
+
+    /** Annulla l'autenticazione Google OAuth eventualmente in corso. */
+    pub fn cancel_google_auth(&self) -> bool {
+        self.cloud_sync.cancel_auth()
+    }
+
+    /** Disconnette Google Drive rimuovendo refresh token ed email dal Vault. */
+    pub fn disconnect_google(&self) -> AtlasResult<CloudSyncStatus> {
+        self.cloud_sync.disconnect(&self.store)
+    }
+
+    /** Sincronizza snapshot E2EE con Google Drive (`sync`, `push`, `pull`). */
+    pub async fn sync_google_drive(
+        &self,
+        action: &str,
+        passphrase: Option<&str>,
+        include_keys: bool,
+    ) -> AtlasResult<CloudSyncActionResponse> {
+        let res = self
+            .cloud_sync
+            .sync_drive(&self.store, action, passphrase, include_keys)
+            .await?;
+        if res.keys_imported > 0 {
+            self.modelli.reset_cache().await;
+            self.notifiche.reset_stato_ai();
+        }
+        Ok(res)
     }
 
     pub fn get_stats(&self) -> SystemStats {

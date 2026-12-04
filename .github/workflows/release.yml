@@ -18,9 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versione SemVer (es. 3.0.2)"
+        description: "Versione SemVer (es. 3.1.0)"
         required: true
-        default: "3.0.2"
+        default: "3.1.0"
 
 permissions:
   contents: write
@@ -39,6 +39,9 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -47,11 +50,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Dipendenze Linux per check workspace
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
 
       - name: Verifica lint, build duale UI, dry-run Fire TV e unit test Rust
         run: |
@@ -76,6 +81,8 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -84,6 +91,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -136,6 +145,8 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -144,11 +155,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Installa dipendenze Tauri & packaging Linux
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev rpm
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev rpm
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -205,6 +218,8 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -213,6 +228,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -252,15 +269,16 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Java 21 LTS
         uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "21"
-          cache: "gradle"
 
-      - name: Setup Android SDK & NDK (preinstallati su runner Linux)
+      - name: Setup Android SDK & NDK (riuso pacchetti preinstallati)
         run: |
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER="$(find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
@@ -268,9 +286,22 @@ jobs:
             echo "::error::sdkmanager non trovato in ${SDK_DIR}/cmdline-tools"
             exit 1
           fi
-          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_DIR" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
-          NDK_DIR="${SDK_DIR}/ndk/27.2.12479018"
+          NDK_DIR="$(find "${SDK_DIR}/ndk" -maxdepth 1 -mindepth 1 -type d -name '27.*' 2>/dev/null | sort -V | tail -n 1)"
+          PKGS=()
+          if [ -z "$NDK_DIR" ]; then
+            PKGS+=("ndk;27.2.12479018")
+            NDK_DIR="${SDK_DIR}/ndk/27.2.12479018"
+          fi
+          if [ ! -d "${SDK_DIR}/platforms/android-35" ]; then
+            PKGS+=("platforms;android-35")
+          fi
+          if [ ! -d "${SDK_DIR}/build-tools/35.0.0" ]; then
+            PKGS+=("build-tools;35.0.0")
+          fi
+          if [ ${#PKGS[@]} -gt 0 ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "${PKGS[@]}"
+          fi
           echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
           echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
@@ -278,10 +309,17 @@ jobs:
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "${SDK_DIR}/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Setup Rust con target Android
+      - name: Setup Rust con target Android (aarch64 + armv7)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -303,10 +341,10 @@ jobs:
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund
-          npm run build:ui:tauri
+          mkdir -p frontend/dist
           node frontend/node_modules/@tauri-apps/cli/tauri.js android init --ci
           node src-tauri/android-firetv/patch-android-manifest.mjs
-          node frontend/node_modules/@tauri-apps/cli/tauri.js android build --apk
+          node frontend/node_modules/@tauri-apps/cli/tauri.js android build --apk --ci --target aarch64 --target armv7
 
           UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | head -n 1)"
           if [ -z "$UNSIGNED_APK" ]; then
@@ -350,16 +388,25 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Rust con target ARM64 Vega/Linux
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-gnu
 
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Installa cross-compilatore ARM64
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
       - name: Determina versione SemVer
         id: ver
@@ -399,6 +446,7 @@ jobs:
   # === Job 7: Build iOS (.ipa non firmato per sideloading) ===
   build-ios:
     name: Build iOS (.ipa non firmato)
+    needs: [lint]
     runs-on: macos-latest
     steps:
       - name: Checkout repository

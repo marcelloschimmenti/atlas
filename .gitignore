@@ -7,6 +7,13 @@
 .env
 .env.*
 memoria_atlas.json
+memoria_atlas.json.*
+atlas.db
+atlas.db-wal
+atlas.db-shm
+vault.enc
+.atlas_device.key
+*.atlasbak
 *.jks
 *.keystore
 

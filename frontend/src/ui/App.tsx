@@ -32,6 +32,7 @@ import { ApiKeysModal } from "./modals/ApiKeysModal";
 import { AppearanceModal, isLightModeActive, type AppearanceConfig } from "./modals/AppearanceModal";
 import { SavedChatsModal } from "./modals/SavedChatsModal";
 import { ShutdownModal } from "./modals/ShutdownModal";
+import { StorageModal } from "./modals/StorageModal";
 import { VoicesModal } from "./modals/VoicesModal";
 import { registerBuiltinPlugins } from "./plugins";
 
@@ -165,6 +166,7 @@ export function App() {
   const [voicesOpen, setVoicesOpen] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [storageOpen, setStorageOpen] = useState(false);
   const [settingsInfoMsg, setSettingsInfoMsg] = useState("");
   const [shutdownOpen, setShutdownOpen] = useState(false);
 
@@ -705,6 +707,12 @@ export function App() {
     [aiControlsEnabled, isStreaming, weather, loadMemory, speakText, addClientNotification],
   );
 
+  const openSavedChatById = useCallback(async (chatId: string) => {
+    const data = await getTransport().openSavedChat(chatId);
+    const conv = data.chat?.messaggi || [];
+    setMessages(conv.length > 0 ? conv : [{ role: "model", text: "Chat caricata. Come posso aiutarti?", time: nowTimeHHMM() }]);
+  }, []);
+
   // Context dati condivisi per tutti i plugin modulari
   const pluginDataContext = useMemo<AtlasPluginDataContext>(
     () => ({
@@ -777,6 +785,7 @@ export function App() {
           setSettingsInfoMsg("");
           setSettingsOpen(true);
         }}
+        onOpenStorage={() => setStorageOpen(true)}
         onToggleTvMode={() => {
           const next = !tvMode;
           setTvMode(next);
@@ -986,10 +995,21 @@ export function App() {
       <SavedChatsModal
         isOpen={chatsOpen}
         onClose={() => setChatsOpen(false)}
-        onOpenChat={async (chatId) => {
-          const data = await getTransport().openSavedChat(chatId);
-          const conv = data.chat?.messaggi || [];
-          setMessages(conv.length > 0 ? conv : [{ role: "model", text: "Chat caricata. Come posso aiutarti?", time: nowTimeHHMM() }]);
+        onOpenChat={openSavedChatById}
+      />
+
+      <StorageModal
+        isOpen={storageOpen}
+        onClose={() => setStorageOpen(false)}
+        onOpenSavedChat={openSavedChatById}
+        onRestored={async (keysImported) => {
+          await loadMemory(false);
+          if (keysImported > 0) {
+            setOfflineNotifDismissed(false);
+            setAiControlsEnabled(true);
+            await loadAiModels("", null, true);
+          }
+          await refreshNotifications();
         }}
       />
 

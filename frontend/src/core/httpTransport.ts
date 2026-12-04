@@ -7,12 +7,19 @@
 
 import type { AtlasTransport } from "./transport";
 import type {
+  BackupExportResponse,
+  BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudSyncActionResponse,
+  CloudSyncStatus,
   FattoMemoria,
+  GoogleAuthStartResponse,
   ImpostazioniComplete,
   MemoriaPayload,
+  MemorySearchResult,
   NotifichePayload,
+  StorageStatus,
   StreamEvent,
   SystemStats,
   VoicesPayload,
@@ -154,6 +161,79 @@ export class HttpTransport implements AtlasTransport {
 
   async deleteMemory(fattoId: number): Promise<void> {
     await requestJson(`/api/memory/${fattoId}`, { method: "DELETE" });
+  }
+
+  async getStorageStatus(): Promise<StorageStatus> {
+    return requestJson("/api/storage/status");
+  }
+
+  async searchMemory(query: string, limit = 20): Promise<MemorySearchResult> {
+    return requestJson(`/api/memory/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(limit)}`);
+  }
+
+  async exportBackup(passphrase: string | null, includeKeys: boolean): Promise<BackupExportResponse> {
+    return requestJson("/api/backup/export", {
+      method: "POST",
+      body: JSON.stringify({ passphrase, include_keys: includeKeys }),
+    });
+  }
+
+  async importBackup(
+    content: string,
+    passphrase: string | null,
+    mode: "merge" | "replace",
+  ): Promise<BackupImportResponse> {
+    return requestJson("/api/backup/import", {
+      method: "POST",
+      body: JSON.stringify({ content, passphrase, mode }),
+    });
+  }
+
+  async getCloudSyncStatus(): Promise<CloudSyncStatus> {
+    return requestJson("/api/cloud/status");
+  }
+
+  async configureGoogleOAuth(
+    clientId: string,
+    clientSecret: string | null = null,
+  ): Promise<CloudSyncStatus> {
+    return requestJson("/api/cloud/config", {
+      method: "POST",
+      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+    });
+  }
+
+  async startGoogleAuth(flow: "pkce" | "device"): Promise<GoogleAuthStartResponse> {
+    return requestJson("/api/cloud/auth/start", {
+      method: "POST",
+      body: JSON.stringify({ flow }),
+    });
+  }
+
+  async cancelGoogleAuth(): Promise<boolean> {
+    const res = await requestJson<{ ok: boolean }>("/api/cloud/auth/cancel", { method: "POST" });
+    return Boolean(res.ok);
+  }
+
+  async disconnectGoogle(): Promise<CloudSyncStatus> {
+    return requestJson("/api/cloud/disconnect", { method: "POST" });
+  }
+
+  async syncGoogleDrive(
+    action: "sync" | "push" | "pull",
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncActionResponse> {
+    return requestJson("/api/cloud/sync", {
+      method: "POST",
+      body: JSON.stringify({ action, passphrase, include_keys: includeKeys }),
+    });
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
   }
 
   async getStats(): Promise<SystemStats> {

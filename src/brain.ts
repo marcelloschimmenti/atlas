@@ -9,6 +9,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +39,10 @@ export const DEFAULT_CITTA_METEO = "Palermo";
 export const VOCE_ATLAS = "Kore";
 
 const FILE_MEMORIA = path.join(DATA_DIR, "memoria_atlas.json");
+const FILE_VAULT = path.join(DATA_DIR, "vault.enc");
+const FILE_DEVICE_KEY = path.join(DATA_DIR, ".atlas_device.key");
+const FILE_CLOUD_META = path.join(DATA_DIR, "memoria_atlas.json.cloud_meta.json");
+const BACKUP_KDF_ITERATIONS = 210_000;
 const START_TIME = Date.now();
 
 // ============================================================================
@@ -433,10 +438,133 @@ function normalizeMemoria(raw: unknown): MemoriaAtlas {
 }
 
 // ============================================================================
-// 4. Memoria Persistente & Chiavi API
+// 4. Memoria Persistente, Vault Cifrato AES-256-GCM & Backup `.atlasbak`
 // ============================================================================
 
-/** Carica la memoria persistente da disco (con cache in memoria e fallback sicuro). */
+interface VaultSecretsNode {
+  gemini_api_key: string;
+  groq_api_key: string;
+  openai_api_key: string;
+  anthropic_api_key: string;
+  google_refresh_token?: string;
+  google_client_id?: string;
+  google_client_secret?: string;
+  google_email?: string;
+}
+
+function getOrCreateDeviceKeyNode(): Buffer {
+  try {
+    if (fs.existsSync(FILE_DEVICE_KEY)) {
+      const b64 = fs.readFileSync(FILE_DEVICE_KEY, "utf-8").trim();
+      const buf = Buffer.from(b64, "base64");
+      if (buf.length === 32) return buf;
+    }
+  } catch { }
+  const key = crypto.randomBytes(32);
+  try {
+    fs.writeFileSync(FILE_DEVICE_KEY, key.toString("base64"), { encoding: "utf-8", mode: 0o600 });
+  } catch { }
+  return key;
+}
+
+function encryptAesGcmNode(key: Buffer, plain: Buffer): { nonce_b64: string; ciphertext_b64: string } {
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, nonce);
+  const enc = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  return {
+    nonce_b64: nonce.toString("base64"),
+    ciphertext_b64: enc.toString("base64"),
+  };
+}
+
+function decryptAesGcmNode(key: Buffer, nonceB64: string, ciphertextB64: string): Buffer {
+  const nonce = Buffer.from(nonceB64.trim(), "base64");
+  const raw = Buffer.from(ciphertextB64.trim(), "base64");
+  if (nonce.length !== 12 || raw.length < 16) {
+    throw new Error("Dati cifrati non validi.");
+  }
+  const tag = raw.subarray(raw.length - 16);
+  const ct = raw.subarray(0, raw.length - 16);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, nonce);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ct), decipher.final()]);
+}
+
+function loadVaultSecretsNode(): VaultSecretsNode {
+  const empty: VaultSecretsNode = {
+    gemini_api_key: "",
+    groq_api_key: "",
+    openai_api_key: "",
+    anthropic_api_key: "",
+  };
+  try {
+    if (!fs.existsSync(FILE_VAULT)) return empty;
+    const key = getOrCreateDeviceKeyNode();
+    const wrapper = JSON.parse(fs.readFileSync(FILE_VAULT, "utf-8")) as {
+      nonce_b64?: string;
+      ciphertext_b64?: string;
+    };
+    if (!wrapper.nonce_b64 || !wrapper.ciphertext_b64) return empty;
+    const plain = decryptAesGcmNode(key, wrapper.nonce_b64, wrapper.ciphertext_b64);
+    const parsed = JSON.parse(plain.toString("utf-8")) as Partial<VaultSecretsNode>;
+    return {
+      ...empty,
+      ...parsed,
+      gemini_api_key: String(parsed.gemini_api_key || "").trim(),
+      groq_api_key: String(parsed.groq_api_key || "").trim(),
+      openai_api_key: String(parsed.openai_api_key || "").trim(),
+      anthropic_api_key: String(parsed.anthropic_api_key || "").trim(),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function writeVaultFileNode(secrets: VaultSecretsNode): void {
+  const key = getOrCreateDeviceKeyNode();
+  const { nonce_b64, ciphertext_b64 } = encryptAesGcmNode(key, Buffer.from(JSON.stringify(secrets), "utf-8"));
+  const wrapper = {
+    version: 1,
+    alg: "aes-256-gcm",
+    nonce_b64,
+    ciphertext_b64,
+  };
+  const tmp = `${FILE_VAULT}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(wrapper, null, 2), { encoding: "utf-8", mode: 0o600 });
+  fs.renameSync(tmp, FILE_VAULT);
+}
+
+function saveVaultSecretsNode(imp: Impostazioni): void {
+  try {
+    const existing = loadVaultSecretsNode();
+    const next: VaultSecretsNode = {
+      ...existing,
+      gemini_api_key: (imp.gemini_api_key || "").trim(),
+      groq_api_key: (imp.groq_api_key || "").trim(),
+      openai_api_key: (imp.openai_api_key || "").trim(),
+      anthropic_api_key: (imp.anthropic_api_key || "").trim(),
+    };
+    writeVaultFileNode(next);
+  } catch { }
+}
+
+function updateVaultSecretsNode(mutator: (v: VaultSecretsNode) => void): VaultSecretsNode {
+  const next = loadVaultSecretsNode();
+  mutator(next);
+  writeVaultFileNode(next);
+  return next;
+}
+
+function sanitizeMemoriaForJson(memoria: MemoriaAtlas): MemoriaAtlas {
+  const copy = structuredClone(memoria);
+  copy.impostazioni.gemini_api_key = "";
+  copy.impostazioni.groq_api_key = "";
+  copy.impostazioni.openai_api_key = "";
+  copy.impostazioni.anthropic_api_key = "";
+  return copy;
+}
+
+/** Carica la memoria persistente da disco unendola ai segreti cifrati nel Vault. */
 export function caricaMemoria(): MemoriaAtlas {
   if (memoriaInMemory) {
     return structuredClone(memoriaInMemory);
@@ -444,21 +572,46 @@ export function caricaMemoria(): MemoriaAtlas {
   try {
     if (fs.existsSync(FILE_MEMORIA)) {
       const raw = JSON.parse(fs.readFileSync(FILE_MEMORIA, "utf-8"));
-      memoriaInMemory = normalizeMemoria(raw);
+      const norm = normalizeMemoria(raw);
+      const hasPlainKeys =
+        chiaveValida(norm.impostazioni.gemini_api_key) ||
+        chiaveValida(norm.impostazioni.groq_api_key) ||
+        chiaveValida(norm.impostazioni.openai_api_key) ||
+        chiaveValida(norm.impostazioni.anthropic_api_key);
+      if (hasPlainKeys) {
+        saveVaultSecretsNode(norm.impostazioni);
+        try {
+          fs.writeFileSync(FILE_MEMORIA, JSON.stringify(sanitizeMemoriaForJson(norm), null, 2), "utf-8");
+        } catch { }
+      }
+      const vault = loadVaultSecretsNode();
+      if (!chiaveValida(norm.impostazioni.gemini_api_key)) norm.impostazioni.gemini_api_key = vault.gemini_api_key;
+      if (!chiaveValida(norm.impostazioni.groq_api_key)) norm.impostazioni.groq_api_key = vault.groq_api_key;
+      if (!chiaveValida(norm.impostazioni.openai_api_key)) norm.impostazioni.openai_api_key = vault.openai_api_key;
+      if (!chiaveValida(norm.impostazioni.anthropic_api_key)) norm.impostazioni.anthropic_api_key = vault.anthropic_api_key;
+      memoriaInMemory = norm;
       return structuredClone(memoriaInMemory);
     }
   } catch {
     // fallback to clean in-memory store
   }
-  memoriaInMemory = createDefaultMemoria();
+  const def = createDefaultMemoria();
+  const vault = loadVaultSecretsNode();
+  def.impostazioni.gemini_api_key = vault.gemini_api_key;
+  def.impostazioni.groq_api_key = vault.groq_api_key;
+  def.impostazioni.openai_api_key = vault.openai_api_key;
+  def.impostazioni.anthropic_api_key = vault.anthropic_api_key;
+  memoriaInMemory = def;
   return structuredClone(memoriaInMemory);
 }
 
-/** Salva la memoria in RAM e la persiste su `FILE_MEMORIA` quando il filesystem è scrivibile. */
+/** Salva i segreti nel Vault cifrato e persiste la memoria sanitizzata su disco. */
 export function salvaMemoria(memoria: MemoriaAtlas): void {
   memoriaInMemory = structuredClone(memoria);
+  saveVaultSecretsNode(memoria.impostazioni);
   try {
-    fs.writeFileSync(FILE_MEMORIA, JSON.stringify(memoria, null, 2), "utf-8");
+    const clean = sanitizeMemoriaForJson(memoria);
+    fs.writeFileSync(FILE_MEMORIA, JSON.stringify(clean, null, 2), "utf-8");
   } catch {
     // ephemeral / read-only filesystem fallback stays in memory
   }
@@ -2753,4 +2906,848 @@ export function resetCaches(): void {
   aiOnlineVerificato = false;
   ultimoStatoAiOnline = false;
   apiKeysOfflineDismissed = false;
+}
+
+/** Restituisce stato dello storage e del Vault cifrato nel fallback Express. */
+export function ottieniStatoStorage() {
+  const mem = caricaMemoria();
+  const vault = loadVaultSecretsNode();
+  const protectedKeysCount = [
+    vault.gemini_api_key,
+    vault.groq_api_key,
+    vault.openai_api_key,
+    vault.anthropic_api_key,
+  ].filter((k) => chiaveValida(k)).length;
+
+  return {
+    engine: "Node JSON + Vault AES-256-GCM",
+    db_file: "memoria_atlas.json",
+    vault_backend: "Vault locale cifrato AES-256-GCM",
+    encrypted_vault: fs.existsSync(FILE_VAULT) || protectedKeysCount > 0,
+    migrated_from_json: false,
+    facts_count: mem.fatti.length,
+    saved_chats_count: mem.chat_salvate.length,
+    protected_keys_count: protectedKeysCount,
+    schema_version: 1,
+  };
+}
+
+/** Cerca annotazioni e chat salvate nel fallback Express. */
+export function cercaInMemoria(query: string, limit = 20) {
+  const q = query.trim();
+  const maxHits = Math.max(1, Math.min(50, limit));
+  if (!q) return { query: q, hits: [] };
+  const low = q.toLowerCase();
+  const mem = caricaMemoria();
+  const hits: Array<{ kind: string; id: string; title: string; snippet: string; date: string }> = [];
+
+  for (const f of [...mem.fatti].reverse()) {
+    if (f.testo.toLowerCase().includes(low)) {
+      hits.push({
+        kind: "fact",
+        id: String(f.id),
+        title: "Annotazione",
+        snippet: f.testo.slice(0, 140),
+        date: f.data,
+      });
+      if (hits.length >= maxHits) break;
+    }
+  }
+
+  for (const c of mem.chat_salvate) {
+    if (hits.length >= maxHits) break;
+    const plain = (c.messaggi || []).map((m) => m.text).join(" ");
+    if (c.titolo.toLowerCase().includes(low) || plain.toLowerCase().includes(low)) {
+      hits.push({
+        kind: "chat",
+        id: c.id,
+        title: c.titolo,
+        snippet: plain.slice(0, 140),
+        date: c.aggiornata_il || c.creata_il,
+      });
+    }
+  }
+
+  return { query: q, hits };
+}
+
+/** Esporta annotazioni, chat e impostazioni (più chiavi se protette da passphrase) in `.atlasbak`. */
+export function esportaBackupAtlas(passphrase?: string | null, includeKeys = false) {
+  const pass = (passphrase || "").trim();
+  if (includeKeys && pass.length < 8) {
+    throw new Error("Per includere le chiavi API è obbligatoria una passphrase di almeno 8 caratteri.");
+  }
+  if (pass && pass.length < 8) {
+    throw new Error("La passphrase deve contenere almeno 8 caratteri.");
+  }
+
+  const mem = caricaMemoria();
+  const cleanImp = sanitizeMemoriaForJson(mem).impostazioni;
+  const payload: Record<string, unknown> = {
+    version: 1,
+    exported_at: new Date().toISOString(),
+    fatti: mem.fatti,
+    chat_salvate: mem.chat_salvate,
+    impostazioni: cleanImp,
+  };
+
+  if (includeKeys) {
+    const vault = loadVaultSecretsNode();
+    payload.chiavi = {
+      gemini_api_key: vault.gemini_api_key,
+      groq_api_key: vault.groq_api_key,
+      openai_api_key: vault.openai_api_key,
+      anthropic_api_key: vault.anthropic_api_key,
+    };
+  }
+
+  let envelope: Record<string, unknown>;
+  if (pass) {
+    const salt = crypto.randomBytes(16);
+    const derived = crypto.pbkdf2Sync(pass, salt, BACKUP_KDF_ITERATIONS, 32, "sha256");
+    const { nonce_b64, ciphertext_b64 } = encryptAesGcmNode(
+      derived,
+      Buffer.from(JSON.stringify(payload), "utf-8"),
+    );
+    envelope = {
+      format: "atlas-backup",
+      version: 1,
+      created_at: new Date().toISOString(),
+      encrypted: true,
+      kdf: "pbkdf2-sha256",
+      iterations: BACKUP_KDF_ITERATIONS,
+      salt_b64: salt.toString("base64"),
+      nonce_b64,
+      includes_keys: includeKeys,
+      ciphertext_b64,
+    };
+  } else {
+    envelope = {
+      format: "atlas-backup",
+      version: 1,
+      created_at: new Date().toISOString(),
+      encrypted: false,
+      includes_keys: false,
+      payload,
+    };
+  }
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  return {
+    ok: true,
+    filename: `atlas-backup-${dateTag}.atlasbak`,
+    content: JSON.stringify(envelope, null, 2),
+    encrypted: Boolean(pass),
+    includes_keys: includeKeys,
+  };
+}
+
+/** Ripristina un backup `.atlasbak` in modalità `merge` o `replace`. */
+export function importaBackupAtlas(rawContent: string, passphrase?: string | null, mode = "merge") {
+  const trimmed = (rawContent || "").trim();
+  if (!trimmed) {
+    throw new Error("Il file di backup è vuoto.");
+  }
+  let rawVal: Record<string, unknown>;
+  try {
+    rawVal = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    throw new Error("Il file selezionato non è un backup JSON/.atlasbak valido.");
+  }
+
+  let payload: Record<string, unknown>;
+  if (rawVal.format === "atlas-backup") {
+    if (rawVal.encrypted) {
+      const pass = (passphrase || "").trim();
+      if (!pass) {
+        throw new Error("Questo backup è cifrato: inserisci la passphrase per ripristinarlo.");
+      }
+      const saltB64 = String(rawVal.salt_b64 || "");
+      const nonceB64 = String(rawVal.nonce_b64 || "");
+      const ctB64 = String(rawVal.ciphertext_b64 || "");
+      const iters = Math.max(10_000, Math.min(2_000_000, Number(rawVal.iterations || BACKUP_KDF_ITERATIONS)));
+      const salt = Buffer.from(saltB64, "base64");
+      const derived = crypto.pbkdf2Sync(pass, salt, iters, 32, "sha256");
+      try {
+        const plain = decryptAesGcmNode(derived, nonceB64, ctB64);
+        payload = JSON.parse(plain.toString("utf-8")) as Record<string, unknown>;
+      } catch {
+        throw new Error("Decifratura fallita: passphrase errata o file corrotto.");
+      }
+    } else {
+      payload = (rawVal.payload || {}) as Record<string, unknown>;
+    }
+  } else {
+    payload = rawVal;
+  }
+
+  const normMode = mode.trim().toLowerCase() === "replace" ? "replace" : "merge";
+  const incomingFacts = Array.isArray(payload.fatti) ? (payload.fatti as FattoMemoria[]) : [];
+  const incomingChats = Array.isArray(payload.chat_salvate) ? (payload.chat_salvate as ChatSalvata[]) : [];
+  const incomingKeys = payload.chiavi && typeof payload.chiavi === "object"
+    ? (payload.chiavi as Record<string, unknown>)
+    : null;
+
+  const mem = caricaMemoria();
+  let factsImported = 0;
+  let chatsImported = 0;
+  let keysImported = 0;
+
+  if (normMode === "replace") {
+    mem.fatti = incomingFacts.map((f, idx) => ({ ...f, id: idx + 1 }));
+    factsImported = mem.fatti.length;
+    mem.chat_salvate = incomingChats;
+    chatsImported = mem.chat_salvate.length;
+    mem.conversazione = [];
+    mem.chat_attiva_id = null;
+  } else {
+    const existingTexts = new Set(mem.fatti.map((f) => f.testo.trim().toLowerCase()));
+    let nextId = mem.fatti.reduce((mx, f) => Math.max(mx, f.id), 0);
+    for (const f of incomingFacts) {
+      const clean = String(f.testo || "").trim();
+      if (!clean || existingTexts.has(clean.toLowerCase())) continue;
+      existingTexts.add(clean.toLowerCase());
+      nextId += 1;
+      mem.fatti.push({ id: nextId, data: String(f.data || ""), testo: clean });
+      factsImported += 1;
+    }
+    for (const c of incomingChats) {
+      const idx = mem.chat_salvate.findIndex((x) => x.id === c.id);
+      if (idx === -1) {
+        mem.chat_salvate.push(c);
+        chatsImported += 1;
+      } else if ((c.aggiornata_il || "") > (mem.chat_salvate[idx].aggiornata_il || "")) {
+        mem.chat_salvate[idx] = c;
+        chatsImported += 1;
+      }
+    }
+  }
+
+  if (incomingKeys) {
+    for (const field of ["gemini_api_key", "groq_api_key", "openai_api_key", "anthropic_api_key"] as const) {
+      const v = typeof incomingKeys[field] === "string" ? incomingKeys[field].trim() : "";
+      if (v) {
+        mem.impostazioni[field] = v;
+        keysImported += 1;
+      }
+    }
+  }
+
+  salvaMemoria(mem);
+  if (keysImported > 0) {
+    resetCaches();
+  }
+
+  return {
+    ok: true,
+    mode: normMode,
+    facts_imported: factsImported,
+    chats_imported: chatsImported,
+    keys_imported: keysImported,
+  };
+}
+
+// ============================================================================
+// 13. Google OAuth 2.0 & Sincronizzazione Cloud (Drive appDataFolder)
+// ============================================================================
+
+const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code";
+const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo";
+const GOOGLE_DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files";
+const GOOGLE_DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files";
+const GOOGLE_SCOPES =
+  "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
+const DRIVE_SYNC_FILENAME = "atlas-sync-v1.atlasbak";
+
+const cloudAuthState: {
+  in_progress: boolean;
+  flow: string;
+  verification_url: string;
+  user_code: string;
+  error: string;
+  cancelFn: (() => void) | null;
+} = {
+  in_progress: false,
+  flow: "",
+  verification_url: "",
+  user_code: "",
+  error: "",
+  cancelFn: null,
+};
+
+function readCloudMetaNode(): { last_sync_at: string; last_sync_summary: string } {
+  try {
+    if (!fs.existsSync(FILE_CLOUD_META)) return { last_sync_at: "", last_sync_summary: "" };
+    const raw = JSON.parse(fs.readFileSync(FILE_CLOUD_META, "utf-8")) as {
+      last_sync_at?: string;
+      last_sync_summary?: string;
+    };
+    return {
+      last_sync_at: String(raw.last_sync_at || ""),
+      last_sync_summary: String(raw.last_sync_summary || ""),
+    };
+  } catch {
+    return { last_sync_at: "", last_sync_summary: "" };
+  }
+}
+
+function writeCloudMetaNode(lastSyncAt: string, lastSyncSummary: string): void {
+  try {
+    const tmp = `${FILE_CLOUD_META}.tmp`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({ last_sync_at: lastSyncAt, last_sync_summary: lastSyncSummary }, null, 2),
+      "utf-8",
+    );
+    fs.renameSync(tmp, FILE_CLOUD_META);
+  } catch { }
+}
+
+function maskClientIdNode(clientId: string): string {
+  const clean = clientId.trim();
+  if (!clean) return "";
+  if (clean.length <= 16) return "***";
+  return `${clean.slice(0, 8)}...${clean.slice(-10)}`;
+}
+
+function oauthCallbackHtmlNode(ok: boolean, message: string): string {
+  const color = ok ? "#00e5ff" : "#ff5252";
+  const title = ok ? "Accesso Google completato" : "Autenticazione non riuscita";
+  return `<!doctype html><html lang="it"><head><meta charset="utf-8"><title>ATLAS OAuth</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050a14;color:#e6f4ff;font-family:system-ui,sans-serif;padding:24px}.card{max-width:460px;background:#0a1526;border:1px solid ${color};border-radius:14px;padding:24px 28px;text-align:center}h1{margin:0 0 10px;font-size:20px;color:${color}}p{margin:0;line-height:1.5;font-size:14px;color:#b8d4ea}</style></head><body><div class="card"><h1>${title}</h1><p>${message}</p></div></body></html>`;
+}
+
+/** Restituisce lo stato corrente della sincronizzazione Google Drive. */
+export function ottieniStatoCloudSync() {
+  const secrets = loadVaultSecretsNode();
+  const meta = readCloudMetaNode();
+  const clientId = String(secrets.google_client_id || "").trim();
+  const refreshToken = String(secrets.google_refresh_token || "").trim();
+  return {
+    provider: "google_drive",
+    configured: Boolean(clientId),
+    has_client_secret: Boolean(String(secrets.google_client_secret || "").trim()),
+    client_id_preview: maskClientIdNode(clientId),
+    connected: Boolean(clientId && refreshToken),
+    google_email: String(secrets.google_email || ""),
+    auth_in_progress: cloudAuthState.in_progress,
+    auth_flow: cloudAuthState.flow,
+    verification_url: cloudAuthState.verification_url,
+    user_code: cloudAuthState.user_code,
+    auth_error: cloudAuthState.error,
+    last_sync_at: meta.last_sync_at,
+    last_sync_summary: meta.last_sync_summary,
+  };
+}
+
+/** Configura Client ID ed eventuale Client Secret Google OAuth nel Vault cifrato. */
+export function configuraGoogleOAuth(clientId: string, clientSecret?: string | null) {
+  const trimmedId = (clientId || "").trim();
+  if (!trimmedId) {
+    throw new Error("Inserisci un Google OAuth Client ID valido.");
+  }
+  annullaGoogleOAuth();
+  updateVaultSecretsNode((v) => {
+    const changed = String(v.google_client_id || "").trim() !== trimmedId;
+    v.google_client_id = trimmedId;
+    if (typeof clientSecret === "string") {
+      const sec = clientSecret.trim();
+      if (sec) v.google_client_secret = sec;
+      else if (changed) v.google_client_secret = "";
+    }
+    if (changed) {
+      v.google_refresh_token = "";
+      v.google_email = "";
+    }
+  });
+  cloudAuthState.error = "";
+  return ottieniStatoCloudSync();
+}
+
+/** Annulla l'autenticazione Google OAuth eventualmente in corso. */
+export function annullaGoogleOAuth(): boolean {
+  const wasActive = cloudAuthState.in_progress;
+  const cancel = cloudAuthState.cancelFn;
+  cloudAuthState.cancelFn = null;
+  cloudAuthState.in_progress = false;
+  cloudAuthState.flow = "";
+  cloudAuthState.verification_url = "";
+  cloudAuthState.user_code = "";
+  if (wasActive) {
+    cloudAuthState.error = "Autenticazione annullata dall'utente.";
+  }
+  if (cancel) cancel();
+  return wasActive;
+}
+
+/** Disconnette l'account Google rimuovendo refresh token ed email dal Vault. */
+export function disconnettiGoogle() {
+  annullaGoogleOAuth();
+  updateVaultSecretsNode((v) => {
+    v.google_refresh_token = "";
+    v.google_email = "";
+  });
+  cloudAuthState.error = "";
+  return ottieniStatoCloudSync();
+}
+
+async function fetchGoogleEmailNode(accessToken: string): Promise<string> {
+  try {
+    const res = await fetch(GOOGLE_USERINFO_URL, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return "";
+    const json = (await res.json()) as { email?: string };
+    return String(json.email || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Avvia il login Google OAuth (`pkce` loopback o `device` per TV/mobile). */
+export async function avviaGoogleOAuth(flow = "pkce") {
+  const secrets = loadVaultSecretsNode();
+  const clientId = String(secrets.google_client_id || "").trim();
+  const clientSecret = String(secrets.google_client_secret || "").trim();
+  if (!clientId) {
+    throw new Error("Configura prima il Google OAuth Client ID nella sezione Cloud.");
+  }
+
+  annullaGoogleOAuth();
+  const normFlow = flow.trim().toLowerCase() === "device" ? "device" : "pkce";
+
+  if (normFlow === "device") {
+    const body = new URLSearchParams({ client_id: clientId, scope: GOOGLE_SCOPES });
+    const res = await fetch(GOOGLE_DEVICE_CODE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+      signal: AbortSignal.timeout(20_000),
+    });
+    const data = (await res.json()) as {
+      device_code?: string;
+      user_code?: string;
+      verification_url?: string;
+      expires_in?: number;
+      interval?: number;
+      error?: string;
+      error_description?: string;
+    };
+    if (data.error || !data.device_code || !data.user_code || !data.verification_url) {
+      throw new Error(
+        `Avvio Device Flow Google rifiutato: ${data.error_description || data.error || "risposta incompleta"}`,
+      );
+    }
+
+    let aborted = false;
+    cloudAuthState.in_progress = true;
+    cloudAuthState.flow = "device";
+    cloudAuthState.verification_url = data.verification_url;
+    cloudAuthState.user_code = data.user_code;
+    cloudAuthState.error = "";
+    cloudAuthState.cancelFn = () => {
+      aborted = true;
+    };
+
+    const expiresIn = Number(data.expires_in || 600);
+    let intervalMs = Math.max(3, Number(data.interval || 5)) * 1000;
+    const deadline = Date.now() + expiresIn * 1000;
+    const deviceCode = data.device_code;
+
+    void (async () => {
+      try {
+        while (Date.now() < deadline && !aborted) {
+          await new Promise((r) => setTimeout(r, intervalMs));
+          if (aborted) break;
+
+          const params = new URLSearchParams({
+            client_id: clientId,
+            device_code: deviceCode,
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          });
+          if (clientSecret) params.set("client_secret", clientSecret);
+
+          const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: params,
+            signal: AbortSignal.timeout(20_000),
+          });
+          const tok = (await tokenRes.json()) as {
+            access_token?: string;
+            refresh_token?: string;
+            error?: string;
+            error_description?: string;
+          };
+
+          if (!tok.error && tok.access_token && tok.refresh_token) {
+            const email = await fetchGoogleEmailNode(tok.access_token);
+            updateVaultSecretsNode((v) => {
+              v.google_refresh_token = tok.refresh_token || "";
+              v.google_email = email;
+            });
+            cloudAuthState.in_progress = false;
+            cloudAuthState.flow = "";
+            cloudAuthState.verification_url = "";
+            cloudAuthState.user_code = "";
+            cloudAuthState.error = "";
+            cloudAuthState.cancelFn = null;
+            return;
+          }
+
+          if (tok.error === "authorization_pending") continue;
+          if (tok.error === "slow_down") {
+            intervalMs = Math.min(30_000, intervalMs + 5000);
+            continue;
+          }
+          throw new Error(tok.error_description || tok.error || "Errore Google OAuth.");
+        }
+        if (!aborted) {
+          throw new Error("Tempo scaduto per completare il codice dispositivo Google.");
+        }
+      } catch (err) {
+        cloudAuthState.in_progress = false;
+        cloudAuthState.cancelFn = null;
+        if (!aborted) {
+          cloudAuthState.error = err instanceof Error ? err.message : String(err);
+        }
+      }
+    })();
+
+    return {
+      ok: true,
+      flow: "device",
+      auth_url: data.verification_url,
+      verification_url: data.verification_url,
+      user_code: data.user_code,
+      expires_in: expiresIn,
+    };
+  }
+
+  // Flusso PKCE con loopback locale 127.0.0.1
+  const verifier = crypto.randomBytes(32).toString("base64url");
+  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  const expectedState = crypto.randomBytes(16).toString("base64url");
+
+  let aborted = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const srv: http.Server = http.createServer();
+
+  const port = await new Promise<number>((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (addr && typeof addr === "object") resolve(addr.port);
+      else reject(new Error("Impossibile determinare la porta loopback OAuth."));
+    });
+  });
+
+  const redirectUri = `http://127.0.0.1:${port}/callback`;
+  const authUrl = `${GOOGLE_AUTH_URL}?${new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: GOOGLE_SCOPES,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    access_type: "offline",
+    prompt: "consent",
+    state: expectedState,
+  }).toString()}`;
+
+  const cleanupServer = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    try {
+      srv.close();
+    } catch { }
+  };
+
+  cloudAuthState.in_progress = true;
+  cloudAuthState.flow = "pkce";
+  cloudAuthState.verification_url = authUrl;
+  cloudAuthState.user_code = "";
+  cloudAuthState.error = "";
+  cloudAuthState.cancelFn = () => {
+    aborted = true;
+    cleanupServer();
+  };
+
+  timer = setTimeout(() => {
+    cleanupServer();
+    cloudAuthState.in_progress = false;
+    cloudAuthState.cancelFn = null;
+    if (!aborted) {
+      cloudAuthState.error = "Tempo scaduto in attesa del login Google dal browser.";
+    }
+  }, 180_000);
+
+  srv.on("request", async (req, res) => {
+    try {
+      const parsed = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+      if (parsed.pathname === "/favicon.ico") {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      const errParam = parsed.searchParams.get("error");
+      if (errParam) {
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(oauthCallbackHtmlNode(false, `Accesso Google negato (${errParam}).`));
+        cleanupServer();
+        cloudAuthState.in_progress = false;
+        cloudAuthState.cancelFn = null;
+        cloudAuthState.error = `Google OAuth negato: ${errParam}`;
+        return;
+      }
+      const code = parsed.searchParams.get("code") || "";
+      const state = parsed.searchParams.get("state") || "";
+      if (!code || state !== expectedState) {
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(oauthCallbackHtmlNode(false, "Parametri OAuth mancanti o state non valido."));
+        cleanupServer();
+        cloudAuthState.in_progress = false;
+        cloudAuthState.cancelFn = null;
+        cloudAuthState.error = "Parametri OAuth mancanti o state non valido.";
+        return;
+      }
+
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        oauthCallbackHtmlNode(
+          true,
+          "Collegamento completato! Puoi chiudere questa finestra e tornare su ATLAS.",
+        ),
+      );
+      cleanupServer();
+
+      const params = new URLSearchParams({
+        client_id: clientId,
+        code,
+        code_verifier: verifier,
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri,
+      });
+      if (clientSecret) params.set("client_secret", clientSecret);
+
+      const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: params,
+        signal: AbortSignal.timeout(20_000),
+      });
+      const tok = (await tokenRes.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        error?: string;
+        error_description?: string;
+      };
+      if (tok.error || !tok.access_token || !tok.refresh_token) {
+        throw new Error(
+          tok.error_description ||
+            tok.error ||
+            "Google non ha restituito refresh_token. Riprova concedendo i permessi.",
+        );
+      }
+      const email = await fetchGoogleEmailNode(tok.access_token);
+      updateVaultSecretsNode((v) => {
+        v.google_refresh_token = tok.refresh_token || "";
+        v.google_email = email;
+      });
+      cloudAuthState.in_progress = false;
+      cloudAuthState.flow = "";
+      cloudAuthState.verification_url = "";
+      cloudAuthState.user_code = "";
+      cloudAuthState.error = "";
+      cloudAuthState.cancelFn = null;
+    } catch (err) {
+      cloudAuthState.in_progress = false;
+      cloudAuthState.cancelFn = null;
+      if (!aborted) {
+        cloudAuthState.error = err instanceof Error ? err.message : String(err);
+      }
+    }
+  });
+
+  return {
+    ok: true,
+    flow: "pkce",
+    auth_url: authUrl,
+    verification_url: "",
+    user_code: "",
+    expires_in: 180,
+  };
+}
+
+async function exchangeGoogleRefreshTokenNode(secrets: VaultSecretsNode): Promise<string> {
+  const clientId = String(secrets.google_client_id || "").trim();
+  const refreshToken = String(secrets.google_refresh_token || "").trim();
+  if (!clientId || !refreshToken) {
+    throw new Error("Account Google non collegato. Esegui prima l'accesso OAuth.");
+  }
+  const params = new URLSearchParams({
+    client_id: clientId,
+    refresh_token: refreshToken,
+    grant_type: "refresh_token",
+  });
+  const secret = String(secrets.google_client_secret || "").trim();
+  if (secret) params.set("client_secret", secret);
+
+  const res = await fetch(GOOGLE_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: params,
+    signal: AbortSignal.timeout(20_000),
+  });
+  const data = (await res.json()) as {
+    access_token?: string;
+    error?: string;
+    error_description?: string;
+  };
+  if (data.error || !data.access_token) {
+    if (data.error === "invalid_grant") {
+      throw new Error("Sessione Google revocata o scaduta: disconnetti e ricollega Google.");
+    }
+    throw new Error(data.error_description || data.error || "Rinnovo token Google fallito.");
+  }
+  return data.access_token;
+}
+
+async function findDriveBackupNode(accessToken: string): Promise<string | null> {
+  const q = encodeURIComponent(`name='${DRIVE_SYNC_FILENAME}' and trashed=false`);
+  const url = `${GOOGLE_DRIVE_FILES_URL}?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)&pageSize=1`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Errore lettura Google Drive appDataFolder (${res.status}).`);
+  }
+  const data = (await res.json()) as { files?: Array<{ id: string }> };
+  return data.files?.[0]?.id || null;
+}
+
+async function downloadDriveFileNode(accessToken: string, fileId: string): Promise<string> {
+  const res = await fetch(`${GOOGLE_DRIVE_FILES_URL}/${fileId}?alt=media`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Errore download snapshot da Google Drive (${res.status}).`);
+  }
+  return await res.text();
+}
+
+async function uploadDriveFileNode(
+  accessToken: string,
+  existingFileId: string | null,
+  content: string,
+): Promise<void> {
+  const boundary = `atlas_sync_${crypto.randomBytes(8).toString("hex")}`;
+  const metadata = existingFileId
+    ? JSON.stringify({ name: DRIVE_SYNC_FILENAME })
+    : JSON.stringify({ name: DRIVE_SYNC_FILENAME, parents: ["appDataFolder"] });
+  const body =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${content}\r\n` +
+    `--${boundary}--\r\n`;
+
+  const url = existingFileId
+    ? `${GOOGLE_DRIVE_UPLOAD_URL}/${existingFileId}?uploadType=multipart&fields=id`
+    : `${GOOGLE_DRIVE_UPLOAD_URL}?uploadType=multipart&fields=id`;
+
+  const res = await fetch(url, {
+    method: existingFileId ? "PATCH" : "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": `multipart/related; boundary=${boundary}`,
+    },
+    body,
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Errore caricamento snapshot su Google Drive (${res.status}).`);
+  }
+}
+
+/** Esegue `sync` (merge + upload), `push` o `pull` con Google Drive (`appDataFolder`). */
+export async function sincronizzaGoogleDrive(
+  action = "sync",
+  passphrase?: string | null,
+  includeKeys = false,
+) {
+  const normAction =
+    action.trim().toLowerCase() === "push"
+      ? "push"
+      : action.trim().toLowerCase() === "pull"
+        ? "pull"
+        : "sync";
+  const cleanPass = (passphrase || "").trim() || null;
+  if (includeKeys && (!cleanPass || cleanPass.length < 8)) {
+    throw new Error(
+      "Per sincronizzare le chiavi API su Drive inserisci una passphrase E2EE di almeno 8 caratteri.",
+    );
+  }
+
+  const secrets = loadVaultSecretsNode();
+  const accessToken = await exchangeGoogleRefreshTokenNode(secrets);
+  const remoteId = await findDriveBackupNode(accessToken);
+
+  let factsImported = 0;
+  let chatsImported = 0;
+  let keysImported = 0;
+  let summary = "";
+
+  if (normAction === "pull") {
+    if (!remoteId) {
+      throw new Error("Nessun backup trovato su Google Drive (appDataFolder).");
+    }
+    const remoteRaw = await downloadDriveFileNode(accessToken, remoteId);
+    const imp = importaBackupAtlas(remoteRaw, cleanPass, "merge");
+    factsImported = imp.facts_imported;
+    chatsImported = imp.chats_imported;
+    keysImported = imp.keys_imported;
+    summary = `Scaricati da Drive: ${factsImported} annotazioni, ${chatsImported} chat, ${keysImported} chiavi.`;
+  } else if (normAction === "push") {
+    const exported = esportaBackupAtlas(cleanPass, includeKeys);
+    await uploadDriveFileNode(accessToken, remoteId, exported.content);
+    summary = exported.encrypted
+      ? "Snapshot cifrato E2EE caricato su Google Drive."
+      : "Snapshot caricato su Google Drive.";
+  } else {
+    if (remoteId) {
+      const remoteRaw = await downloadDriveFileNode(accessToken, remoteId);
+      const imp = importaBackupAtlas(remoteRaw, cleanPass, "merge");
+      factsImported = imp.facts_imported;
+      chatsImported = imp.chats_imported;
+      keysImported = imp.keys_imported;
+    }
+    const exported = esportaBackupAtlas(cleanPass, includeKeys);
+    await uploadDriveFileNode(accessToken, remoteId, exported.content);
+    summary = remoteId
+      ? `Sync completata: uniti ${factsImported} fatti, ${chatsImported} chat, ${keysImported} chiavi.`
+      : "Primo snapshot caricato su Google Drive.";
+  }
+
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, "0");
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const hh = String(now.getHours()).padStart(2, "0");
+  const min = String(now.getMinutes()).padStart(2, "0");
+  const syncedAt = `${dd}/${mm}/${now.getFullYear()} ${hh}:${min}`;
+  writeCloudMetaNode(syncedAt, summary);
+
+  return {
+    ok: true,
+    action: normAction,
+    message: summary,
+    synced_at: syncedAt,
+    facts_imported: factsImported,
+    chats_imported: chatsImported,
+    keys_imported: keysImported,
+  };
 }

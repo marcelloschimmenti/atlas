@@ -11,6 +11,7 @@ import type { AtlasPluginDefinition } from "../../core/pluginRegistry";
 import type { NotificaSistema } from "../../core/types";
 import {
   IconBell,
+  IconDatabase,
   IconKey,
   IconKeyboard,
   IconMenuLines,
@@ -40,6 +41,7 @@ export interface TopbarProps {
   onOpenThemes: () => void;
   onOpenVoices: () => void;
   onOpenSettings: () => void;
+  onOpenStorage: () => void;
   onToggleTvMode: () => void;
   onToggleHotkey?: () => void;
   onRestartServer: () => void;
@@ -66,6 +68,7 @@ export function Topbar({
   onOpenThemes,
   onOpenVoices,
   onOpenSettings,
+  onOpenStorage,
   onToggleTvMode,
   onToggleHotkey,
   onRestartServer,
@@ -267,6 +270,19 @@ export function Topbar({
               >
                 <span className="menu-icon"><IconKey /></span>
                 <span className="menu-label">Chiavi</span>
+              </button>
+              <button
+                type="button"
+                className="top-menu-item"
+                id="btn-open-storage"
+                role="menuitem"
+                onClick={() => {
+                  setOpenMenu("none");
+                  onOpenStorage();
+                }}
+              >
+                <span className="menu-icon"><IconDatabase /></span>
+                <span className="menu-label">Memoria & Backup</span>
               </button>
               <button
                 type="button"

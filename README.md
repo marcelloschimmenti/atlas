@@ -5,26 +5,27 @@
 
 ---
 
-## 1. Architettura Attuale (`v3.0.2`)
+## 1. Architettura Attuale (`v3.1.0`)
 Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS, affiancata dal fallback locale Node.js/Express e dal supporto sideloading iOS:
 
-- `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, 15 unit test offline):
-  - `src/types.rs` e `src/lib.rs`: schema dati compatibile con `memoria_atlas.json` e facciata thread-safe `AtlasCore` (inclusi `quick_ask` e `get_car_cards`).
-  - `src/storage.rs`: persistenza atomica locale di memoria a lungo termine (`fatti`), cronologia chat, `chat_salvate`, impostazioni HUD/utente (inclusa scorciatoia opzionale `hotkey_attiva`) e voci Gemini TTS.
+- `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, `22` unit test offline):
+  - `src/types.rs` e `src/lib.rs`: schema dati e facciata thread-safe `AtlasCore` (inclusi `quick_ask`, `get_car_cards`, ricerca FTS5, backup `.atlasbak` e Google Cloud Sync).
+  - `src/storage.rs` e `src/vault.rs`: persistenza transazionale su **SQLite WAL + indice FTS5** (`atlas.db`) con migrazione automatica dal vecchio `memoria_atlas.json`, esportazione/ripristino `.atlasbak` e **Vault cifrato AES-256-GCM** (`vault.enc` + Portachiavi OS su desktop) per proteggere API key e segreti OAuth separatamente dal database.
+  - `src/cloud_sync.rs`: autenticazione **Google OAuth 2.0** (`pkce` loopback locale per Desktop e `device` flow per Mobile/Fire TV) e sincronizzazione **End-to-End Encrypted (E2EE)** su Google Drive (`appDataFolder`, file `atlas-sync-v1.atlasbak`).
   - `src/models.rs`: discovery live parallela dei modelli da **Google Gemini**, **Groq**, **OpenAI** e **Anthropic** con paginazione, filtro modelli non-chat e deprecati, cache di sessione e nessuna lista hardcoded di fallback.
   - `src/ai.rs`: streaming SSE nativo Rust multi-provider, ricerca web gratuita (DuckDuckGo HTML + fallback Wikipedia IT), parser `[AZIONE:...]` / `[RICERCA:...]` e sintesi vocale WAV **Gemini TTS** (`gemini-3.8-flash-lite-tts`).
   - `src/weather.rs`, `src/system.rs` e `src/notifications.rs`: Open-Meteo + reverse geocoding (Nominatim/BigDataCloud), telemetria hardware `sysinfo` (CPU, RAM, disco, uptime) e registro notifiche/log.
 - `src-tauri/crates/atlas-ffi/` — **Bridge C-ABI nativo (`atlas_ffi.h` / `libatlas_ffi.so` / `libatlas_ffi.a`)**: espone `AtlasCore` tramite puntatori sicuri `extern "C"` (2 unit test offline) per alimentare **Android Auto (JNI)** e **Amazon Vega OS / Kepler (C++17)**.
-- `src-tauri/` — **Shell Nativa Tauri 2**: finestra desktop nativa con tema scuro `#04090f`, minimizzazione automatica nella **System Tray** (`Mostra / Nascondi ATLAS`, `Esci da ATLAS`), **scorciatoia globale da tastiera opzionale** (`CommandOrControl+Shift+Space`, disattivata di default in `capabilities/desktop.json`) e predisposizione Android/Fire TV (`android-firetv/patch-android-manifest.mjs`).
-- `frontend/` — **Frontend HUD React 19 + TypeScript + Vite (`55` moduli bundlati)**:
+- `src-tauri/` — **Shell Nativa Tauri 2**: finestra desktop nativa con tema scuro `#04090f`, minimizzazione automatica nella **System Tray** (`Mostra / Nascondi ATLAS`, `Esci da ATLAS`), **scorciatoia globale da tastiera opzionale** (`CommandOrControl+Shift+Space`, disattivata di default in `capabilities/desktop.json`) e predisposizione Android/Fire TV (`android-firetv/patch-android-manifest.mjs`, `MainActivity.kt` con bridge permessi/voce/GPS/batteria).
+- `frontend/` — **Frontend HUD React 19 + TypeScript + Vite (`56` moduli bundlati)**:
   - `src/core/`: astrazione `AtlasTransport` con auto-rilevamento `TauriTransport` (IPC Rust) → `VegaTransport` (bridge Kepler) → `HttpTransport` (Express), registro dinamico `PluginRegistry` (`sidebar` / `modal` / `view`) e motore di navigazione spaziale **Modalità TV 10-foot D-pad** (`tvNavigation.ts` con auto-rilevamento Fire TV / Android TV / Vega OS).
-  - `src/ui/`: `App.tsx`, `Topbar.tsx` (Notifiche log, menu dinamico widget/plugin e menu `☰` con toggle `Modalità TV` e `Scorciatoia globale`), `HoloOrb.tsx`, `ChatPanel.tsx`, `DraggableModal.tsx` (modali desktop trascinabili), plugin built-in (`annotationsPlugin`, `systemPlugin`, `weatherPlugin`) e modali (`AppearanceModal`, `VoicesModal`, `SavedChatsModal`, `ApiKeysModal`, `ShutdownModal`).
+  - `src/ui/`: `App.tsx`, `Topbar.tsx` (Notifiche log, menu dinamico widget/plugin e menu `☰` con `Memoria & Backup`, toggle `Modalità TV` e `Scorciatoia globale`), `HoloOrb.tsx`, `ChatPanel.tsx`, `DraggableModal.tsx` (modali desktop trascinabili), plugin built-in (`annotationsPlugin`, `systemPlugin`, `weatherPlugin`) e modali (`StorageModal`, `AppearanceModal`, `VoicesModal`, `SavedChatsModal`, `ApiKeysModal`, `ShutdownModal`).
 - `integrations/android-auto/` — Modulo **Android Auto** (`CarAppService`, `AtlasCarScreen` con `ListTemplate`/`MessageTemplate`, bridge Kotlin `AtlasCoreBridge.kt`, shim JNI `atlas_jni.c`, `automotive_app_desc.xml`).
 - `integrations/vega-os/` — Kit **Amazon Vega OS (Kepler)** per i nuovi dispositivi Amazon Fire TV senza Android (`AtlasVegaTurboModule.h` / `.cpp` C++17 RAII su `libatlas_ffi.a`, `manifest.toml` e guida `README.md`).
-- `server.ts` & `src/brain.ts` — Fallback locale **Node.js 22+ / Express / TypeScript** (`http://localhost:3000`) che serve automaticamente il bundle `static/dist/index.html` (o `templates/index.html` come fallback) ed espone le API REST/SSE.
+- `server.ts` & `src/brain.ts` — Fallback locale **Node.js 22+ / Express / TypeScript** (`http://localhost:3000`) che serve automaticamente il bundle `static/dist/index.html` (o `templates/index.html` come fallback) ed espone le API REST/SSE (inclusi Vault AES-256-GCM, ricerca memoria, `.atlasbak` e Google Cloud Sync).
 - `templates/index.html`, `static/` & `mobile_android/` — Asset HUD condivisi (`style.css`, icone Nebulosa), layer PWA e progetto Capacitor iOS per la build `.ipa` non firmata.
-- `.github/workflows/tauri-check.yml` & `.github/workflows/release.yml` — Verifica continua su `main` (`lint`, build duale Express/Tauri, dry-run Fire TV/Auto, `cargo check --workspace` e `cargo test --workspace` su Linux e Windows) e pipeline release multipiattaforma su tag `v*.*.*`.
-- `memoria_atlas.json` — Archivia in locale fatti a lungo termine (`fatti`), cronologia recente (`conversazione`), chat salvate (`chat_salvate`) e impostazioni utente/chiavi API (escluso da Git).
+- `.github/workflows/tauri-check.yml` & `.github/workflows/release.yml` — Verifica continua parallela su `main` (`lint`, build duale Express/Tauri, dry-run Fire TV/Auto e `24` unit test Rust su Linux e Windows) e pipeline release multipiattaforma ottimizzata su tag `v*.*.*`.
+- `atlas.db` & `vault.enc` — Archiviano in locale fatti a lungo termine (`fatti`), cronologia recente, `chat_salvate`, preferenze HUD e segreti cifrati (con migrazione automatica dal vecchio `memoria_atlas.json`, esclusi da Git).
 
 ---
 
@@ -43,12 +44,15 @@ Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 
 4. **Supporto Smart TV (Fire TV / Android TV / Vega OS) & Android Auto:**
    - **Modalità TV (10-foot)** con navigazione spaziale telecomando **D-pad** e attivazione automatica su Fire Stick / Fire TV / Android TV / Amazon Vega OS.
    - **Android Auto** tramite `CarAppService` nativo condiviso con la memoria locale del dispositivo.
+5. **Storage SQLite, Vault Cifrato, Backup `.atlasbak` & Google Drive Sync E2EE (`☰ → Memoria & Backup`):**
+   - Archiviazione locale transazionale su **SQLite (WAL + FTS5)** con separazione delle chiavi API e token OAuth nel **Vault AES-256-GCM** (integrato con Portachiavi OS su desktop).
+   - Ricerca full-text istantanea in annotazioni e chat salvate, esportazione/ripristino portatile `.atlasbak` (PBKDF2-SHA256 + AES-256-GCM) e sincronizzazione cloud cifrata **End-to-End** nella cartella privata `appDataFolder` di **Google Drive** (via OAuth 2.0 PKCE su Desktop o Device Flow su Mobile/TV).
 
 ---
 
 ## 3. Avvio, Sviluppo e Test
 - **Prerequisiti:** **Node.js 22+** (`npm`) per il frontend/server Express; per compilare localmente la shell nativa desktop/Android è necessaria la toolchain **Rust** (`rustup` + build tools C++/Android NDK). Tutte le build ufficiali e i test Rust girano comunque automaticamente su GitHub Actions ad ogni push su `main`.
-- **Configurazione chiavi API:** al primo avvio (o da `☰ → Chiavi`), inserire la chiave Google Gemini e/o quelle opzionali (Groq, OpenAI, Anthropic); vengono salvate solo in locale in `memoria_atlas.json`.
+- **Configurazione chiavi API:** al primo avvio (o da `☰ → Chiavi`), inserire la chiave Google Gemini e/o quelle opzionali (Groq, OpenAI, Anthropic); vengono salvate nel **Vault cifrato locale** (`vault.enc` / Portachiavi OS, mai in chiaro nel database) e sincronizzate su Drive solo con passphrase E2EE di almeno 8 caratteri.
 - **Avvio rapido server web (fallback Node/Express):** doppio clic su `avvia_atlas.bat` (Windows), `.\avvia_atlas.ps1` (PowerShell) oppure `./avvia_atlas.sh` (Linux/macOS), oppure `npm run dev`.
 - **Comandi principali di sviluppo e verifica:**
   - `npm install` e `npm --prefix frontend install` — installano le dipendenze root e del frontend React 19 + Vite + Tauri CLI.
@@ -58,7 +62,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 
   - `npm run tauri:dev` / `npm run tauri:build` — avvia o compila localmente la finestra nativa Tauri 2 dalla root del repository.
   - `node src-tauri/android-firetv/patch-android-manifest.mjs --check` — verifica dry-run dell'integrazione Leanback Fire TV e Android Auto.
   - `cargo test --manifest-path src-tauri/Cargo.toml --workspace` — esegue tutti gli unit test Rust (`atlas-core` + `atlas-ffi`).
-- **Cartelle e segreti da non committare su Git:** `node_modules/`, `frontend/node_modules/`, `frontend/dist/`, `static/dist/`, `src-tauri/target/`, `src-tauri/gen/`, `dist/`, `dists/`, `logs/`, `.env`, `memoria_atlas.json`, `*.jks`, `*.keystore`.
+- **Cartelle e segreti da non committare su Git:** `node_modules/`, `frontend/node_modules/`, `frontend/dist/`, `static/dist/`, `src-tauri/target/`, `src-tauri/gen/`, `dist/`, `dists/`, `logs/`, `.env`, `memoria_atlas.json*`, `atlas.db*`, `vault.enc`, `.atlas_device.key`, `*.atlasbak`, `*.jks`, `*.keystore`.
 
 ---
 
@@ -196,15 +200,28 @@ Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 
 - **Icona adattiva ATLAS su Android (`src-tauri/android-firetv/patch-android-manifest.mjs`):** integrata nella fase post-init di Tauri Android la copia automatica delle icone Nebulosa (`mipmap-mdpi` → `mipmap-xxxhdpi`), dei descriptor adattivi `mipmap-anydpi-v26/ic_launcher*.xml` e dello sfondo `#050a14` (`values/ic_launcher_background.xml`), rimuovendo i residui dell'icona predefinita di Tauri.
 - **Permessi sensori & bridge nativo Android (`src-tauri/android-firetv/MainActivity.kt`, `patch-android-manifest.mjs`, `frontend/src/ui/App.tsx`, `frontend/src/ui/components/ChatPanel.tsx`):** dichiarati nel manifest Android `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, feature hardware opzionali (`required="false"` per compatibilità Fire TV) e `<queries>` per `TTS_SERVICE` / `RecognitionService`; aggiunto il bridge Kotlin `window.AtlasAndroid` su `TauriActivity` per dettatura vocale nativa con richiesta permesso microfono runtime, fallback GPS `LocationManager` e lettura reale della batteria.
 
+## 3.25 Aggiornamenti Successivi (04/12/2026 — v3.1.0: SQLite + Vault Cifrato, Backup `.atlasbak`, Google Drive Sync E2EE & Ottimizzazione CI/CD)
+- **Step 1 — Persistenza SQLite WAL + FTS5 & Vault AES-256-GCM (`src-tauri/crates/atlas-core/src/{storage,vault,types,lib}.rs`, `src-tauri/src/lib.rs`, `src/brain.ts`, `server.ts`):**
+  - Migrata la memoria persistente di ATLAS su **SQLite** (`atlas.db` con `journal_mode=WAL` e indici full-text **FTS5** `fatti_fts` / `chat_fts`) con importazione automatica e backup di sicurezza (`.migrated.bak`) dal precedente `memoria_atlas.json`.
+  - Isolate API key e segreti nel **Vault cifrato AES-256-GCM** (`vault.enc` + chiave dispositivo `.atlas_device.key` o Portachiavi OS tramite feature `os-keyring` abilitata su desktop).
+  - Introdotto il formato di esportazione/ripristino **`.atlasbak`** con cifratura opzionale PBKDF2-HMAC-SHA256 (`210.000` iterazioni) + AES-256-GCM e blocco sicurezza che richiede una passphrase di almeno 8 caratteri per includere le chiavi API.
+- **Step 2 — Google OAuth 2.0 & Sync Google Drive `appDataFolder` E2EE (`src-tauri/crates/atlas-core/src/cloud_sync.rs`, `src/brain.ts`, `server.ts`, `frontend/src/core/*`):**
+  - Implementato il flusso **OAuth 2.0 PKCE (S256)** con listener loopback locale `127.0.0.1:0` per Desktop/Browser e il flusso **Device Flow** per Android, iOS e Fire TV, salvando il refresh token esclusivamente nel Vault cifrato.
+  - Aggiunta la sincronizzazione `sync` (merge + upload), `push` e `pull` sullo snapshot `atlas-sync-v1.atlasbak` nella cartella privata `appDataFolder` di Google Drive; le chiavi API vengono incluse nel sync solo con passphrase E2EE (`>= 8` caratteri).
+- **Modale Unificata `☰ → Memoria & Backup` (`frontend/src/ui/modals/StorageModal.tsx`, `Topbar.tsx`, `App.tsx`, `static/style.css`):** aggiunta la modale scorrevole (`.storage-modal-card`) con stato archivio/sicurezza locale, configurazione e sync Google Drive E2EE, ricerca FTS5 istantanea in note/chat ed export/import `.atlasbak`.
+- **Ottimizzazione Pipeline CI/CD & Profilo Release (`.github/workflows/release.yml`, `.github/workflows/tauri-check.yml`, `src-tauri/Cargo.toml`):**
+  - Limitata la build Android ai due target ARM reali (`aarch64-linux-android` e `armv7-linux-androideabi`), riusando NDK/SDK preinstallati ed eliminando la doppia build frontend e l'upload della cache Gradle su tag.
+  - Condivisa la cache Rust (`shared-key: "atlas-rust"`, lettura su tag senza upload superflui) e `npm` su tutti i job, parallelizzati `frontend-check` e `tauri-check`, rimosso il `cargo check` ridondante prima di `cargo test`, aggiunti `--no-install-recommends`, `concurrency` e `[profile.release] strip = true`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
-- Arricchire ATLAS con nuovi **plugin/widget interattivi** registrati tramite `PluginRegistry` in `frontend/src/ui/plugins/`.
+- Raffinare ulteriormente la UX della sezione **Archiviazione Cloud** in `StorageModal.tsx` (es. profili sync automatici / esperienza guidata su Android e Fire TV) e arricchire ATLAS con nuovi **plugin/widget interattivi** registrati tramite `PluginRegistry` in `frontend/src/ui/plugins/`.
 - Valutare in una fase successiva l'aggiunta del supporto **Apple CarPlay** (al momento tralasciato in favore di Desktop, Android, Fire TV, Vega OS e Android Auto).
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.0.2`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.1.0`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
-  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica TypeScript, build Vite duale, dry-run Fire TV/Auto, `cargo check --workspace` e tutti i 17 unit test Rust su Linux e Windows.
+  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite duale, dry-run Fire TV/Auto e tutti i `24` unit test Rust (`22` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
     - **Desktop Windows (Tauri 2):** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS) e `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX).
     - **Desktop Linux (Tauri 2):** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm` e `Atlas-Linux-vX.Y.Z-x86_64.AppImage`.

@@ -218,3 +218,87 @@ export interface ImpostazioniComplete {
 export type ApiKeyFieldId = "gemini_api_key" | "groq_api_key" | "openai_api_key" | "anthropic_api_key";
 export type KeyValidationState = "empty" | "valid" | "invalid";
 export type OrbState = "idle" | "active" | "thinking";
+
+// ============================================================================
+// 4. Tipi Storage SQLite, Ricerca FTS5 & Backup Cifrato
+// ============================================================================
+
+export interface StorageStatus {
+  engine: string;
+  db_file: string;
+  vault_backend: string;
+  encrypted_vault: boolean;
+  migrated_from_json: boolean;
+  facts_count: number;
+  saved_chats_count: number;
+  protected_keys_count: number;
+  schema_version: number;
+}
+
+export interface MemorySearchHit {
+  kind: "fact" | "chat" | string;
+  id: string;
+  title: string;
+  snippet: string;
+  date: string;
+}
+
+export interface MemorySearchResult {
+  query: string;
+  hits: MemorySearchHit[];
+}
+
+export interface BackupExportResponse {
+  ok: boolean;
+  filename: string;
+  content: string;
+  encrypted: boolean;
+  includes_keys: boolean;
+}
+
+export interface BackupImportResponse {
+  ok: boolean;
+  mode: "merge" | "replace" | string;
+  facts_imported: number;
+  chats_imported: number;
+  keys_imported: number;
+}
+
+// ============================================================================
+// 5. Tipi Sincronizzazione Cloud (Google OAuth + Drive E2EE)
+// ============================================================================
+
+export interface CloudSyncStatus {
+  provider: string;
+  configured: boolean;
+  has_client_secret: boolean;
+  client_id_preview: string;
+  connected: boolean;
+  google_email: string;
+  auth_in_progress: boolean;
+  auth_flow: "" | "pkce" | "device" | string;
+  verification_url: string;
+  user_code: string;
+  auth_error: string;
+  last_sync_at: string;
+  last_sync_summary: string;
+}
+
+export interface GoogleAuthStartResponse {
+  ok: boolean;
+  flow: "pkce" | "device" | string;
+  auth_url: string;
+  verification_url: string;
+  user_code: string;
+  expires_in: number;
+}
+
+export interface CloudSyncActionResponse {
+  ok: boolean;
+  action: "sync" | "push" | "pull" | string;
+  message: string;
+  synced_at: string;
+  facts_imported: number;
+  chats_imported: number;
+  keys_imported: number;
+}

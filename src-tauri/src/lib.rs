@@ -5,10 +5,11 @@
 //! scorciatoia globale da tastiera (disattivata di default).
 
 use atlas_core::types::{
-    CatalogoModelliAi, DeleteChatResponse, FattoMemoria, ImpostazioniComplete, MemoriaPayload,
-    NewChatResponse, NotifichePayload, OpenSavedChatResponse, SavedChatsResponse,
-    SelectVoiceResponse, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion,
-    DEFAULT_HOTKEY_COMBO,
+    BackupExportResponse, BackupImportResponse, CatalogoModelliAi, CloudSyncActionResponse,
+    CloudSyncStatus, DeleteChatResponse, FattoMemoria, GoogleAuthStartResponse,
+    ImpostazioniComplete, MemoriaPayload, MemorySearchResult, NewChatResponse, NotifichePayload,
+    OpenSavedChatResponse, SavedChatsResponse, SelectVoiceResponse, StorageStatus, SystemStats,
+    VoicesPayload, WeatherData, WeatherSuggestion, DEFAULT_HOTKEY_COMBO,
 };
 use atlas_core::AtlasCore;
 use serde::Serialize;
@@ -272,6 +273,149 @@ fn delete_memory(state: State<'_, AppState>, fatto_id: u64) -> Result<(), String
 }
 
 #[tauri::command]
+fn get_storage_status(state: State<'_, AppState>) -> Result<StorageStatus, String> {
+    Ok(state.core.get_storage_status())
+}
+
+#[tauri::command]
+fn search_memory(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<MemorySearchResult, String> {
+    Ok(state.core.search_memory(&query, limit.unwrap_or(20)))
+}
+
+#[tauri::command]
+fn export_backup(
+    state: State<'_, AppState>,
+    passphrase: Option<String>,
+    include_keys: bool,
+) -> Result<BackupExportResponse, String> {
+    state
+        .core
+        .export_backup(passphrase.as_deref(), include_keys)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_backup(
+    state: State<'_, AppState>,
+    content: String,
+    passphrase: Option<String>,
+    mode: Option<String>,
+) -> Result<BackupImportResponse, String> {
+    state
+        .core
+        .import_backup(&content, passphrase.as_deref(), mode.as_deref().unwrap_or("merge"))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_cloud_sync_status(state: State<'_, AppState>) -> Result<CloudSyncStatus, String> {
+    Ok(state.core.get_cloud_sync_status())
+}
+
+#[tauri::command]
+fn configure_google_oauth(
+    state: State<'_, AppState>,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<CloudSyncStatus, String> {
+    state
+        .core
+        .configure_google_oauth(&client_id, client_secret.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn start_google_auth(
+    state: State<'_, AppState>,
+    flow: Option<String>,
+) -> Result<GoogleAuthStartResponse, String> {
+    state
+        .core
+        .start_google_auth(flow.as_deref().unwrap_or("pkce"))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_google_auth(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.core.cancel_google_auth())
+}
+
+#[tauri::command]
+fn disconnect_google(state: State<'_, AppState>) -> Result<CloudSyncStatus, String> {
+    state.core.disconnect_google().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_google_drive(
+    state: State<'_, AppState>,
+    action: Option<String>,
+    passphrase: Option<String>,
+    include_keys: Option<bool>,
+) -> Result<CloudSyncActionResponse, String> {
+    state
+        .core
+        .sync_google_drive(
+            action.as_deref().unwrap_or("sync"),
+            passphrase.as_deref(),
+            include_keys.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<bool, String> {
+    let clean = url.trim();
+    let allowed = clean.starts_with("https://accounts.google.com/")
+        || clean.starts_with("https://www.google.com/device")
+        || clean.starts_with("https://console.cloud.google.com/");
+    if !allowed {
+        return Err("URL esterno non consentito per motivi di sicurezza.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", clean])
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire il browser: {e}"))?;
+        return Ok(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(clean)
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire il browser: {e}"))?;
+        return Ok(true);
+    }
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(clean)
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire il browser: {e}"))?;
+        return Ok(true);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = clean;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
 fn get_stats(state: State<'_, AppState>) -> Result<SystemStats, String> {
     Ok(state.core.get_stats())
 }
@@ -433,6 +577,17 @@ pub fn run() {
             get_memory,
             add_memory,
             delete_memory,
+            get_storage_status,
+            search_memory,
+            export_backup,
+            import_backup,
+            get_cloud_sync_status,
+            configure_google_oauth,
+            start_google_auth,
+            cancel_google_auth,
+            disconnect_google,
+            sync_google_drive,
+            open_external_url,
             get_stats,
             get_weather,
             suggest_cities,
