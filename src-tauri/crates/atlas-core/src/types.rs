@@ -74,6 +74,8 @@ pub struct ChatSalvata {
     pub aggiornata_il: String,
     #[serde(default)]
     pub messaggi: Vec<MessaggioChat>,
+    #[serde(default)]
+    pub appunti: Vec<FattoMemoria>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,8 +88,12 @@ pub struct ChatSalvataMeta {
     pub aggiornata_il: String,
     #[serde(default)]
     pub count: usize,
+    #[serde(default)]
+    pub appunti_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messaggi: Option<Vec<MessaggioChat>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appunti: Option<Vec<FattoMemoria>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

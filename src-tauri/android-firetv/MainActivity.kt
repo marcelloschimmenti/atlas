@@ -2,6 +2,7 @@
 // ATLAS Android - Activity Principale Tauri 2 & Bridge Sensori Nativo
 //
 // Estende `TauriActivity` per abilitare nella WebView Android:
+// - Gestione sicura delle barre di sistema (edge-to-edge, notch e tastiera IME)
 // - Riconoscimento vocale nativo con richiesta permesso runtime `RECORD_AUDIO`
 // - Fallback GPS nativo tramite `LocationManager` se WebView non risolve
 // - Telemetria batteria reale tramite `Intent.ACTION_BATTERY_CHANGED`
@@ -17,22 +18,56 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.location.Location
 import android.location.LocationManager
 import android.os.BatteryManager
+import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 
 // ============================================================================
 // 1. MainActivity & Configurazione WebView Android
 // ============================================================================
 
-/** Activity Android di ATLAS con bridge JavaScript `window.AtlasAndroid`. */
+/** Activity Android di ATLAS con gestione WindowInsets e bridge JavaScript `window.AtlasAndroid`. */
 class MainActivity : TauriActivity() {
     private var attachedWebView: WebView? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // Sfondo scuro HUD coerente dietro alle barre di sistema e icone chiare
+        window.decorView.setBackgroundColor(Color.parseColor("#04090f"))
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
+        // Applica il padding nativo per evitare sovrapposizioni tra topbar/input e barre di sistema
+        val rootView = findViewById<View>(android.R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
+            val systemBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                maxOf(systemBars.bottom, ime.bottom),
+            )
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(rootView)
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onWebViewCreate(webView: WebView) {

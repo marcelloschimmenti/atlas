@@ -110,6 +110,7 @@ export interface ChatSalvata {
   creata_il: string;
   aggiornata_il: string;
   messaggi: MessaggioChat[];
+  appunti?: FattoMemoria[];
 }
 
 export interface MemoriaAtlas {
@@ -637,7 +638,8 @@ function withSqliteDbNode<T>(fn: (db: DatabaseSync) => T): T {
         titolo TEXT NOT NULL,
         creata_il TEXT NOT NULL,
         aggiornata_il TEXT NOT NULL,
-        messaggi_json TEXT NOT NULL
+        messaggi_json TEXT NOT NULL,
+        appunti_json TEXT NOT NULL DEFAULT '[]'
       );
       CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(
         chat_id UNINDEXED,
@@ -645,6 +647,10 @@ function withSqliteDbNode<T>(fn: (db: DatabaseSync) => T): T {
         contenuto
       );
     `);
+    const cols = db.prepare("PRAGMA table_info(chat_salvate)").all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === "appunti_json")) {
+      db.exec("ALTER TABLE chat_salvate ADD COLUMN appunti_json TEXT NOT NULL DEFAULT '[]'");
+    }
     return fn(db);
   } finally {
     db.close();
@@ -686,14 +692,27 @@ function writeMemoriaToDbNode(db: DatabaseSync, mem: MemoriaAtlas, migrated?: bo
 
     db.exec("DELETE FROM chat_salvate; DELETE FROM chat_fts;");
     const insChat = db.prepare(
-      "INSERT INTO chat_salvate (id, titolo, creata_il, aggiornata_il, messaggi_json) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO chat_salvate (id, titolo, creata_il, aggiornata_il, messaggi_json, appunti_json) VALUES (?, ?, ?, ?, ?, ?)",
     );
     const insChatFts = db.prepare(
       "INSERT INTO chat_fts (chat_id, titolo, contenuto) VALUES (?, ?, ?)",
     );
     for (const c of clean.chat_salvate) {
-      insChat.run(c.id, c.titolo || "", c.creata_il || "", c.aggiornata_il || "", JSON.stringify(c.messaggi || []));
-      const plain = (c.messaggi || []).map((m) => String(m.text || "").trim()).filter(Boolean).join("\n");
+      const appunti = Array.isArray(c.appunti) ? c.appunti : [];
+      insChat.run(
+        c.id,
+        c.titolo || "",
+        c.creata_il || "",
+        c.aggiornata_il || "",
+        JSON.stringify(c.messaggi || []),
+        JSON.stringify(appunti),
+      );
+      const plain = [
+        ...(c.messaggi || []).map((m) => String(m.text || "").trim()),
+        ...appunti.map((a) => String(a.testo || "").trim()),
+      ]
+        .filter(Boolean)
+        .join("\n");
       insChatFts.run(c.id, c.titolo || "", plain);
     }
 
@@ -750,7 +769,7 @@ function readMemoriaFromDbNode(db: DatabaseSync): MemoriaAtlas {
 
   const chatRows = db
     .prepare(
-      "SELECT id, titolo, creata_il, aggiornata_il, messaggi_json FROM chat_salvate ORDER BY aggiornata_il DESC",
+      "SELECT id, titolo, creata_il, aggiornata_il, messaggi_json, appunti_json FROM chat_salvate ORDER BY aggiornata_il DESC",
     )
     .all() as Array<{
     id: string;
@@ -758,18 +777,26 @@ function readMemoriaFromDbNode(db: DatabaseSync): MemoriaAtlas {
     creata_il: string;
     aggiornata_il: string;
     messaggi_json: string;
+    appunti_json?: string;
   }>;
   const chat_salvate: ChatSalvata[] = chatRows.map((c) => {
     let messaggi: MessaggioChat[] = [];
+    let appunti: FattoMemoria[] = [];
     try {
       messaggi = JSON.parse(c.messaggi_json) as MessaggioChat[];
     } catch { }
+    if (typeof c.appunti_json === "string") {
+      try {
+        appunti = JSON.parse(c.appunti_json) as FattoMemoria[];
+      } catch { }
+    }
     return {
       id: String(c.id),
       titolo: String(c.titolo || ""),
       creata_il: String(c.creata_il || ""),
       aggiornata_il: String(c.aggiornata_il || ""),
       messaggi,
+      appunti,
     };
   });
 
@@ -1754,7 +1781,17 @@ export function installaIntercettoreLog(): void {
 // 7. Annotazioni & Cronologia Chat
 // ============================================================================
 
-/** Aggiunge una nuova annotazione alla memoria a lungo termine. */
+function syncActiveSavedChatNode(memoria: MemoriaAtlas): void {
+  if (!memoria.chat_attiva_id) return;
+  const existing = memoria.chat_salvate.find((item) => item.id === memoria.chat_attiva_id);
+  if (existing) {
+    existing.messaggi = [...(memoria.conversazione || [])];
+    existing.appunti = [...(memoria.fatti || [])];
+    existing.aggiornata_il = formatIsoDateTimeNow();
+  }
+}
+
+/** Aggiunge un nuovo appunto legato alla chat attiva. */
 export function aggiungiFatto(testo: string): FattoMemoria {
   const memoria = caricaMemoria();
   const nuovoId = memoria.fatti.reduce((max, f) => Math.max(max, f.id || 0), 0) + 1;
@@ -1764,6 +1801,7 @@ export function aggiungiFatto(testo: string): FattoMemoria {
     testo: testo.trim(),
   };
   memoria.fatti.push(voce);
+  syncActiveSavedChatNode(memoria);
   salvaMemoria(memoria);
   return voce;
 }
@@ -1773,6 +1811,7 @@ export function eliminaFatto(fattoId: number): boolean {
   const prima = memoria.fatti.length;
   memoria.fatti = memoria.fatti.filter((f) => f.id !== fattoId);
   if (memoria.fatti.length < prima) {
+    syncActiveSavedChatNode(memoria);
     salvaMemoria(memoria);
     return true;
   }
@@ -1790,11 +1829,12 @@ export function troncaConversazione(keepCount: number): MessaggioChat[] {
   const memoria = caricaMemoria();
   const n = Math.max(0, Math.floor(Number(keepCount) || 0));
   memoria.conversazione = memoria.conversazione.slice(0, n);
+  syncActiveSavedChatNode(memoria);
   salvaMemoria(memoria);
   return memoria.conversazione;
 }
 
-function titoloFallback(messaggi: MessaggioChat[]): string {
+function titoloFallback(messaggi: MessaggioChat[], appunti: FattoMemoria[] = []): string {
   for (const msg of messaggi) {
     if (msg.role === "user" && msg.text.trim()) {
       const testo = msg.text.replace(/\s+/g, " ").trim();
@@ -1805,12 +1845,17 @@ function titoloFallback(messaggi: MessaggioChat[]): string {
       return `${taglio}...`;
     }
   }
+  const firstNote = appunti.find((a) => a.testo.trim());
+  if (firstNote) {
+    const testo = firstNote.testo.replace(/\s+/g, " ").trim();
+    return testo.length <= 45 ? testo : `${testo.slice(0, 45)}...`;
+  }
   return "Nuova conversazione";
 }
 
-async function generaTitoloChat(messaggi: MessaggioChat[]): Promise<string> {
-  if (!messaggi.length) return "Nuova conversazione";
-  if (!chiaveValida(ottieniGeminiApiKey())) return titoloFallback(messaggi);
+async function generaTitoloChat(messaggi: MessaggioChat[], appunti: FattoMemoria[] = []): Promise<string> {
+  if (!messaggi.length) return titoloFallback(messaggi, appunti);
+  if (!chiaveValida(ottieniGeminiApiKey())) return titoloFallback(messaggi, appunti);
 
   const estratto = messaggi
     .slice(0, 6)
@@ -1818,7 +1863,7 @@ async function generaTitoloChat(messaggi: MessaggioChat[]): Promise<string> {
     .map((m) => `${m.role === "user" ? "Utente" : "ATLAS"}: ${m.text.replace(/\s+/g, " ").trim().slice(0, 220)}`)
     .join("\n");
 
-  if (!estratto) return "Nuova conversazione";
+  if (!estratto) return titoloFallback(messaggi, appunti);
 
   const istruzione =
     "Genera un titolo sintetico in italiano (massimo 5-6 parole, senza virgolette, senza punto finale e senza emoji) che riassuma l'argomento principale della conversazione.";
@@ -1829,27 +1874,30 @@ async function generaTitoloChat(messaggi: MessaggioChat[]): Promise<string> {
       .replace(/[\r\n]+/g, " ")
       .replace(/^["'«»“”.,:;!?\-\s]+|["'«»“”.,:;!?\-\s]+$/g, "")
       .trim();
-    return titolo ? titolo.slice(0, 60) : titoloFallback(messaggi);
+    return titolo ? titolo.slice(0, 60) : titoloFallback(messaggi, appunti);
   } catch {
-    return titoloFallback(messaggi);
+    return titoloFallback(messaggi, appunti);
   }
 }
 
 async function salvaChatCorrenteInMemoria(memoria: MemoriaAtlas): Promise<ChatSalvata | null> {
   const conversazione = memoria.conversazione || [];
-  if (!conversazione.length) return null;
+  const appunti = memoria.fatti || [];
+  if (!conversazione.length && !appunti.length) return null;
 
   const oraStr = formatIsoDateTimeNow();
   const attivaId = memoria.chat_attiva_id;
   const messaggiCopia = [...conversazione];
+  const appuntiCopia = [...appunti];
 
   if (attivaId) {
     const existing = memoria.chat_salvate.find((item) => item.id === attivaId);
     if (existing) {
       existing.messaggi = messaggiCopia;
+      existing.appunti = appuntiCopia;
       existing.aggiornata_il = oraStr;
       if (!existing.titolo) {
-        existing.titolo = await generaTitoloChat(messaggiCopia);
+        existing.titolo = await generaTitoloChat(messaggiCopia, appuntiCopia);
       }
       return existing;
     }
@@ -1857,10 +1905,11 @@ async function salvaChatCorrenteInMemoria(memoria: MemoriaAtlas): Promise<ChatSa
 
   const nuova: ChatSalvata = {
     id: crypto.randomBytes(6).toString("hex"),
-    titolo: await generaTitoloChat(messaggiCopia),
+    titolo: await generaTitoloChat(messaggiCopia, appuntiCopia),
     creata_il: oraStr,
     aggiornata_il: oraStr,
     messaggi: messaggiCopia,
+    appunti: appuntiCopia,
   };
   memoria.chat_salvate.unshift(nuova);
   return nuova;
@@ -1873,6 +1922,7 @@ function riassuntoChat(chat: ChatSalvata) {
     creata_il: chat.creata_il || "",
     aggiornata_il: chat.aggiornata_il || "",
     count: (chat.messaggi || []).length,
+    appunti_count: (chat.appunti || []).length,
   };
 }
 
@@ -1890,10 +1940,11 @@ export async function biforcaChat(keepCount: number): Promise<MessaggioChat[]> {
 export async function salvaENuovaChat() {
   const memoria = caricaMemoria();
   const salvata = await salvaChatCorrenteInMemoria(memoria);
-  if (!salvata && !memoria.conversazione.length && memoria.chat_attiva_id === null) {
+  if (!salvata && !memoria.conversazione.length && !memoria.fatti.length && memoria.chat_attiva_id === null) {
     return null;
   }
   memoria.conversazione = [];
+  memoria.fatti = [];
   memoria.chat_attiva_id = null;
   salvaMemoria(memoria);
   return salvata ? riassuntoChat(salvata) : null;
@@ -1918,6 +1969,7 @@ export async function apriChatSalvata(chatId: string): Promise<ChatSalvata | nul
   if (memoria.chat_attiva_id !== chatId) {
     await salvaChatCorrenteInMemoria(memoria);
     memoria.conversazione = [...(target.messaggi || [])];
+    memoria.fatti = [...(target.appunti || [])];
     memoria.chat_attiva_id = target.id;
     salvaMemoria(memoria);
   }
@@ -2912,6 +2964,7 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
     memAgg.conversazione.push({ role: "user", text: messaggioUtente, time: oraMsg });
     memAgg.conversazione.push({ role: "model", text: testoPulito, time: oraMsg });
     memAgg.conversazione = memAgg.conversazione.slice(-60);
+    syncActiveSavedChatNode(memAgg);
     salvaMemoria(memAgg);
 
     return {
@@ -3055,6 +3108,7 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
     memAgg.conversazione.push({ role: "user", text: messaggioUtente, time: oraMsg });
     memAgg.conversazione.push({ role: "model", text: testoPulito, time: oraMsg });
     memAgg.conversazione = memAgg.conversazione.slice(-60);
+    syncActiveSavedChatNode(memAgg);
     salvaMemoria(memAgg);
 
     yield {
@@ -3222,7 +3276,7 @@ export function cercaInMemoria(query: string, limit = 20) {
             hits.push({
               kind: "fact",
               id: String(r.id),
-              title: "Annotazione",
+              title: "Appunto",
               snippet: String(r.testo || "").slice(0, 140),
               date: String(r.data || ""),
             });
@@ -3264,7 +3318,7 @@ export function cercaInMemoria(query: string, limit = 20) {
         hits.push({
           kind: "fact",
           id: String(r.id),
-          title: "Annotazione",
+          title: "Appunto",
           snippet: String(r.testo || "").slice(0, 140),
           date: String(r.data || ""),
         });
@@ -4032,7 +4086,7 @@ export async function sincronizzaGoogleDrive(
     factsImported = imp.facts_imported;
     chatsImported = imp.chats_imported;
     keysImported = imp.keys_imported;
-    summary = `Scaricati da Drive: ${factsImported} annotazioni, ${chatsImported} chat, ${keysImported} chiavi.`;
+    summary = `Scaricati da Drive: ${factsImported} appunti, ${chatsImported} chat, ${keysImported} chiavi.`;
   } else if (normAction === "push") {
     const exported = esportaBackupAtlas(cleanPass, includeKeys);
     await uploadDriveFileNode(accessToken, remoteId, exported.content);
@@ -4050,7 +4104,7 @@ export async function sincronizzaGoogleDrive(
     const exported = esportaBackupAtlas(cleanPass, includeKeys);
     await uploadDriveFileNode(accessToken, remoteId, exported.content);
     summary = remoteId
-      ? `Sync completata: uniti ${factsImported} fatti, ${chatsImported} chat, ${keysImported} chiavi.`
+      ? `Sync completata: uniti ${factsImported} appunti, ${chatsImported} chat, ${keysImported} chiavi.`
       : "Primo snapshot caricato su Google Drive.";
   }
 

@@ -169,7 +169,7 @@ pub fn format_time_now() -> String {
     Local::now().format("%H:%M").to_string()
 }
 
-fn titolo_fallback(messaggi: &[MessaggioChat]) -> String {
+fn titolo_fallback(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> String {
     for msg in messaggi {
         if msg.role == "user" && !msg.text.trim().is_empty() {
             let testo: String = msg.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -185,6 +185,14 @@ fn titolo_fallback(messaggi: &[MessaggioChat]) -> String {
             return format!("{slice}...");
         }
     }
+    if let Some(first) = appunti.iter().find(|f| !f.testo.trim().is_empty()) {
+        let testo: String = first.testo.split_whitespace().collect::<Vec<_>>().join(" ");
+        if testo.chars().count() <= 45 {
+            return testo;
+        }
+        let slice: String = testo.chars().take(45).collect();
+        return format!("{slice}...");
+    }
     "Nuova conversazione".to_string()
 }
 
@@ -199,8 +207,14 @@ fn riassunto_chat(chat: &ChatSalvata, includi_messaggi: bool) -> ChatSalvataMeta
         creata_il: chat.creata_il.clone(),
         aggiornata_il: chat.aggiornata_il.clone(),
         count: chat.messaggi.len(),
+        appunti_count: chat.appunti.len(),
         messaggi: if includi_messaggi {
             Some(chat.messaggi.clone())
+        } else {
+            None
+        },
+        appunti: if includi_messaggi {
+            Some(chat.appunti.clone())
         } else {
             None
         },
@@ -253,13 +267,19 @@ fn make_snippet(text: &str, query: &str, max_chars: usize) -> String {
     format!("{slice}...")
 }
 
-fn chat_plain_content(messaggi: &[MessaggioChat]) -> String {
-    messaggi
+fn chat_plain_content(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> String {
+    let mut parts: Vec<&str> = messaggi
         .iter()
         .map(|m| m.text.trim())
         .filter(|t| !t.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    for f in appunti {
+        let t = f.testo.trim();
+        if !t.is_empty() {
+            parts.push(t);
+        }
+    }
+    parts.join("\n")
 }
 
 // ============================================================================
@@ -301,7 +321,8 @@ fn open_connection(db_path: &Path) -> AtlasResult<Connection> {
             titolo TEXT NOT NULL,
             creata_il TEXT NOT NULL,
             aggiornata_il TEXT NOT NULL,
-            messaggi_json TEXT NOT NULL
+            messaggi_json TEXT NOT NULL,
+            appunti_json TEXT NOT NULL DEFAULT '[]'
         );
         CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(
             chat_id UNINDEXED,
@@ -311,6 +332,24 @@ fn open_connection(db_path: &Path) -> AtlasResult<Connection> {
         ",
     )
     .map_err(|e| AtlasError::Messaggio(format!("Errore inizializzazione schema SQLite: {e}")))?;
+
+    // Migrazione incrementale sicura per DB esistenti senza colonna `appunti_json`
+    let has_appunti_col = conn
+        .prepare("PRAGMA table_info(chat_salvate)")
+        .ok()
+        .and_then(|mut stmt| {
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .ok()?;
+            Some(rows.flatten().any(|name| name == "appunti_json"))
+        })
+        .unwrap_or(false);
+    if !has_appunti_col {
+        let _ = conn.execute(
+            "ALTER TABLE chat_salvate ADD COLUMN appunti_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+    }
     Ok(conn)
 }
 
@@ -450,12 +489,13 @@ impl MemoriaStore {
             .map_err(|e| AtlasError::Messaggio(format!("Errore pulizia chat SQLite: {e}")))?;
         for chat in &mem.chat_salvate {
             let msg_json = serde_json::to_string(&chat.messaggi)?;
+            let appunti_json = serde_json::to_string(&chat.appunti)?;
             tx.execute(
-                "INSERT INTO chat_salvate (id, titolo, creata_il, aggiornata_il, messaggi_json) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![chat.id, chat.titolo, chat.creata_il, chat.aggiornata_il, msg_json],
+                "INSERT INTO chat_salvate (id, titolo, creata_il, aggiornata_il, messaggi_json, appunti_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![chat.id, chat.titolo, chat.creata_il, chat.aggiornata_il, msg_json, appunti_json],
             )
             .map_err(|e| AtlasError::Messaggio(format!("Errore salvataggio chat SQLite: {e}")))?;
-            let content = chat_plain_content(&chat.messaggi);
+            let content = chat_plain_content(&chat.messaggi, &chat.appunti);
             tx.execute(
                 "INSERT INTO chat_fts (chat_id, titolo, contenuto) VALUES (?1, ?2, ?3)",
                 params![chat.id, chat.titolo, content],
@@ -523,7 +563,7 @@ impl MemoriaStore {
 
         let mut chat_salvate = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT id, titolo, creata_il, aggiornata_il, messaggi_json FROM chat_salvate ORDER BY aggiornata_il DESC",
+            "SELECT id, titolo, creata_il, aggiornata_il, messaggi_json, appunti_json FROM chat_salvate ORDER BY aggiornata_il DESC",
         ) {
             if let Ok(rows) = stmt.query_map([], |row| {
                 let id: String = row.get(0)?;
@@ -531,13 +571,16 @@ impl MemoriaStore {
                 let creata_il: String = row.get(2)?;
                 let aggiornata_il: String = row.get(3)?;
                 let msg_json: String = row.get(4)?;
+                let appunti_json: String = row.get(5)?;
                 let messaggi = serde_json::from_str::<Vec<MessaggioChat>>(&msg_json).unwrap_or_default();
+                let appunti = serde_json::from_str::<Vec<FattoMemoria>>(&appunti_json).unwrap_or_default();
                 Ok(ChatSalvata {
                     id,
                     titolo,
                     creata_il,
                     aggiornata_il,
                     messaggi,
+                    appunti,
                 })
             }) {
                 for c in rows.flatten() {
@@ -839,6 +882,7 @@ impl MemoriaStore {
             testo: testo.trim().to_string(),
         };
         mem.fatti.push(voce.clone());
+        Self::sync_attiva_se_presente(&mut mem);
         self.salva(mem);
         voce
     }
@@ -848,6 +892,7 @@ impl MemoriaStore {
         let prima = mem.fatti.len();
         mem.fatti.retain(|f| f.id != fatto_id);
         if mem.fatti.len() < prima {
+            Self::sync_attiva_se_presente(&mut mem);
             self.salva(mem);
             true
         } else {
@@ -856,6 +901,17 @@ impl MemoriaStore {
     }
 
     // --- Conversazione & Chat Salvate ---
+
+    fn sync_attiva_se_presente(mem: &mut MemoriaAtlas) {
+        let Some(attiva_id) = mem.chat_attiva_id.as_deref() else {
+            return;
+        };
+        if let Some(existing) = mem.chat_salvate.iter_mut().find(|c| c.id == attiva_id) {
+            existing.messaggi = mem.conversazione.clone();
+            existing.appunti = mem.fatti.clone();
+            existing.aggiornata_il = format_iso_date_time_now();
+        }
+    }
 
     pub fn cancella_conversazione(&self) {
         let mut mem = self.carica();
@@ -867,21 +923,24 @@ impl MemoriaStore {
     pub fn tronca_conversazione(&self, keep_count: usize) {
         let mut mem = self.carica();
         mem.conversazione.truncate(keep_count);
+        Self::sync_attiva_se_presente(&mut mem);
         self.salva(mem);
     }
 
     fn salva_chat_corrente(mem: &mut MemoriaAtlas) -> Option<ChatSalvata> {
-        if mem.conversazione.is_empty() {
+        if mem.conversazione.is_empty() && mem.fatti.is_empty() {
             return None;
         }
         let ora_str = format_iso_date_time_now();
         let copia = mem.conversazione.clone();
+        let appunti_copia = mem.fatti.clone();
         if let Some(attiva_id) = mem.chat_attiva_id.clone() {
             if let Some(existing) = mem.chat_salvate.iter_mut().find(|c| c.id == attiva_id) {
                 existing.messaggi = copia.clone();
+                existing.appunti = appunti_copia.clone();
                 existing.aggiornata_il = ora_str;
                 if existing.titolo.trim().is_empty() {
-                    existing.titolo = titolo_fallback(&copia);
+                    existing.titolo = titolo_fallback(&copia, &appunti_copia);
                 }
                 return Some(existing.clone());
             }
@@ -889,10 +948,11 @@ impl MemoriaStore {
 
         let nuova = ChatSalvata {
             id: Uuid::new_v4().simple().to_string().chars().take(12).collect(),
-            titolo: titolo_fallback(&copia),
+            titolo: titolo_fallback(&copia, &appunti_copia),
             creata_il: ora_str.clone(),
             aggiornata_il: ora_str,
             messaggi: copia,
+            appunti: appunti_copia,
         };
         mem.chat_salvate.insert(0, nuova.clone());
         Some(nuova)
@@ -910,13 +970,18 @@ impl MemoriaStore {
     pub fn nuova_chat(&self) -> NewChatResponse {
         let mut mem = self.carica();
         let salvata = Self::salva_chat_corrente(&mut mem);
-        if salvata.is_none() && mem.conversazione.is_empty() && mem.chat_attiva_id.is_none() {
+        if salvata.is_none()
+            && mem.conversazione.is_empty()
+            && mem.fatti.is_empty()
+            && mem.chat_attiva_id.is_none()
+        {
             return NewChatResponse {
                 ok: true,
                 salvata: None,
             };
         }
         mem.conversazione.clear();
+        mem.fatti.clear();
         mem.chat_attiva_id = None;
         self.salva(mem);
         NewChatResponse {
@@ -948,6 +1013,7 @@ impl MemoriaStore {
         if mem.chat_attiva_id.as_deref() != Some(chat_id) {
             Self::salva_chat_corrente(&mut mem);
             mem.conversazione = chat.messaggi.clone();
+            mem.fatti = chat.appunti.clone();
             mem.chat_attiva_id = Some(chat.id.clone());
             self.salva(mem);
         }
@@ -997,6 +1063,7 @@ impl MemoriaStore {
             let drain_len = mem.conversazione.len() - 60;
             mem.conversazione.drain(0..drain_len);
         }
+        Self::sync_attiva_se_presente(&mut mem);
         self.salva(mem);
     }
 
@@ -1078,7 +1145,7 @@ impl MemoriaStore {
                         hits.push(MemorySearchHit {
                             kind: "fact".to_string(),
                             id: id.to_string(),
-                            title: "Annotazione".to_string(),
+                            title: "Appunto".to_string(),
                             snippet: make_snippet(&testo, &clean_q, 140),
                             date: data,
                         });
@@ -1102,7 +1169,7 @@ impl MemoriaStore {
                         hits.push(MemorySearchHit {
                             kind: "fact".to_string(),
                             id: id.to_string(),
-                            title: "Annotazione".to_string(),
+                            title: "Appunto".to_string(),
                             snippet: make_snippet(&testo, &clean_q, 140),
                             date: data,
                         });
@@ -1143,7 +1210,7 @@ impl MemoriaStore {
             if !chat_found {
                 let like_pat = format!("%{}%", clean_q.replace('%', "\\%").replace('_', "\\_"));
                 if let Ok(mut stmt) = conn.prepare(
-                    "SELECT id, titolo, aggiornata_il, messaggi_json FROM chat_salvate WHERE titolo LIKE ?1 ESCAPE '\\' OR messaggi_json LIKE ?1 ESCAPE '\\' ORDER BY aggiornata_il DESC LIMIT ?2",
+                    "SELECT id, titolo, aggiornata_il, messaggi_json, appunti_json FROM chat_salvate WHERE titolo LIKE ?1 ESCAPE '\\' OR messaggi_json LIKE ?1 ESCAPE '\\' OR appunti_json LIKE ?1 ESCAPE '\\' ORDER BY aggiornata_il DESC LIMIT ?2",
                 ) {
                     if let Ok(rows) = stmt.query_map(params![like_pat, remaining as i64], |row| {
                         Ok((
@@ -1151,11 +1218,13 @@ impl MemoriaStore {
                             row.get::<_, String>(1)?,
                             row.get::<_, String>(2)?,
                             row.get::<_, String>(3)?,
+                            row.get::<_, String>(4)?,
                         ))
                     }) {
-                        for (id, titolo, data, msg_json) in rows.flatten() {
+                        for (id, titolo, data, msg_json, appunti_json) in rows.flatten() {
                             let msgs = serde_json::from_str::<Vec<MessaggioChat>>(&msg_json).unwrap_or_default();
-                            let plain = chat_plain_content(&msgs);
+                            let appunti = serde_json::from_str::<Vec<FattoMemoria>>(&appunti_json).unwrap_or_default();
+                            let plain = chat_plain_content(&msgs, &appunti);
                             hits.push(MemorySearchHit {
                                 kind: "chat".to_string(),
                                 id,
@@ -1490,13 +1559,16 @@ mod tests {
         let new_res = store.nuova_chat();
         let saved_id = new_res.salvata.expect("chat salvata").id;
         assert!(store.get_memory_payload().conversazione.is_empty());
+        assert!(store.get_memory_payload().fatti.is_empty());
 
         let elenco = store.ottieni_chat_salvate();
         assert_eq!(elenco.chats.len(), 1);
+        assert_eq!(elenco.chats[0].appunti_count, 1);
 
         let open_res = store.apri_chat_salvata(&saved_id);
         assert!(open_res.ok);
         assert_eq!(store.get_memory_payload().conversazione.len(), 2);
+        assert_eq!(store.get_memory_payload().fatti.len(), 1);
 
         store.biforca_chat(1);
         assert_eq!(store.get_memory_payload().conversazione.len(), 1);
@@ -1506,6 +1578,53 @@ mod tests {
 
         assert!(store.elimina_chat_salvata(&saved_id));
         assert!(store.ottieni_chat_salvate().chats.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_appunti_legati_alle_singole_chat() {
+        let dir = temp_test_dir();
+        let store = MemoriaStore::new(&dir);
+
+        // Chat A: aggiunge un appunto e un turno
+        store.aggiungi_fatto("Appunto esclusivo Chat A");
+        store.registra_turno_chat("Domanda A", "Risposta A");
+        let new_a = store.nuova_chat();
+        let chat_a_id = new_a.salvata.expect("Chat A salvata").id;
+
+        // Dopo Nuova Chat, gli appunti attivi devono essere vuoti
+        assert!(store.get_memory_payload().fatti.is_empty());
+        assert!(store.get_memory_payload().conversazione.is_empty());
+
+        // Chat B: aggiunge un appunto diverso e un turno diverso
+        store.aggiungi_fatto("Appunto esclusivo Chat B");
+        store.registra_turno_chat("Domanda B", "Risposta B");
+
+        // Riaprendo Chat A: Chat B viene salvata automaticamente e tornano messaggi + appunti di A
+        let open_a = store.apri_chat_salvata(&chat_a_id);
+        assert!(open_a.ok);
+        let mem_a = store.get_memory_payload();
+        assert_eq!(mem_a.fatti.len(), 1);
+        assert_eq!(mem_a.fatti[0].testo, "Appunto esclusivo Chat A");
+        assert_eq!(mem_a.conversazione[0].text, "Domanda A");
+
+        // Anche FTS5 trova gli appunti nella Chat B salvata e chiusa
+        let search_b = store.search_memory("esclusivo Chat B", 10);
+        assert!(search_b.hits.iter().any(|h| h.kind == "chat"));
+
+        // Trova Chat B nell'archivio e la riapre verificando il ripristino degli appunti di B
+        let chat_b_id = store
+            .ottieni_chat_salvate()
+            .chats
+            .into_iter()
+            .find(|c| c.id != chat_a_id)
+            .expect("Chat B archiviata")
+            .id;
+        let open_b = store.apri_chat_salvata(&chat_b_id);
+        assert!(open_b.ok);
+        assert_eq!(open_b.chat.and_then(|c| c.appunti).unwrap_or_default().len(), 1);
+        assert_eq!(store.get_memory_payload().fatti[0].testo, "Appunto esclusivo Chat B");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1549,12 +1668,15 @@ mod tests {
         src.aggiungi_fatto("Prenotare tagliando auto venerdì");
         src.registra_turno_chat("Ricordami cosa comprare per la spesa", "Latte, caffè e pane.");
         src.nuova_chat();
+        src.aggiungi_fatto("Appunto attivo post-archiviazione");
 
-        // Ricerca FTS5 su annotazioni e chat
-        let res_fact = src.search_memory("tagliando", 10);
+        // Ricerca FTS5 su appunti attivi e chat salvate (inclusi i loro appunti)
+        let res_fact = src.search_memory("archiviazione", 10);
         assert!(res_fact.hits.iter().any(|h| h.kind == "fact"));
         let res_chat = src.search_memory("caffè", 10);
         assert!(res_chat.hits.iter().any(|h| h.kind == "chat"));
+        let res_chat_note = src.search_memory("tagliando", 10);
+        assert!(res_chat_note.hits.iter().any(|h| h.kind == "chat"));
 
         // Export cifrato con chiavi
         let exported = src

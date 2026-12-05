@@ -61,11 +61,10 @@ export interface ModoTemaOption {
 export const LAYOUTS_HUD: LayoutHudOption[] = [
   {
     id: "classic",
-    nome: "Classico 3 Colonne",
-    desc: "Annotazioni a sinistra, Nucleo al centro",
+    nome: "Classico Bicolonna",
+    desc: "Nucleo a sinistra, Chat a destra",
     wfClass: "wf-classic",
     blocks: [
-      { area: "w1", label: "MEM" },
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
     ],
@@ -73,43 +72,39 @@ export const LAYOUTS_HUD: LayoutHudOption[] = [
   {
     id: "command",
     nome: "Plancia Orizzontale",
-    desc: "Nucleo + Chat sopra, Annotazioni sotto",
+    desc: "Nucleo e Chat affiancati",
     wfClass: "wf-gold",
     blocks: [
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
-      { area: "w1", label: "MEM" },
     ],
   },
   {
     id: "terminal",
-    nome: "Terminale Centrale",
-    desc: "Chat al centro, Nucleo e Annotazioni ai lati",
+    nome: "Terminale Espanso",
+    desc: "Nucleo compatto a sinistra, Chat estesa",
     wfClass: "wf-quantum",
     blocks: [
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
-      { area: "w1", label: "MEM" },
     ],
   },
   {
     id: "tower",
-    nome: "Torre Bicolonna",
-    desc: "Nucleo+Chat a sinistra, Annotazioni a destra",
+    nome: "Torre Verticale",
+    desc: "Nucleo compatto sopra, Chat sotto",
     wfClass: "wf-ultron",
     blocks: [
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
-      { area: "w1", label: "MEM" },
     ],
   },
   {
     id: "overview",
-    nome: "Dashboard Top",
-    desc: "Annotazioni in alto, Nucleo+Chat sotto",
+    nome: "Dashboard Panoramica",
+    desc: "Nucleo a sinistra, Chat panoramica a destra",
     wfClass: "wf-aether",
     blocks: [
-      { area: "w1", label: "MEM" },
       { area: "core", isCore: true },
       { area: "chat", label: "CHAT" },
     ],

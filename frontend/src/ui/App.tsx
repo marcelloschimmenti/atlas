@@ -149,6 +149,7 @@ export function App() {
   // Stato Chat & Annotazioni
   const [messages, setMessages] = useState<MessaggioChat[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [streamStatus, setStreamStatus] = useState("");
   const [facts, setFacts] = useState<FattoMemoria[]>([]);
 
   // Stato Telemetria & Meteo
@@ -660,6 +661,7 @@ export function App() {
         { id: streamId, role: "model", text: "", time: nowTimeHHMM() },
       ]);
       setIsStreaming(true);
+      setStreamStatus("Sto elaborando...");
       setOrbState("thinking");
       setOrbLabel("Sto elaborando...");
 
@@ -667,8 +669,15 @@ export function App() {
       let fullReply = "";
       try {
         await getTransport().streamChat(text, weather, (evt) => {
-          if (evt.type === "meta") {
+          if (evt.type === "status" && evt.text) {
+            setStreamStatus(evt.text);
+            setOrbLabel(evt.text);
+          } else if (evt.type === "meta") {
             fontiMeta = evt.fonti || [];
+            if (fontiMeta.length > 0) {
+              setStreamStatus("Sintesi delle fonti web...");
+              setOrbLabel("Sintesi delle fonti web...");
+            }
           } else if (evt.type === "delta" && evt.text) {
             fullReply += evt.text;
             setMessages((prev) =>
@@ -702,6 +711,7 @@ export function App() {
         addClientNotification("error", "Chat AI", msg);
       } finally {
         setIsStreaming(false);
+        setStreamStatus("");
         setOrbState("idle");
         setOrbLabel("Pronto!");
       }
@@ -713,7 +723,11 @@ export function App() {
     const data = await getTransport().openSavedChat(chatId);
     const conv = data.chat?.messaggi || [];
     setMessages(conv.length > 0 ? conv : [{ role: "model", text: "Chat caricata. Come posso aiutarti?", time: nowTimeHHMM() }]);
-  }, []);
+    if (data.chat?.appunti) {
+      setFacts(data.chat.appunti);
+    }
+    await loadMemory(false);
+  }, [loadMemory]);
 
   // Context dati condivisi per tutti i plugin modulari
   const pluginDataContext = useMemo<AtlasPluginDataContext>(
@@ -834,20 +848,22 @@ export function App() {
         onOpenShutdown={() => setShutdownOpen(true)}
       />
 
-      <main className="hud-grid">
-        <section className="panel-col left-col" id="left-col">
-          {sidebarPlugins.map((plugin) => {
-            const PluginComp = plugin.render;
-            return (
-              <PluginComp
-                key={plugin.id}
-                isOpen={true}
-                onClose={() => {}}
-                onOpenPlugin={(id) => setActivePluginModal(id)}
-              />
-            );
-          })}
-        </section>
+      <main className={`hud-grid${sidebarPlugins.length === 0 ? " no-sidebar" : ""}`}>
+        {sidebarPlugins.length > 0 && (
+          <section className="panel-col left-col" id="left-col">
+            {sidebarPlugins.map((plugin) => {
+              const PluginComp = plugin.render;
+              return (
+                <PluginComp
+                  key={plugin.id}
+                  isOpen={true}
+                  onClose={() => {}}
+                  onOpenPlugin={(id) => setActivePluginModal(id)}
+                />
+              );
+            })}
+          </section>
+        )}
 
         <HoloOrb
           orbState={orbState}
@@ -884,21 +900,26 @@ export function App() {
           messages={messages}
           aiControlsEnabled={aiControlsEnabled}
           isStreaming={isStreaming}
+          streamStatus={streamStatus}
           onSendMessage={sendMessage}
           onNewChat={async () => {
             try {
               await getTransport().newChat();
+              setFacts([]);
+              await loadMemory(false);
               setMessages([{ role: "model", text: "Nuova chat avviata. Come posso aiutarti?", time: nowTimeHHMM(), isSystem: true }]);
             } catch { }
           }}
           onOpenSavedChats={() => setChatsOpen(true)}
+          onOpenNotes={() => setActivePluginModal("annotations")}
+          notesCount={facts.length}
           onClearChat={async () => {
             try {
               await getTransport().clearChat();
               setMessages([
                 {
                   role: "model",
-                  text: "Cronologia conversazione azzerata. La memoria a lungo termine è intatta.",
+                  text: "Cronologia conversazione azzerata.",
                   time: nowTimeHHMM(),
                   isSystem: true,
                 },

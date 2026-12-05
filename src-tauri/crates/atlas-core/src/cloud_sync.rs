@@ -929,7 +929,7 @@ impl CloudSyncService {
                 chats_imported = imp.chats_imported;
                 keys_imported = imp.keys_imported;
                 format!(
-                    "Scaricati da Drive: {facts_imported} annotazioni, {chats_imported} chat, {keys_imported} chiavi."
+                    "Scaricati da Drive: {facts_imported} appunti, {chats_imported} chat, {keys_imported} chiavi."
                 )
             }
             "push" => {
@@ -955,7 +955,7 @@ impl CloudSyncService {
                     .await?;
                 if remote_id.is_some() {
                     format!(
-                        "Sync completata: uniti {facts_imported} fatti, {chats_imported} chat, {keys_imported} chiavi."
+                        "Sync completata: uniti {facts_imported} appunti, {chats_imported} chat, {keys_imported} chiavi."
                     )
                 } else {
                     "Primo snapshot caricato su Google Drive.".to_string()

@@ -83,7 +83,9 @@ export function SavedChatsModal({ isOpen, onClose, onOpenChat }: SavedChatsModal
                 <div className="saved-chat-info">
                   <span className="saved-chat-title">{c.titolo || "Conversazione"}</span>
                   <small className="saved-chat-meta">
-                    {`${c.aggiornata_il || c.creata_il || ""} · ${c.count || 0} msg${isCurrent ? " · Aperta" : ""}`}
+                    {`${c.aggiornata_il || c.creata_il || ""} · ${c.count || 0} msg${
+                      c.appunti_count ? ` · ${c.appunti_count} appunti` : ""
+                    }${isCurrent ? " · Aperta" : ""}`}
                   </small>
                 </div>
                 <div className="voice-actions">

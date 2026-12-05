@@ -124,7 +124,7 @@ body {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  padding: 12px 20px;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) 12px calc(20px + env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--cyan-dim);
   background: rgba(4, 11, 19, 0.85);
   backdrop-filter: blur(10px);
@@ -2017,6 +2017,191 @@ body.mode-light .ctrl-btn.btn-danger {
   border: 1px solid rgba(245, 158, 11, 0.35);
 }
 
+/* Animazione di attesa olografica coerente con lo stile HUD di ATLAS */
+.msg.atlas.msg-thinking {
+  position: relative;
+  overflow: hidden;
+  padding: 11px 16px;
+  border-color: var(--cyan);
+  background: linear-gradient(135deg, rgba(0, 229, 255, 0.14), rgba(14, 165, 233, 0.06));
+  box-shadow: 0 0 18px var(--cyan-dim), inset 0 0 12px var(--cyan-dim);
+}
+
+.msg.atlas.msg-thinking::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: atlas-thinking-sweep 2.1s ease-in-out infinite;
+  pointer-events: none;
+}
+
+body.mode-light .msg.atlas.msg-thinking {
+  background: linear-gradient(135deg, rgba(2, 132, 199, 0.12), rgba(14, 165, 233, 0.05));
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08), inset 0 0 10px var(--cyan-dim);
+}
+
+.msg-thinking-indicator {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 28px;
+}
+
+.msg-thinking-orb {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid var(--cyan-dim);
+  background: radial-gradient(circle, var(--cyan-dim) 0%, transparent 72%);
+  box-shadow: 0 0 12px var(--cyan-dim);
+}
+
+.msg-thinking-orb::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--cyan);
+  border-right-color: var(--blue);
+  animation: atlas-thinking-spin 1.4s linear infinite;
+}
+
+.msg-thinking-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+
+.msg-thinking-bars span {
+  display: block;
+  width: 2px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--cyan);
+  box-shadow: 0 0 6px var(--cyan);
+  transform-origin: center;
+  animation: atlas-thinking-bar 1.05s ease-in-out infinite;
+}
+
+.msg-thinking-bars span:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.msg-thinking-bars span:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+.msg-thinking-bars span:nth-child(4) {
+  animation-delay: 0.42s;
+}
+
+.msg-thinking-bars span:nth-child(5) {
+  animation-delay: 0.56s;
+}
+
+.msg-thinking-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.7px;
+  color: var(--cyan);
+}
+
+.msg-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+}
+
+.msg-thinking-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--cyan);
+  opacity: 0.25;
+  animation: atlas-thinking-dot 1.2s ease-in-out infinite;
+}
+
+.msg-thinking-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.msg-thinking-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes atlas-thinking-bar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes atlas-thinking-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes atlas-thinking-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.22;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes atlas-thinking-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  65%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg.atlas.msg-thinking::after,
+  .msg-thinking-orb::after {
+    animation: none;
+  }
+  .msg-thinking-bars span,
+  .msg-thinking-dots span {
+    animation-duration: 2.2s;
+  }
+}
+
 .msg-time {
   display: block;
   font-size: 0.72rem;
@@ -2765,6 +2950,24 @@ body.mode-light .settings-status.err {
   body.layout-overview .memory-list {
     max-height: 120px;
   }
+
+  /* Layout senza sidebar laterale (Appunti spostati in modale chat) */
+  .hud-grid.no-sidebar,
+  body.layout-terminal .hud-grid.no-sidebar,
+  body.layout-command .hud-grid.no-sidebar,
+  body.layout-overview .hud-grid.no-sidebar {
+    grid-template-columns: minmax(320px, 0.95fr) minmax(420px, 1.35fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "core chat";
+  }
+
+  body.layout-tower .hud-grid.no-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas:
+      "core"
+      "chat";
+  }
 }
 
 /* ========================================================================== */
@@ -3212,7 +3415,7 @@ body.mode-light .weather-suggestions {
 
   .hud-grid {
     grid-template-columns: minmax(0, 1fr);
-    padding: 10px;
+    padding: 10px calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
     gap: 12px;
     width: 100%;
     max-width: 100%;
@@ -3322,7 +3525,7 @@ body.mode-light .weather-suggestions {
 
 @media (max-width: 600px) {
   .topbar {
-    padding: 8px 12px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 8px calc(12px + env(safe-area-inset-left, 0px));
   }
 
   .brand-title {
@@ -3349,7 +3552,7 @@ body.mode-light .weather-suggestions {
 
   .notif-dropdown {
     position: fixed;
-    top: 56px;
+    top: calc(56px + env(safe-area-inset-top, 0px));
     left: 10px;
     right: 10px;
     width: auto;
@@ -3694,4 +3897,94 @@ body.mode-light .storage-section select {
 
 .cloud-url-hint {
   word-break: break-all;
+}
+
+/* ========================================================================== */
+/* 16. Modale Appunti per Chat & Badge Pulsante Header                        */
+/* ========================================================================== */
+
+.chat-notes-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--cyan);
+  color: #02101a;
+  font-family: var(--font-display);
+  font-size: 0.66rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.notes-modal-card {
+  max-width: 540px;
+  max-height: 82vh;
+  overflow: hidden;
+}
+
+.notes-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.notes-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.notes-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notes-add-form input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(6, 14, 26, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
+  outline: none;
+}
+
+.notes-add-form input:focus {
+  border-color: var(--cyan);
+}
+
+body.mode-light .notes-add-form input {
+  background: #ffffff;
+  color: var(--text);
+}
+
+.notes-modal-list {
+  flex: 1 1 auto;
+  min-height: 140px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.memory-item-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.memory-item-date {
+  font-size: 0.7rem;
+  color: var(--text-dim);
 }

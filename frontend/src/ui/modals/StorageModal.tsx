@@ -209,7 +209,7 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
       await onRestored(res.keys_imported);
       setFeedbackKind("ok");
       setFeedbackMsg(
-        `Ripristino completato (${res.mode === "replace" ? "sostituzione" : "unione"}): ${res.facts_imported} annotazioni, ${res.chats_imported} chat, ${res.keys_imported} chiavi.`,
+        `Ripristino completato (${res.mode === "replace" ? "sostituzione" : "unione"}): ${res.facts_imported} appunti, ${res.chats_imported} chat, ${res.keys_imported} chiavi.`,
       );
       setImportContent("");
       setImportFileName("");
@@ -392,7 +392,7 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
               <div className="storage-stat-item">
                 <span className="storage-stat-lbl">Dati Salvati</span>
                 <strong className="storage-stat-val">
-                  {`${status.facts_count} note · ${status.saved_chats_count} chat · ${status.protected_keys_count} chiavi`}
+                  {`${status.facts_count} appunti · ${status.saved_chats_count} chat · ${status.protected_keys_count} chiavi`}
                 </strong>
               </div>
               <div className="storage-stat-item">
@@ -626,8 +626,8 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cerca in annotazioni e chat salvate..."
-              aria-label="Cerca in annotazioni e chat salvate"
+              placeholder="Cerca in appunti e chat salvate..."
+              aria-label="Cerca in appunti e chat salvate"
             />
             <button type="submit" className="small-btn" disabled={searching}>
               {searching ? "..." : "Cerca"}
@@ -641,7 +641,7 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                 searchHits.map((hit, idx) => (
                   <li key={`${hit.kind}-${hit.id}-${idx}`} className="storage-hit-item">
                     <div className="storage-hit-head">
-                      <span className="storage-hit-kind">{hit.kind === "chat" ? "CHAT" : "NOTA"}</span>
+                      <span className="storage-hit-kind">{hit.kind === "chat" ? "CHAT" : "APPUNTO"}</span>
                       <strong className="storage-hit-title">{hit.title}</strong>
                       <span className="storage-hit-date">{hit.date}</span>
                     </div>

@@ -29,7 +29,9 @@ export interface ChatSalvataMeta {
   creata_il?: string;
   aggiornata_il?: string;
   count?: number;
+  appunti_count?: number;
   messaggi?: MessaggioChat[];
+  appunti?: FattoMemoria[];
 }
 
 export interface FattoMemoria {
@@ -69,7 +71,7 @@ export interface CatalogoModelliAi {
 }
 
 export interface StreamEvent {
-  type: "meta" | "delta" | "done" | "error";
+  type: "meta" | "status" | "delta" | "done" | "error";
   text?: string;
   risposta?: string;
   fonti?: FonteWeb[];

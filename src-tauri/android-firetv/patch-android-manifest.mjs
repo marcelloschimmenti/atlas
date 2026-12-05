@@ -231,6 +231,10 @@ function runSelfCheck() {
   if (!fs.existsSync(MAIN_ACTIVITY_SRC)) {
     throw new Error(`MainActivity.kt mancante: ${MAIN_ACTIVITY_SRC}`);
   }
+  const mainActivitySource = fs.readFileSync(MAIN_ACTIVITY_SRC, "utf-8");
+  if (!mainActivitySource.includes("setOnApplyWindowInsetsListener")) {
+    throw new Error("MainActivity.kt deve gestire WindowInsets tramite setOnApplyWindowInsetsListener.");
+  }
 
   for (const rel of STATIC_ICON_FILES) {
     const full = path.join(ANDROID_RES_SRC_DIR, rel);

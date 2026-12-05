@@ -438,9 +438,9 @@ impl AtlasCore {
         if mem.fatti.is_empty() {
             cards.push(CarCardItem {
                 id: "appunti-vuoti".to_string(),
-                titolo: "Annotazioni".to_string(),
-                sottotitolo: "Nessun appunto memorizzato finora".to_string(),
-                prompt: Some("Leggi le mie annotazioni".to_string()),
+                titolo: "Appunti".to_string(),
+                sottotitolo: "Nessun appunto memorizzato in questa chat".to_string(),
+                prompt: Some("Leggi i miei appunti".to_string()),
             });
         } else {
             for fatto in mem.fatti.iter().rev().take(3) {

@@ -3,7 +3,7 @@
  *
  * Gestisce l'invio di messaggi in streaming SSE, l'input vocale (Web Speech API),
  * le azioni su ogni messaggio (copia, modifica, rigenerazione, fork, TTS,
- * salvataggio in annotazioni, export Markdown/PDF) e la cronologia chat.
+ * salvataggio in appunti, export Markdown/PDF) e la cronologia chat.
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -33,9 +33,12 @@ export interface ChatPanelProps {
   messages: MessaggioChat[];
   aiControlsEnabled: boolean;
   isStreaming: boolean;
+  streamStatus?: string;
   onSendMessage: (text: string) => Promise<void> | void;
   onNewChat: () => void;
   onOpenSavedChats: () => void;
+  onOpenNotes: () => void;
+  notesCount: number;
   onClearChat: () => void;
   onEditMessage: (msgIndex: number, newText: string) => void;
   onRegenerateMessage: (msgIndex: number) => void;
@@ -120,9 +123,12 @@ export function ChatPanel({
   messages,
   aiControlsEnabled,
   isStreaming,
+  streamStatus,
   onSendMessage,
   onNewChat,
   onOpenSavedChats,
+  onOpenNotes,
+  notesCount,
   onClearChat,
   onEditMessage,
   onRegenerateMessage,
@@ -258,6 +264,17 @@ export function ChatPanel({
             <button
               type="button"
               className="small-btn"
+              id="btn-chat-notes"
+              title="Appunti di questa chat"
+              onClick={onOpenNotes}
+            >
+              <IconNotes />
+              <span className="btn-label">Appunti</span>
+              {notesCount > 0 && <span className="chat-notes-badge">{notesCount}</span>}
+            </button>
+            <button
+              type="button"
+              className="small-btn"
               id="btn-clear-chat-widget"
               title="Azzera chat corrente"
               disabled={!aiControlsEnabled}
@@ -277,13 +294,37 @@ export function ChatPanel({
             const isUser = m.role === "user";
             const fonti = m.fonti || [];
             const isEditing = editingIdx === idx;
+            const isStreamingMsg = !isUser && Boolean(m.id?.startsWith("stream-"));
+            const isPendingReply = isStreamingMsg && !m.text.trim();
             return (
               <div
                 key={m.id || `${idx}-${m.time}`}
-                className={`msg ${isUser ? "user" : "atlas"}${m.isSystem ? " msg-system" : ""}`}
+                className={`msg ${isUser ? "user" : "atlas"}${m.isSystem ? " msg-system" : ""}${isPendingReply ? " msg-thinking" : ""}`}
               >
                 {!isEditing ? (
-                  <div className="msg-body">{m.text}</div>
+                  isPendingReply ? (
+                    <div className="msg-thinking-indicator" role="status" aria-live="polite">
+                      <span className="msg-thinking-orb" aria-hidden="true">
+                        <span className="msg-thinking-bars">
+                          <span />
+                          <span />
+                          <span />
+                          <span />
+                          <span />
+                        </span>
+                      </span>
+                      <span className="msg-thinking-label">
+                        <span>{(streamStatus || "Sto elaborando").replace(/\.+$/, "")}</span>
+                        <span className="msg-thinking-dots" aria-hidden="true">
+                          <span />
+                          <span />
+                          <span />
+                        </span>
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="msg-body">{m.text}</div>
+                  )
                 ) : (
                   <div className="msg-edit-box">
                     <textarea
@@ -324,191 +365,193 @@ export function ChatPanel({
                   </div>
                 )}
 
-                <div className="msg-footer">
-                  <span className="msg-time">{m.time}</span>
-                  {!m.isSystem && (
-                    <div className="msg-actions">
-                      {isUser ? (
-                        <>
-                          <button
-                            type="button"
-                            className={`msg-act-btn${copiedIdx === idx ? " copied" : ""}`}
-                            title="Copia prompt"
-                            onClick={async () => {
-                              if (await copyText(m.text)) {
-                                setCopiedIdx(idx);
-                                setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 1400);
-                              }
-                            }}
-                          >
-                            {copiedIdx === idx ? <IconCheck /> : <IconCopy />}
-                            <span className="msg-act-label">{copiedIdx === idx ? "Copiato" : "Copia"}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="msg-act-btn"
-                            title="Modifica e reinvia prompt"
-                            onClick={() => {
-                              setEditingIdx(idx);
-                              setEditDraft(m.text);
-                            }}
-                          >
-                            <IconEdit />
-                            <span className="msg-act-label">Modifica</span>
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className={`msg-act-btn${ratings[idx] === "up" ? " active" : ""}`}
-                            title="Risposta utile"
-                            onClick={() =>
-                              setRatings((r) => ({ ...r, [idx]: r[idx] === "up" ? undefined : "up" }))
-                            }
-                          >
-                            <IconThumbUp />
-                          </button>
-                          <button
-                            type="button"
-                            className={`msg-act-btn${ratings[idx] === "down" ? " active" : ""}`}
-                            title="Risposta migliorabile"
-                            onClick={() =>
-                              setRatings((r) => ({ ...r, [idx]: r[idx] === "down" ? undefined : "down" }))
-                            }
-                          >
-                            <IconThumbDown />
-                          </button>
-                          <button
-                            type="button"
-                            className="msg-act-btn"
-                            title="Rigenera risposta"
-                            onClick={() => onRegenerateMessage(idx)}
-                          >
-                            <IconRefresh />
-                            <span className="msg-act-label">Rigenera</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`msg-act-btn${copiedIdx === idx ? " copied" : ""}`}
-                            title="Copia negli appunti"
-                            onClick={async () => {
-                              if (await copyText(m.text)) {
-                                setCopiedIdx(idx);
-                                setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 1400);
-                              }
-                            }}
-                          >
-                            {copiedIdx === idx ? <IconCheck /> : <IconCopy />}
-                            <span className="msg-act-label">{copiedIdx === idx ? "Copiato" : "Copia"}</span>
-                          </button>
-                          <div className="msg-more-wrap">
+                {!isStreamingMsg && (
+                  <div className="msg-footer">
+                    <span className="msg-time">{m.time}</span>
+                    {!m.isSystem && (
+                      <div className="msg-actions">
+                        {isUser ? (
+                          <>
+                            <button
+                              type="button"
+                              className={`msg-act-btn${copiedIdx === idx ? " copied" : ""}`}
+                              title="Copia prompt"
+                              onClick={async () => {
+                                if (await copyText(m.text)) {
+                                  setCopiedIdx(idx);
+                                  setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 1400);
+                                }
+                              }}
+                            >
+                              {copiedIdx === idx ? <IconCheck /> : <IconCopy />}
+                              <span className="msg-act-label">{copiedIdx === idx ? "Copiato" : "Copia"}</span>
+                            </button>
                             <button
                               type="button"
                               className="msg-act-btn"
-                              title="Altre azioni"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setOpenMoreIdx((cur) => (cur === idx ? null : idx));
+                              title="Modifica e reinvia prompt"
+                              onClick={() => {
+                                setEditingIdx(idx);
+                                setEditDraft(m.text);
                               }}
                             >
-                              <IconMoreHorizontal />
+                              <IconEdit />
+                              <span className="msg-act-label">Modifica</span>
                             </button>
-                            {openMoreIdx === idx && (
-                              <div className="msg-more-menu">
-                                <button
-                                  type="button"
-                                  className="msg-more-item"
-                                  onClick={() => {
-                                    setOpenMoreIdx(null);
-                                    onForkFromMessage(idx);
-                                  }}
-                                >
-                                  <span className="msg-more-ico"><IconBranch /></span>
-                                  <span>Crea una nuova chat da qui</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="msg-more-item"
-                                  onClick={() => {
-                                    setOpenMoreIdx(null);
-                                    onSpeakText(m.text);
-                                  }}
-                                >
-                                  <span className="msg-more-ico"><IconSpeaker /></span>
-                                  <span>Ascolta</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="msg-more-item"
-                                  onClick={() => {
-                                    setOpenMoreIdx(null);
-                                    onSaveToNotes(m.text.slice(0, 280));
-                                  }}
-                                >
-                                  <span className="msg-more-ico"><IconNotes /></span>
-                                  <span>Salva in Annotazioni</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="msg-more-item"
-                                  onClick={async () => {
-                                    setOpenMoreIdx(null);
-                                    if (navigator.share) {
-                                      try {
-                                        await navigator.share({ title: "Risposta ATLAS", text: m.text });
-                                        return;
-                                      } catch { }
-                                    }
-                                    window.location.href = `mailto:?subject=${encodeURIComponent("Risposta da ATLAS")}&body=${encodeURIComponent(m.text)}`;
-                                  }}
-                                >
-                                  <span className="msg-more-ico"><IconMail /></span>
-                                  <span>Condividi / Bozza Email</span>
-                                </button>
-                                {fonti.length > 0 && (
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className={`msg-act-btn${ratings[idx] === "up" ? " active" : ""}`}
+                              title="Risposta utile"
+                              onClick={() =>
+                                setRatings((r) => ({ ...r, [idx]: r[idx] === "up" ? undefined : "up" }))
+                              }
+                            >
+                              <IconThumbUp />
+                            </button>
+                            <button
+                              type="button"
+                              className={`msg-act-btn${ratings[idx] === "down" ? " active" : ""}`}
+                              title="Risposta migliorabile"
+                              onClick={() =>
+                                setRatings((r) => ({ ...r, [idx]: r[idx] === "down" ? undefined : "down" }))
+                              }
+                            >
+                              <IconThumbDown />
+                            </button>
+                            <button
+                              type="button"
+                              className="msg-act-btn"
+                              title="Rigenera risposta"
+                              onClick={() => onRegenerateMessage(idx)}
+                            >
+                              <IconRefresh />
+                              <span className="msg-act-label">Rigenera</span>
+                            </button>
+                            <button
+                              type="button"
+                              className={`msg-act-btn${copiedIdx === idx ? " copied" : ""}`}
+                              title="Copia negli appunti"
+                              onClick={async () => {
+                                if (await copyText(m.text)) {
+                                  setCopiedIdx(idx);
+                                  setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 1400);
+                                }
+                              }}
+                            >
+                              {copiedIdx === idx ? <IconCheck /> : <IconCopy />}
+                              <span className="msg-act-label">{copiedIdx === idx ? "Copiato" : "Copia"}</span>
+                            </button>
+                            <div className="msg-more-wrap">
+                              <button
+                                type="button"
+                                className="msg-act-btn"
+                                title="Altre azioni"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenMoreIdx((cur) => (cur === idx ? null : idx));
+                                }}
+                              >
+                                <IconMoreHorizontal />
+                              </button>
+                              {openMoreIdx === idx && (
+                                <div className="msg-more-menu">
                                   <button
                                     type="button"
                                     className="msg-more-item"
                                     onClick={() => {
                                       setOpenMoreIdx(null);
-                                      setHiddenSources((prev) => ({ ...prev, [idx]: !prev[idx] }));
+                                      onForkFromMessage(idx);
                                     }}
                                   >
-                                    <span className="msg-more-ico"><IconLink /></span>
-                                    <span>Visualizza/Nascondi fonti</span>
+                                    <span className="msg-more-ico"><IconBranch /></span>
+                                    <span>Crea una nuova chat da qui</span>
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  className="msg-more-item"
-                                  onClick={() => {
-                                    setOpenMoreIdx(null);
-                                    downloadMarkdown(m.text, fonti);
-                                  }}
-                                >
-                                  <span className="msg-more-ico"><IconDownload /></span>
-                                  <span>Scarica (.md)</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="msg-more-item"
-                                  onClick={() => {
-                                    setOpenMoreIdx(null);
-                                    exportPdf(m.text, fonti);
-                                  }}
-                                >
-                                  <span className="msg-more-ico"><IconPrinter /></span>
-                                  <span>Converti in PDF</span>
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
+                                  <button
+                                    type="button"
+                                    className="msg-more-item"
+                                    onClick={() => {
+                                      setOpenMoreIdx(null);
+                                      onSpeakText(m.text);
+                                    }}
+                                  >
+                                    <span className="msg-more-ico"><IconSpeaker /></span>
+                                    <span>Ascolta</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="msg-more-item"
+                                    onClick={() => {
+                                      setOpenMoreIdx(null);
+                                      onSaveToNotes(m.text.slice(0, 280));
+                                    }}
+                                  >
+                                    <span className="msg-more-ico"><IconNotes /></span>
+                                    <span>Salva in Appunti</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="msg-more-item"
+                                    onClick={async () => {
+                                      setOpenMoreIdx(null);
+                                      if (navigator.share) {
+                                        try {
+                                          await navigator.share({ title: "Risposta ATLAS", text: m.text });
+                                          return;
+                                        } catch { }
+                                      }
+                                      window.location.href = `mailto:?subject=${encodeURIComponent("Risposta da ATLAS")}&body=${encodeURIComponent(m.text)}`;
+                                    }}
+                                  >
+                                    <span className="msg-more-ico"><IconMail /></span>
+                                    <span>Condividi / Bozza Email</span>
+                                  </button>
+                                  {fonti.length > 0 && (
+                                    <button
+                                      type="button"
+                                      className="msg-more-item"
+                                      onClick={() => {
+                                        setOpenMoreIdx(null);
+                                        setHiddenSources((prev) => ({ ...prev, [idx]: !prev[idx] }));
+                                      }}
+                                    >
+                                      <span className="msg-more-ico"><IconLink /></span>
+                                      <span>Visualizza/Nascondi fonti</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="msg-more-item"
+                                    onClick={() => {
+                                      setOpenMoreIdx(null);
+                                      downloadMarkdown(m.text, fonti);
+                                    }}
+                                  >
+                                    <span className="msg-more-ico"><IconDownload /></span>
+                                    <span>Scarica (.md)</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="msg-more-item"
+                                    onClick={() => {
+                                      setOpenMoreIdx(null);
+                                      exportPdf(m.text, fonti);
+                                    }}
+                                  >
+                                    <span className="msg-more-ico"><IconPrinter /></span>
+                                    <span>Converti in PDF</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
