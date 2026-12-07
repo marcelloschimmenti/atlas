@@ -24,12 +24,15 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   # === Job 1: Verifica TypeScript, Build Frontend, Patch Script & Unit Test Rust ===
   lint:
     name: Verifica TypeScript & Workspace Rust
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release_prep.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -67,6 +70,31 @@ jobs:
           npm run build:ui:tauri
           node src-tauri/android-firetv/patch-android-manifest.mjs --check
           cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture
+
+      - name: Prepara bozza GitHub Release & libera quota artefatti
+        id: release_prep
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for artifact_id in $(gh api --paginate "repos/${GH_REPO}/actions/artifacts" --jq '.artifacts[] | select(.expired == false) | .id' 2>/dev/null || true); do
+            gh api -X DELETE "repos/${GH_REPO}/actions/artifacts/${artifact_id}" >/dev/null 2>&1 || true
+          done
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v${{ github.event.inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              gh release create "$TAG" --draft --target "${GITHUB_SHA}" --title "$TAG" --generate-notes
+            else
+              gh release create "$TAG" --draft --title "$TAG" --generate-notes
+            fi
+          fi
 
   # === Job 2: Build Windows Tauri 2 (.exe NSIS / .msi WiX) ===
   build-windows:
@@ -120,17 +148,22 @@ jobs:
           Copy-Item $exe.FullName "dists/windows/Atlas-Windows-v${ver}-Setup.exe" -Force
           Copy-Item $msi.FullName "dists/windows/Atlas-Windows-v${ver}-Setup.msi" -Force
 
-      - name: Carica artefatto Installer Windows (.exe)
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/windows/Atlas-Windows-v${{ steps.ver.outputs.version }}-Setup.exe
-          archive: false
-
-      - name: Carica artefatto Installer Windows (.msi)
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/windows/Atlas-Windows-v${{ steps.ver.outputs.version }}-Setup.msi
-          archive: false
+      - name: Carica installer Windows su GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.lint.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          $exePath = "dists/windows/Atlas-Windows-v$($env:VER)-Setup.exe"
+          $msiPath = "dists/windows/Atlas-Windows-v$($env:VER)-Setup.msi"
+          for ($i = 1; $i -le 3; $i++) {
+            gh release upload $env:TAG $exePath $msiPath --clobber
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            if ($i -lt 3) { Start-Sleep -Seconds (5 * $i) }
+          }
+          exit 1
 
   # === Job 3: Build Linux Tauri 2 (.deb / .rpm / .AppImage) ===
   build-linux:
@@ -187,23 +220,24 @@ jobs:
           cp src-tauri/target/release/bundle/rpm/*.rpm "dists/linux/Atlas-Linux-v${VER}-x86_64.rpm"
           cp src-tauri/target/release/bundle/appimage/*.AppImage "dists/linux/Atlas-Linux-v${VER}-x86_64.AppImage"
 
-      - name: Carica artefatto Linux (.deb)
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-amd64.deb
-          archive: false
-
-      - name: Carica artefatto Linux (.rpm)
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x86_64.rpm
-          archive: false
-
-      - name: Carica artefatto Linux (.AppImage)
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/linux/Atlas-Linux-v${{ steps.ver.outputs.version }}-x86_64.AppImage
-          archive: false
+      - name: Carica pacchetti Linux su GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.lint.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" \
+              "dists/linux/Atlas-Linux-v${VER}-amd64.deb" \
+              "dists/linux/Atlas-Linux-v${VER}-x86_64.rpm" \
+              "dists/linux/Atlas-Linux-v${VER}-x86_64.AppImage" \
+              --clobber; then
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
+          done
+          exit 1
 
   # === Job 4: Build macOS Tauri 2 (.dmg) ===
   build-macos:
@@ -250,11 +284,20 @@ jobs:
           mkdir -p dists/macos
           cp src-tauri/target/release/bundle/dmg/*.dmg "dists/macos/Atlas-macOS-v${VER}-arm64.dmg"
 
-      - name: Carica artefatto macOS
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/macos/Atlas-macOS-v${{ steps.ver.outputs.version }}-arm64.dmg
-          archive: false
+      - name: Carica artefatto macOS su GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.lint.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "dists/macos/Atlas-macOS-v${VER}-arm64.dmg" --clobber; then
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
+          done
+          exit 1
 
   # === Job 5: Build Android + Amazon Fire TV (Leanback) + Android Auto (.apk firmato) ===
   build-android:
@@ -369,11 +412,20 @@ jobs:
             exit 1
           fi
 
-      - name: Carica artefatto Android / Fire TV / Auto
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/android/Atlas-Android-FireTV-Auto-v${{ steps.ver.outputs.version }}.apk
-          archive: false
+      - name: Carica APK Android / Fire TV / Auto su GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.lint.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "dists/android/Atlas-Android-FireTV-Auto-v${VER}.apk" --clobber; then
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
+          done
+          exit 1
 
   # === Job 6: Compilazione Kit Amazon Vega OS ARM64 (libatlas_ffi.a + C++ + UI dist) ===
   build-vega-core:
@@ -437,11 +489,20 @@ jobs:
           cp -R frontend/dist/* "${KIT_DIR}/ui/"
           tar -czf "dists/vega/Atlas-VegaOS-Kit-v${VER}.tar.gz" -C build_vega_tmp "Atlas-VegaOS-Kit-v${VER}"
 
-      - name: Carica artefatto Kit Amazon Vega OS
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/vega/Atlas-VegaOS-Kit-v${{ steps.ver.outputs.version }}.tar.gz
-          archive: false
+      - name: Carica Kit Amazon Vega OS su GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.lint.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "dists/vega/Atlas-VegaOS-Kit-v${VER}.tar.gz" --clobber; then
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
+          done
+          exit 1
 
   # === Job 7: Build iOS (.ipa non firmato per sideloading) ===
   build-ios:
@@ -522,34 +583,38 @@ jobs:
           cp -R mobile_android/build/Atlas.xcarchive/Products/Applications/App.app build_ipa/Payload/
           (cd build_ipa && zip -r "../dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" Payload)
 
-      - name: Carica artefatto iOS
-        uses: actions/upload-artifact@v7
-        with:
-          path: dists/ios/Atlas-iOS-unsigned-v${{ steps.ver.outputs.version }}.ipa
-          archive: false
-
-  # === Job 8: Pubblicazione GitHub Release con tutti gli artefatti ===
-  release:
-    name: Pubblica GitHub Release
-    needs: [build-windows, build-linux, build-macos, build-android, build-vega-core, build-ios]
-    if: always() && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Scarica artefatti
-        uses: actions/download-artifact@v8
-        with:
-          path: release_assets
-          merge-multiple: true
-          skip-decompress: true
-
-      - name: Crea/Aggiorna GitHub Release
+      - name: Carica IPA iOS su GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.lint.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release_assets/* --clobber
-          else
-            gh release create "$TAG" release_assets/* --title "$TAG" --generate-notes
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" --clobber; then
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
+          done
+          exit 1
+
+  # === Job 8: Pubblicazione Finale GitHub Release ===
+  release:
+    name: Pubblica GitHub Release
+    needs: [lint, build-windows, build-linux, build-macos, build-android, build-vega-core, build-ios]
+    if: always() && !cancelled() && needs.lint.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verifica asset & pubblica GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.lint.outputs.tag }}
+        run: |
+          ASSET_COUNT="$(gh release view "$TAG" --json assets --jq '.assets | length')"
+          echo "Asset presenti su ${TAG}: ${ASSET_COUNT}"
+          if [ "${ASSET_COUNT:-0}" -eq 0 ]; then
+            echo "::error::Nessun asset caricato sulla bozza release ${TAG}."
+            exit 1
           fi
+          gh release edit "$TAG" --draft=false --latest
