@@ -203,6 +203,24 @@ class MainActivity : TauriActivity() {
             return obj.toString()
         }
 
+        /** Aggiorna il tema chiaro/scuro e il colore di sfondo delle barre di sistema Android. */
+        @JavascriptInterface
+        fun setSystemBarsTheme(isLight: Boolean, bgHex: String) {
+            runOnUiThread {
+                val fallbackColor = if (isLight) "#eef4fb" else "#04090f"
+                val parsedColor = try {
+                    Color.parseColor(if (bgHex.isNotBlank()) bgHex.trim() else fallbackColor)
+                } catch (_: IllegalArgumentException) {
+                    Color.parseColor(fallbackColor)
+                }
+                window.decorView.setBackgroundColor(parsedColor)
+                WindowInsetsControllerCompat(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = isLight
+                    isAppearanceLightNavigationBars = isLight
+                }
+            }
+        }
+
         /** Richiede il permesso `RECORD_AUDIO` se necessario e avvia la dettatura vocale nativa. */
         @JavascriptInterface
         fun startVoiceRecognition(): Boolean {

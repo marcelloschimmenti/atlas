@@ -27,6 +27,7 @@
   --bg-panel: rgba(7, 20, 34, 0.78);
   --cyan: #00e5ff;
   --cyan-dim: rgba(0, 229, 255, 0.22);
+  --border: var(--cyan-dim);
   --blue: #0ea5e9;
   --amber: #f59e0b;
   --green: #10b981;
@@ -98,7 +99,16 @@ body {
   color: var(--text);
   font-family: var(--font-body);
   min-height: 100vh;
+  min-height: 100dvh;
   overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+#root {
+  flex: 1 1 auto;
+  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }
@@ -121,6 +131,7 @@ body {
 .topbar {
   position: relative;
   z-index: 10;
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
@@ -1999,6 +2010,7 @@ body.mode-light .ctrl-btn.btn-danger {
 
 .msg {
   max-width: 88%;
+  flex-shrink: 0;
   padding: 10px 13px;
   border-radius: 12px;
   font-size: 0.98rem;
@@ -3058,6 +3070,7 @@ body.mode-light {
   --bg-panel: rgba(255, 255, 255, 0.88);
   --cyan: #0284c7;
   --cyan-dim: rgba(2, 132, 199, 0.25);
+  --border: rgba(15, 23, 42, 0.14);
   --blue: #0369a1;
   --amber: #d97706;
   --text: #0f172a;
@@ -3125,13 +3138,13 @@ body.mode-light .modal-backdrop {
 body.mode-light .mini-box,
 body.mode-light .memory-item,
 body.mode-light .voice-item,
-body.mode-light .chat-msg.atlas,
+body.mode-light .msg.atlas,
 body.mode-light .font-sample,
 body.mode-light .theme-card,
 body.mode-light .color-card,
 body.mode-light .mode-card,
 body.mode-light .font-card {
-  background: rgba(15, 23, 42, 0.04);
+  background: rgba(15, 23, 42, 0.05);
   border-color: rgba(15, 23, 42, 0.12);
 }
 
@@ -3143,8 +3156,46 @@ body.mode-light .font-card.active {
   border-color: var(--amber);
 }
 
-body.mode-light .chat-msg.user {
-  background: rgba(2, 132, 199, 0.1);
+body.mode-light .msg.user {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+body.mode-light .send-btn,
+body.mode-light .small-btn.primary-mini,
+body.mode-light .chat-notes-badge {
+  color: #ffffff;
+}
+
+body.mode-light .ctrl-btn.primary {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+body.mode-light .ctrl-btn.btn-danger {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: #dc2626;
+  color: #b91c1c;
+}
+
+body.mode-light .btn-shutdown:hover {
+  color: #b91c1c;
+}
+
+body.mode-light .notif-item.error .notif-level-tag {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+body.mode-light .notif-item.warning .notif-level-tag {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+body.mode-light .notif-dropdown,
+body.mode-light .model-picker-menu {
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
 }
 
 body.mode-light .settings-field input,
@@ -3413,8 +3464,16 @@ body.mode-light .weather-suggestions {
     display: inline-block;
   }
 
+  #root {
+    height: 100vh;
+    height: 100dvh;
+  }
+
   .hud-grid {
+    flex: 1 1 auto;
+    min-height: 0;
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     padding: 10px calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
     gap: 12px;
     width: 100%;
@@ -3441,6 +3500,8 @@ body.mode-light .weather-suggestions {
 
   .right-col {
     order: 2;
+    flex: 1 1 auto;
+    min-height: 0;
   }
 
   .left-col {
@@ -3483,8 +3544,9 @@ body.mode-light .weather-suggestions {
   }
 
   .chat-card {
-    height: 55vh;
-    min-height: 320px;
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 220px;
   }
 
   .chat-card .card-header {
@@ -3656,7 +3718,24 @@ body.mode-light .weather-suggestions {
 }
 
 body.mode-light .storage-section {
-  background: rgba(15, 23, 42, 0.04);
+  background: rgba(248, 250, 252, 0.92);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+body.mode-light .storage-stat-item {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+body.mode-light .storage-hit-item {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+body.mode-light .storage-hit-kind {
+  background: rgba(2, 132, 199, 0.12);
+  color: var(--cyan);
 }
 
 body.mode-light .storage-section input[type="text"],
@@ -3664,6 +3743,7 @@ body.mode-light .storage-section input[type="password"],
 body.mode-light .storage-section select {
   background: #ffffff;
   color: var(--text);
+  border-color: rgba(15, 23, 42, 0.18);
 }
 
 .storage-search-list {
@@ -3899,6 +3979,40 @@ body.mode-light .storage-section select {
   word-break: break-all;
 }
 
+body.mode-light .cloud-status-pill {
+  background: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.18);
+  color: var(--text-dim);
+}
+
+body.mode-light .cloud-status-pill.connected {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+body.mode-light .cloud-status-pill.pending {
+  background: rgba(217, 119, 6, 0.14);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+body.mode-light .cloud-guide {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .cloud-auth-box,
+body.mode-light .cloud-connected-panel {
+  background: rgba(2, 132, 199, 0.06);
+  border-color: var(--cyan-dim);
+}
+
+body.mode-light .cloud-code-box {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: var(--amber);
+}
+
 /* ========================================================================== */
 /* 16. Modale Appunti per Chat & Badge Pulsante Header                        */
 /* ========================================================================== */
@@ -3966,6 +4080,7 @@ body.mode-light .storage-section select {
 body.mode-light .notes-add-form input {
   background: #ffffff;
   color: var(--text);
+  border-color: rgba(15, 23, 42, 0.18);
 }
 
 .notes-modal-list {

@@ -99,7 +99,8 @@ function nowTimeHHMMSS(): string {
 }
 
 function applyAppearanceToDom(cfg: AppearanceConfig): void {
-  document.body.classList.toggle("mode-light", isLightModeActive(cfg.modeId));
+  const isLight = isLightModeActive(cfg.modeId);
+  document.body.classList.toggle("mode-light", isLight);
   LAYOUTS_HUD.forEach((l) => document.body.classList.remove(`layout-${l.id}`));
   COLORI_HUD.forEach((c) => document.body.classList.remove(`color-${c.id}`));
   FONT_HUD.forEach((f) => document.body.classList.remove(`font-${f.id}`));
@@ -112,6 +113,14 @@ function applyAppearanceToDom(cfg: AppearanceConfig): void {
   if (cfg.fontId && cfg.fontId !== "holo-hud") {
     document.body.classList.add(`font-${cfg.fontId}`);
   }
+  const bgHex =
+    window.getComputedStyle(document.body).getPropertyValue("--bg-dark").trim() ||
+    (isLight ? "#eef4fb" : "#04090f");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bgHex);
+  const androidBridge = (window as unknown as {
+    AtlasAndroid?: { setSystemBarsTheme?: (light: boolean, bg: string) => void };
+  }).AtlasAndroid;
+  androidBridge?.setSystemBarsTheme?.(isLight, bgHex);
 }
 
 // ============================================================================

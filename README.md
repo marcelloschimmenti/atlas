@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v3.2.0`)
+## 1. Architettura Attuale (`v3.2.1`)
 Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS, affiancata dal fallback locale Node.js/Express e dal supporto sideloading iOS:
 
 - `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, `25` unit test offline):
@@ -231,13 +231,21 @@ Il progetto adotta un'architettura multipiattaforma unificata basata su **Tauri 
   - Aggiunto `viewport-fit=cover` nei meta viewport (preservando intatti tutti i segnaposto del template) e regole `env(safe-area-inset-*)` su `.topbar`, `.hud-grid` mobile e `.notif-dropdown` per iOS/PWA e browser mobili.
 - **Animazione olografica di attesa in chat (`frontend/src/core/types.ts`, `frontend/src/ui/App.tsx`, `ChatPanel.tsx`, `static/style.css`):** sostituito il balloon vuoto mostrato dopo l'invio del prompt con l'indicatore animato `.msg.atlas.msg-thinking` (mini-orb rotante, 5 barre equalizzate e stato streaming live `streamStatus`, coerente con tutte le palette colore e Dark/Light mode), nascondendo orario e icone azione (`.msg-footer`) fino al completamento della risposta.
 
+## 3.28 Aggiornamenti Successivi (07/12/2026 — v3.2.1: Fix Colori Tema Chiaro, Barre di Sistema Android & Altezza Chat Mobile)
+- **Correzione completa colori e contrasti in Tema Chiaro (`static/style.css`):**
+  - Introdotta la variabile `--border` in `:root` con override dedicato in `body.mode-light` (`rgba(15, 23, 42, 0.14)`).
+  - Corretti gli sfondi scuri e i contrasti nella modale **Memoria & Backup** (`.storage-section`, `.storage-stat-item`, `.storage-hit-item`, `.storage-hit-kind`, input/select) e nella sezione **Sincronizzazione Cloud** (`.cloud-status-pill`, `.cloud-guide`, `.cloud-auth-box`, `.cloud-connected-panel`, `.cloud-code-box`).
+  - Allineati i selettori dei messaggi chat nel tema chiaro a `.msg.atlas` / `.msg.user`, migliorato il contrasto di pulsanti primari/badge/danger (`.send-btn`, `.small-btn.primary-mini`, `.chat-notes-badge`, `.ctrl-btn.primary`, `.ctrl-btn.btn-danger`), tag notifiche e bordi input nella modale **Appunti**.
+- **Sincronizzazione dinamica barre di sistema Android (`src-tauri/android-firetv/MainActivity.kt`, `frontend/src/ui/App.tsx`):** aggiunto `setSystemBarsTheme(isLight, bgHex)` sul bridge `window.AtlasAndroid` e aggiornamento automatico di `<meta name="theme-color">` al cambio tra tema chiaro/scuro e palette colori.
+- **Altezza a pieno schermo chat su mobile & fix clipping (`static/style.css`):** esteso `#root` a `100dvh` in layout flex con `.hud-grid` (`grid-template-rows: auto minmax(0, 1fr)`), `.right-col` (`flex: 1 1 auto; min-height: 0`) e `.chat-card` (`height: 100%; min-height: 220px` al posto di `55vh`), aggiungendo `flex-shrink: 0` su `.msg` per prevenire la compressione verticale dei messaggi e dell'animazione `.msg.atlas.msg-thinking`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
 - Raffinare ulteriormente la UX della sezione **Archiviazione Cloud** in `StorageModal.tsx` (es. profili sync automatici / esperienza guidata su Android e Fire TV) e arricchire ATLAS con nuovi **plugin/widget interattivi** registrati tramite `PluginRegistry` in `frontend/src/ui/plugins/`.
 - Valutare in una fase successiva l'aggiunta del supporto **Apple CarPlay** (al momento tralasciato in favore di Desktop, Android, Fire TV, Vega OS e Android Auto) e l'eventuale esposizione audio via `MediaBrowserService` per sideloading su Android Auto senza Play Store.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.2.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.2.1`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite duale, dry-run Fire TV/Auto e tutti i `27` unit test Rust (`25` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
