@@ -109,6 +109,21 @@ app.get("/api/status", (_req: Request, res: Response) => {
   res.json(brain.ottieniStatoPc());
 });
 
+app.get("/api/device", (req: Request, res: Response) => {
+  const refresh = req.query.refresh === "1" || req.query.refresh === "true";
+  res.json(brain.ottieniProfiloDispositivo(refresh));
+});
+
+app.post("/api/device/context", (req: Request, res: Response) => {
+  const profile = brain.aggiornaContestoDispositivo(req.body || {});
+  res.json(profile);
+});
+
+app.post("/api/apps/launch", (req: Request, res: Response) => {
+  const query = String(req.body?.query ?? "").trim();
+  res.json(brain.avviaApp(query));
+});
+
 app.get("/api/weather", async (req: Request, res: Response) => {
   const citta = typeof req.query.citta === "string" ? req.query.citta : null;
   const lat = typeof req.query.lat === "string" ? req.query.lat : null;

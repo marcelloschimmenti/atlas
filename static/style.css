@@ -1033,6 +1033,9 @@ body.mode-light .model-option.selected {
 }
 
 .weather-city-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-family: var(--font-body);
   font-size: 0.86rem;
   font-weight: 600;
@@ -1040,6 +1043,10 @@ body.mode-light .model-option.selected {
   color: var(--text);
   line-height: 1.25;
   overflow-wrap: anywhere;
+}
+
+.weather-gps-ico {
+  color: var(--cyan);
 }
 
 .weather-header-actions {
@@ -4102,4 +4109,236 @@ body.mode-light .notes-add-form input {
 .memory-item-date {
   font-size: 0.7rem;
   color: var(--text-dim);
+}
+
+/* ========================================================================== */
+/* 17. Profilo Dispositivo & Launcher App nella Modale Sistema                */
+/* ========================================================================== */
+
+.system-modal-wide {
+  max-width: 580px;
+  max-height: 86vh;
+  overflow: hidden;
+}
+
+.system-modal-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.device-profile-card {
+  background: rgba(6, 16, 30, 0.58);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.device-profile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.device-kind-badge {
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(0, 229, 255, 0.14);
+  border: 1px solid var(--cyan);
+  color: var(--cyan);
+}
+
+.device-os-tag {
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.device-specs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.device-spec-item {
+  background: rgba(4, 10, 20, 0.5);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.device-spec-item small {
+  font-size: 0.66rem;
+  letter-spacing: 0.6px;
+  color: var(--text-dim);
+}
+
+.device-spec-item strong {
+  font-size: 0.8rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.device-apps-section {
+  background: rgba(6, 16, 30, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.device-apps-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.device-apps-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.device-apps-search {
+  width: 100%;
+  background: rgba(4, 11, 19, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 34px 7px 10px;
+  font-family: var(--font-body);
+  font-size: 0.86rem;
+  outline: none;
+}
+
+.device-apps-clear-btn {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.device-apps-clear-btn:hover {
+  color: var(--cyan);
+  background: rgba(0, 229, 255, 0.12);
+  border-color: var(--cyan-dim);
+}
+
+.device-apps-search:focus {
+  border-color: var(--cyan);
+}
+
+.device-launch-msg {
+  font-size: 0.78rem;
+  color: var(--cyan);
+}
+
+.device-apps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.device-app-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(4, 10, 20, 0.52);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+}
+
+.device-app-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.device-app-name {
+  font-size: 0.84rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.device-app-cat {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-dim);
+}
+
+.device-app-cat.sys {
+  background: rgba(0, 229, 255, 0.14);
+  color: var(--cyan);
+}
+
+body.mode-light .device-profile-card,
+body.mode-light .device-apps-section {
+  background: rgba(248, 250, 252, 0.92);
+}
+
+body.mode-light .device-spec-item,
+body.mode-light .device-app-row {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+body.mode-light .device-apps-search {
+  background: #ffffff;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .device-kind-badge,
+body.mode-light .device-app-cat.sys {
+  background: rgba(2, 132, 199, 0.12);
+  color: var(--cyan);
+}
+
+@media (max-width: 600px) {
+  .device-specs-grid {
+    grid-template-columns: 1fr;
+  }
 }

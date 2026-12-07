@@ -16,9 +16,12 @@ import type {
   ChatSalvataMeta,
   CloudSyncActionResponse,
   CloudSyncStatus,
+  DeviceContextOverride,
+  DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
   ImpostazioniComplete,
+  LaunchAppResponse,
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
@@ -192,6 +195,18 @@ export class TauriTransport implements AtlasTransport {
 
   async getStats(): Promise<SystemStats> {
     return invoke("get_stats");
+  }
+
+  async getDeviceProfile(forceRefresh = false): Promise<DeviceProfile> {
+    return invoke("get_device_profile", { forceRefresh });
+  }
+
+  async syncDeviceContext(context: DeviceContextOverride): Promise<DeviceProfile> {
+    return invoke("sync_device_context", { context });
+  }
+
+  async launchApp(query: string): Promise<LaunchAppResponse> {
+    return invoke("launch_app", { query });
   }
 
   async getWeather(params = ""): Promise<WeatherData> {

@@ -31,6 +31,7 @@ const ANDROID_PERMISSIONS = [
   `<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />`,
   `<uses-permission android:name="android.permission.RECORD_AUDIO" />`,
   `<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />`,
+  `<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />`,
 ];
 
 const OPTIONAL_FEATURES = [
@@ -115,14 +116,19 @@ export function patchManifestXml(xmlInput) {
     }
   }
 
-  const missingActions = ANDROID_QUERY_ACTIONS.filter((act) => !xml.includes(act));
-  if (missingActions.length > 0) {
-    const intentsBlock = missingActions
-      .map(
-        (act) =>
-          `        <intent>\n            <action android:name="${act}" />\n        </intent>`,
-      )
-      .join("\n");
+  const queriesSection = xml.match(/<queries>[\s\S]*?<\/queries>/)?.[0] || "";
+  const missingActions = ANDROID_QUERY_ACTIONS.filter((act) => !queriesSection.includes(act));
+  const launcherQueryBlock = `        <intent>\n            <action android:name="android.intent.action.MAIN" />\n            <category android:name="android.intent.category.LAUNCHER" />\n        </intent>`;
+  const needsLauncherQuery = !queriesSection.includes("android.intent.category.LAUNCHER");
+  if (missingActions.length > 0 || needsLauncherQuery) {
+    const blocks = missingActions.map(
+      (act) =>
+        `        <intent>\n            <action android:name="${act}" />\n        </intent>`,
+    );
+    if (needsLauncherQuery) {
+      blocks.push(launcherQueryBlock);
+    }
+    const intentsBlock = blocks.join("\n");
     if (/<\/queries>/.test(xml)) {
       xml = xml.replace(/<\/queries>/, `${intentsBlock}\n    </queries>`);
     } else {
@@ -203,6 +209,7 @@ function runSelfCheck() {
     "android.permission.ACCESS_FINE_LOCATION",
     "android.permission.RECORD_AUDIO",
     "android.permission.MODIFY_AUDIO_SETTINGS",
+    "android.permission.QUERY_ALL_PACKAGES",
     "android.software.leanback",
     "android.hardware.touchscreen",
     "android.hardware.location.gps",
@@ -232,8 +239,10 @@ function runSelfCheck() {
     throw new Error(`MainActivity.kt mancante: ${MAIN_ACTIVITY_SRC}`);
   }
   const mainActivitySource = fs.readFileSync(MAIN_ACTIVITY_SRC, "utf-8");
-  if (!mainActivitySource.includes("setOnApplyWindowInsetsListener")) {
-    throw new Error("MainActivity.kt deve gestire WindowInsets tramite setOnApplyWindowInsetsListener.");
+  for (const symbol of ["setOnApplyWindowInsetsListener", "getDeviceInfo", "getInstalledApps", "launchApp"]) {
+    if (!mainActivitySource.includes(symbol)) {
+      throw new Error(`MainActivity.kt deve implementare '${symbol}'.`);
+    }
   }
 
   for (const rel of STATIC_ICON_FILES) {

@@ -13,9 +13,12 @@ import type {
   ChatSalvataMeta,
   CloudSyncActionResponse,
   CloudSyncStatus,
+  DeviceContextOverride,
+  DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
   ImpostazioniComplete,
+  LaunchAppResponse,
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
@@ -73,6 +76,9 @@ export interface AtlasTransport {
   ): Promise<CloudSyncActionResponse>;
   openExternalUrl?(url: string): Promise<void>;
   getStats(): Promise<SystemStats>;
+  getDeviceProfile(forceRefresh?: boolean): Promise<DeviceProfile>;
+  syncDeviceContext(override: DeviceContextOverride): Promise<DeviceProfile>;
+  launchApp(query: string): Promise<LaunchAppResponse>;
   getWeather(params?: string): Promise<WeatherData>;
   suggestCities(query: string): Promise<WeatherSuggestion[]>;
   getVoices(): Promise<VoicesPayload>;

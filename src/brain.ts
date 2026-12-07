@@ -7,6 +7,7 @@
  * vocale server-side con Gemini TTS.
  */
 
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -2062,6 +2063,333 @@ export function ottieniStatoPc() {
   };
 }
 
+export interface InstalledApp {
+  id: string;
+  name: string;
+  target: string;
+  category: string;
+}
+
+export interface DeviceProfile {
+  device_kind: string;
+  device_label: string;
+  os_name: string;
+  os_version: string;
+  arch: string;
+  host_name: string;
+  manufacturer: string;
+  cpu_brand: string;
+  cpu_cores: number;
+  ram_total_gb: number;
+  ram_available_gb: number;
+  disk_total_gb: number;
+  disk_free_gb: number;
+  installed_apps_count: number;
+  installed_apps: InstalledApp[];
+  runtime: string;
+}
+
+export type DeviceContextOverride = Partial<Omit<DeviceProfile, "installed_apps_count">>;
+
+export interface LaunchAppResponse {
+  ok: boolean;
+  app_name: string;
+  message: string;
+  target?: string;
+  delegated_to_client: boolean;
+}
+
+let cachedAppsStamp = 0;
+let cachedAppsList: InstalledApp[] = [];
+let deviceContextOverride: DeviceContextOverride | null = null;
+
+function labelForDeviceKind(kind: string): string {
+  switch (kind) {
+    case "desktop":
+      return "PC Desktop";
+    case "smartphone":
+      return "Smartphone";
+    case "tablet":
+      return "Tablet";
+    case "fire_tv":
+      return "Amazon Fire TV";
+    case "smart_tv":
+      return "Smart TV";
+    case "car":
+      return "Automobile (Android Auto)";
+    default:
+      return "Dispositivo ATLAS";
+  }
+}
+
+function collectLnkRecursive(dir: string, depth: number, out: Array<{ name: string; target: string }>): void {
+  if (depth > 4 || !fs.existsSync(dir)) return;
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const ent of entries) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      collectLnkRecursive(full, depth + 1, out);
+    } else if (ent.isFile() && ent.name.toLowerCase().endsWith(".lnk")) {
+      const stem = ent.name.slice(0, -4).trim();
+      const low = stem.toLowerCase();
+      if (
+        !stem ||
+        low.includes("uninstall") ||
+        low.includes("disinstalla") ||
+        low.includes("readme") ||
+        low.includes("manual") ||
+        low.includes("documentation") ||
+        low.startsWith("help ")
+      ) {
+        continue;
+      }
+      out.push({ name: stem, target: full });
+    }
+  }
+}
+
+function scanPlatformAppsNode(): InstalledApp[] {
+  if (process.platform === "win32") {
+    const base: InstalledApp[] = [
+      { id: "notepad", name: "Blocco note", target: "notepad.exe", category: "system" },
+      { id: "calc", name: "Calcolatrice", target: "calc.exe", category: "system" },
+      { id: "explorer", name: "Esplora file", target: "explorer.exe", category: "system" },
+      { id: "paint", name: "Paint", target: "mspaint.exe", category: "system" },
+      { id: "settings", name: "Impostazioni", target: "ms-settings:", category: "system" },
+      { id: "taskmgr", name: "Gestione attività", target: "taskmgr.exe", category: "system" },
+      { id: "terminal", name: "Terminale", target: "wt.exe", category: "system" },
+      { id: "cmd", name: "Prompt dei comandi", target: "cmd.exe", category: "system" },
+      { id: "snippingtool", name: "Strumento di cattura", target: "snippingtool.exe", category: "system" },
+    ];
+    const seen = new Set(base.map((a) => a.name.toLowerCase()));
+    const links: Array<{ name: string; target: string }> = [];
+    for (const root of [
+      process.env.ProgramData ? path.join(process.env.ProgramData, "Microsoft/Windows/Start Menu/Programs") : "",
+      process.env.APPDATA ? path.join(process.env.APPDATA, "Microsoft/Windows/Start Menu/Programs") : "",
+    ]) {
+      if (root) collectLnkRecursive(root, 0, links);
+    }
+    for (const item of links) {
+      const key = item.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      base.push({
+        id: key.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+        name: item.name,
+        target: item.target,
+        category: "installed",
+      });
+    }
+    return base.sort((a, b) => a.name.localeCompare(b.name, "it")).slice(0, 250);
+  }
+  if (process.platform === "darwin") {
+    const apps: InstalledApp[] = [];
+    const seen = new Set<string>();
+    for (const [dir, category] of [
+      ["/System/Applications", "system"],
+      ["/Applications", "installed"],
+    ] as const) {
+      if (!fs.existsSync(dir)) continue;
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith(".app")) continue;
+        const clean = name.slice(0, -4);
+        if (seen.has(clean.toLowerCase())) continue;
+        seen.add(clean.toLowerCase());
+        apps.push({ id: clean.toLowerCase(), name: clean, target: path.join(dir, name), category });
+      }
+    }
+    return apps.sort((a, b) => a.name.localeCompare(b.name, "it")).slice(0, 250);
+  }
+  const apps: InstalledApp[] = [];
+  const seen = new Set<string>();
+  for (const [dir, category] of [
+    ["/usr/share/applications", "system"],
+    [path.join(os.homedir(), ".local/share/applications"), "installed"],
+  ] as const) {
+    if (!fs.existsSync(dir)) continue;
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith(".desktop")) continue;
+      try {
+        const raw = fs.readFileSync(path.join(dir, file), "utf-8");
+        if (/^NoDisplay=true$/im.test(raw) || /^Hidden=true$/im.test(raw)) continue;
+        const nameMatch = raw.match(/^Name=(.+)$/m);
+        const execMatch = raw.match(/^Exec=(.+)$/m);
+        if (!nameMatch || !execMatch) continue;
+        const cleanName = nameMatch[1].trim();
+        const cleanTarget = execMatch[1].trim().split(/\s+/).filter((t) => !t.startsWith("%")).join(" ");
+        if (!cleanName || !cleanTarget || seen.has(cleanName.toLowerCase())) continue;
+        seen.add(cleanName.toLowerCase());
+        apps.push({
+          id: file.replace(/\.desktop$/, "").toLowerCase(),
+          name: cleanName,
+          target: cleanTarget,
+          category,
+        });
+      } catch { }
+    }
+  }
+  return apps.sort((a, b) => a.name.localeCompare(b.name, "it")).slice(0, 250);
+}
+
+function getInstalledAppsNode(forceRefresh = false): InstalledApp[] {
+  if (deviceContextOverride?.installed_apps && deviceContextOverride.installed_apps.length > 0) {
+    return deviceContextOverride.installed_apps;
+  }
+  if (!forceRefresh && cachedAppsList.length > 0 && Date.now() - cachedAppsStamp < 300_000) {
+    return cachedAppsList;
+  }
+  cachedAppsList = scanPlatformAppsNode();
+  cachedAppsStamp = Date.now();
+  return cachedAppsList;
+}
+
+/** Aggiorna il contesto dispositivo corrente dai metadati rilevati dal client. */
+export function aggiornaContestoDispositivo(ov: DeviceContextOverride): DeviceProfile {
+  const prev = deviceContextOverride || {};
+  deviceContextOverride = {
+    ...prev,
+    ...Object.fromEntries(Object.entries(ov || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")),
+    installed_apps:
+      Array.isArray(ov?.installed_apps) && ov.installed_apps.length > 0
+        ? ov.installed_apps.slice(0, 250)
+        : prev.installed_apps,
+  };
+  return ottieniProfiloDispositivo(false);
+}
+
+/** Restituisce il profilo hardware, OS e catalogo app del dispositivo in esecuzione. */
+export function ottieniProfiloDispositivo(forceRefresh = false): DeviceProfile {
+  const ov = deviceContextOverride || {};
+  const cpus = os.cpus();
+  const cpuBrand = ov.cpu_brand || cpus[0]?.model?.trim() || "Processore generico";
+  const cpuCores = ov.cpu_cores && ov.cpu_cores > 0 ? ov.cpu_cores : Math.max(1, cpus.length);
+  const totalMemGb = Math.round((os.totalmem() / 1024 ** 3) * 10) / 10;
+  const availMemGb = Math.round((os.freemem() / 1024 ** 3) * 10) / 10;
+  const stats = ottieniStatoPc();
+  const apps = getInstalledAppsNode(forceRefresh);
+  const kind = ov.device_kind || "desktop";
+  return {
+    device_kind: kind,
+    device_label: ov.device_label || labelForDeviceKind(kind),
+    os_name:
+      ov.os_name ||
+      (process.platform === "win32" ? "Windows" : process.platform === "darwin" ? "macOS" : "Linux"),
+    os_version: ov.os_version || os.release(),
+    arch: ov.arch || process.arch,
+    host_name: ov.host_name || os.hostname(),
+    manufacturer: ov.manufacturer || "",
+    cpu_brand: cpuBrand,
+    cpu_cores: cpuCores,
+    ram_total_gb: ov.ram_total_gb ?? totalMemGb,
+    ram_available_gb: ov.ram_available_gb ?? availMemGb,
+    disk_total_gb: ov.disk_total_gb ?? stats.disk_total_gb,
+    disk_free_gb:
+      ov.disk_free_gb ?? Math.max(0, Math.round((stats.disk_total_gb - stats.disk_used_gb) * 10) / 10),
+    installed_apps_count: apps.length,
+    installed_apps: apps,
+    runtime: ov.runtime || "node-express",
+  };
+}
+
+function normalizeAppLookup(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ");
+}
+
+/** Avvia un'applicazione di sistema o installata sul PC locale (o delega a client mobile). */
+export function avviaApp(query: string): LaunchAppResponse {
+  const clean = String(query || "").trim();
+  if (!clean) {
+    return {
+      ok: false,
+      app_name: "",
+      message: "Specifica il nome dell'applicazione da aprire.",
+      delegated_to_client: false,
+    };
+  }
+  const profile = ottieniProfiloDispositivo(false);
+  const apps = profile.installed_apps;
+  const normQ = normalizeAppLookup(clean);
+  const aliasMap: Record<string, string[]> = {
+    calcolatrice: ["calcolatrice", "calc"],
+    calc: ["calcolatrice", "calc"],
+    notepad: ["blocco note", "notepad"],
+    "blocco note": ["blocco note", "notepad"],
+    explorer: ["esplora file", "explorer"],
+    browser: ["google chrome", "chrome", "microsoft edge", "edge", "firefox"],
+  };
+  const candidates = [normQ, ...(aliasMap[normQ] || [])];
+  let match: InstalledApp | undefined;
+  for (const c of candidates) {
+    match =
+      apps.find((a) => normalizeAppLookup(a.name) === c || normalizeAppLookup(a.id) === c) ||
+      apps.find((a) => normalizeAppLookup(a.name).startsWith(c)) ||
+      apps.find((a) => normalizeAppLookup(a.name).includes(c));
+    if (match) break;
+  }
+
+  if (profile.device_kind === "smartphone" || profile.device_kind === "tablet" || profile.device_kind === "fire_tv") {
+    return {
+      ok: true,
+      app_name: match?.name || clean,
+      message: `Avvio di ${match?.name || clean} sul dispositivo...`,
+      target: match?.target || clean,
+      delegated_to_client: true,
+    };
+  }
+
+  if (!match) {
+    return {
+      ok: false,
+      app_name: clean,
+      message: `Applicazione '${clean}' non trovata tra le app rilevate sul dispositivo.`,
+      delegated_to_client: false,
+    };
+  }
+
+  try {
+    if (process.platform === "win32") {
+      const child = spawn("cmd", ["/C", "start", "", match.target], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+    } else if (process.platform === "darwin") {
+      const child = spawn("open", ["-a", match.target], { detached: true, stdio: "ignore" });
+      child.unref();
+    } else {
+      const [bin, ...args] = match.target.split(/\s+/);
+      const child = spawn(bin, args, { detached: true, stdio: "ignore" });
+      child.unref();
+    }
+    return {
+      ok: true,
+      app_name: match.name,
+      message: `Applicazione ${match.name} avviata.`,
+      target: match.target,
+      delegated_to_client: false,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      app_name: match.name,
+      message: `Impossibile avviare ${match.name}: ${msg}`,
+      target: match.target,
+      delegated_to_client: false,
+    };
+  }
+}
+
 // ============================================================================
 // 9. Meteo Open-Meteo & Geocoding
 // ============================================================================
@@ -2422,9 +2750,10 @@ async function eseguiAzione(tagAzione: string): Promise<string | null> {
   const tipo = (firstColon === -1 ? tagAzione : tagAzione.slice(0, firstColon)).trim().toUpperCase();
   const argomento = firstColon === -1 ? "" : tagAzione.slice(firstColon + 1).trim();
 
-  if (tipo === "STATO_PC") {
+  if (tipo === "STATO_PC" || tipo === "INFO_SISTEMA") {
     const st = ottieniStatoPc();
-    return `CPU al ${st.cpu}%, RAM al ${st.ram_percent}% (${st.ram_used_gb}/${st.ram_total_gb} GB).`;
+    const prof = ottieniProfiloDispositivo(false);
+    return `${prof.device_label} (${prof.os_name} ${prof.os_version}): CPU ${prof.cpu_brand} (${prof.cpu_cores} core) al ${st.cpu}%, RAM ${st.ram_used_gb}/${st.ram_total_gb} GB (${st.ram_percent}%), disco libero ${prof.disk_free_gb}/${prof.disk_total_gb} GB, ${prof.installed_apps_count} app rilevate.`;
   }
   if (tipo === "METEO") {
     const m = await ottieniMeteoDettagliato({ citta: argomento || ottieniCittaDefault() });
@@ -2441,8 +2770,9 @@ async function eseguiAzione(tagAzione: string): Promise<string | null> {
     aggiornaImpostazioni({ nome_utente: argomento.trim() });
     return null;
   }
-  if (tipo === "APRI_APP") {
-    return `L'apertura diretta di applicazioni desktop (${argomento}) è disponibile solo nell'esecuzione locale su PC.`;
+  if (tipo === "APRI_APP" && argomento) {
+    const res = avviaApp(argomento);
+    return res.delegated_to_client ? null : res.message;
   }
   if (tipo === "APRI_URL" && (argomento.startsWith("http://") || argomento.startsWith("https://"))) {
     return `Puoi aprire il collegamento direttamente: ${argomento}`;
@@ -2851,6 +3181,25 @@ function formattaContestoMeteo(weatherContext: WeatherData | null | undefined): 
   return righe.join("\n");
 }
 
+function formattaContestoDispositivoNode(device: DeviceProfile, stats: ReturnType<typeof ottieniStatoPc>): string {
+  const osDesc = device.os_version ? `${device.os_name} (${device.os_version})` : device.os_name;
+  const righe = [
+    `Dispositivo in uso: ${device.device_label} [tipo: ${device.device_kind}].`,
+    `Sistema Operativo: ${osDesc} · Architettura: ${device.arch}.`,
+    `Hardware: CPU ${device.cpu_brand} (${device.cpu_cores} core) · CPU uso ${stats.cpu}% · RAM ${stats.ram_used_gb}/${Math.max(device.ram_total_gb, stats.ram_total_gb)} GB (${stats.ram_percent}%) · Disco libero ${device.disk_free_gb}/${Math.max(device.disk_total_gb, stats.disk_total_gb)} GB.`,
+  ];
+  const modelInfo = [device.manufacturer, device.host_name].filter(Boolean).join(" ");
+  if (modelInfo) righe.push(`Modello / Host: ${modelInfo}.`);
+  if (device.installed_apps.length > 0) {
+    const preview = device.installed_apps.slice(0, 45).map((a) => a.name).join(", ");
+    const extra = device.installed_apps_count > 45 ? ` (e altre ${device.installed_apps_count - 45})` : "";
+    righe.push(`Applicazioni di sistema e installate (${device.installed_apps_count} totali): ${preview}${extra}.`);
+  } else {
+    righe.push("Applicazioni rilevate: elenco non ancora disponibile sul dispositivo.");
+  }
+  return righe.join("\n");
+}
+
 function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherData | null | undefined): string {
   const nomeUtente = ottieniNomeUtente();
   const oraAttuale = formatDateTimeNow();
@@ -2866,22 +3215,28 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     : "Non conosci ancora il nome dell'utente. Se l'utente si presenta o dice come chiamarlo, rispondi chiamandolo con quel nome e aggiungi alla fine della risposta: [AZIONE:IMPOSTA_NOME:NomeUtente]";
 
   const contestoMeteo = formattaContestoMeteo(weatherContext);
+  const device = ottieniProfiloDispositivo(false);
+  const stats = ottieniStatoPc();
+  const contestoDispositivo = formattaContestoDispositivoNode(device, stats);
 
   return (
     `Sei ATLAS, un assistente personale AI elegante, brillante e preciso. ` +
     `Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre utile. ` +
     `${istruzioneNome} Data e ora attuali: ${oraAttuale}.\n\n` +
+    `DISPOSITIVO E SISTEMA ATTUALE:\n${contestoDispositivo}\n\n` +
     `POSIZIONE E METEO LOCALE:\n${contestoMeteo}\n\n` +
-    `MEMORIA A LUNGO TERMINE (fatti e preferenze dell'utente):\n${fattiTesto}\n\n` +
+    `MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n${fattiTesto}\n\n` +
     `REGOLE DI RAGIONAMENTO:\n` +
     `- Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).\n` +
+    `- Se l'utente chiede su che dispositivo stai girando, hardware, CPU, RAM, OS o quali app sono installate, usa direttamente i dati in DISPOSITIVO E SISTEMA ATTUALE.\n` +
     `- Se l'utente chiede che tempo fa o le previsioni senza specificare una città: se in POSIZIONE E METEO LOCALE hai i dati della località attuale, usali direttamente per rispondere; se invece la località GPS non è disponibile, chiedi gentilmente di quale località desidera le previsioni.\n` +
     `- Se la domanda richiede altre informazioni aggiornate, notizie, meteo di una città diversa o dati reali dal web che non conosci con certezza, rispondi SOLO con: [RICERCA:query ottimizzata per Google/DuckDuckGo]\n` +
     `- Se l'utente ti chiede di ricordare qualcosa di personale, preferenze o appunti, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]\n` +
-    `- Se l'utente chiede di eseguire un comando sul PC, aggiungi alla fine uno di questi tag:\n` +
-    `  [AZIONE:APRI_APP:nome] (notepad, calc, explorer, chrome, edge, paint)\n` +
+    `- Se l'utente chiede di aprire un'applicazione di sistema o installata o eseguire un comando sul dispositivo, aggiungi alla fine uno di questi tag:\n` +
+    `  [AZIONE:APRI_APP:nome] (usa il nome esatto dall'elenco applicazioni se presente)\n` +
     `  [AZIONE:APRI_URL:https://...]\n` +
     `  [AZIONE:STATO_PC]\n` +
+    `  [AZIONE:INFO_SISTEMA]\n` +
     `  [AZIONE:METEO:citta]\n`
   );
 }

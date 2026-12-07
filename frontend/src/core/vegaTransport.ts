@@ -14,10 +14,13 @@ import type {
   ChatSalvataMeta,
   CloudSyncActionResponse,
   CloudSyncStatus,
+  DeviceContextOverride,
+  DeviceProfile,
   FattoMemoria,
   FonteWeb,
   GoogleAuthStartResponse,
   ImpostazioniComplete,
+  LaunchAppResponse,
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
@@ -285,6 +288,47 @@ export class VegaTransport implements AtlasTransport {
 
   async getStats(): Promise<SystemStats> {
     return resolveBridgeJson<SystemStats>(this.bridge.getStatsJson());
+  }
+
+  async getDeviceProfile(_forceRefresh = false): Promise<DeviceProfile> {
+    return {
+      device_kind: "fire_tv",
+      device_label: "Amazon Vega OS / Fire TV",
+      os_name: "Vega OS",
+      os_version: "Kepler",
+      arch: "aarch64",
+      host_name: "FireTV",
+      manufacturer: "Amazon",
+      cpu_brand: "ARM64",
+      cpu_cores: typeof navigator !== "undefined" ? Math.max(1, navigator.hardwareConcurrency || 4) : 4,
+      ram_total_gb: 0,
+      ram_available_gb: 0,
+      disk_total_gb: 0,
+      disk_free_gb: 0,
+      installed_apps_count: 0,
+      installed_apps: [],
+      runtime: "vega-os",
+    };
+  }
+
+  async syncDeviceContext(override: DeviceContextOverride): Promise<DeviceProfile> {
+    const base = await this.getDeviceProfile(false);
+    const apps = override.installed_apps || base.installed_apps;
+    return {
+      ...base,
+      ...override,
+      installed_apps: apps,
+      installed_apps_count: apps.length,
+    };
+  }
+
+  async launchApp(query: string): Promise<LaunchAppResponse> {
+    return {
+      ok: false,
+      app_name: query,
+      message: "Avvio diretto applicazioni non ancora esposto dal runtime Vega OS.",
+      delegated_to_client: false,
+    };
   }
 
   async getWeather(params = ""): Promise<WeatherData> {

@@ -344,6 +344,65 @@ pub struct SystemStats {
     pub uptime_seconds: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub id: String,
+    pub name: String,
+    pub target: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DeviceProfile {
+    pub device_kind: String,
+    pub device_label: String,
+    pub os_name: String,
+    pub os_version: String,
+    pub arch: String,
+    pub host_name: String,
+    pub manufacturer: String,
+    pub cpu_brand: String,
+    pub cpu_cores: usize,
+    pub ram_total_gb: f64,
+    pub ram_available_gb: f64,
+    pub disk_total_gb: f64,
+    pub disk_free_gb: f64,
+    pub installed_apps_count: usize,
+    pub installed_apps: Vec<InstalledApp>,
+    pub runtime: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DeviceContextOverride {
+    pub device_kind: Option<String>,
+    pub device_label: Option<String>,
+    pub os_name: Option<String>,
+    pub os_version: Option<String>,
+    pub arch: Option<String>,
+    pub host_name: Option<String>,
+    pub manufacturer: Option<String>,
+    pub cpu_brand: Option<String>,
+    pub cpu_cores: Option<usize>,
+    pub ram_total_gb: Option<f64>,
+    pub ram_available_gb: Option<f64>,
+    pub disk_total_gb: Option<f64>,
+    pub disk_free_gb: Option<f64>,
+    pub installed_apps: Option<Vec<InstalledApp>>,
+    pub runtime: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LaunchAppResponse {
+    pub ok: bool,
+    pub app_name: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub delegated_to_client: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceItem {
     pub id: String,

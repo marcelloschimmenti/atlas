@@ -13,9 +13,12 @@ import type {
   ChatSalvataMeta,
   CloudSyncActionResponse,
   CloudSyncStatus,
+  DeviceContextOverride,
+  DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
   ImpostazioniComplete,
+  LaunchAppResponse,
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
@@ -238,6 +241,24 @@ export class HttpTransport implements AtlasTransport {
 
   async getStats(): Promise<SystemStats> {
     return requestJson("/api/status");
+  }
+
+  async getDeviceProfile(forceRefresh = false): Promise<DeviceProfile> {
+    return requestJson(forceRefresh ? "/api/device?refresh=1" : "/api/device");
+  }
+
+  async syncDeviceContext(override: DeviceContextOverride): Promise<DeviceProfile> {
+    return requestJson("/api/device/context", {
+      method: "POST",
+      body: JSON.stringify(override),
+    });
+  }
+
+  async launchApp(query: string): Promise<LaunchAppResponse> {
+    return requestJson("/api/apps/launch", {
+      method: "POST",
+      body: JSON.stringify({ query }),
+    });
   }
 
   async getWeather(params = ""): Promise<WeatherData> {

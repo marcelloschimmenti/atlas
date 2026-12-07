@@ -11,7 +11,7 @@ import { useAtlasPluginData } from "../../core/atlasContext";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import type { WeatherSuggestion } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
-import { IconWeatherSun, WeatherSvgIcon, classifyWeatherCondition, getWeatherPhase } from "../icons";
+import { IconMapPin, IconWeatherSun, WeatherSvgIcon, classifyWeatherCondition, getWeatherPhase } from "../icons";
 
 // ============================================================================
 // 1. Helper Formattazione Date Previsioni
@@ -97,7 +97,8 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
   const phase = getWeatherPhase();
   const condition = classifyWeatherCondition(weather?.weather_code, weather?.desc || "");
-  const cityLabel = weather ? (weather.gps ? `📍 ${weather.citta}` : weather.citta) : "--";
+  const cityLabel = weather?.citta || "--";
+  const isGpsLocation = Boolean(weather?.gps);
   const forecast = weather?.forecast || [];
 
   return (
@@ -114,7 +115,10 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             <IconWeatherSun />
             METEO
           </span>
-          <span className="weather-city-sub" id="weather-city">{cityLabel}</span>
+          <span className="weather-city-sub" id="weather-city">
+            {isGpsLocation && <IconMapPin className="ui-ico weather-gps-ico" />}
+            <span>{cityLabel}</span>
+          </span>
         </div>
       }
       headerActions={

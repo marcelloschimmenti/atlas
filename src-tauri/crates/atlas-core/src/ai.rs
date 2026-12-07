@@ -11,8 +11,8 @@ use crate::storage::{
 };
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasError, AtlasResult, FonteWeb, MemoriaAtlas, MessaggioChat, StreamEvent, ValoreMetrico,
-    WeatherData,
+    AtlasError, AtlasResult, DeviceProfile, FonteWeb, MemoriaAtlas, MessaggioChat, StreamEvent,
+    SystemStats, ValoreMetrico, WeatherData,
 };
 use crate::weather::MeteoService;
 use base64::Engine;
@@ -157,9 +157,75 @@ fn formatta_contesto_meteo(weather_opt: Option<&WeatherData>) -> String {
     righe.join("\n")
 }
 
+fn formatta_contesto_dispositivo(device: &DeviceProfile, stats: &SystemStats) -> String {
+    let os_desc = if device.os_version.is_empty() {
+        device.os_name.clone()
+    } else {
+        format!("{} ({})", device.os_name, device.os_version)
+    };
+    let mut righe = vec![
+        format!("Dispositivo in uso: {} [tipo: {}].", device.device_label, device.device_kind),
+        format!("Sistema Operativo: {} · Architettura: {}.", os_desc, device.arch),
+        format!(
+            "Hardware: CPU {} ({} core) · CPU uso {:.1}% · RAM {:.1}/{:.1} GB ({:.1}%) · Disco libero {:.1}/{:.1} GB.",
+            device.cpu_brand,
+            device.cpu_cores,
+            stats.cpu,
+            stats.ram_used_gb,
+            device.ram_total_gb.max(stats.ram_total_gb),
+            stats.ram_percent,
+            device.disk_free_gb,
+            device.disk_total_gb.max(stats.disk_total_gb)
+        ),
+    ];
+    if !device.manufacturer.is_empty() || !device.host_name.is_empty() {
+        let model_info = [device.manufacturer.as_str(), device.host_name.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !model_info.is_empty() {
+            righe.push(format!("Modello / Host: {model_info}."));
+        }
+    }
+    if device.installed_apps.is_empty() {
+        righe.push("Applicazioni rilevate: elenco non ancora disponibile sul dispositivo.".to_string());
+    } else {
+        let preview: Vec<&str> = device
+            .installed_apps
+            .iter()
+            .take(45)
+            .map(|a| a.name.as_str())
+            .collect();
+        let extra = if device.installed_apps_count > preview.len() {
+            format!(" (e altre {})", device.installed_apps_count - preview.len())
+        } else {
+            String::new()
+        };
+        righe.push(format!(
+            "Applicazioni di sistema e installate ({} totali): {}{}.",
+            device.installed_apps_count,
+            preview.join(", "),
+            extra
+        ));
+    }
+    righe.join("\n")
+}
+
+fn stile_per_dispositivo(device_kind: &str) -> &'static str {
+    match device_kind {
+        "car" => "Sei su Android Auto alla guida: rispondi in 1-2 frasi brevi, chiare e sicure, senza elenchi lunghi né markdown.",
+        "fire_tv" | "smart_tv" => "Sei su Smart TV / Fire TV: rispondi in modo chiaro, sintetico e leggibile a distanza sullo schermo TV.",
+        "smartphone" | "tablet" => "Sei su dispositivo mobile: rispondi in modo diretto, pratico e ben formattato per schermo compatto.",
+        _ => "Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).",
+    }
+}
+
 fn build_system_instruction(
     mem: &MemoriaAtlas,
     weather_opt: Option<&WeatherData>,
+    device: &DeviceProfile,
+    stats: &SystemStats,
 ) -> String {
     let nome_utente = mem.impostazioni.nome_utente.trim();
     let ora_attuale = format_date_time_now();
@@ -187,22 +253,27 @@ fn build_system_instruction(
     };
 
     let contesto_meteo = formatta_contesto_meteo(weather_opt);
+    let contesto_dispositivo = formatta_contesto_dispositivo(device, stats);
+    let regola_stile = stile_per_dispositivo(&device.device_kind);
 
     format!(
         "Sei ATLAS, un assistente personale AI elegante, brillante e preciso. \
 Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre utile. \
 {istruzione_nome} Data e ora attuali: {ora_attuale}.\n\n\
+DISPOSITIVO E SISTEMA ATTUALE:\n{contesto_dispositivo}\n\n\
 POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n\
-MEMORIA A LUNGO TERMINE (fatti e preferenze dell'utente):\n{fatti_testo}\n\n\
+MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n{fatti_testo}\n\n\
 REGOLE DI RAGIONAMENTO:\n\
-- Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).\n\
+- {regola_stile}\n\
+- Se l'utente chiede su che dispositivo stai girando, hardware, CPU, RAM, OS o quali app sono installate, usa direttamente i dati in DISPOSITIVO E SISTEMA ATTUALE.\n\
 - Se l'utente chiede che tempo fa o le previsioni senza specificare una città: se in POSIZIONE E METEO LOCALE hai i dati della località attuale, usali direttamente per rispondere; se invece la località GPS non è disponibile, chiedi gentilmente di quale località desidera le previsioni.\n\
 - Se la domanda richiede altre informazioni aggiornate, notizie, meteo di una città diversa o dati reali dal web che non conosci con certezza, rispondi SOLO con: [RICERCA:query ottimizzata per Google/DuckDuckGo]\n\
 - Se l'utente ti chiede di ricordare qualcosa di personale, preferenze o appunti, aggiungi alla fine: [AZIONE:MEMORIZZA:fatto sintetico]\n\
-- Se l'utente chiede di eseguire un comando sul PC, aggiungi alla fine uno di questi tag:\n\
-  [AZIONE:APRI_APP:nome] (notepad, calc, explorer, chrome, edge, paint)\n\
+- Se l'utente chiede di aprire un'applicazione di sistema o installata o eseguire un comando sul dispositivo, aggiungi alla fine uno di questi tag:\n\
+  [AZIONE:APRI_APP:nome] (usa il nome esatto dall'elenco applicazioni se presente, es. Calcolatrice, Chrome, WhatsApp, Impostazioni)\n\
   [AZIONE:APRI_URL:https://...]\n\
   [AZIONE:STATO_PC]\n\
+  [AZIONE:INFO_SISTEMA]\n\
   [AZIONE:METEO:citta]\n"
     )
 }
@@ -422,12 +493,32 @@ impl AiService {
         let arg = parts.next().unwrap_or("").trim();
 
         match tipo.as_str() {
-            "STATO_PC" => {
+            "STATO_PC" | "INFO_SISTEMA" => {
                 let st = sistema.ottieni_stato();
+                let prof = sistema.ottieni_profilo_dispositivo(false);
                 Some(format!(
-                    "CPU al {}%, RAM al {}% ({}/{} GB).",
-                    st.cpu, st.ram_percent, st.ram_used_gb, st.ram_total_gb
+                    "{} ({} {}): CPU {} ({} core) al {}%, RAM {}/{} GB ({}%), disco libero {}/{} GB, {} app rilevate.",
+                    prof.device_label,
+                    prof.os_name,
+                    prof.os_version,
+                    prof.cpu_brand,
+                    prof.cpu_cores,
+                    st.cpu,
+                    st.ram_used_gb,
+                    st.ram_total_gb,
+                    st.ram_percent,
+                    prof.disk_free_gb,
+                    prof.disk_total_gb,
+                    prof.installed_apps_count
                 ))
+            }
+            "APRI_APP" if !arg.is_empty() => {
+                let res = sistema.avvia_app(arg);
+                if res.delegated_to_client {
+                    None
+                } else {
+                    Some(res.message)
+                }
             }
             "METEO" => {
                 let q = if arg.is_empty() {
@@ -846,7 +937,10 @@ impl AiService {
         }
 
         let mem = store.carica();
-        let system_instruction = build_system_instruction(&mem, weather_context.as_ref());
+        let device_profile = sistema.ottieni_profilo_dispositivo(false);
+        let sys_stats = sistema.ottieni_stato();
+        let system_instruction =
+            build_system_instruction(&mem, weather_context.as_ref(), &device_profile, &sys_stats);
         let mut turns: Vec<TurnoAi> = mem
             .conversazione
             .iter()
@@ -1207,11 +1301,78 @@ mod tests {
             forecast: Vec::new(),
             ok: true,
         };
+        let device = DeviceProfile {
+            device_kind: "desktop".to_string(),
+            device_label: "PC Desktop".to_string(),
+            os_name: "Windows".to_string(),
+            os_version: "Windows 11".to_string(),
+            arch: "x86_64".to_string(),
+            cpu_brand: "AMD Ryzen 7".to_string(),
+            cpu_cores: 8,
+            ram_total_gb: 32.0,
+            disk_total_gb: 512.0,
+            disk_free_gb: 200.0,
+            ..Default::default()
+        };
+        let stats = SystemStats {
+            cpu: 15.0,
+            ram_percent: 40.0,
+            ram_used_gb: 12.8,
+            ram_total_gb: 32.0,
+            disk_percent: 60.0,
+            disk_used_gb: 312.0,
+            disk_total_gb: 512.0,
+            battery_percent: None,
+            battery_plugged: None,
+            uptime_seconds: 120,
+        };
 
-        let prompt = build_system_instruction(&mem, Some(&weather));
+        let prompt = build_system_instruction(&mem, Some(&weather), &device, &stats);
         assert!(prompt.contains("Giulia"));
         assert!(prompt.contains("Preferisce risposte concise"));
         assert!(prompt.contains("Palermo"));
         assert!(prompt.contains("21°C"));
+        assert!(prompt.contains("AMD Ryzen 7"));
+        assert!(prompt.contains("PC Desktop"));
+    }
+
+    #[test]
+    fn test_system_instruction_con_dispositivo_e_app() {
+        let mem = MemoriaAtlas::default();
+        let mut device = DeviceProfile {
+            device_kind: "smartphone".to_string(),
+            device_label: "Pixel 9".to_string(),
+            os_name: "Android".to_string(),
+            os_version: "15".to_string(),
+            arch: "aarch64".to_string(),
+            cpu_brand: "Tensor G4".to_string(),
+            cpu_cores: 8,
+            ram_total_gb: 12.0,
+            installed_apps_count: 2,
+            ..Default::default()
+        };
+        device.installed_apps.push(crate::types::InstalledApp {
+            id: "com.whatsapp".to_string(),
+            name: "WhatsApp".to_string(),
+            target: "com.whatsapp".to_string(),
+            category: "installed".to_string(),
+        });
+        let stats = SystemStats {
+            cpu: 10.0,
+            ram_percent: 50.0,
+            ram_used_gb: 6.0,
+            ram_total_gb: 12.0,
+            disk_percent: 40.0,
+            disk_used_gb: 50.0,
+            disk_total_gb: 128.0,
+            battery_percent: Some(80.0),
+            battery_plugged: Some(false),
+            uptime_seconds: 60,
+        };
+
+        let prompt = build_system_instruction(&mem, None, &device, &stats);
+        assert!(prompt.contains("Pixel 9"));
+        assert!(prompt.contains("WhatsApp"));
+        assert!(prompt.contains("dispositivo mobile"));
     }
 }

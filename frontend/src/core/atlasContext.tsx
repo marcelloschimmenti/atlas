@@ -1,12 +1,19 @@
 /**
  * ATLAS HUD Frontend - Contesto Condiviso Dati per Plugin & Widget
  *
- * Espone ai plugin registrati lo stato di telemetria, meteo e annotazioni
- * senza accoppiarli ai componenti padre o al trasporto sottostante.
+ * Espone ai plugin registrati lo stato di telemetria, profilo dispositivo,
+ * app installate, meteo e appunti senza accoppiarli ai componenti padre.
  */
 
 import { createContext, useContext } from "react";
-import type { FattoMemoria, SystemStats, WeatherData, WeatherSuggestion } from "./types";
+import type {
+  DeviceProfile,
+  FattoMemoria,
+  LaunchAppResponse,
+  SystemStats,
+  WeatherData,
+  WeatherSuggestion,
+} from "./types";
 
 // ============================================================================
 // 1. Interfaccia Contesto Plugin
@@ -15,6 +22,9 @@ import type { FattoMemoria, SystemStats, WeatherData, WeatherSuggestion } from "
 export interface AtlasPluginDataContext {
   stats: SystemStats | null;
   refreshStats: () => Promise<void>;
+  deviceProfile: DeviceProfile | null;
+  refreshDeviceProfile: (forceRefresh?: boolean) => Promise<void>;
+  launchApp: (query: string) => Promise<LaunchAppResponse>;
   facts: FattoMemoria[];
   addFact: (text: string) => Promise<void>;
   deleteFact: (id: number) => Promise<void>;
@@ -30,6 +40,14 @@ export interface AtlasPluginDataContext {
 const defaultCtx: AtlasPluginDataContext = {
   stats: null,
   refreshStats: async () => {},
+  deviceProfile: null,
+  refreshDeviceProfile: async () => {},
+  launchApp: async (query: string) => ({
+    ok: false,
+    app_name: query,
+    message: "Contesto dispositivo non inizializzato.",
+    delegated_to_client: false,
+  }),
   facts: [],
   addFact: async () => {},
   deleteFact: async () => {},

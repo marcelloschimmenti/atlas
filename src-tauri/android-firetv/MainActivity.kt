@@ -1,8 +1,10 @@
 // ============================================================================
-// ATLAS Android - Activity Principale Tauri 2 & Bridge Sensori Nativo
+// ATLAS Android - Activity Principale Tauri 2 & Bridge Sensori / Dispositivo
 //
 // Estende `TauriActivity` per abilitare nella WebView Android:
 // - Gestione sicura delle barre di sistema (edge-to-edge, notch e tastiera IME)
+// - Rilevamento hardware/OS, tipo dispositivo (Smartphone/Tablet/TV) & app installate
+// - Avvio nativo di applicazioni di sistema o installate (`launchApp`)
 // - Riconoscimento vocale nativo con richiesta permesso runtime `RECORD_AUDIO`
 // - Fallback GPS nativo tramite `LocationManager` se WebView non risolve
 // - Telemetria batteria reale tramite `Intent.ACTION_BATTERY_CHANGED`
@@ -13,16 +15,23 @@ package com.atlas.assistant
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.location.Location
 import android.location.LocationManager
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
 import android.speech.RecognizerIntent
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -31,6 +40,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONArray
 import org.json.JSONObject
 
 // ============================================================================
@@ -201,6 +211,193 @@ class MainActivity : TauriActivity() {
             } catch (_: Exception) {
             }
             return obj.toString()
+        }
+
+        /** Restituisce profilo hardware, sistema operativo e tipo dispositivo Android / Fire TV. */
+        @JavascriptInterface
+        fun getDeviceInfo(): String {
+            val obj = JSONObject()
+            try {
+                val appCtx = applicationContext
+                val pm = appCtx.packageManager
+                val uiMode = appCtx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+                val isTv = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+                    pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+                val model = Build.MODEL.orEmpty().trim()
+                val isAmazon = manufacturer.equals("Amazon", ignoreCase = true) ||
+                    model.startsWith("AFT", ignoreCase = true)
+                val isTablet = (resources.configuration.smallestScreenWidthDp >= 600)
+
+                val deviceKind = when {
+                    isTv && isAmazon -> "fire_tv"
+                    isTv -> "smart_tv"
+                    isTablet -> "tablet"
+                    else -> "smartphone"
+                }
+                val deviceLabel = when (deviceKind) {
+                    "fire_tv" -> if (model.isNotBlank()) "Amazon Fire TV ($model)" else "Amazon Fire TV"
+                    "smart_tv" -> if (model.isNotBlank()) "Smart TV ($manufacturer $model)".trim() else "Smart TV Android"
+                    "tablet" -> "Tablet $manufacturer $model".trim()
+                    else -> "$manufacturer $model".trim().ifEmpty { "Smartphone Android" }
+                }
+
+                val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(memInfo)
+                val gb = 1024.0 * 1024.0 * 1024.0
+                val ramTotalGb = Math.round((memInfo.totalMem / gb) * 10.0) / 10.0
+                val ramAvailGb = Math.round((memInfo.availMem / gb) * 10.0) / 10.0
+
+                val statFs = StatFs(Environment.getDataDirectory().path)
+                val diskTotalGb = Math.round((statFs.totalBytes / gb) * 10.0) / 10.0
+                val diskFreeGb = Math.round((statFs.availableBytes / gb) * 10.0) / 10.0
+
+                val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Build.SOC_MODEL.orEmpty().takeIf { it.isNotBlank() && it != Build.UNKNOWN }
+                } else {
+                    null
+                }
+                val cpuBrand = socModel ?: Build.HARDWARE.orEmpty().ifBlank { Build.BOARD.orEmpty() }
+
+                obj.put("device_kind", deviceKind)
+                obj.put("device_label", deviceLabel)
+                obj.put("os_name", "Android")
+                obj.put("os_version", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                obj.put("arch", Build.SUPPORTED_ABIS?.firstOrNull() ?: "aarch64")
+                obj.put("host_name", model)
+                obj.put("manufacturer", manufacturer)
+                obj.put("cpu_brand", cpuBrand)
+                obj.put("cpu_cores", Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
+                if (ramTotalGb > 0) obj.put("ram_total_gb", ramTotalGb)
+                if (ramAvailGb >= 0) obj.put("ram_available_gb", ramAvailGb)
+                if (diskTotalGb > 0) obj.put("disk_total_gb", diskTotalGb)
+                if (diskFreeGb >= 0) obj.put("disk_free_gb", diskFreeGb)
+                obj.put("runtime", if (isTv) "android-tv" else "tauri-android")
+            } catch (_: Exception) {
+            }
+            return obj.toString()
+        }
+
+        /** Restituisce l'elenco JSON delle app di sistema e installate con icona launcher. */
+        @JavascriptInterface
+        fun getInstalledApps(): String {
+            val arr = JSONArray()
+            try {
+                val pm = applicationContext.packageManager
+                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val resolved = pm.queryIntentActivities(intent, 0)
+                val entries = mutableListOf<Triple<String, String, String>>()
+                val seenPkg = HashSet<String>()
+
+                for (info in resolved) {
+                    val act = info.activityInfo ?: continue
+                    val pkg = act.packageName ?: continue
+                    if (pkg == applicationContext.packageName || !seenPkg.add(pkg)) continue
+                    val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                    if (label.isEmpty()) continue
+                    val isSys = (act.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    entries.add(Triple(pkg, label, if (isSys) "system" else "installed"))
+                }
+
+                entries.sortBy { it.second.lowercase() }
+                for ((pkg, label, cat) in entries.take(250)) {
+                    arr.put(
+                        JSONObject().apply {
+                            put("id", pkg)
+                            put("name", label)
+                            put("target", pkg)
+                            put("category", cat)
+                        },
+                    )
+                }
+            } catch (_: Exception) {
+            }
+            return arr.toString()
+        }
+
+        /** Avvia un'app Android per package o nome visualizzato. */
+        @JavascriptInterface
+        fun launchApp(query: String): String {
+            val res = JSONObject()
+            val clean = query.trim()
+            if (clean.isEmpty()) {
+                return res.put("ok", false).put("app_name", "").put("message", "Nome applicazione vuoto.").toString()
+            }
+            try {
+                val pm = applicationContext.packageManager
+                val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val resolved = pm.queryIntentActivities(mainIntent, 0)
+                val lowerQ = clean.lowercase()
+
+                var matchedPkg: String? = null
+                var matchedName = clean
+
+                // 1. Package esatto o nome esatto
+                for (info in resolved) {
+                    val pkg = info.activityInfo?.packageName ?: continue
+                    val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                    if (pkg.equals(clean, ignoreCase = true) || label.equals(clean, ignoreCase = true)) {
+                        matchedPkg = pkg
+                        matchedName = label.ifEmpty { pkg }
+                        break
+                    }
+                }
+                // 2. Prefisso sul nome
+                if (matchedPkg == null) {
+                    for (info in resolved) {
+                        val pkg = info.activityInfo?.packageName ?: continue
+                        val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                        if (label.lowercase().startsWith(lowerQ)) {
+                            matchedPkg = pkg
+                            matchedName = label
+                            break
+                        }
+                    }
+                }
+                // 3. Sottostringa su nome o package
+                if (matchedPkg == null) {
+                    for (info in resolved) {
+                        val pkg = info.activityInfo?.packageName ?: continue
+                        val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                        if (label.lowercase().contains(lowerQ) || pkg.lowercase().contains(lowerQ)) {
+                            matchedPkg = pkg
+                            matchedName = label.ifEmpty { pkg }
+                            break
+                        }
+                    }
+                }
+
+                if (matchedPkg == null) {
+                    return res
+                        .put("ok", false)
+                        .put("app_name", clean)
+                        .put("message", "Applicazione '$clean' non trovata sul dispositivo.")
+                        .toString()
+                }
+
+                val launchIntent = pm.getLaunchIntentForPackage(matchedPkg)
+                    ?: return res
+                        .put("ok", false)
+                        .put("app_name", matchedName)
+                        .put("message", "Impossibile avviare $matchedName.")
+                        .toString()
+
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(launchIntent)
+                return res
+                    .put("ok", true)
+                    .put("app_name", matchedName)
+                    .put("target", matchedPkg)
+                    .put("message", "Applicazione $matchedName avviata.")
+                    .toString()
+            } catch (e: Exception) {
+                return res
+                    .put("ok", false)
+                    .put("app_name", clean)
+                    .put("message", e.message ?: "Errore avvio applicazione")
+                    .toString()
+            }
         }
 
         /** Aggiorna il tema chiaro/scuro e il colore di sfondo delle barre di sistema Android. */

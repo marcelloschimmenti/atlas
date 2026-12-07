@@ -23,8 +23,9 @@ use crate::storage::{
 use crate::system::SistemaService;
 use crate::types::{
     AtlasResult, BackupExportResponse, BackupImportResponse, CarCardItem, CarCardsPayload,
-    CatalogoModelliAi, CloudSyncActionResponse, CloudSyncStatus, DeleteChatResponse, FattoMemoria,
-    GoogleAuthStartResponse, ImpostazioniComplete, ImpostazioniRisolte, MemoriaPayload,
+    CatalogoModelliAi, CloudSyncActionResponse, CloudSyncStatus, DeleteChatResponse,
+    DeviceContextOverride, DeviceProfile, FattoMemoria, GoogleAuthStartResponse,
+    ImpostazioniComplete, ImpostazioniRisolte, LaunchAppResponse, MemoriaPayload,
     MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, ProvidersFlag,
     QuickAskResponse, SavedChatsResponse, SelectVoiceResponse, StorageStatus, StreamEvent,
     SystemStats, VoicesPayload, WeatherData, WeatherSuggestion, DEFAULT_GEMINI_MODEL,
@@ -286,6 +287,22 @@ impl AtlasCore {
 
     pub fn get_stats(&self) -> SystemStats {
         self.sistema.ottieni_stato()
+    }
+
+    /** Restituisce il profilo completo del dispositivo e l'elenco delle app rilevate. */
+    pub fn get_device_profile(&self, force_refresh: bool) -> DeviceProfile {
+        self.sistema.ottieni_profilo_dispositivo(force_refresh)
+    }
+
+    /** Aggiorna il contesto dispositivo con i metadati e le app inviate dal client nativo. */
+    pub fn sync_device_context(&self, ov: DeviceContextOverride) -> DeviceProfile {
+        self.sistema.aggiorna_contesto_dispositivo(ov);
+        self.sistema.ottieni_profilo_dispositivo(false)
+    }
+
+    /** Avvia un'applicazione di sistema o installata sul dispositivo. */
+    pub fn launch_app(&self, query: &str) -> LaunchAppResponse {
+        self.sistema.avvia_app(query)
     }
 
     pub async fn get_weather(&self, params: &str) -> WeatherData {

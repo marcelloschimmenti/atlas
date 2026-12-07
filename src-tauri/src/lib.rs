@@ -6,10 +6,11 @@
 
 use atlas_core::types::{
     BackupExportResponse, BackupImportResponse, CatalogoModelliAi, CloudSyncActionResponse,
-    CloudSyncStatus, DeleteChatResponse, FattoMemoria, GoogleAuthStartResponse,
-    ImpostazioniComplete, MemoriaPayload, MemorySearchResult, NewChatResponse, NotifichePayload,
-    OpenSavedChatResponse, SavedChatsResponse, SelectVoiceResponse, StorageStatus, SystemStats,
-    VoicesPayload, WeatherData, WeatherSuggestion, DEFAULT_HOTKEY_COMBO,
+    CloudSyncStatus, DeleteChatResponse, DeviceContextOverride, DeviceProfile, FattoMemoria,
+    GoogleAuthStartResponse, ImpostazioniComplete, LaunchAppResponse, MemoriaPayload,
+    MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse,
+    SavedChatsResponse, SelectVoiceResponse, StorageStatus, SystemStats, VoicesPayload,
+    WeatherData, WeatherSuggestion, DEFAULT_HOTKEY_COMBO,
 };
 use atlas_core::AtlasCore;
 use serde::Serialize;
@@ -459,6 +460,27 @@ fn get_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, Str
 }
 
 #[tauri::command]
+fn get_device_profile(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<DeviceProfile, String> {
+    Ok(state.core.get_device_profile(force_refresh.unwrap_or(false)))
+}
+
+#[tauri::command]
+fn sync_device_context(
+    state: State<'_, AppState>,
+    context: DeviceContextOverride,
+) -> Result<DeviceProfile, String> {
+    Ok(state.core.sync_device_context(context))
+}
+
+#[tauri::command]
+fn launch_app(state: State<'_, AppState>, query: String) -> Result<LaunchAppResponse, String> {
+    Ok(state.core.launch_app(&query))
+}
+
+#[tauri::command]
 fn clear_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
     Ok(state.core.clear_notifications())
 }
@@ -589,6 +611,9 @@ pub fn run() {
             sync_google_drive,
             open_external_url,
             get_stats,
+            get_device_profile,
+            sync_device_context,
+            launch_app,
             get_weather,
             suggest_cities,
             get_voices,
@@ -709,6 +734,12 @@ mod android_auto_jni {
             return error_jstring(&mut env, "Runtime Tokio Android Auto non disponibile");
         };
         let core = unsafe { &*(handle_ptr as *const AtlasCore) };
+        core.sync_device_context(atlas_core::types::DeviceContextOverride {
+            device_kind: Some("car".to_string()),
+            device_label: Some("Automobile (Android Auto)".to_string()),
+            runtime: Some("android-auto".to_string()),
+            ..Default::default()
+        });
         let reply = rt.block_on(core.quick_ask(&prompt_str, None));
         json_to_jstring(&mut env, &reply)
     }

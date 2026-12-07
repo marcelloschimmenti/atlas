@@ -137,6 +137,42 @@ export interface SystemStats {
   uptime_seconds?: number;
 }
 
+export interface InstalledApp {
+  id: string;
+  name: string;
+  target: string;
+  category: string;
+}
+
+export interface DeviceProfile {
+  device_kind: string;
+  device_label: string;
+  os_name: string;
+  os_version: string;
+  arch: string;
+  host_name: string;
+  manufacturer: string;
+  cpu_brand: string;
+  cpu_cores: number;
+  ram_total_gb: number;
+  ram_available_gb: number;
+  disk_total_gb: number;
+  disk_free_gb: number;
+  installed_apps_count: number;
+  installed_apps: InstalledApp[];
+  runtime: string;
+}
+
+export type DeviceContextOverride = Partial<Omit<DeviceProfile, "installed_apps_count">>;
+
+export interface LaunchAppResponse {
+  ok: boolean;
+  app_name: string;
+  message: string;
+  target?: string;
+  delegated_to_client: boolean;
+}
+
 export interface VoiceItem {
   id: string;
   label: string;

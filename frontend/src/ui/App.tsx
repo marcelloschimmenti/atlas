@@ -10,12 +10,16 @@ import { AtlasPluginContext, type AtlasPluginDataContext } from "../core/atlasCo
 import { COLORI_HUD, DEFAULT_AI_UID, FONT_HUD, LAYOUTS_HUD } from "../core/constants";
 import { pluginRegistry } from "../core/pluginRegistry";
 import { getTransport } from "../core/transport";
-import { applyTvMode, getSavedTvMode, installTvNavigation } from "../core/tvNavigation";
+import { applyTvMode, detectTvEnvironment, getSavedTvMode, installTvNavigation } from "../core/tvNavigation";
 import type {
   CatalogoModelliAi,
+  DeviceContextOverride,
+  DeviceProfile,
   FattoMemoria,
   FonteWeb,
   ImpostazioniComplete,
+  InstalledApp,
+  LaunchAppResponse,
   LivelloNotifica,
   MessaggioChat,
   ModelloAi,
@@ -46,11 +50,60 @@ const MSG_CHIAVI_API_OFFLINE =
 interface AtlasAndroidBridge {
   getLocation?: () => string;
   getDeviceStats?: () => string;
+  getDeviceInfo?: () => string;
+  getInstalledApps?: () => string;
+  launchApp?: (query: string) => string;
+  setSystemBarsTheme?: (isLight: boolean, bgHex: string) => void;
   startVoiceRecognition?: () => boolean;
 }
 
 function getAtlasAndroidBridge(): AtlasAndroidBridge | undefined {
   return (window as unknown as { AtlasAndroid?: AtlasAndroidBridge }).AtlasAndroid;
+}
+
+function collectClientDeviceOverride(): DeviceContextOverride | null {
+  const bridge = getAtlasAndroidBridge();
+  if (bridge?.getDeviceInfo) {
+    try {
+      const infoRaw = bridge.getDeviceInfo();
+      const info = infoRaw ? (JSON.parse(infoRaw) as DeviceContextOverride) : {};
+      let apps: InstalledApp[] = [];
+      if (bridge.getInstalledApps) {
+        const appsRaw = bridge.getInstalledApps();
+        const parsedApps = appsRaw ? (JSON.parse(appsRaw) as InstalledApp[]) : [];
+        if (Array.isArray(parsedApps)) apps = parsedApps;
+      }
+      return {
+        ...info,
+        installed_apps: apps.length > 0 ? apps : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+  if (typeof navigator === "undefined") return null;
+  const ua = navigator.userAgent || "";
+  if (detectTvEnvironment()) {
+    const isFire = /\b(AFT\w*|FireTV)\b/i.test(ua);
+    return {
+      device_kind: isFire ? "fire_tv" : "smart_tv",
+      device_label: isFire ? "Amazon Fire TV" : "Smart TV",
+      runtime: "web-tv",
+    };
+  }
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) {
+    const isTablet = /iPad|Tablet/i.test(ua);
+    return {
+      device_kind: isTablet ? "tablet" : "smartphone",
+      device_label: /iPhone/i.test(ua)
+        ? "iPhone (Web/PWA)"
+        : /iPad/i.test(ua)
+          ? "iPad (Web/PWA)"
+          : "Smartphone Android (Web/PWA)",
+      runtime: "web-mobile",
+    };
+  }
+  return null;
 }
 
 function readAndroidLocation(): { lat: number; lon: number } | null {
@@ -161,8 +214,9 @@ export function App() {
   const [streamStatus, setStreamStatus] = useState("");
   const [facts, setFacts] = useState<FattoMemoria[]>([]);
 
-  // Stato Telemetria & Meteo
+  // Stato Telemetria, Profilo Dispositivo & Meteo
   const [stats, setStats] = useState<SystemStats | null>(null);
+  const [deviceProfile, setDeviceProfile] = useState<DeviceProfile | null>(null);
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [weatherRefreshing, setWeatherRefreshing] = useState(false);
   const weatherModeRef = useRef<"auto" | "manual">("auto");
@@ -416,7 +470,7 @@ export function App() {
     } catch { }
   }, []);
 
-  // Telemetria sistema
+  // Telemetria sistema & profilo dispositivo
   const refreshStats = useCallback(async () => {
     try {
       const s = await getTransport().getStats();
@@ -431,6 +485,27 @@ export function App() {
       }
       setStats(s);
     } catch { }
+  }, []);
+
+  const refreshDeviceProfile = useCallback(async (forceRefresh = false) => {
+    try {
+      const ov = collectClientDeviceOverride();
+      const prof = ov
+        ? await getTransport().syncDeviceContext(ov)
+        : await getTransport().getDeviceProfile(forceRefresh);
+      setDeviceProfile(prof);
+    } catch { }
+  }, []);
+
+  const launchApp = useCallback(async (query: string): Promise<LaunchAppResponse> => {
+    const nativeBridge = getAtlasAndroidBridge();
+    if (nativeBridge?.launchApp) {
+      try {
+        const res = JSON.parse(nativeBridge.launchApp(query)) as LaunchAppResponse;
+        return { ...res, delegated_to_client: true };
+      } catch { }
+    }
+    return getTransport().launchApp(query);
   }, []);
 
   // Meteo & Geolocation
@@ -636,6 +711,7 @@ export function App() {
       }
 
       refreshStats();
+      refreshDeviceProfile(false);
       loadMemory(true);
       refreshNotifications();
     };
@@ -655,7 +731,7 @@ export function App() {
       window.clearInterval(statsTimer);
       window.clearInterval(weatherTimer);
     };
-  }, [fetchWeather, loadAiModels, loadMemory, loadWeatherFromSettings, refreshNotifications, refreshStats, updateOnlineIndicator]);
+  }, [fetchWeather, loadAiModels, loadMemory, loadWeatherFromSettings, refreshDeviceProfile, refreshNotifications, refreshStats, updateOnlineIndicator]);
 
   // Invio messaggio in streaming SSE
   const sendMessage = useCallback(
@@ -701,6 +777,20 @@ export function App() {
               ),
             );
             if (evt.azione?.startsWith("MEMORIZZA")) loadMemory(false);
+            if (evt.azione?.startsWith("APRI_APP:")) {
+              const appTarget = evt.azione.slice("APRI_APP:".length).trim();
+              const nativeBridge = getAtlasAndroidBridge();
+              if (appTarget && nativeBridge?.launchApp) {
+                try {
+                  nativeBridge.launchApp(appTarget);
+                } catch { }
+              }
+            } else if (evt.azione?.startsWith("APRI_URL:")) {
+              const targetUrl = evt.azione.slice("APRI_URL:".length).trim();
+              if (/^https?:\/\//i.test(targetUrl)) {
+                void getTransport().openExternalUrl?.(targetUrl);
+              }
+            }
             if (evt.nome_utente !== undefined) {
               (window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE = evt.nome_utente;
             }
@@ -743,6 +833,9 @@ export function App() {
     () => ({
       stats,
       refreshStats,
+      deviceProfile,
+      refreshDeviceProfile,
+      launchApp,
       facts,
       addFact: async (testo: string) => {
         await getTransport().addMemory(testo);
@@ -776,7 +869,7 @@ export function App() {
       },
       suggestWeatherCities: (q: string) => getTransport().suggestCities(q),
     }),
-    [stats, refreshStats, facts, loadMemory, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault],
+    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault],
   );
 
   if (offlineShutdown) {
