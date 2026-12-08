@@ -10,6 +10,8 @@ import type {
   DeviceProfile,
   FattoMemoria,
   LaunchAppResponse,
+  ProactivePreferences,
+  ProactiveState,
   SystemStats,
   WeatherData,
   WeatherSuggestion,
@@ -35,6 +37,13 @@ export interface AtlasPluginDataContext {
   selectWeatherSuggestion: (item: WeatherSuggestion) => Promise<void>;
   useWeatherGps: () => Promise<void>;
   suggestWeatherCities: (query: string) => Promise<WeatherSuggestion[]>;
+  proactiveState: ProactiveState | null;
+  proactiveBusy: boolean;
+  refreshProactive: (forceBriefing?: boolean) => Promise<void>;
+  saveProactivePrefs: (prefs: ProactivePreferences) => Promise<void>;
+  dismissProactiveAlert: (alertId: string) => Promise<void>;
+  resetProactiveHabits: () => Promise<void>;
+  askAtlasPrompt: (prompt: string) => void;
 }
 
 const defaultCtx: AtlasPluginDataContext = {
@@ -58,6 +67,13 @@ const defaultCtx: AtlasPluginDataContext = {
   selectWeatherSuggestion: async () => {},
   useWeatherGps: async () => {},
   suggestWeatherCities: async () => [],
+  proactiveState: null,
+  proactiveBusy: false,
+  refreshProactive: async () => {},
+  saveProactivePrefs: async () => {},
+  dismissProactiveAlert: async () => {},
+  resetProactiveHabits: async () => {},
+  askAtlasPrompt: () => {},
 };
 
 export const AtlasPluginContext = createContext<AtlasPluginDataContext>(defaultCtx);

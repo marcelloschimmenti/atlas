@@ -5052,3 +5052,233 @@ body.tv-mode .handoff-banner-actions .small-btn {
   min-height: 40px;
   padding: 0 14px;
 }
+
+/* ========================================================================== */
+/* 18. Fase 4: Motore Proattivo, Briefing & Banner Chat                       */
+/* ========================================================================== */
+
+.proactive-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  margin: 0 12px 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(14, 165, 233, 0.08);
+  flex-shrink: 0;
+}
+
+.proactive-banner.is-warning {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.proactive-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.proactive-banner-ico {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 229, 255, 0.14);
+  color: var(--cyan);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.proactive-banner.is-warning .proactive-banner-ico {
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--amber);
+}
+
+.proactive-banner-ico .ui-ico {
+  width: 15px;
+  height: 15px;
+}
+
+.proactive-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.proactive-banner-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.proactive-banner-body {
+  font-size: 0.76rem;
+  color: var(--text-dim);
+  line-height: 1.3;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.proactive-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.proactive-quiet-pill {
+  font-size: 0.76rem;
+  color: var(--amber);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.proactive-briefing-greeting {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.proactive-briefing-stats,
+.proactive-tags-row,
+.proactive-actions-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.proactive-chip {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--cyan);
+}
+
+.proactive-highlights-list {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.proactive-alerts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proactive-alert-item {
+  background: rgba(4, 10, 20, 0.55);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.proactive-alert-item.is-warning {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.proactive-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+
+.proactive-alert-body {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.proactive-prefs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.proactive-selects-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.proactive-select-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+
+body.mode-light .proactive-banner {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: rgba(2, 132, 199, 0.35);
+}
+
+body.mode-light .proactive-banner.is-warning {
+  background: rgba(217, 119, 6, 0.1);
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+body.mode-light .proactive-alert-item {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body.mode-light .proactive-chip {
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.24);
+}
+
+@media (max-width: 768px) {
+  .proactive-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .proactive-banner-actions {
+    justify-content: flex-end;
+  }
+
+  .proactive-prefs-grid,
+  .proactive-selects-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+body.tv-mode .proactive-banner {
+  padding: 12px 16px;
+}
+
+body.tv-mode .proactive-banner-actions .small-btn {
+  min-height: 40px;
+  padding: 0 14px;
+}

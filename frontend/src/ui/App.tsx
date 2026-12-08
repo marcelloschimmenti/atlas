@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtlasPluginContext, type AtlasPluginDataContext } from "../core/atlasContext";
 import { COLORI_HUD, DEFAULT_AI_UID, FONT_HUD, LAYOUTS_HUD } from "../core/constants";
+import { dispatchNativeNotification } from "../core/nativeNotifications";
 import { pluginRegistry } from "../core/pluginRegistry";
 import { getTransport } from "../core/transport";
 import { applyTvMode, detectTvEnvironment, getSavedTvMode, installTvNavigation } from "../core/tvNavigation";
@@ -26,6 +27,8 @@ import type {
   ModelloAi,
   NotificaSistema,
   OrbState,
+  ProactivePreferences,
+  ProactiveState,
   SystemStats,
   WeatherData,
   WeatherSuggestion,
@@ -56,6 +59,9 @@ interface AtlasAndroidBridge {
   launchApp?: (query: string) => string;
   setSystemBarsTheme?: (isLight: boolean, bgHex: string) => void;
   startVoiceRecognition?: () => boolean;
+  getNotificationPermission?: () => string;
+  requestNotificationPermission?: () => boolean;
+  showNotification?: (title: string, body: string, tag: string) => boolean;
 }
 
 function getAtlasAndroidBridge(): AtlasAndroidBridge | undefined {
@@ -238,6 +244,10 @@ export function App() {
   const [handoffBusy, setHandoffBusy] = useState(false);
   const autoSyncDebounceRef = useRef<number | null>(null);
   const lastAutoCheckTsRef = useRef(0);
+  const [proactiveState, setProactiveState] = useState<ProactiveState | null>(null);
+  const [proactiveBusy, setProactiveBusy] = useState(false);
+  const weatherRef = useRef<WeatherData | null>(null);
+  weatherRef.current = weather;
   const isStreamingRef = useRef(false);
   isStreamingRef.current = isStreaming;
 
@@ -687,6 +697,56 @@ export function App() {
     }
   }, [handoffBusy]);
 
+  const loadProactiveState = useCallback(async () => {
+    try {
+      const next = await getTransport().getProactiveState();
+      setProactiveState(next);
+    } catch { }
+  }, []);
+
+  const refreshProactive = useCallback(async (forceBriefing = false) => {
+    setProactiveBusy(true);
+    try {
+      const res = await getTransport().evaluateProactive(forceBriefing, weatherRef.current);
+      setProactiveState(res.state);
+      if (
+        res.state.prefs.native_notifications &&
+        !res.state.quiet_hours_active &&
+        res.new_alerts.length > 0
+      ) {
+        for (const alert of res.new_alerts.slice(0, 2)) {
+          await dispatchNativeNotification(alert.title, alert.body, alert.id);
+        }
+      }
+    } catch { } finally {
+      setProactiveBusy(false);
+    }
+  }, []);
+
+  const saveProactivePrefs = useCallback(async (prefs: ProactivePreferences) => {
+    setProactiveBusy(true);
+    try {
+      const next = await getTransport().saveProactivePrefs(prefs);
+      setProactiveState(next);
+    } catch { } finally {
+      setProactiveBusy(false);
+    }
+  }, []);
+
+  const dismissProactiveAlert = useCallback(async (alertId: string) => {
+    try {
+      const next = await getTransport().dismissProactiveAlert(alertId);
+      setProactiveState(next);
+    } catch { }
+  }, []);
+
+  const resetProactiveHabits = useCallback(async () => {
+    try {
+      const next = await getTransport().resetProactiveHabits();
+      setProactiveState(next);
+    } catch { }
+  }, []);
+
   // Intercettore log client e navigazione TV D-pad
   useEffect(() => {
     applyTvMode(tvMode);
@@ -802,9 +862,13 @@ export function App() {
       await loadMemory(true);
       refreshNotifications();
       await refreshContinuity();
+      await loadProactiveState();
       lastAutoCheckTsRef.current = Date.now();
       if (active) {
         void triggerAutoSync("check");
+        window.setTimeout(() => {
+          if (active) void refreshProactive(false);
+        }, 4000);
       }
     };
 
@@ -816,6 +880,11 @@ export function App() {
     }, 4000);
     const weatherTimer = window.setInterval(() => {
       refreshWeatherRef.current();
+    }, 600000);
+    const proactiveTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !isStreamingRef.current) {
+        void refreshProactive(false);
+      }
     }, 600000);
     const continuityTimer = window.setInterval(() => {
       if (document.visibilityState === "visible" && !isStreamingRef.current) {
@@ -838,13 +907,14 @@ export function App() {
       active = false;
       window.clearInterval(statsTimer);
       window.clearInterval(weatherTimer);
+      window.clearInterval(proactiveTimer);
       window.clearInterval(continuityTimer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       if (autoSyncDebounceRef.current !== null) {
         window.clearTimeout(autoSyncDebounceRef.current);
       }
     };
-  }, [fetchWeather, loadAiModels, loadMemory, loadWeatherFromSettings, refreshContinuity, refreshDeviceProfile, refreshNotifications, refreshStats, triggerAutoSync, updateOnlineIndicator]);
+  }, [fetchWeather, loadAiModels, loadMemory, loadProactiveState, loadWeatherFromSettings, refreshContinuity, refreshDeviceProfile, refreshNotifications, refreshProactive, refreshStats, triggerAutoSync, updateOnlineIndicator]);
 
   // Invio messaggio in streaming SSE
   const sendMessage = useCallback(
@@ -921,6 +991,7 @@ export function App() {
             setOrbState("idle");
             setOrbLabel("Pronto!");
             scheduleAutoSyncPush();
+            void loadProactiveState();
           } else if (evt.type === "error") {
             throw new Error(evt.message || "Errore risposta AI");
           }
@@ -996,8 +1067,17 @@ export function App() {
         await loadWeatherByGpsOrDefault(false);
       },
       suggestWeatherCities: (q: string) => getTransport().suggestCities(q),
+      proactiveState,
+      proactiveBusy,
+      refreshProactive,
+      saveProactivePrefs,
+      dismissProactiveAlert,
+      resetProactiveHabits,
+      askAtlasPrompt: (prompt: string) => {
+        void sendMessage(prompt);
+      },
     }),
-    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault],
+    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault, proactiveState, proactiveBusy, refreshProactive, saveProactivePrefs, dismissProactiveAlert, resetProactiveHabits, sendMessage],
   );
 
   if (offlineShutdown) {
@@ -1207,6 +1287,14 @@ export function App() {
           autoSyncActive={Boolean(continuity?.auto_sync_ready)}
           onAcceptHandoff={handleAcceptHandoff}
           onDismissHandoff={handleDismissHandoff}
+          proactiveAlert={proactiveState?.alerts?.[0] ?? null}
+          onAskProactivePrompt={(prompt) => {
+            void sendMessage(prompt);
+          }}
+          onDismissProactiveAlert={(id) => {
+            void dismissProactiveAlert(id);
+          }}
+          onOpenProactive={() => setActivePluginModal("proactive")}
           onConfirmPendingAction={async (idx) => {
             const targetMsg = messages[idx];
             const action = targetMsg?.pending_action;

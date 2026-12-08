@@ -2846,6 +2846,9 @@ export async function ottieniMeteoDettagliato(opts?: {
         const humVal = curr.relative_humidity_2m;
         const windVal = curr.wind_speed_10m;
 
+        if (nomeCitta) {
+          registraCittaAbitudiniNode(nomeCitta);
+        }
         return {
           citta: nomeCitta,
           temp_c: tempVal !== null && tempVal !== undefined ? Math.round(tempVal) : "--",
@@ -3555,6 +3558,10 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     wsParts.length > 0
       ? wsParts.join("\n")
       : "Workspace Cloud: NON CONNESSO (se l'utente chiede calendario, attività o email, invitalo ad aprire ☰ → Memoria & Backup e premere Accedi con Google o Accedi con Microsoft).";
+  const bloccoAbitudini = costruisciBloccoAbitudiniPromptNode();
+  const sezioneAbitudini = bloccoAbitudini
+    ? `ABITUDINI E CONTESTO PROATTIVO UTENTE (appresi localmente sul dispositivo):\n${bloccoAbitudini}\n\n`
+    : "";
 
   return (
     `Sei ATLAS, un assistente personale AI elegante, brillante e preciso. ` +
@@ -3563,6 +3570,7 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     `DISPOSITIVO E SISTEMA ATTUALE:\n${contestoDispositivo}\n\n` +
     `POSIZIONE E METEO LOCALE:\n${contestoMeteo}\n\n` +
     `INTEGRAZIONI WORKSPACE:\n${statoWorkspace}\n\n` +
+    `${sezioneAbitudini}` +
     `MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n${fattiTesto}\n\n` +
     `REGOLE DI RAGIONAMENTO:\n` +
     `- Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).\n` +
@@ -3610,6 +3618,7 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
     };
   }
 
+  registraInterazioneAbitudiniNode(messaggioUtente);
   const memoria = caricaMemoria();
   const istruzioniSistema = buildSystemInstruction(memoria, weatherContext);
   const contents: ContentTurn[] = memoria.conversazione.slice(-14).map((msg) => ({
@@ -3735,6 +3744,7 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
     return;
   }
 
+  registraInterazioneAbitudiniNode(messaggioUtente);
   const memoria = caricaMemoria();
   const istruzioniSistema = buildSystemInstruction(memoria, weatherContext);
   const contents: ContentTurn[] = memoria.conversazione.slice(-14).map((msg) => ({
@@ -6659,4 +6669,582 @@ export async function eseguiAzioneWorkspace(action: PendingActionNode): Promise<
   }
 
   throw new Error(`Tipo di azione Workspace non supportato: ${action.kind}`);
+}
+
+// ============================================================================
+// 15. Motore Proattivo, Abitudini & Briefing Mattutino (Fase 4)
+// ============================================================================
+
+export interface ProactivePreferencesNode {
+  enabled: boolean;
+  native_notifications: boolean;
+  morning_briefing_enabled: boolean;
+  morning_briefing_hour: number;
+  calendar_weather_alerts: boolean;
+  calendar_lead_minutes: number;
+  quiet_hours_start: number;
+  quiet_hours_end: number;
+  battery_alerts: boolean;
+}
+
+export interface UserHabitsSummaryNode {
+  total_interactions: number;
+  peak_hour: number | null;
+  typical_active_window: string;
+  top_topics: string[];
+  favorite_cities: string[];
+  last_interaction_at: string;
+}
+
+export interface ProactiveAlertNode {
+  id: string;
+  kind: string;
+  severity: "info" | "warning";
+  title: string;
+  body: string;
+  created_at: string;
+  action_prompt: string;
+  dismissed: boolean;
+}
+
+export interface MorningBriefingSnapshotNode {
+  date: string;
+  generated_at: string;
+  greeting: string;
+  weather_summary: string;
+  events_count: number;
+  events_summary: string[];
+  tasks_count: number;
+  tasks_summary: string[];
+  unread_emails_count: number;
+  notes_count: number;
+  highlights: string[];
+  chat_prompt: string;
+}
+
+export interface ProactiveStateNode {
+  prefs: ProactivePreferencesNode;
+  habits: UserHabitsSummaryNode;
+  alerts: ProactiveAlertNode[];
+  briefing: MorningBriefingSnapshotNode | null;
+  quiet_hours_active: boolean;
+  last_evaluated_at: string;
+}
+
+export interface ProactiveEvaluateResponseNode {
+  state: ProactiveStateNode;
+  new_alerts: ProactiveAlertNode[];
+}
+
+interface StoredHabitsNode {
+  total_interactions: number;
+  hour_counts: number[];
+  topic_counts: Record<string, number>;
+  city_counts: Record<string, number>;
+  last_interaction_at: string;
+}
+
+const META_PROACTIVE_PREFS = "proactive_prefs_json";
+const META_PROACTIVE_HABITS = "proactive_habits_json";
+const META_PROACTIVE_ALERTS = "proactive_alerts_json";
+const META_PROACTIVE_BRIEFING = "proactive_briefing_json";
+const META_PROACTIVE_LAST_EVAL = "proactive_last_eval_at";
+
+const DEFAULT_PROACTIVE_PREFS: ProactivePreferencesNode = {
+  enabled: true,
+  native_notifications: true,
+  morning_briefing_enabled: true,
+  morning_briefing_hour: 8,
+  calendar_weather_alerts: true,
+  calendar_lead_minutes: 45,
+  quiet_hours_start: 22,
+  quiet_hours_end: 7,
+  battery_alerts: true,
+};
+
+function sanitizeProactivePrefsNode(raw?: Partial<ProactivePreferencesNode> | null): ProactivePreferencesNode {
+  const merged = { ...DEFAULT_PROACTIVE_PREFS, ...(raw || {}) };
+  const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(n) || min)));
+  return {
+    enabled: Boolean(merged.enabled),
+    native_notifications: Boolean(merged.native_notifications),
+    morning_briefing_enabled: Boolean(merged.morning_briefing_enabled),
+    morning_briefing_hour: clamp(merged.morning_briefing_hour, 5, 12),
+    calendar_weather_alerts: Boolean(merged.calendar_weather_alerts),
+    calendar_lead_minutes: clamp(merged.calendar_lead_minutes, 10, 240),
+    quiet_hours_start: ((Math.round(Number(merged.quiet_hours_start) || 0) % 24) + 24) % 24,
+    quiet_hours_end: ((Math.round(Number(merged.quiet_hours_end) || 0) % 24) + 24) % 24,
+    battery_alerts: Boolean(merged.battery_alerts),
+  };
+}
+
+function isQuietHoursNode(hour: number, start: number, end: number): boolean {
+  const h = ((hour % 24) + 24) % 24;
+  const s = ((start % 24) + 24) % 24;
+  const e = ((end % 24) + 24) % 24;
+  if (s === e) return false;
+  return s < e ? h >= s && h < e : h >= s || h < e;
+}
+
+function loadProactivePrefsNode(): ProactivePreferencesNode {
+  const raw = getMetaValueNode(META_PROACTIVE_PREFS);
+  if (!raw) return { ...DEFAULT_PROACTIVE_PREFS };
+  try {
+    return sanitizeProactivePrefsNode(JSON.parse(raw) as Partial<ProactivePreferencesNode>);
+  } catch {
+    return { ...DEFAULT_PROACTIVE_PREFS };
+  }
+}
+
+function loadHabitsNode(): StoredHabitsNode {
+  const fallback: StoredHabitsNode = {
+    total_interactions: 0,
+    hour_counts: new Array(24).fill(0),
+    topic_counts: {},
+    city_counts: {},
+    last_interaction_at: "",
+  };
+  const raw = getMetaValueNode(META_PROACTIVE_HABITS);
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredHabitsNode>;
+    const hours = Array.isArray(parsed.hour_counts) ? parsed.hour_counts.slice(0, 24) : [];
+    while (hours.length < 24) hours.push(0);
+    return {
+      total_interactions: Math.max(0, Number(parsed.total_interactions) || 0),
+      hour_counts: hours.map((n) => Math.max(0, Number(n) || 0)),
+      topic_counts: parsed.topic_counts && typeof parsed.topic_counts === "object" ? parsed.topic_counts : {},
+      city_counts: parsed.city_counts && typeof parsed.city_counts === "object" ? parsed.city_counts : {},
+      last_interaction_at: String(parsed.last_interaction_at || ""),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function detectTopicsNode(text: string): string[] {
+  const lower = text.toLowerCase();
+  if (lower.trim().length < 3) return [];
+  const rules: Array<[string, string[]]> = [
+    ["Programmazione & Tech", ["codice", "rust", "typescript", "javascript", "python", "git", "bug", "errore", "server", "api", "database", "android", "tauri", "app", "pc"]],
+    ["Calendario & Impegni", ["calendario", "appuntamento", "riunione", "meeting", "evento", "domani", "oggi", "agenda", "scadenza", "ricorda", "promemoria"]],
+    ["Email & Comunicazioni", ["email", "mail", "gmail", "outlook", "posta", "messaggio", "bozza", "rispondi", "mittente"]],
+    ["Meteo & Spostamenti", ["meteo", "tempo", "pioggia", "sole", "ombrello", "temperatura", "traffico", "strada", "percorso", "viaggio", "treno", "volo"]],
+    ["Lavoro & Produttività", ["lavoro", "progetto", "cliente", "task", "attività", "presentazione", "report", "ufficio", "fattura"]],
+    ["Finanza & Spese", ["euro", "banca", "spesa", "budget", "stipendio", "invest", "azioni", "crypto", "prezzo"]],
+    ["Salute & Sport", ["palestra", "corsa", "allenamento", "medico", "salute", "sonno", "dieta", "cibo", "ricetta"]],
+    ["Studio & Ricerca", ["spiega", "studia", "università", "esame", "libro", "articolo", "storia", "scienza", "traduci"]],
+  ];
+  const matched: string[] = [];
+  for (const [label, kws] of rules) {
+    if (kws.some((kw) => lower.includes(kw))) matched.push(label);
+    if (matched.length >= 3) break;
+  }
+  return matched;
+}
+
+function registraInterazioneAbitudiniNode(message: string): void {
+  const habits = loadHabitsNode();
+  const hr = Math.max(0, Math.min(23, new Date().getHours()));
+  habits.total_interactions += 1;
+  habits.hour_counts[hr] = (habits.hour_counts[hr] || 0) + 1;
+  for (const topic of detectTopicsNode(message)) {
+    habits.topic_counts[topic] = (habits.topic_counts[topic] || 0) + 1;
+  }
+  habits.last_interaction_at = new Date().toISOString();
+  setMetaValueNode(META_PROACTIVE_HABITS, JSON.stringify(habits));
+}
+
+function registraCittaAbitudiniNode(city: string): void {
+  const clean = city.trim();
+  if (!clean || clean === "--" || clean.toLowerCase() === "posizione gps") return;
+  const habits = loadHabitsNode();
+  habits.city_counts[clean] = (habits.city_counts[clean] || 0) + 1;
+  setMetaValueNode(META_PROACTIVE_HABITS, JSON.stringify(habits));
+}
+
+function summarizeHabitsNode(raw: StoredHabitsNode): UserHabitsSummaryNode {
+  let peakHour: number | null = null;
+  let bestCount = 0;
+  for (let i = 0; i < 24; i += 1) {
+    if ((raw.hour_counts[i] || 0) > bestCount) {
+      bestCount = raw.hour_counts[i] || 0;
+      peakHour = i;
+    }
+  }
+  const activeWindow =
+    peakHour === null
+      ? "In fase di apprendimento"
+      : peakHour >= 5 && peakHour <= 8
+        ? "Mattina presto (05:00-09:00)"
+        : peakHour >= 9 && peakHour <= 12
+          ? "Mattina (09:00-13:00)"
+          : peakHour >= 13 && peakHour <= 17
+            ? "Pomeriggio (13:00-18:00)"
+            : peakHour >= 18 && peakHour <= 21
+              ? "Sera (18:00-22:00)"
+              : "Notte (22:00-05:00)";
+
+  const topTopics = Object.entries(raw.topic_counts)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 4)
+    .map(([k]) => k);
+  const favoriteCities = Object.entries(raw.city_counts)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 3)
+    .map(([k]) => k);
+
+  return {
+    total_interactions: raw.total_interactions,
+    peak_hour: peakHour,
+    typical_active_window: activeWindow,
+    top_topics: topTopics,
+    favorite_cities: favoriteCities,
+    last_interaction_at: raw.last_interaction_at,
+  };
+}
+
+function loadProactiveAlertsNode(): ProactiveAlertNode[] {
+  const raw = getMetaValueNode(META_PROACTIVE_ALERTS);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ProactiveAlertNode[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadProactiveBriefingNode(): MorningBriefingSnapshotNode | null {
+  const raw = getMetaValueNode(META_PROACTIVE_BRIEFING);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as MorningBriefingSnapshotNode;
+  } catch {
+    return null;
+  }
+}
+
+function formatLocalIsoDateNode(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function costruisciBloccoAbitudiniPromptNode(): string {
+  const habits = summarizeHabitsNode(loadHabitsNode());
+  const alerts = loadProactiveAlertsNode().filter((a) => !a.dismissed).slice(0, 3);
+  const briefing = loadProactiveBriefingNode();
+  const today = formatLocalIsoDateNode(new Date());
+  const lines: string[] = [];
+
+  if (habits.total_interactions > 0) {
+    lines.push(
+      `- Interazioni totali sul dispositivo: ${habits.total_interactions} (fascia più attiva: ${habits.typical_active_window}).`,
+    );
+  }
+  if (habits.top_topics.length > 0) {
+    lines.push(`- Temi ricorrenti dell'utente: ${habits.top_topics.join(", ")}.`);
+  }
+  if (habits.favorite_cities.length > 0) {
+    lines.push(`- Località consultate di frequente: ${habits.favorite_cities.join(", ")}.`);
+  }
+  if (briefing && briefing.date === today && briefing.highlights.length > 0) {
+    lines.push(`- Briefing di oggi (${briefing.date}): ${briefing.highlights.slice(0, 3).join(" | ")}.`);
+  }
+  if (alerts.length > 0) {
+    lines.push(`- Avvisi proattivi attualmente aperti: ${alerts.map((a) => a.title).join("; ")}.`);
+  }
+  return lines.join("\n");
+}
+
+/** Restituisce stato completo, abitudini, alert e briefing del motore proattivo. */
+export function ottieniStatoProattivo(): ProactiveStateNode {
+  const prefs = loadProactivePrefsNode();
+  const habits = summarizeHabitsNode(loadHabitsNode());
+  const quietHoursActive = isQuietHoursNode(new Date().getHours(), prefs.quiet_hours_start, prefs.quiet_hours_end);
+  const alerts = loadProactiveAlertsNode().filter((a) => !a.dismissed).slice(0, 15);
+  const briefing = loadProactiveBriefingNode();
+  const lastEvaluatedAt = getMetaValueNode(META_PROACTIVE_LAST_EVAL);
+  return {
+    prefs,
+    habits,
+    alerts,
+    briefing,
+    quiet_hours_active: quietHoursActive,
+    last_evaluated_at: lastEvaluatedAt,
+  };
+}
+
+/** Salva le preferenze proattive in `kv_meta` e restituisce lo stato aggiornato. */
+export function salvaPreferenzeProattive(prefs: Partial<ProactivePreferencesNode>): ProactiveStateNode {
+  const clean = sanitizeProactivePrefsNode(prefs);
+  setMetaValueNode(META_PROACTIVE_PREFS, JSON.stringify(clean));
+  return ottieniStatoProattivo();
+}
+
+/** Chiude un alert proattivo mantenendo la deduplicazione giornaliera. */
+export function chiudiAlertProattivo(alertId: string): ProactiveStateNode {
+  const target = alertId.trim();
+  if (target) {
+    const alerts = loadProactiveAlertsNode();
+    let changed = false;
+    for (const a of alerts) {
+      if (a.id === target && !a.dismissed) {
+        a.dismissed = true;
+        changed = true;
+      }
+    }
+    if (changed) {
+      setMetaValueNode(META_PROACTIVE_ALERTS, JSON.stringify(alerts));
+    }
+  }
+  return ottieniStatoProattivo();
+}
+
+/** Azzera tutte le abitudini locali apprese su questo dispositivo. */
+export function azzeraAbitudiniProattive(): ProactiveStateNode {
+  deleteMetaValueNode(META_PROACTIVE_HABITS);
+  return ottieniStatoProattivo();
+}
+
+/** Valuta le regole proattive (Briefing Mattutino, meteo+calendario, scadenze, batteria). */
+export async function valutaMotoreProattivo(
+  forceBriefing = false,
+  weatherContext?: WeatherData | null,
+): Promise<ProactiveEvaluateResponseNode> {
+  const prefs = loadProactivePrefsNode();
+  const now = new Date();
+  const nowHour = now.getHours();
+  const quietNow = isQuietHoursNode(nowHour, prefs.quiet_hours_start, prefs.quiet_hours_end);
+
+  if (!prefs.enabled && !forceBriefing) {
+    return { state: ottieniStatoProattivo(), new_alerts: [] };
+  }
+  if (quietNow && !forceBriefing) {
+    setMetaValueNode(META_PROACTIVE_LAST_EVAL, now.toISOString());
+    return { state: ottieniStatoProattivo(), new_alerts: [] };
+  }
+
+  let resolvedWeather: WeatherData | null = weatherContext && weatherContext.ok ? weatherContext : null;
+  if (!resolvedWeather) {
+    try {
+      const w = await ottieniMeteoDettagliato({});
+      if (w.ok) resolvedWeather = w;
+    } catch { }
+  }
+
+  const cloud = ottieniStatoCloudSync();
+  let events: CalendarEventNode[] = [];
+  let tasks: GoogleTaskItemNode[] = [];
+  let emails: GmailSummaryNode[] = [];
+  if (cloud.connected || cloud.microsoft_connected) {
+    try {
+      const ov = await ottieniPanoramicaWorkspace();
+      events = ov.calendar_events;
+      tasks = ov.tasks;
+      emails = ov.recent_emails;
+    } catch { }
+  }
+
+  const stats = ottieniStatoPc();
+  const mem = caricaMemoria();
+  const storedAlerts = loadProactiveAlertsNode();
+  let briefing = loadProactiveBriefingNode();
+  const newAlerts: ProactiveAlertNode[] = [];
+  const todayIso = formatLocalIsoDateNode(now);
+
+  const pushUnique = (cand: ProactiveAlertNode) => {
+    if (storedAlerts.some((a) => a.id === cand.id)) return;
+    newAlerts.push(cand);
+    storedAlerts.unshift(cand);
+  };
+
+  // 1. Briefing Mattutino
+  const alreadyToday = briefing?.date === todayIso;
+  const autoDue =
+    prefs.morning_briefing_enabled &&
+    !quietNow &&
+    !alreadyToday &&
+    nowHour >= prefs.morning_briefing_hour &&
+    nowHour < 13;
+
+  if (forceBriefing || autoDue) {
+    const nome = ottieniNomeUtente().trim();
+    const baseSaluto = nowHour < 13 ? "Buongiorno" : nowHour < 18 ? "Buon pomeriggio" : "Buonasera";
+    const greeting = nome ? `${baseSaluto} ${nome}, ecco il tuo briefing di oggi.` : `${baseSaluto}! Ecco il tuo riepilogo di oggi.`;
+    const weatherSummary = resolvedWeather
+      ? (() => {
+          const f0 = resolvedWeather.forecast?.[0];
+          const extra = f0 ? ` · min ${f0.min_c}°/max ${f0.max_c}°C · pioggia ${f0.rain_chance}%` : "";
+          return `${resolvedWeather.citta}: ${resolvedWeather.temp_c}°C, ${resolvedWeather.desc}${extra}`;
+        })()
+      : "Meteo locale non disponibile al momento.";
+
+    const eventsSummary = events
+      .filter((ev) => {
+        const d = ev.all_day ? null : new Date(ev.start);
+        if (ev.all_day) return ev.start.startsWith(todayIso);
+        return d && !Number.isNaN(d.getTime()) && formatLocalIsoDateNode(d) === todayIso;
+      })
+      .map((ev) => {
+        if (ev.all_day) return `Tutto il giorno — ${ev.summary}`;
+        const d = new Date(ev.start);
+        const hhmm = d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+        return `${hhmm} — ${ev.summary}${ev.location ? ` (${ev.location})` : ""}`;
+      });
+
+    const openTasks = tasks.filter((t) => !t.completed);
+    const tasksSummary = openTasks.slice(0, 5).map((t) => (t.due ? `${t.title} (scad. ${t.due.slice(0, 10)})` : t.title));
+    const unreadEmailsCount = emails.filter((e) => e.unread).length;
+    const notesCount = mem.fatti.length;
+
+    const highlights = [`Meteo: ${weatherSummary}`];
+    highlights.push(
+      eventsSummary.length > 0
+        ? `Agenda oggi (${eventsSummary.length} impegni): ${eventsSummary.slice(0, 2).join(" · ")}`
+        : "Agenda oggi: nessun evento imminente rilevato.",
+    );
+    if (openTasks.length > 0) highlights.push(`Attività aperte: ${openTasks.length} da completare.`);
+    if (unreadEmailsCount > 0) highlights.push(`Posta in arrivo: ${unreadEmailsCount} email non lette.`);
+    if (notesCount > 0) highlights.push(`Appunti salvati nella chat attiva: ${notesCount}.`);
+
+    const snap: MorningBriefingSnapshotNode = {
+      date: todayIso,
+      generated_at: now.toISOString(),
+      greeting,
+      weather_summary: weatherSummary,
+      events_count: eventsSummary.length,
+      events_summary: eventsSummary,
+      tasks_count: openTasks.length,
+      tasks_summary: tasksSummary,
+      unread_emails_count: unreadEmailsCount,
+      notes_count: notesCount,
+      highlights,
+      chat_prompt:
+        "Preparami un briefing sintetico e operativo per organizzare la giornata di oggi tra meteo, impegni in calendario, attività aperte e priorità.",
+    };
+    briefing = snap;
+    setMetaValueNode(META_PROACTIVE_BRIEFING, JSON.stringify(snap));
+
+    const alertId = `briefing:${todayIso}`;
+    const bAlert: ProactiveAlertNode = {
+      id: alertId,
+      kind: "morning_briefing",
+      severity: "info",
+      title: `Briefing del giorno · ${now.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })}`,
+      body: highlights.slice(0, 3).join(" · "),
+      created_at: now.toISOString(),
+      action_prompt: snap.chat_prompt,
+      dismissed: false,
+    };
+    const existingIdx = storedAlerts.findIndex((a) => a.id === alertId);
+    if (existingIdx >= 0) {
+      if (forceBriefing) {
+        storedAlerts[existingIdx] = bAlert;
+        newAlerts.push(bAlert);
+      }
+    } else {
+      newAlerts.push(bAlert);
+      storedAlerts.unshift(bAlert);
+    }
+  }
+
+  if (!quietNow && prefs.enabled) {
+    // 2 & 3. Meteo + Eventi in calendario
+    const adverseWords = ["piogg", "temporal", "rovesc", "pioviggin", "neve", "grandin", "burrasc"];
+    let hasRain = false;
+    let rainDetail = "";
+    if (resolvedWeather) {
+      const f0 = resolvedWeather.forecast?.[0];
+      const chance = f0?.rain_chance ?? 0;
+      const dLow = (resolvedWeather.desc || "").toLowerCase();
+      const fLow = (f0?.desc || "").toLowerCase();
+      if (adverseWords.some((w) => dLow.includes(w) || fLow.includes(w)) || chance >= 50) {
+        hasRain = true;
+        rainDetail = chance > 0 ? `${resolvedWeather.desc} (probabilità ${chance}%)` : resolvedWeather.desc;
+      }
+    }
+
+    for (const ev of events) {
+      if (ev.all_day || !ev.start) continue;
+      const evDate = new Date(ev.start);
+      if (Number.isNaN(evDate.getTime())) continue;
+      const mins = Math.floor((evDate.getTime() - now.getTime()) / 60_000);
+      if (mins < -10 || mins > 720) continue;
+
+      const hhmm = evDate.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+      const evKey = (ev.id || `${ev.summary}-${hhmm}`).trim();
+      const placeSuffix = ev.location ? ` a ${ev.location}` : "";
+
+      if (prefs.calendar_weather_alerts && hasRain) {
+        pushUnique({
+          id: `cal_weather:${todayIso}:${evKey}`,
+          kind: "calendar_weather",
+          severity: "warning",
+          title: `Meteo prima di "${ev.summary}" (${hhmm})`,
+          body: `Previsto ${rainDetail} prima dell'impegno delle ${hhmm}${placeSuffix}: valuta ombrello o partenza anticipata.`,
+          created_at: now.toISOString(),
+          action_prompt: `Tra quanto inizia "${ev.summary}" delle ${hhmm}${placeSuffix} e come mi conviene organizzarmi considerando il meteo (${rainDetail})?`,
+          dismissed: false,
+        });
+      }
+
+      if (mins >= 1 && mins <= prefs.calendar_lead_minutes) {
+        pushUnique({
+          id: `cal_upcoming:${todayIso}:${evKey}`,
+          kind: "calendar_upcoming",
+          severity: "info",
+          title: `Tra ${mins} min: ${ev.summary}`,
+          body: `Appuntamento previsto alle ${hhmm}${placeSuffix}.`,
+          created_at: now.toISOString(),
+          action_prompt: `Riassumimi cosa mi serve per l'impegno "${ev.summary}" alle ${hhmm}${placeSuffix}.`,
+          dismissed: false,
+        });
+      }
+    }
+
+    // 4. Attività in scadenza oggi
+    const dueToday = tasks.filter((t) => !t.completed && String(t.due || "").startsWith(todayIso));
+    if (dueToday.length > 0) {
+      pushUnique({
+        id: `task_due:${todayIso}:${dueToday.length}`,
+        kind: "task_due",
+        severity: "info",
+        title: `${dueToday.length} attività in scadenza oggi`,
+        body: dueToday.slice(0, 3).map((t) => t.title).join(", "),
+        created_at: now.toISOString(),
+        action_prompt: "Elenca le mie attività in scadenza oggi e suggerisci da quale iniziare.",
+        dismissed: false,
+      });
+    }
+
+    // 5. Batteria scarica
+    if (
+      prefs.battery_alerts &&
+      typeof stats.battery_percent === "number" &&
+      stats.battery_plugged === false &&
+      stats.battery_percent <= 18
+    ) {
+      const slot = Math.floor(nowHour / 2);
+      pushUnique({
+        id: `battery_low:${todayIso}:${slot}`,
+        kind: "battery_low",
+        severity: "warning",
+        title: `Batteria al ${Math.round(stats.battery_percent)}%`,
+        body: "Dispositivo non collegato alla corrente: collega il caricabatterie appena possibile.",
+        created_at: now.toISOString(),
+        action_prompt: "Mostrami lo stato attuale di batteria e risorse del dispositivo.",
+        dismissed: false,
+      });
+    }
+  }
+
+  if (storedAlerts.length > 40) storedAlerts.length = 40;
+  setMetaValueNode(META_PROACTIVE_ALERTS, JSON.stringify(storedAlerts));
+  setMetaValueNode(META_PROACTIVE_LAST_EVAL, now.toISOString());
+
+  return {
+    state: ottieniStatoProattivo(),
+    new_alerts: newAlerts,
+  };
 }

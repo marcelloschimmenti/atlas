@@ -29,6 +29,9 @@ import type {
   MemorySearchResult,
   NotifichePayload,
   PendingAction,
+  ProactiveEvaluateResponse,
+  ProactivePreferences,
+  ProactiveState,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -312,6 +315,36 @@ export class TauriTransport implements AtlasTransport {
 
   async clearNotifications(): Promise<NotifichePayload> {
     return invoke("clear_notifications");
+  }
+
+  async getProactiveState(): Promise<ProactiveState> {
+    return invoke("get_proactive_state");
+  }
+
+  async saveProactivePrefs(prefs: ProactivePreferences): Promise<ProactiveState> {
+    return invoke("save_proactive_prefs", { prefs });
+  }
+
+  async evaluateProactive(
+    forceBriefing = false,
+    weatherContext: WeatherData | null = null,
+  ): Promise<ProactiveEvaluateResponse> {
+    return invoke("evaluate_proactive", {
+      weatherContext,
+      forceBriefing,
+    });
+  }
+
+  async dismissProactiveAlert(alertId: string): Promise<ProactiveState> {
+    return invoke("dismiss_proactive_alert", { alertId });
+  }
+
+  async resetProactiveHabits(): Promise<ProactiveState> {
+    return invoke("reset_proactive_habits");
+  }
+
+  async sendNativeNotification(title: string, body: string): Promise<boolean> {
+    return invoke("send_native_notification", { title, body });
   }
 
   async restartServer(): Promise<void> {

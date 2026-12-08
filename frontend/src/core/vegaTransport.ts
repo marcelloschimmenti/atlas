@@ -28,6 +28,9 @@ import type {
   MemorySearchResult,
   NotifichePayload,
   PendingAction,
+  ProactiveEvaluateResponse,
+  ProactivePreferences,
+  ProactiveState,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -482,6 +485,50 @@ export class VegaTransport implements AtlasTransport {
       return resolveBridgeJson<NotifichePayload>(this.bridge.clearNotificationsJson());
     }
     return { items: [], counts: { error: 0, warning: 0, total: 0 }, level: "ok" };
+  }
+
+  async getProactiveState(): Promise<ProactiveState> {
+    return {
+      prefs: {
+        enabled: false,
+        native_notifications: false,
+        morning_briefing_enabled: false,
+        morning_briefing_hour: 8,
+        calendar_weather_alerts: true,
+        calendar_lead_minutes: 45,
+        quiet_hours_start: 22,
+        quiet_hours_end: 7,
+        battery_alerts: false,
+      },
+      habits: {
+        total_interactions: 0,
+        peak_hour: null,
+        typical_active_window: "Non attivo su runtime TV",
+        top_topics: [],
+        favorite_cities: [],
+        last_interaction_at: "",
+      },
+      alerts: [],
+      briefing: null,
+      quiet_hours_active: false,
+      last_evaluated_at: "",
+    };
+  }
+
+  async saveProactivePrefs(_prefs: ProactivePreferences): Promise<ProactiveState> {
+    return this.getProactiveState();
+  }
+
+  async evaluateProactive(): Promise<ProactiveEvaluateResponse> {
+    return { state: await this.getProactiveState(), new_alerts: [] };
+  }
+
+  async dismissProactiveAlert(): Promise<ProactiveState> {
+    return this.getProactiveState();
+  }
+
+  async resetProactiveHabits(): Promise<ProactiveState> {
+    return this.getProactiveState();
   }
 
   async restartServer(): Promise<void> {

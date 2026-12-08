@@ -32,6 +32,7 @@ const ANDROID_PERMISSIONS = [
   `<uses-permission android:name="android.permission.RECORD_AUDIO" />`,
   `<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />`,
   `<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />`,
+  `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />`,
 ];
 
 const OPTIONAL_FEATURES = [
@@ -210,6 +211,7 @@ function runSelfCheck() {
     "android.permission.RECORD_AUDIO",
     "android.permission.MODIFY_AUDIO_SETTINGS",
     "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.POST_NOTIFICATIONS",
     "android.software.leanback",
     "android.hardware.touchscreen",
     "android.hardware.location.gps",
@@ -239,7 +241,14 @@ function runSelfCheck() {
     throw new Error(`MainActivity.kt mancante: ${MAIN_ACTIVITY_SRC}`);
   }
   const mainActivitySource = fs.readFileSync(MAIN_ACTIVITY_SRC, "utf-8");
-  for (const symbol of ["setOnApplyWindowInsetsListener", "getDeviceInfo", "getInstalledApps", "launchApp"]) {
+  for (const symbol of [
+    "setOnApplyWindowInsetsListener",
+    "getDeviceInfo",
+    "getInstalledApps",
+    "launchApp",
+    "showNotification",
+    "requestNotificationPermission",
+  ]) {
     if (!mainActivitySource.includes(symbol)) {
       throw new Error(`MainActivity.kt deve implementare '${symbol}'.`);
     }

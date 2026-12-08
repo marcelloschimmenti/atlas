@@ -7,6 +7,7 @@ pub mod ai;
 pub mod cloud_sync;
 pub mod models;
 pub mod notifications;
+pub mod proactive;
 pub mod storage;
 pub mod system;
 pub mod types;
@@ -18,6 +19,7 @@ use crate::ai::AiService;
 use crate::cloud_sync::CloudSyncService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
+use crate::proactive::ProactiveService;
 use crate::storage::{
     chiave_valida, normalize_voice_id, ottieni_voci_disponibili, valida_nodo_meteo, MemoriaStore,
 };
@@ -28,9 +30,10 @@ use crate::types::{
     DeleteChatResponse, DeviceContextOverride, DeviceProfile, FattoMemoria,
     GoogleAuthStartResponse, HandoffActionResponse, ImpostazioniComplete, ImpostazioniRisolte,
     LaunchAppResponse, MemoriaPayload, MemorySearchResult, NewChatResponse, NotifichePayload,
-    OpenSavedChatResponse, PendingAction, ProvidersFlag, QuickAskResponse, SavedChatsResponse,
-    SelectVoiceResponse, StorageStatus, StreamEvent, SystemStats, VoicesPayload, WeatherData,
-    WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
+    OpenSavedChatResponse, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
+    ProactiveState, ProvidersFlag, QuickAskResponse, SavedChatsResponse, SelectVoiceResponse,
+    StorageStatus, StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion,
+    WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -51,6 +54,7 @@ pub struct AtlasCore {
     ai: AiService,
     cloud_sync: CloudSyncService,
     workspace: WorkspaceService,
+    proactive: ProactiveService,
 }
 
 impl AtlasCore {
@@ -69,6 +73,7 @@ impl AtlasCore {
             ai: AiService::new(client.clone()),
             cloud_sync: CloudSyncService::new(client.clone()),
             workspace: WorkspaceService::new(client),
+            proactive: ProactiveService::new(),
         }
     }
 
@@ -150,6 +155,7 @@ impl AtlasCore {
         weather_context: Option<WeatherData>,
         emit: impl FnMut(StreamEvent) + Send,
     ) {
+        self.proactive.record_interaction(&self.store, message);
         self.ai
             .ragiona_e_rispondi_stream(
                 &self.store,
@@ -452,9 +458,54 @@ impl AtlasCore {
     }
 
     pub async fn get_weather(&self, params: &str) -> WeatherData {
-        self.meteo
+        let data = self
+            .meteo
             .ottieni_meteo(&self.store, &self.notifiche, params)
+            .await;
+        if data.ok {
+            self.proactive.record_city(&self.store, &data.citta);
+        }
+        data
+    }
+
+    /** Restituisce stato, abitudini e briefing del motore proattivo. */
+    pub fn get_proactive_state(&self) -> ProactiveState {
+        self.proactive.get_state(&self.store)
+    }
+
+    /** Salva le preferenze proattive e restituisce lo stato aggiornato. */
+    pub fn save_proactive_prefs(&self, prefs: ProactivePreferences) -> ProactiveState {
+        self.proactive.save_prefs(&self.store, prefs)
+    }
+
+    /** Valuta le regole proattive (briefing, meteo+calendario, scadenze, batteria). */
+    pub async fn evaluate_proactive(
+        &self,
+        weather_context: Option<WeatherData>,
+        force_briefing: bool,
+    ) -> ProactiveEvaluateResponse {
+        self.proactive
+            .evaluate(
+                &self.store,
+                &self.notifiche,
+                &self.meteo,
+                &self.cloud_sync,
+                &self.workspace,
+                &self.sistema,
+                weather_context,
+                force_briefing,
+            )
             .await
+    }
+
+    /** Chiude un alert proattivo mantenendo la deduplicazione. */
+    pub fn dismiss_proactive_alert(&self, alert_id: &str) -> ProactiveState {
+        self.proactive.dismiss_alert(&self.store, alert_id)
+    }
+
+    /** Azzera i contatori locali delle abitudini utente. */
+    pub fn reset_proactive_habits(&self) -> ProactiveState {
+        self.proactive.reset_habits(&self.store)
     }
 
     pub async fn suggest_cities(&self, query: &str) -> Vec<WeatherSuggestion> {

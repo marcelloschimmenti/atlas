@@ -483,3 +483,68 @@ export interface WorkspaceActionResult {
   item_id?: string;
   html_link?: string;
 }
+
+// ============================================================================
+// 7. Tipi Motore Proattivo, Abitudini & Briefing
+// ============================================================================
+
+export interface ProactivePreferences {
+  enabled: boolean;
+  native_notifications: boolean;
+  morning_briefing_enabled: boolean;
+  morning_briefing_hour: number;
+  calendar_weather_alerts: boolean;
+  calendar_lead_minutes: number;
+  quiet_hours_start: number;
+  quiet_hours_end: number;
+  battery_alerts: boolean;
+}
+
+export interface UserHabitsSummary {
+  total_interactions: number;
+  peak_hour: number | null;
+  typical_active_window: string;
+  top_topics: string[];
+  favorite_cities: string[];
+  last_interaction_at: string;
+}
+
+export interface ProactiveAlert {
+  id: string;
+  kind: "morning_briefing" | "calendar_weather" | "calendar_upcoming" | "task_due" | "battery_low" | string;
+  severity: "info" | "warning" | string;
+  title: string;
+  body: string;
+  created_at: string;
+  action_prompt: string;
+  dismissed: boolean;
+}
+
+export interface MorningBriefingSnapshot {
+  date: string;
+  generated_at: string;
+  greeting: string;
+  weather_summary: string;
+  events_count: number;
+  events_summary: string[];
+  tasks_count: number;
+  tasks_summary: string[];
+  unread_emails_count: number;
+  notes_count: number;
+  highlights: string[];
+  chat_prompt: string;
+}
+
+export interface ProactiveState {
+  prefs: ProactivePreferences;
+  habits: UserHabitsSummary;
+  alerts: ProactiveAlert[];
+  briefing: MorningBriefingSnapshot | null;
+  quiet_hours_active: boolean;
+  last_evaluated_at: string;
+}
+
+export interface ProactiveEvaluateResponse {
+  state: ProactiveState;
+  new_alerts: ProactiveAlert[];
+}

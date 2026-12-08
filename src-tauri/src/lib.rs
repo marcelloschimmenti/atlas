@@ -10,9 +10,9 @@ use atlas_core::types::{
     DeviceContextOverride, DeviceProfile, FattoMemoria, GoogleAuthStartResponse,
     HandoffActionResponse, ImpostazioniComplete, LaunchAppResponse, MemoriaPayload,
     MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, PendingAction,
-    SavedChatsResponse, SelectVoiceResponse, StorageStatus, SystemStats, VoicesPayload,
-    WeatherData, WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview,
-    DEFAULT_HOTKEY_COMBO,
+    ProactiveEvaluateResponse, ProactivePreferences, ProactiveState, SavedChatsResponse,
+    SelectVoiceResponse, StorageStatus, SystemStats, VoicesPayload, WeatherData,
+    WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_HOTKEY_COMBO,
 };
 use atlas_core::AtlasCore;
 use serde::Serialize;
@@ -654,6 +654,133 @@ fn clear_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, S
 }
 
 #[tauri::command]
+fn get_proactive_state(state: State<'_, AppState>) -> Result<ProactiveState, String> {
+    Ok(state.core.get_proactive_state())
+}
+
+#[tauri::command]
+fn save_proactive_prefs(
+    state: State<'_, AppState>,
+    prefs: ProactivePreferences,
+) -> Result<ProactiveState, String> {
+    Ok(state.core.save_proactive_prefs(prefs))
+}
+
+#[tauri::command]
+async fn evaluate_proactive(
+    state: State<'_, AppState>,
+    weather_context: Option<WeatherData>,
+    force_briefing: Option<bool>,
+) -> Result<ProactiveEvaluateResponse, String> {
+    Ok(state
+        .core
+        .evaluate_proactive(weather_context, force_briefing.unwrap_or(false))
+        .await)
+}
+
+#[tauri::command]
+fn dismiss_proactive_alert(
+    state: State<'_, AppState>,
+    alert_id: String,
+) -> Result<ProactiveState, String> {
+    Ok(state.core.dismiss_proactive_alert(&alert_id))
+}
+
+#[tauri::command]
+fn reset_proactive_habits(state: State<'_, AppState>) -> Result<ProactiveState, String> {
+    Ok(state.core.reset_proactive_habits())
+}
+
+/// Invia una notifica nativa OS su Desktop senza richiedere plugin Cargo esterni.
+#[tauri::command]
+fn send_native_notification(title: String, body: String) -> Result<bool, String> {
+    let clean_title: String = title.trim().chars().take(120).collect();
+    let clean_body: String = body.trim().chars().take(360).collect();
+    if clean_title.is_empty() && clean_body.is_empty() {
+        return Ok(false);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+
+        let esc_xml = |s: &str| -> String {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;")
+        };
+        let t_xml = esc_xml(if clean_title.is_empty() { "ATLAS" } else { &clean_title });
+        let b_xml = esc_xml(&clean_body);
+        let ps_script = format!(
+            r#"
+$ErrorActionPreference = 'SilentlyContinue'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xmlStr = '<toast><visual><binding template="ToastText02"><text id="1">{t_xml}</text><text id="2">{b_xml}</text></binding></visual></toast>'
+$doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+$doc.LoadXml($xmlStr)
+$toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
+$appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+"#
+        );
+
+        std::thread::spawn(move || {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        });
+        return Ok(true);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let esc_as = |s: &str| -> String {
+            s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
+        };
+        let t_as = esc_as(if clean_title.is_empty() { "ATLAS" } else { &clean_title });
+        let b_as = esc_as(&clean_body);
+        let script = format!("display notification \"{b_as}\" with title \"{t_as}\"");
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .status();
+        });
+        return Ok(true);
+    }
+
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
+    {
+        let t_lin = if clean_title.is_empty() {
+            "ATLAS".to_string()
+        } else {
+            clean_title
+        };
+        let b_lin = clean_body;
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("notify-send")
+                .args(["--app-name=ATLAS", "--", &t_lin, &b_lin])
+                .status();
+        });
+        return Ok(true);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
 async fn restart_app(state: State<'_, AppState>) -> Result<(), String> {
     state.core.reset_caches().await;
     Ok(())
@@ -802,6 +929,12 @@ pub fn run() {
             synthesize_tts,
             get_notifications,
             clear_notifications,
+            get_proactive_state,
+            save_proactive_prefs,
+            evaluate_proactive,
+            dismiss_proactive_alert,
+            reset_proactive_habits,
+            send_native_notification,
             restart_app,
             shutdown_app,
             set_global_shortcut,

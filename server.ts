@@ -512,6 +512,35 @@ app.post("/api/notifications/clear", (_req: Request, res: Response) => {
   res.json({ ok: true, ...brain.pulisciNotificheSistema() });
 });
 
+app.get("/api/proactive/state", (_req: Request, res: Response) => {
+  res.json(brain.ottieniStatoProattivo());
+});
+
+app.post("/api/proactive/prefs", (req: Request, res: Response) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  res.json(brain.salvaPreferenzeProattive(body));
+});
+
+app.post("/api/proactive/evaluate", async (req: Request, res: Response) => {
+  try {
+    const forceBriefing = Boolean(req.body?.force_briefing);
+    const weatherCtx = req.body?.weather_context ?? null;
+    res.json(await brain.valutaMotoreProattivo(forceBriefing, weatherCtx));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ errore: msg });
+  }
+});
+
+app.post("/api/proactive/dismiss", (req: Request, res: Response) => {
+  const alertId = String(req.body?.alert_id ?? "").trim();
+  res.json(brain.chiudiAlertProattivo(alertId));
+});
+
+app.post("/api/proactive/habits/reset", (_req: Request, res: Response) => {
+  res.json(brain.azzeraAbitudiniProattive());
+});
+
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   const msg = err instanceof Error ? err.message : String(err);
   brain.registraNotifica("error", "Express", msg);

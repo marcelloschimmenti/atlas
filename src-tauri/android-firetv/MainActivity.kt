@@ -16,6 +16,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -77,6 +81,29 @@ class MainActivity : TauriActivity() {
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(rootView)
+        ensureNotificationChannel()
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channel = NotificationChannel(
+                "atlas_proactive",
+                "Avvisi Proattivi ATLAS",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Briefing mattutini, promemoria impegni e alert meteo intelligenti"
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun hasPostNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        return ContextCompat.checkSelfPermission(
+            applicationContext,
+            "android.permission.POST_NOTIFICATIONS",
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -439,6 +466,78 @@ class MainActivity : TauriActivity() {
                 }
             }
             return true
+        }
+
+        /** Restituisce lo stato attuale del permesso `POST_NOTIFICATIONS` su Android. */
+        @JavascriptInterface
+        fun getNotificationPermission(): String {
+            return if (hasPostNotificationPermission()) "granted" else "prompt"
+        }
+
+        /** Richiede all'utente il permesso nativo per le notifiche su Android 13+. */
+        @JavascriptInterface
+        fun requestNotificationPermission(): Boolean {
+            if (hasPostNotificationPermission()) return true
+            if (Build.VERSION.SDK_INT >= 33) {
+                runOnUiThread {
+                    requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS")) { granted ->
+                        val state = if (granted == true) "granted" else "denied"
+                        attachedWebView?.evaluateJavascript(
+                            "window.__atlasAndroidNotifPermission && window.__atlasAndroidNotifPermission('$state');",
+                            null,
+                        )
+                    }
+                }
+                return true
+            }
+            return true
+        }
+
+        /** Mostra una notifica OS nativa Android per briefing o alert proattivi ATLAS. */
+        @JavascriptInterface
+        fun showNotification(title: String, body: String, tag: String): Boolean {
+            if (!hasPostNotificationPermission()) return false
+            return try {
+                ensureNotificationChannel()
+                val appCtx = applicationContext
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return false
+
+                val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+                val pendingIntent = PendingIntent.getActivity(appCtx, 404, launchIntent, flags)
+
+                val cleanTitle = title.trim().ifEmpty { "ATLAS" }
+                val cleanBody = body.trim()
+                val iconRes = appCtx.applicationInfo.icon.takeIf { it != 0 }
+                    ?: android.R.drawable.ic_dialog_info
+
+                val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Notification.Builder(appCtx, "atlas_proactive")
+                } else {
+                    @Suppress("DEPRECATION")
+                    Notification.Builder(appCtx)
+                }
+
+                val notif = builder
+                    .setSmallIcon(iconRes)
+                    .setContentTitle(cleanTitle)
+                    .setContentText(cleanBody)
+                    .setStyle(Notification.BigTextStyle().bigText(cleanBody))
+                    .setAutoCancel(true)
+                    .setContentIntent(pendingIntent)
+                    .build()
+
+                val safeTag = tag.trim().ifEmpty { "atlas-proactive" }
+                val notifId = (safeTag.hashCode() and 0x7fffffff).coerceAtLeast(1)
+                nm.notify(safeTag, notifId, notif)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 }

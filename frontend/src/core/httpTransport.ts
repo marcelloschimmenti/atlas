@@ -26,6 +26,9 @@ import type {
   MemorySearchResult,
   NotifichePayload,
   PendingAction,
+  ProactiveEvaluateResponse,
+  ProactivePreferences,
+  ProactiveState,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -392,6 +395,38 @@ export class HttpTransport implements AtlasTransport {
 
   async clearNotifications(): Promise<NotifichePayload> {
     return requestJson("/api/notifications/clear", { method: "POST" });
+  }
+
+  async getProactiveState(): Promise<ProactiveState> {
+    return requestJson("/api/proactive/state");
+  }
+
+  async saveProactivePrefs(prefs: ProactivePreferences): Promise<ProactiveState> {
+    return requestJson("/api/proactive/prefs", {
+      method: "POST",
+      body: JSON.stringify(prefs),
+    });
+  }
+
+  async evaluateProactive(
+    forceBriefing = false,
+    weatherContext: WeatherData | null = null,
+  ): Promise<ProactiveEvaluateResponse> {
+    return requestJson("/api/proactive/evaluate", {
+      method: "POST",
+      body: JSON.stringify({ force_briefing: forceBriefing, weather_context: weatherContext }),
+    });
+  }
+
+  async dismissProactiveAlert(alertId: string): Promise<ProactiveState> {
+    return requestJson("/api/proactive/dismiss", {
+      method: "POST",
+      body: JSON.stringify({ alert_id: alertId }),
+    });
+  }
+
+  async resetProactiveHabits(): Promise<ProactiveState> {
+    return requestJson("/api/proactive/habits/reset", { method: "POST" });
   }
 
   async restartServer(): Promise<void> {

@@ -781,3 +781,104 @@ pub struct WorkspaceActionResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub html_link: Option<String>,
 }
+
+// ============================================================================
+// 9. Tipi Motore Proattivo, Abitudini & Briefing
+// ============================================================================
+
+/// Preferenze configurabili dell'utente per il motore proattivo e le notifiche OS.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProactivePreferences {
+    pub enabled: bool,
+    pub native_notifications: bool,
+    pub morning_briefing_enabled: bool,
+    pub morning_briefing_hour: u8,
+    pub calendar_weather_alerts: bool,
+    pub calendar_lead_minutes: u32,
+    pub quiet_hours_start: u8,
+    pub quiet_hours_end: u8,
+    pub battery_alerts: bool,
+}
+
+impl Default for ProactivePreferences {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            native_notifications: true,
+            morning_briefing_enabled: true,
+            morning_briefing_hour: 8,
+            calendar_weather_alerts: true,
+            calendar_lead_minutes: 45,
+            quiet_hours_start: 22,
+            quiet_hours_end: 7,
+            battery_alerts: true,
+        }
+    }
+}
+
+/// Riepilogo delle abitudini e del contesto d'uso appresi localmente (100% privato).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UserHabitsSummary {
+    pub total_interactions: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_hour: Option<u8>,
+    pub typical_active_window: String,
+    pub top_topics: Vec<String>,
+    pub favorite_cities: Vec<String>,
+    pub last_interaction_at: String,
+}
+
+/// Singolo alert proattivo generato dal motore contestuale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProactiveAlert {
+    pub id: String,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+    pub created_at: String,
+    pub action_prompt: String,
+    pub dismissed: bool,
+}
+
+/// Snapshot strutturato del Briefing Mattutino giornaliero.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MorningBriefingSnapshot {
+    pub date: String,
+    pub generated_at: String,
+    pub greeting: String,
+    pub weather_summary: String,
+    pub events_count: usize,
+    pub events_summary: Vec<String>,
+    pub tasks_count: usize,
+    pub tasks_summary: Vec<String>,
+    pub unread_emails_count: usize,
+    pub notes_count: usize,
+    pub highlights: Vec<String>,
+    pub chat_prompt: String,
+}
+
+/// Stato completo esposto a UI, Tauri IPC e bridge FFI per la Fase 4.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProactiveState {
+    pub prefs: ProactivePreferences,
+    pub habits: UserHabitsSummary,
+    pub alerts: Vec<ProactiveAlert>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub briefing: Option<MorningBriefingSnapshot>,
+    pub quiet_hours_active: bool,
+    pub last_evaluated_at: String,
+}
+
+/// Risposta del ciclo di valutazione proattiva con gli alert appena emessi.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProactiveEvaluateResponse {
+    pub state: ProactiveState,
+    pub new_alerts: Vec<ProactiveAlert>,
+}

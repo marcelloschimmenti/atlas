@@ -7,6 +7,7 @@
 use crate::cloud_sync::CloudSyncService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
+use crate::proactive::ProactiveService;
 use crate::storage::{
     chiave_valida, format_date_time_now, normalize_voice_id, stile_voce_gemini, MemoriaStore,
 };
@@ -229,6 +230,7 @@ fn build_system_instruction(
     device: &DeviceProfile,
     stats: &SystemStats,
     cloud_status: &CloudSyncStatus,
+    habits_block: &str,
 ) -> String {
     let nome_utente = mem.impostazioni.nome_utente.trim();
     let ora_attuale = format_date_time_now();
@@ -287,6 +289,14 @@ fn build_system_instruction(
     } else {
         ws_parts.join("\n")
     };
+    let sezione_abitudini = if habits_block.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "ABITUDINI E CONTESTO PROATTIVO UTENTE (appresi localmente sul dispositivo):\n{}\n\n",
+            habits_block.trim()
+        )
+    };
 
     format!(
         "Sei ATLAS, un assistente personale AI elegante, brillante e preciso. \
@@ -295,6 +305,7 @@ Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre 
 DISPOSITIVO E SISTEMA ATTUALE:\n{contesto_dispositivo}\n\n\
 POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n\
 INTEGRAZIONI WORKSPACE:\n{stato_workspace}\n\n\
+{sezione_abitudini}\
 MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n{fatti_testo}\n\n\
 REGOLE DI RAGIONAMENTO:\n\
 - {regola_stile}\n\
@@ -1099,12 +1110,14 @@ impl AiService {
         let device_profile = sistema.ottieni_profilo_dispositivo(false);
         let sys_stats = sistema.ottieni_stato();
         let cloud_status = cloud.get_status(store);
+        let habits_block = ProactiveService::new().build_habits_prompt_block(store);
         let system_instruction = build_system_instruction(
             &mem,
             weather_context.as_ref(),
             &device_profile,
             &sys_stats,
             &cloud_status,
+            &habits_block,
         );
         let mut turns: Vec<TurnoAi> = mem
             .conversazione
@@ -1509,13 +1522,21 @@ mod tests {
             ..Default::default()
         };
 
-        let prompt = build_system_instruction(&mem, Some(&weather), &device, &stats, &cloud_status);
+        let prompt = build_system_instruction(
+            &mem,
+            Some(&weather),
+            &device,
+            &stats,
+            &cloud_status,
+            "- Temi ricorrenti dell'utente: Programmazione & Tech.",
+        );
         assert!(prompt.contains("Giulia"));
         assert!(prompt.contains("Preferisce risposte concise"));
         assert!(prompt.contains("Palermo"));
         assert!(prompt.contains("21°C"));
         assert!(prompt.contains("AMD Ryzen 7"));
         assert!(prompt.contains("PC Desktop"));
+        assert!(prompt.contains("ABITUDINI E CONTESTO PROATTIVO UTENTE"));
     }
 
     #[test]
@@ -1560,7 +1581,7 @@ mod tests {
             ..Default::default()
         };
 
-        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status);
+        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "");
         assert!(prompt.contains("Pixel 9"));
         assert!(prompt.contains("WhatsApp"));
         assert!(prompt.contains("dispositivo mobile"));

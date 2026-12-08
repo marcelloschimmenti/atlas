@@ -1,0 +1,1103 @@
+//! ATLAS Core - Motore Proattivo, Consapevolezza Abitudini & Briefing Mattutino
+//!
+//! Analizza localmente le abitudini d'uso dell'utente (fasce orarie, temi ricorrenti,
+//! città preferite) senza inviare nulla a server terzi, valuta regole contestuali
+//! (Briefing Mattutino, meteo avverso prima degli eventi in calendario, impegni
+//! imminenti, attività in scadenza e batteria scarica) e persiste alert deduplicati
+//! in `kv_meta` di SQLite.
+
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::cloud_sync::CloudSyncService;
+use crate::notifications::RegistroNotifiche;
+use crate::storage::{format_utc_rfc3339_now, MemoriaStore};
+use crate::system::SistemaService;
+use crate::types::{
+    CalendarEvent, GmailSummary, GoogleTaskItem, MorningBriefingSnapshot, ProactiveAlert,
+    ProactiveEvaluateResponse, ProactivePreferences, ProactiveState, SystemStats,
+    UserHabitsSummary, ValoreMetrico, WeatherData,
+};
+use crate::weather::MeteoService;
+use crate::workspace::WorkspaceService;
+
+// ============================================================================
+// 1. Costanti & Tipi Interni Persistiti in SQLite (`kv_meta`)
+// ============================================================================
+
+const META_PROACTIVE_PREFS: &str = "proactive_prefs_json";
+const META_PROACTIVE_HABITS: &str = "proactive_habits_json";
+const META_PROACTIVE_ALERTS: &str = "proactive_alerts_json";
+const META_PROACTIVE_BRIEFING: &str = "proactive_briefing_json";
+const META_PROACTIVE_LAST_EVAL: &str = "proactive_last_eval_at";
+
+const MAX_STORED_ALERTS: usize = 40;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredHabits {
+    total_interactions: u64,
+    hour_counts: Vec<u32>,
+    topic_counts: HashMap<String, u32>,
+    city_counts: HashMap<String, u32>,
+    last_interaction_at: String,
+}
+
+impl Default for StoredHabits {
+    fn default() -> Self {
+        Self {
+            total_interactions: 0,
+            hour_counts: vec![0; 24],
+            topic_counts: HashMap::new(),
+            city_counts: HashMap::new(),
+            last_interaction_at: String::new(),
+        }
+    }
+}
+
+// ============================================================================
+// 2. Helper Puri di Validazione, Abitudini, Parsing Date & Regole
+// ============================================================================
+
+/** Normalizza le preferenze proattive entro intervalli sicuri. */
+pub fn sanitize_prefs(mut prefs: ProactivePreferences) -> ProactivePreferences {
+    prefs.morning_briefing_hour = prefs.morning_briefing_hour.clamp(5, 12);
+    prefs.calendar_lead_minutes = prefs.calendar_lead_minutes.clamp(10, 240);
+    prefs.quiet_hours_start %= 24;
+    prefs.quiet_hours_end %= 24;
+    prefs
+}
+
+/** Verifica se l'ora locale corrente rientra nella fascia silenziosa configurata. */
+pub fn is_quiet_hours(hour: u8, start: u8, end: u8) -> bool {
+    let h = hour % 24;
+    let s = start % 24;
+    let e = end % 24;
+    if s == e {
+        return false;
+    }
+    if s < e {
+        h >= s && h < e
+    } else {
+        h >= s || h < e
+    }
+}
+
+fn format_metrico(v: &ValoreMetrico) -> String {
+    match v {
+        ValoreMetrico::Intero(n) => n.to_string(),
+        ValoreMetrico::Decimale(f) => format!("{f:.1}"),
+        ValoreMetrico::Testo(s) => s.clone(),
+    }
+}
+
+fn format_active_window(hour: u8) -> String {
+    match hour {
+        5..=8 => "Mattina presto (05:00-09:00)".to_string(),
+        9..=12 => "Mattina (09:00-13:00)".to_string(),
+        13..=17 => "Pomeriggio (13:00-18:00)".to_string(),
+        18..=21 => "Sera (18:00-22:00)".to_string(),
+        _ => "Notte (22:00-05:00)".to_string(),
+    }
+}
+
+/** Classifica localmente un messaggio utente in macro-temi per apprendere le abitudini. */
+pub fn detect_topics_from_text(text: &str) -> Vec<&'static str> {
+    let lower = text.to_lowercase();
+    if lower.trim().chars().count() < 3 {
+        return Vec::new();
+    }
+
+    const TOPIC_RULES: &[(&str, &[&str])] = &[
+        (
+            "Programmazione & Tech",
+            &[
+                "codice", "rust", "typescript", "javascript", "python", "git", "bug", "errore",
+                "compila", "server", "api", "database", "sql", "android", "tauri", "app", "pc",
+            ],
+        ),
+        (
+            "Calendario & Impegni",
+            &[
+                "calendario", "appuntamento", "riunione", "meeting", "evento", "domani", "oggi",
+                "agenda", "scadenza", "ricorda", "promemoria",
+            ],
+        ),
+        (
+            "Email & Comunicazioni",
+            &[
+                "email", "mail", "gmail", "outlook", "posta", "messaggio", "bozza", "rispondi",
+                "mittente",
+            ],
+        ),
+        (
+            "Meteo & Spostamenti",
+            &[
+                "meteo", "tempo", "pioggia", "sole", "ombrello", "temperatura", "traffico",
+                "strada", "percorso", "viaggio", "treno", "volo",
+            ],
+        ),
+        (
+            "Lavoro & Produttività",
+            &[
+                "lavoro", "progetto", "cliente", "task", "attività", "presentazione", "report",
+                "ufficio", "fattura",
+            ],
+        ),
+        (
+            "Finanza & Spese",
+            &[
+                "euro", "banca", "spesa", "budget", "stipendio", "invest", "azioni", "crypto",
+                "prezzo",
+            ],
+        ),
+        (
+            "Salute & Sport",
+            &[
+                "palestra", "corsa", "allenamento", "medico", "salute", "sonno", "dieta", "cibo",
+                "ricetta",
+            ],
+        ),
+        (
+            "Studio & Ricerca",
+            &[
+                "spiega", "studia", "università", "esame", "libro", "articolo", "storia",
+                "scienza", "traduci",
+            ],
+        ),
+    ];
+
+    let mut matched = Vec::new();
+    for (label, keywords) in TOPIC_RULES {
+        if keywords.iter().any(|kw| lower.contains(kw)) {
+            matched.push(*label);
+        }
+        if matched.len() >= 3 {
+            break;
+        }
+    }
+    matched
+}
+
+fn summarize_habits(raw: &StoredHabits) -> UserHabitsSummary {
+    let mut hours = raw.hour_counts.clone();
+    if hours.len() < 24 {
+        hours.resize(24, 0);
+    }
+
+    let peak_hour = hours
+        .iter()
+        .enumerate()
+        .filter(|(_, count)| **count > 0)
+        .max_by_key(|(hr, count)| (**count, 24 - *hr))
+        .map(|(hr, _)| hr as u8);
+
+    let typical_active_window = peak_hour
+        .map(format_active_window)
+        .unwrap_or_else(|| "In fase di apprendimento".to_string());
+
+    let mut topics: Vec<(&String, &u32)> = raw.topic_counts.iter().collect();
+    topics.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let top_topics = topics.into_iter().take(4).map(|(k, _)| k.clone()).collect();
+
+    let mut cities: Vec<(&String, &u32)> = raw.city_counts.iter().collect();
+    cities.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let favorite_cities = cities.into_iter().take(3).map(|(k, _)| k.clone()).collect();
+
+    UserHabitsSummary {
+        total_interactions: raw.total_interactions,
+        peak_hour,
+        typical_active_window,
+        top_topics,
+        favorite_cities,
+        last_interaction_at: raw.last_interaction_at.clone(),
+    }
+}
+
+fn parse_event_local_start(raw: &str, all_day: bool) -> Option<DateTime<Local>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Local));
+    }
+    if !all_day && trimmed.len() >= 16 {
+        let prefix = &trimmed[..16];
+        if let Ok(naive) = NaiveDateTime::parse_from_str(prefix, "%Y-%m-%dT%H:%M") {
+            return Local.from_local_datetime(&naive).single();
+        }
+    }
+    if all_day && trimmed.len() >= 10 {
+        if let Ok(d) = NaiveDate::parse_from_str(&trimmed[..10], "%Y-%m-%d") {
+            if let Some(naive) = d.and_hms_opt(9, 0, 0) {
+                return Local.from_local_datetime(&naive).single();
+            }
+        }
+    }
+    None
+}
+
+/** Verifica se il meteo segnala precipitazioni o condizioni avverse rilevanti per spostamenti. */
+pub fn extract_rain_signal(weather: &WeatherData) -> (bool, Option<i64>, String) {
+    if !weather.ok {
+        return (false, None, String::new());
+    }
+    let desc_lower = weather.desc.to_lowercase();
+    let forecast_today = weather.forecast.first();
+    let rain_chance = forecast_today.map(|f| f.rain_chance);
+    let forecast_desc = forecast_today
+        .map(|f| f.desc.to_lowercase())
+        .unwrap_or_default();
+
+    let adverse_words = [
+        "piogg", "temporal", "rovesc", "pioviggin", "neve", "grandin", "burrasc",
+    ];
+    let adverse_now = adverse_words.iter().any(|w| desc_lower.contains(w));
+    let adverse_today = adverse_words.iter().any(|w| forecast_desc.contains(w));
+    let high_prob = rain_chance.map(|p| p >= 50).unwrap_or(false);
+
+    let trigger = adverse_now || (high_prob && (adverse_today || rain_chance.unwrap_or(0) >= 60)) || high_prob;
+    if !trigger {
+        return (false, rain_chance, String::new());
+    }
+
+    let detail = if !weather.desc.trim().is_empty() && weather.desc.trim() != "--" {
+        if let Some(p) = rain_chance.filter(|&v| v > 0) {
+            format!("{} (probabilità {}%)", weather.desc.trim(), p)
+        } else {
+            weather.desc.trim().to_string()
+        }
+    } else if let Some(p) = rain_chance {
+        format!("precipitazioni previste ({p}%)")
+    } else {
+        "maltempo previsto".to_string()
+    };
+
+    (true, rain_chance, detail)
+}
+
+fn append_alert_if_missing(
+    alerts: &mut Vec<ProactiveAlert>,
+    new_alerts: &mut Vec<ProactiveAlert>,
+    candidate: ProactiveAlert,
+) {
+    if alerts.iter().any(|a| a.id == candidate.id) {
+        return;
+    }
+    new_alerts.push(candidate.clone());
+    alerts.insert(0, candidate);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_morning_briefing_snapshot(
+    now: DateTime<Local>,
+    nome_utente: &str,
+    weather_opt: Option<&WeatherData>,
+    events: &[CalendarEvent],
+    tasks: &[GoogleTaskItem],
+    emails: &[GmailSummary],
+    notes_count: usize,
+) -> MorningBriefingSnapshot {
+    let today_iso = now.format("%Y-%m-%d").to_string();
+    let hour = now.hour();
+    let base_saluto = if hour < 13 {
+        "Buongiorno"
+    } else if hour < 18 {
+        "Buon pomeriggio"
+    } else {
+        "Buonasera"
+    };
+    let greeting = if nome_utente.trim().is_empty() {
+        format!("{base_saluto}! Ecco il tuo riepilogo di oggi.")
+    } else {
+        format!("{base_saluto} {}, ecco il tuo briefing di oggi.", nome_utente.trim())
+    };
+
+    let weather_summary = match weather_opt {
+        Some(w) if w.ok => {
+            let today_extra = w
+                .forecast
+                .first()
+                .map(|f| {
+                    format!(
+                        " · min {}°/max {}°C · pioggia {}%",
+                        format_metrico(&f.min_c),
+                        format_metrico(&f.max_c),
+                        f.rain_chance
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                "{}: {}°C, {}{}",
+                w.citta,
+                format_metrico(&w.temp_c),
+                w.desc,
+                today_extra
+            )
+        }
+        _ => "Meteo locale non disponibile al momento.".to_string(),
+    };
+
+    let mut events_summary: Vec<String> = Vec::new();
+    for ev in events {
+        if let Some(ev_dt) = parse_event_local_start(&ev.start, ev.all_day) {
+            if ev_dt.date_naive() == now.date_naive() {
+                let when = if ev.all_day {
+                    "Tutto il giorno".to_string()
+                } else {
+                    ev_dt.format("%H:%M").to_string()
+                };
+                let place = if ev.location.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", ev.location.trim())
+                };
+                events_summary.push(format!("{when} — {}{place}", ev.summary.trim()));
+            }
+        }
+    }
+
+    let open_tasks: Vec<&GoogleTaskItem> = tasks.iter().filter(|t| !t.completed).collect();
+    let tasks_summary: Vec<String> = open_tasks
+        .iter()
+        .take(5)
+        .map(|t| {
+            if t.due.trim().is_empty() {
+                t.title.trim().to_string()
+            } else {
+                let d_short: String = t.due.trim().chars().take(10).collect();
+                format!("{} (scad. {d_short})", t.title.trim())
+            }
+        })
+        .collect();
+
+    let unread_emails_count = emails.iter().filter(|m| m.unread).count();
+
+    let mut highlights: Vec<String> = Vec::new();
+    highlights.push(format!("Meteo: {weather_summary}"));
+    if !events_summary.is_empty() {
+        highlights.push(format!(
+            "Agenda oggi ({} impegni): {}",
+            events_summary.len(),
+            events_summary.iter().take(2).cloned().collect::<Vec<_>>().join(" · ")
+        ));
+    } else {
+        highlights.push("Agenda oggi: nessun evento imminente rilevato.".to_string());
+    }
+    if !open_tasks.is_empty() {
+        highlights.push(format!("Attività aperte: {} da completare.", open_tasks.len()));
+    }
+    if unread_emails_count > 0 {
+        highlights.push(format!("Posta in arrivo: {unread_emails_count} email non lette."));
+    }
+    if notes_count > 0 {
+        highlights.push(format!("Appunti salvati nella chat attiva: {notes_count}."));
+    }
+
+    MorningBriefingSnapshot {
+        date: today_iso,
+        generated_at: format_utc_rfc3339_now(),
+        greeting,
+        weather_summary,
+        events_count: events_summary.len(),
+        events_summary,
+        tasks_count: open_tasks.len(),
+        tasks_summary,
+        unread_emails_count,
+        notes_count,
+        highlights,
+        chat_prompt: "Preparami un briefing sintetico e operativo per organizzare la giornata di oggi tra meteo, impegni in calendario, attività aperte e priorità.".to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_rules_pure(
+    now: DateTime<Local>,
+    prefs: &ProactivePreferences,
+    nome_utente: &str,
+    weather_opt: Option<&WeatherData>,
+    events: &[CalendarEvent],
+    tasks: &[GoogleTaskItem],
+    emails: &[GmailSummary],
+    stats: Option<&SystemStats>,
+    notes_count: usize,
+    existing_alerts: &mut Vec<ProactiveAlert>,
+    existing_briefing: Option<&MorningBriefingSnapshot>,
+    force_briefing: bool,
+) -> (Option<MorningBriefingSnapshot>, Vec<ProactiveAlert>) {
+    let mut new_alerts = Vec::new();
+    let mut updated_briefing = existing_briefing.cloned();
+    let today_iso = now.format("%Y-%m-%d").to_string();
+    let now_hour = now.hour() as u8;
+    let quiet_now = is_quiet_hours(now_hour, prefs.quiet_hours_start, prefs.quiet_hours_end);
+
+    if !prefs.enabled && !force_briefing {
+        return (updated_briefing, new_alerts);
+    }
+
+    // Regola 1: Briefing Mattutino (automatico nella finestra mattutina o on-demand)
+    let already_today = existing_briefing
+        .map(|b| b.date == today_iso)
+        .unwrap_or(false);
+    let auto_briefing_due = prefs.morning_briefing_enabled
+        && !quiet_now
+        && !already_today
+        && now_hour >= prefs.morning_briefing_hour
+        && now_hour < 13;
+
+    if force_briefing || auto_briefing_due {
+        let snap = build_morning_briefing_snapshot(
+            now,
+            nome_utente,
+            weather_opt,
+            events,
+            tasks,
+            emails,
+            notes_count,
+        );
+        let summary_body = snap.highlights.iter().take(3).cloned().collect::<Vec<_>>().join(" · ");
+        let alert_id = format!("briefing:{today_iso}");
+        let briefing_alert = ProactiveAlert {
+            id: alert_id.clone(),
+            kind: "morning_briefing".to_string(),
+            severity: "info".to_string(),
+            title: format!("Briefing del giorno · {}", now.format("%d/%m")),
+            body: summary_body,
+            created_at: format_utc_rfc3339_now(),
+            action_prompt: snap.chat_prompt.clone(),
+            dismissed: false,
+        };
+
+        if let Some(pos) = existing_alerts.iter().position(|a| a.id == alert_id) {
+            if force_briefing {
+                existing_alerts[pos] = briefing_alert.clone();
+                new_alerts.push(briefing_alert);
+            }
+        } else {
+            new_alerts.push(briefing_alert.clone());
+            existing_alerts.insert(0, briefing_alert);
+        }
+        updated_briefing = Some(snap);
+    }
+
+    if quiet_now || !prefs.enabled {
+        return (updated_briefing, new_alerts);
+    }
+
+    // Regola 2 & 3: Meteo anticipato rispetto ad eventi + Promemoria eventi imminenti
+    let rain_info = weather_opt.map(extract_rain_signal);
+    for ev in events {
+        if ev.all_day {
+            continue;
+        }
+        let Some(ev_start) = parse_event_local_start(&ev.start, false) else {
+            continue;
+        };
+        let mins_to_start = ev_start.signed_duration_since(now).num_minutes();
+        if mins_to_start < -10 || mins_to_start > 720 {
+            continue;
+        }
+
+        let hhmm = ev_start.format("%H:%M").to_string();
+        let ev_key = if ev.id.trim().is_empty() {
+            format!("{}-{}", ev.summary.trim(), hhmm)
+        } else {
+            ev.id.trim().to_string()
+        };
+        let place_suffix = if ev.location.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" a {}", ev.location.trim())
+        };
+
+        if prefs.calendar_weather_alerts {
+            if let Some((true, _, detail)) = &rain_info {
+                let cal_weather = ProactiveAlert {
+                    id: format!("cal_weather:{today_iso}:{ev_key}"),
+                    kind: "calendar_weather".to_string(),
+                    severity: "warning".to_string(),
+                    title: format!("Meteo prima di \"{}\" ({hhmm})", ev.summary.trim()),
+                    body: format!(
+                        "Previsto {detail} prima dell'impegno delle {hhmm}{place_suffix}: valuta ombrello o partenza anticipata."
+                    ),
+                    created_at: format_utc_rfc3339_now(),
+                    action_prompt: format!(
+                        "Tra quanto inizia \"{}\" delle {hhmm}{place_suffix} e come mi conviene organizzarmi considerando il meteo ({detail})?",
+                        ev.summary.trim()
+                    ),
+                    dismissed: false,
+                };
+                append_alert_if_missing(existing_alerts, &mut new_alerts, cal_weather);
+            }
+        }
+
+        if mins_to_start >= 1 && mins_to_start <= prefs.calendar_lead_minutes as i64 {
+            let upcoming = ProactiveAlert {
+                id: format!("cal_upcoming:{today_iso}:{ev_key}"),
+                kind: "calendar_upcoming".to_string(),
+                severity: "info".to_string(),
+                title: format!("Tra {mins_to_start} min: {}", ev.summary.trim()),
+                body: format!("Appuntamento previsto alle {hhmm}{place_suffix}."),
+                created_at: format_utc_rfc3339_now(),
+                action_prompt: format!(
+                    "Riassumimi cosa mi serve per l'impegno \"{}\" alle {hhmm}{place_suffix}.",
+                    ev.summary.trim()
+                ),
+                dismissed: false,
+            };
+            append_alert_if_missing(existing_alerts, &mut new_alerts, upcoming);
+        }
+    }
+
+    // Regola 4: Attività in scadenza oggi
+    let due_today: Vec<&GoogleTaskItem> = tasks
+        .iter()
+        .filter(|t| !t.completed && t.due.trim().starts_with(&today_iso))
+        .collect();
+    if !due_today.is_empty() {
+        let preview = due_today
+            .iter()
+            .take(3)
+            .map(|t| t.title.trim())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let task_alert = ProactiveAlert {
+            id: format!("task_due:{today_iso}:{}", due_today.len()),
+            kind: "task_due".to_string(),
+            severity: "info".to_string(),
+            title: format!("{} attività in scadenza oggi", due_today.len()),
+            body: preview,
+            created_at: format_utc_rfc3339_now(),
+            action_prompt: "Elenca le mie attività in scadenza oggi e suggerisci da quale iniziare."
+                .to_string(),
+            dismissed: false,
+        };
+        append_alert_if_missing(existing_alerts, &mut new_alerts, task_alert);
+    }
+
+    // Regola 5: Batteria scarica non in carica
+    if prefs.battery_alerts {
+        if let Some(st) = stats {
+            if let (Some(pct), Some(plugged)) = (st.battery_percent, st.battery_plugged) {
+                if !plugged && pct <= 18.0 {
+                    let slot = now_hour / 2;
+                    let bat_alert = ProactiveAlert {
+                        id: format!("battery_low:{today_iso}:{slot}"),
+                        kind: "battery_low".to_string(),
+                        severity: "warning".to_string(),
+                        title: format!("Batteria al {:.0}%", pct.round()),
+                        body: "Dispositivo non collegato alla corrente: collega il caricabatterie appena possibile."
+                            .to_string(),
+                        created_at: format_utc_rfc3339_now(),
+                        action_prompt: "Mostrami lo stato attuale di batteria e risorse del dispositivo."
+                            .to_string(),
+                        dismissed: false,
+                    };
+                    append_alert_if_missing(existing_alerts, &mut new_alerts, bat_alert);
+                }
+            }
+        }
+    }
+
+    if existing_alerts.len() > MAX_STORED_ALERTS {
+        existing_alerts.truncate(MAX_STORED_ALERTS);
+    }
+
+    (updated_briefing, new_alerts)
+}
+
+// ============================================================================
+// 3. Servizio ProactiveService Persistente
+// ============================================================================
+
+#[derive(Clone, Default)]
+pub struct ProactiveService;
+
+impl ProactiveService {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /** Legge le preferenze proattive salvate in `kv_meta`. */
+    pub fn get_prefs(&self, store: &MemoriaStore) -> ProactivePreferences {
+        let raw = store
+            .get_meta_value(META_PROACTIVE_PREFS)
+            .and_then(|s| serde_json::from_str::<ProactivePreferences>(&s).ok())
+            .unwrap_or_default();
+        sanitize_prefs(raw)
+    }
+
+    /** Aggiorna le preferenze proattive e restituisce lo stato completo aggiornato. */
+    pub fn save_prefs(&self, store: &MemoriaStore, prefs: ProactivePreferences) -> ProactiveState {
+        let clean = sanitize_prefs(prefs);
+        if let Ok(json) = serde_json::to_string(&clean) {
+            let _ = store.set_meta_value(META_PROACTIVE_PREFS, &json);
+        }
+        self.get_state(store)
+    }
+
+    fn load_habits(&self, store: &MemoriaStore) -> StoredHabits {
+        let mut raw = store
+            .get_meta_value(META_PROACTIVE_HABITS)
+            .and_then(|s| serde_json::from_str::<StoredHabits>(&s).ok())
+            .unwrap_or_default();
+        if raw.hour_counts.len() < 24 {
+            raw.hour_counts.resize(24, 0);
+        }
+        raw
+    }
+
+    fn save_habits(&self, store: &MemoriaStore, habits: &StoredHabits) {
+        if let Ok(json) = serde_json::to_string(habits) {
+            let _ = store.set_meta_value(META_PROACTIVE_HABITS, &json);
+        }
+    }
+
+    fn load_alerts(&self, store: &MemoriaStore) -> Vec<ProactiveAlert> {
+        store
+            .get_meta_value(META_PROACTIVE_ALERTS)
+            .and_then(|s| serde_json::from_str::<Vec<ProactiveAlert>>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_alerts(&self, store: &MemoriaStore, alerts: &[ProactiveAlert]) {
+        if let Ok(json) = serde_json::to_string(alerts) {
+            let _ = store.set_meta_value(META_PROACTIVE_ALERTS, &json);
+        }
+    }
+
+    fn load_briefing(&self, store: &MemoriaStore) -> Option<MorningBriefingSnapshot> {
+        store
+            .get_meta_value(META_PROACTIVE_BRIEFING)
+            .and_then(|s| serde_json::from_str::<MorningBriefingSnapshot>(&s).ok())
+    }
+
+    fn save_briefing(&self, store: &MemoriaStore, snap: &MorningBriefingSnapshot) {
+        if let Ok(json) = serde_json::to_string(snap) {
+            let _ = store.set_meta_value(META_PROACTIVE_BRIEFING, &json);
+        }
+    }
+
+    /** Registra localmente l'orario e gli argomenti principali di un'interazione utente. */
+    pub fn record_interaction(&self, store: &MemoriaStore, message: &str) {
+        let mut habits = self.load_habits(store);
+        let hour = (Local::now().hour() as usize).min(23);
+        habits.total_interactions = habits.total_interactions.saturating_add(1);
+        habits.hour_counts[hour] = habits.hour_counts[hour].saturating_add(1);
+        for topic in detect_topics_from_text(message) {
+            let entry = habits.topic_counts.entry(topic.to_string()).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        habits.last_interaction_at = format_utc_rfc3339_now();
+        self.save_habits(store, &habits);
+    }
+
+    /** Registra la località meteo consultata per riconoscere le città frequenti dell'utente. */
+    pub fn record_city(&self, store: &MemoriaStore, city: &str) {
+        let clean = city.trim();
+        if clean.is_empty() || clean == "--" || clean.eq_ignore_ascii_case("Posizione GPS") {
+            return;
+        }
+        let mut habits = self.load_habits(store);
+        let entry = habits.city_counts.entry(clean.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+        self.save_habits(store, &habits);
+    }
+
+    /** Azzera completamente i contatori locali delle abitudini apprese. */
+    pub fn reset_habits(&self, store: &MemoriaStore) -> ProactiveState {
+        let _ = store.delete_meta_value(META_PROACTIVE_HABITS);
+        self.get_state(store)
+    }
+
+    /** Costruisce un blocco compatto da iniettare nel System Prompt di ATLAS. */
+    pub fn build_habits_prompt_block(&self, store: &MemoriaStore) -> String {
+        let habits = summarize_habits(&self.load_habits(store));
+        let alerts: Vec<ProactiveAlert> = self
+            .load_alerts(store)
+            .into_iter()
+            .filter(|a| !a.dismissed)
+            .take(3)
+            .collect();
+        let briefing = self.load_briefing(store);
+
+        let mut lines: Vec<String> = Vec::new();
+        if habits.total_interactions > 0 {
+            lines.push(format!(
+                "- Interazioni totali sul dispositivo: {} (fascia più attiva: {}).",
+                habits.total_interactions, habits.typical_active_window
+            ));
+        }
+        if !habits.top_topics.is_empty() {
+            lines.push(format!(
+                "- Temi ricorrenti dell'utente: {}.",
+                habits.top_topics.join(", ")
+            ));
+        }
+        if !habits.favorite_cities.is_empty() {
+            lines.push(format!(
+                "- Località consultate di frequente: {}.",
+                habits.favorite_cities.join(", ")
+            ));
+        }
+        if let Some(b) = briefing {
+            let today = Local::now().format("%Y-%m-%d").to_string();
+            if b.date == today && !b.highlights.is_empty() {
+                lines.push(format!(
+                    "- Briefing di oggi ({}): {}.",
+                    b.date,
+                    b.highlights.iter().take(3).cloned().collect::<Vec<_>>().join(" | ")
+                ));
+            }
+        }
+        if !alerts.is_empty() {
+            let active_titles: Vec<String> = alerts.iter().map(|a| a.title.clone()).collect();
+            lines.push(format!(
+                "- Avvisi proattivi attualmente aperti: {}.",
+                active_titles.join("; ")
+            ));
+        }
+
+        lines.join("\n")
+    }
+
+    /** Restituisce lo stato proattivo corrente (filtrando gli alert non chiusi). */
+    pub fn get_state(&self, store: &MemoriaStore) -> ProactiveState {
+        let prefs = self.get_prefs(store);
+        let habits = summarize_habits(&self.load_habits(store));
+        let now_hour = Local::now().hour() as u8;
+        let quiet_hours_active = is_quiet_hours(now_hour, prefs.quiet_hours_start, prefs.quiet_hours_end);
+        let visible_alerts: Vec<ProactiveAlert> = self
+            .load_alerts(store)
+            .into_iter()
+            .filter(|a| !a.dismissed)
+            .take(15)
+            .collect();
+        let briefing = self.load_briefing(store);
+        let last_evaluated_at = store
+            .get_meta_value(META_PROACTIVE_LAST_EVAL)
+            .unwrap_or_default();
+
+        ProactiveState {
+            prefs,
+            habits,
+            alerts: visible_alerts,
+            briefing,
+            quiet_hours_active,
+            last_evaluated_at,
+        }
+    }
+
+    /** Contrassegna un alert proattivo come chiuso mantenendo la deduplicazione giornaliera. */
+    pub fn dismiss_alert(&self, store: &MemoriaStore, alert_id: &str) -> ProactiveState {
+        let target = alert_id.trim();
+        if !target.is_empty() {
+            let mut alerts = self.load_alerts(store);
+            let mut changed = false;
+            for item in &mut alerts {
+                if item.id == target && !item.dismissed {
+                    item.dismissed = true;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.save_alerts(store, &alerts);
+            }
+        }
+        self.get_state(store)
+    }
+
+    /** Valuta tutte le regole proattive e aggiorna alert e briefing persistenti. */
+    #[allow(clippy::too_many_arguments)]
+    pub async fn evaluate(
+        &self,
+        store: &MemoriaStore,
+        notifiche: &Arc<RegistroNotifiche>,
+        meteo: &MeteoService,
+        cloud: &CloudSyncService,
+        workspace: &WorkspaceService,
+        sistema: &SistemaService,
+        weather_context: Option<WeatherData>,
+        force_briefing: bool,
+    ) -> ProactiveEvaluateResponse {
+        let prefs = self.get_prefs(store);
+        let now = Local::now();
+        let quiet_now = is_quiet_hours(now.hour() as u8, prefs.quiet_hours_start, prefs.quiet_hours_end);
+
+        if !prefs.enabled && !force_briefing {
+            return ProactiveEvaluateResponse {
+                state: self.get_state(store),
+                new_alerts: Vec::new(),
+            };
+        }
+        if quiet_now && !force_briefing {
+            let _ = store.set_meta_value(META_PROACTIVE_LAST_EVAL, &format_utc_rfc3339_now());
+            return ProactiveEvaluateResponse {
+                state: self.get_state(store),
+                new_alerts: Vec::new(),
+            };
+        }
+
+        // 1. Meteo locale (riusa il contesto già presente in UI se valido)
+        let resolved_weather = match weather_context {
+            Some(w) if w.ok => Some(w),
+            _ => {
+                let w = meteo.ottieni_meteo(store, notifiche, "").await;
+                if w.ok { Some(w) } else { None }
+            }
+        };
+
+        // 2. Workspace (solo se Google o Microsoft risultano effettivamente collegati)
+        let cloud_status = cloud.get_status(store);
+        let (events, tasks, emails) = if cloud_status.connected || cloud_status.microsoft_connected {
+            let ov = workspace.get_overview(store, cloud).await;
+            (ov.calendar_events, ov.tasks, ov.recent_emails)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+
+        let stats = sistema.ottieni_stato();
+        let mem = store.carica();
+        let mut stored_alerts = self.load_alerts(store);
+        let existing_briefing = self.load_briefing(store);
+
+        let (updated_briefing, new_alerts) = evaluate_rules_pure(
+            now,
+            &prefs,
+            &mem.impostazioni.nome_utente,
+            resolved_weather.as_ref(),
+            &events,
+            &tasks,
+            &emails,
+            Some(&stats),
+            mem.fatti.len(),
+            &mut stored_alerts,
+            existing_briefing.as_ref(),
+            force_briefing,
+        );
+
+        self.save_alerts(store, &stored_alerts);
+        if let Some(snap) = &updated_briefing {
+            self.save_briefing(store, snap);
+        }
+        let _ = store.set_meta_value(META_PROACTIVE_LAST_EVAL, &format_utc_rfc3339_now());
+
+        ProactiveEvaluateResponse {
+            state: self.get_state(store),
+            new_alerts,
+        }
+    }
+}
+
+// ============================================================================
+// 4. Unit Test Offline Motore Proattivo & Abitudini
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::WeatherForecastDay;
+    use chrono::Duration as ChronoDuration;
+    use std::fs;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    fn temp_store_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("atlas_proactive_test_{}", Uuid::new_v4()))
+    }
+
+    fn sample_rain_weather(citta: &str) -> WeatherData {
+        WeatherData {
+            citta: citta.to_string(),
+            temp_c: ValoreMetrico::Intero(16),
+            feels_like_c: ValoreMetrico::Intero(15),
+            humidity: ValoreMetrico::Intero(82),
+            wind_kmph: ValoreMetrico::Intero(20),
+            desc: "Pioggia moderata".to_string(),
+            weather_code: Some("296".to_string()),
+            gps: true,
+            manual: Some(false),
+            forecast: vec![WeatherForecastDay {
+                date: Local::now().format("%Y-%m-%d").to_string(),
+                min_c: ValoreMetrico::Intero(13),
+                max_c: ValoreMetrico::Intero(18),
+                desc: "Pioggia".to_string(),
+                weather_code: "296".to_string(),
+                rain_chance: 80,
+                wind_kmph: ValoreMetrico::Intero(20),
+            }],
+            ok: true,
+        }
+    }
+
+    #[test]
+    fn test_quiet_hours_wrap_and_normal() {
+        assert!(is_quiet_hours(23, 22, 7));
+        assert!(is_quiet_hours(0, 22, 7));
+        assert!(is_quiet_hours(6, 22, 7));
+        assert!(!is_quiet_hours(7, 22, 7));
+        assert!(!is_quiet_hours(14, 22, 7));
+
+        assert!(is_quiet_hours(14, 13, 15));
+        assert!(!is_quiet_hours(15, 13, 15));
+        assert!(!is_quiet_hours(10, 8, 8));
+    }
+
+    #[test]
+    fn test_habits_recording_and_prompt_block() {
+        let dir = temp_store_dir();
+        let store = MemoriaStore::new(&dir);
+        let svc = ProactiveService::new();
+
+        svc.record_interaction(&store, "Controlla il mio calendario e le email di lavoro");
+        svc.record_interaction(&store, "Aiutami con questo bug Rust su Tauri");
+        svc.record_city(&store, "Palermo");
+        svc.record_city(&store, "Palermo");
+
+        let state = svc.get_state(&store);
+        assert_eq!(state.habits.total_interactions, 2);
+        assert!(state.habits.peak_hour.is_some());
+        assert!(state.habits.favorite_cities.contains(&"Palermo".to_string()));
+        assert!(!state.habits.top_topics.is_empty());
+
+        let prompt_block = svc.build_habits_prompt_block(&store);
+        assert!(prompt_block.contains("Palermo"));
+        assert!(prompt_block.contains("Interazioni totali"));
+
+        let reset_state = svc.reset_habits(&store);
+        assert_eq!(reset_state.habits.total_interactions, 0);
+        assert!(reset_state.habits.top_topics.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_calendar_weather_and_upcoming_alerts_dedup() {
+        let now = Local::now();
+        let soon = now + ChronoDuration::minutes(25);
+        let rain = sample_rain_weather("Milano");
+        let events = vec![CalendarEvent {
+            id: "ev-1".to_string(),
+            provider: "google".to_string(),
+            summary: "Riunione Cliente".to_string(),
+            start: soon.to_rfc3339(),
+            end: (soon + ChronoDuration::hours(1)).to_rfc3339(),
+            location: "Via Torino".to_string(),
+            description: String::new(),
+            html_link: String::new(),
+            all_day: false,
+        }];
+        let prefs = ProactivePreferences {
+            quiet_hours_start: 2,
+            quiet_hours_end: 2, // Disattiva ore silenziose nel test indipendentemente dall'orologio reale
+            morning_briefing_enabled: false,
+            ..Default::default()
+        };
+
+        let mut alerts = Vec::new();
+        let (_, new1) = evaluate_rules_pure(
+            now,
+            &prefs,
+            "Marcello",
+            Some(&rain),
+            &events,
+            &[],
+            &[],
+            None,
+            0,
+            &mut alerts,
+            None,
+            false,
+        );
+        assert!(new1.iter().any(|a| a.kind == "calendar_weather"));
+        assert!(new1.iter().any(|a| a.kind == "calendar_upcoming"));
+        assert_eq!(alerts.len(), new1.len());
+
+        // Seconda valutazione: non deve duplicare gli stessi alert
+        let (_, new2) = evaluate_rules_pure(
+            now,
+            &prefs,
+            "Marcello",
+            Some(&rain),
+            &events,
+            &[],
+            &[],
+            None,
+            0,
+            &mut alerts,
+            None,
+            false,
+        );
+        assert!(new2.is_empty());
+    }
+
+    #[test]
+    fn test_morning_briefing_builder_with_rain_and_events() {
+        let now = Local::now();
+        let soon = now + ChronoDuration::minutes(90);
+        let rain = sample_rain_weather("Roma");
+        let events = vec![CalendarEvent {
+            id: "ev-brief".to_string(),
+            provider: "microsoft".to_string(),
+            summary: "Standup Giornaliero".to_string(),
+            start: soon.to_rfc3339(),
+            end: (soon + ChronoDuration::minutes(30)).to_rfc3339(),
+            location: String::new(),
+            description: String::new(),
+            html_link: String::new(),
+            all_day: false,
+        }];
+        let tasks = vec![GoogleTaskItem {
+            id: "t-1".to_string(),
+            provider: "google".to_string(),
+            list_id: "@default".to_string(),
+            title: "Inviare preventivo".to_string(),
+            notes: String::new(),
+            due: now.format("%Y-%m-%d").to_string(),
+            completed: false,
+        }];
+        let emails = vec![GmailSummary {
+            id: "m-1".to_string(),
+            provider: "google".to_string(),
+            thread_id: "th-1".to_string(),
+            from: "team@esempio.it".to_string(),
+            subject: "Aggiornamento".to_string(),
+            date: String::new(),
+            snippet: String::new(),
+            unread: true,
+        }];
+
+        let prefs = ProactivePreferences {
+            quiet_hours_start: 2,
+            quiet_hours_end: 2,
+            ..Default::default()
+        };
+        let mut alerts = Vec::new();
+        let (briefing_opt, new_alerts) = evaluate_rules_pure(
+            now,
+            &prefs,
+            "Marcello",
+            Some(&rain),
+            &events,
+            &tasks,
+            &emails,
+            None,
+            3,
+            &mut alerts,
+            None,
+            true,
+        );
+
+        let snap = briefing_opt.expect("Briefing mattutino atteso");
+        assert!(snap.greeting.contains("Marcello"));
+        assert!(snap.weather_summary.contains("Roma"));
+        assert_eq!(snap.events_count, 1);
+        assert_eq!(snap.tasks_count, 1);
+        assert_eq!(snap.unread_emails_count, 1);
+        assert_eq!(snap.notes_count, 3);
+        assert!(new_alerts.iter().any(|a| a.kind == "morning_briefing"));
+    }
+}

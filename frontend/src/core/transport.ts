@@ -27,6 +27,9 @@ import type {
   MemorySearchResult,
   NotifichePayload,
   PendingAction,
+  ProactiveEvaluateResponse,
+  ProactivePreferences,
+  ProactiveState,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -118,6 +121,15 @@ export interface AtlasTransport {
   synthesizeTts(text: string, voiceId?: string | null): Promise<Blob>;
   getNotifications(): Promise<NotifichePayload>;
   clearNotifications(): Promise<NotifichePayload>;
+  getProactiveState(): Promise<ProactiveState>;
+  saveProactivePrefs(prefs: ProactivePreferences): Promise<ProactiveState>;
+  evaluateProactive(
+    forceBriefing?: boolean,
+    weatherContext?: WeatherData | null,
+  ): Promise<ProactiveEvaluateResponse>;
+  dismissProactiveAlert(alertId: string): Promise<ProactiveState>;
+  resetProactiveHabits(): Promise<ProactiveState>;
+  sendNativeNotification?(title: string, body: string): Promise<boolean>;
   restartServer(): Promise<void>;
   shutdownServer(): Promise<void>;
   isDesktopNative?(): boolean;

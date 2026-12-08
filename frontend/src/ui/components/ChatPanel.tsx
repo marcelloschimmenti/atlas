@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { FonteWeb, MessaggioChat, SessionHandoffCandidate } from "../../core/types";
+import type { FonteWeb, MessaggioChat, ProactiveAlert, SessionHandoffCandidate } from "../../core/types";
 import {
   IconBranch,
   IconCheck,
@@ -22,6 +22,7 @@ import {
   IconPrinter,
   IconRefresh,
   IconSmartphone,
+  IconSparkles,
   IconSpeaker,
   IconThumbDown,
   IconThumbUp,
@@ -55,6 +56,10 @@ export interface ChatPanelProps {
   autoSyncActive?: boolean;
   onAcceptHandoff?: () => Promise<void> | void;
   onDismissHandoff?: () => Promise<void> | void;
+  proactiveAlert?: ProactiveAlert | null;
+  onAskProactivePrompt?: (prompt: string) => void;
+  onDismissProactiveAlert?: (alertId: string) => void;
+  onOpenProactive?: () => void;
   onVoiceStatus: (state: "idle" | "active", label: string) => void;
 }
 
@@ -176,6 +181,10 @@ export function ChatPanel({
   autoSyncActive = false,
   onAcceptHandoff,
   onDismissHandoff,
+  proactiveAlert,
+  onAskProactivePrompt,
+  onDismissProactiveAlert,
+  onOpenProactive,
   onVoiceStatus,
 }: ChatPanelProps) {
   const [inputVal, setInputVal] = useState("");
@@ -385,6 +394,53 @@ export function ChatPanel({
                 onClick={() => onDismissHandoff?.()}
               >
                 Ignora
+              </button>
+            </div>
+          </div>
+        )}
+
+        {proactiveAlert && (
+          <div
+            className={`proactive-banner${proactiveAlert.severity === "warning" ? " is-warning" : ""}`}
+            role="region"
+            aria-label="Suggerimento proattivo ATLAS"
+          >
+            <div className="proactive-banner-main">
+              <span className="proactive-banner-ico" aria-hidden="true">
+                <IconSparkles />
+              </span>
+              <div className="proactive-banner-copy">
+                <div className="proactive-banner-title">{proactiveAlert.title}</div>
+                <div className="proactive-banner-body">{proactiveAlert.body}</div>
+              </div>
+            </div>
+            <div className="proactive-banner-actions">
+              {proactiveAlert.action_prompt && (
+                <button
+                  type="button"
+                  className="small-btn primary-mini"
+                  disabled={!aiControlsEnabled || isStreaming}
+                  onClick={() => onAskProactivePrompt?.(proactiveAlert.action_prompt)}
+                >
+                  Chiedi ad ATLAS
+                </button>
+              )}
+              {onOpenProactive && (
+                <button
+                  type="button"
+                  className="small-btn"
+                  onClick={onOpenProactive}
+                >
+                  Briefing
+                </button>
+              )}
+              <button
+                type="button"
+                className="small-btn"
+                title="Chiudi avviso"
+                onClick={() => onDismissProactiveAlert?.(proactiveAlert.id)}
+              >
+                &times;
               </button>
             </div>
           </div>
