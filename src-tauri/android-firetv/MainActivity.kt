@@ -36,6 +36,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -54,6 +55,7 @@ import org.json.JSONObject
 /** Activity Android di ATLAS con gestione WindowInsets e bridge JavaScript `window.AtlasAndroid`. */
 class MainActivity : TauriActivity() {
     private var attachedWebView: WebView? = null
+    private var pendingSystemTrigger: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,6 +84,34 @@ class MainActivity : TauriActivity() {
         }
         ViewCompat.requestApplyInsets(rootView)
         ensureNotificationChannel()
+        handleLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(launchIntent: Intent?) {
+        if (launchIntent == null) return
+        val action = launchIntent.action.orEmpty()
+        val trigger = when {
+            action == Intent.ACTION_ASSIST || action == Intent.ACTION_VOICE_COMMAND -> "assist"
+            else -> launchIntent.getStringExtra("atlas_trigger")?.trim().orEmpty()
+        }
+        if (trigger.isEmpty()) return
+
+        pendingSystemTrigger = trigger
+        val quoted = JSONObject.quote(trigger)
+        attachedWebView?.let { web ->
+            runOnUiThread {
+                web.evaluateJavascript(
+                    "window.__atlasSystemTrigger && window.__atlasSystemTrigger($quoted);",
+                    null,
+                )
+            }
+        }
     }
 
     private fun ensureNotificationChannel() {
@@ -538,6 +568,45 @@ class MainActivity : TauriActivity() {
             } catch (_: Exception) {
                 false
             }
+        }
+
+        /** Restituisce e azzera l'eventuale trigger di avvio da Assistente Android o Quick Tile. */
+        @JavascriptInterface
+        fun consumePendingTrigger(): String {
+            val trig = pendingSystemTrigger.orEmpty()
+            pendingSystemTrigger = null
+            return trig
+        }
+
+        /** Apre le impostazioni di sistema Android per impostare ATLAS come assistente digitale predefinito. */
+        @JavascriptInterface
+        fun openAssistantSettings(): Boolean {
+            val candidates = arrayOf(
+                Settings.ACTION_VOICE_INPUT_SETTINGS,
+                Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,
+                Settings.ACTION_SETTINGS,
+            )
+            for (action in candidates) {
+                try {
+                    val intent = Intent(action).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                    return true
+                } catch (_: Exception) {
+                }
+            }
+            return false
+        }
+
+        /** Restituisce i metadati di integrazione OS Android (Assistente + Quick Settings Tile). */
+        @JavascriptInterface
+        fun getSystemIntegrationInfo(): String {
+            return JSONObject()
+                .put("is_android", true)
+                .put("supports_assist_role", true)
+                .put("supports_quick_tile", Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
+                .toString()
         }
     }
 }

@@ -44,6 +44,13 @@ export interface AtlasPluginDataContext {
   dismissProactiveAlert: (alertId: string) => Promise<void>;
   resetProactiveHabits: () => Promise<void>;
   askAtlasPrompt: (prompt: string) => void;
+  isDesktopNative: boolean;
+  autostartEnabled: boolean;
+  toggleAutostart: () => Promise<void>;
+  hotkeyEnabled: boolean;
+  hotkeyCombo: string;
+  toggleHotkey: () => Promise<void>;
+  openQuickOverlay: () => void;
 }
 
 const defaultCtx: AtlasPluginDataContext = {
@@ -74,6 +81,13 @@ const defaultCtx: AtlasPluginDataContext = {
   dismissProactiveAlert: async () => {},
   resetProactiveHabits: async () => {},
   askAtlasPrompt: () => {},
+  isDesktopNative: false,
+  autostartEnabled: false,
+  toggleAutostart: async () => {},
+  hotkeyEnabled: false,
+  hotkeyCombo: "CommandOrControl+Shift+Space",
+  toggleHotkey: async () => {},
+  openQuickOverlay: () => {},
 };
 
 export const AtlasPluginContext = createContext<AtlasPluginDataContext>(defaultCtx);

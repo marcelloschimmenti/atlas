@@ -548,3 +548,10 @@ export interface ProactiveEvaluateResponse {
   state: ProactiveState;
   new_alerts: ProactiveAlert[];
 }
+
+export interface AutostartStatus {
+  ok: boolean;
+  enabled: boolean;
+  supported: boolean;
+  error?: string;
+}

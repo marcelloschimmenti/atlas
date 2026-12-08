@@ -8,6 +8,7 @@
 
 import type {
   AutoSyncResponse,
+  AutostartStatus,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
@@ -137,6 +138,9 @@ export interface AtlasTransport {
     enabled: boolean,
     shortcut?: string,
   ): Promise<{ ok: boolean; enabled: boolean; shortcut: string; error?: string }>;
+  getAutostartStatus?(): Promise<AutostartStatus>;
+  setAutostart?(enabled: boolean): Promise<AutostartStatus>;
+  listenQuickOverlay?(cb: (source: string) => void): Promise<() => void>;
 }
 
 // ============================================================================

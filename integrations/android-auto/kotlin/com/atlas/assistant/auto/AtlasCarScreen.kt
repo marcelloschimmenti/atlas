@@ -10,6 +10,7 @@ package com.atlas.assistant.auto
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
@@ -58,6 +59,16 @@ class AtlasCarScreen(carContext: CarContext) : Screen(carContext) {
             .setSingleList(listBuilder.build())
             .setTitle("ATLAS · Guida")
             .setHeaderAction(Action.APP_ICON)
+            .setActionStrip(
+                ActionStrip.Builder()
+                    .addAction(
+                        Action.Builder()
+                            .setTitle("Aggiorna")
+                            .setOnClickListener { invalidate() }
+                            .build(),
+                    )
+                    .build(),
+            )
             .build()
     }
 }

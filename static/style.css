@@ -5282,3 +5282,118 @@ body.tv-mode .proactive-banner-actions .small-btn {
   min-height: 40px;
   padding: 0 14px;
 }
+
+/* ========================================================================== */
+/* 19. Fase 5: Overlay Rapido Spotlight & Integrazione Sistema OS             */
+/* ========================================================================== */
+
+.quick-overlay-backdrop {
+  align-items: flex-start;
+  padding-top: min(14vh, 110px);
+}
+
+.quick-overlay-card {
+  width: min(640px, 94vw);
+  background: var(--bg-card, rgba(6, 15, 29, 0.96));
+  border: 1px solid var(--border-bright);
+  border-radius: 16px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55), 0 0 28px rgba(0, 229, 255, 0.16);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  backdrop-filter: blur(16px);
+}
+
+.quick-overlay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quick-overlay-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  letter-spacing: 1px;
+  color: var(--cyan);
+  font-weight: 700;
+}
+
+.quick-overlay-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-overlay-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-overlay-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(4, 10, 22, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  outline: none;
+}
+
+.quick-overlay-input:focus {
+  border-color: var(--cyan);
+}
+
+.quick-overlay-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quick-overlay-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.sys-integration-card {
+  gap: 10px;
+}
+
+body.mode-light .quick-overlay-card {
+  background: #ffffff;
+  border-color: rgba(2, 132, 199, 0.35);
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .quick-overlay-input {
+  background: #f8fafc;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.2);
+}
+
+@media (max-width: 768px) {
+  .quick-overlay-backdrop {
+    padding-top: 24px;
+  }
+
+  .quick-overlay-input-row {
+    flex-wrap: wrap;
+  }
+
+  .quick-overlay-input {
+    flex: 1 1 100%;
+  }
+}
+
+body.tv-mode .quick-overlay-card {
+  padding: 18px 20px;
+}

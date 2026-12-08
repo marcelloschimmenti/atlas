@@ -19,6 +19,7 @@ import {
   IconPalette,
   IconPower,
   IconRefresh,
+  IconSparkles,
   IconTrash,
   IconTv,
   IconWidgetsGrid,
@@ -33,16 +34,19 @@ export interface TopbarProps {
   menuPlugins: AtlasPluginDefinition[];
   tvMode: boolean;
   isDesktopNative?: boolean;
+  autostartEnabled?: boolean;
   hotkeyEnabled?: boolean;
   restarting: boolean;
   onRefreshNotifications: () => void;
   onClearNotifications: () => void;
   onOpenPlugin: (pluginId: string) => void;
+  onOpenQuickOverlay?: () => void;
   onOpenThemes: () => void;
   onOpenVoices: () => void;
   onOpenSettings: () => void;
   onOpenStorage: () => void;
   onToggleTvMode: () => void;
+  onToggleAutostart?: () => void;
   onToggleHotkey?: () => void;
   onRestartServer: () => void;
   onOpenShutdown: () => void;
@@ -60,16 +64,19 @@ export function Topbar({
   menuPlugins,
   tvMode,
   isDesktopNative = false,
+  autostartEnabled = false,
   hotkeyEnabled = false,
   restarting,
   onRefreshNotifications,
   onClearNotifications,
   onOpenPlugin,
+  onOpenQuickOverlay,
   onOpenThemes,
   onOpenVoices,
   onOpenSettings,
   onOpenStorage,
   onToggleTvMode,
+  onToggleAutostart,
   onToggleHotkey,
   onRestartServer,
   onOpenShutdown,
@@ -297,6 +304,40 @@ export function Topbar({
                 <span className="menu-icon"><IconTv /></span>
                 <span className="menu-label">Modalità TV ({tvMode ? "ON" : "OFF"})</span>
               </button>
+              {onOpenQuickOverlay && (
+                <button
+                  type="button"
+                  className="top-menu-item"
+                  id="btn-open-quick-overlay"
+                  role="menuitem"
+                  title="Apri il pannello rapido ATLAS (Ctrl+K)"
+                  onClick={() => {
+                    setOpenMenu("none");
+                    onOpenQuickOverlay();
+                  }}
+                >
+                  <span className="menu-icon"><IconSparkles /></span>
+                  <span className="menu-label">Richiamo rapido (Ctrl+K)</span>
+                </button>
+              )}
+              {isDesktopNative && onToggleAutostart && (
+                <button
+                  type="button"
+                  className="top-menu-item"
+                  id="btn-toggle-autostart"
+                  role="menuitem"
+                  title="Avvia ATLAS automaticamente in background all'accensione del PC"
+                  onClick={() => {
+                    setOpenMenu("none");
+                    onToggleAutostart();
+                  }}
+                >
+                  <span className="menu-icon"><IconRefresh /></span>
+                  <span className="menu-label">
+                    Avvio automatico PC ({autostartEnabled ? "ON" : "OFF"})
+                  </span>
+                </button>
+              )}
               {isDesktopNative && onToggleHotkey && (
                 <button
                   type="button"

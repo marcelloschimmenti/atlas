@@ -604,7 +604,7 @@ impl AtlasCore {
         })
     }
 
-    /** Compone le schede essenziali e sicure alla guida per Android Auto / modalita' auto. */
+    /** Compone le schede essenziali, proattive e sicure alla guida per Android Auto / modalità auto. */
     pub fn get_car_cards(&self) -> CarCardsPayload {
         let has_key = self.store.has_any_provider_key();
         let notif = self.get_notifications();
@@ -612,8 +612,54 @@ impl AtlasCore {
         let citta_default = self.store.citta_default();
         let mem = self.store.get_memory_payload();
         let stats = self.get_stats();
+        let proactive_state = self.proactive.get_state(&self.store);
 
         let mut cards = Vec::new();
+
+        // 1. Schede proattive attive (massimo 2 in cima per sicurezza alla guida)
+        let mut has_briefing_alert = false;
+        for alert in proactive_state.alerts.iter().take(2) {
+            if alert.kind == "morning_briefing" {
+                has_briefing_alert = true;
+            }
+            let prefix = if alert.severity == "warning" { "⚠ " } else { "✦ " };
+            let snippet: String = alert.body.chars().take(84).collect();
+            let prompt_text = if alert.action_prompt.trim().is_empty() {
+                format!("Dammi maggiori dettagli su questo avviso: {}. {}", alert.title, alert.body)
+            } else {
+                alert.action_prompt.clone()
+            };
+            cards.push(CarCardItem {
+                id: format!("proactive-{}", alert.id),
+                titolo: format!("{prefix}{}", alert.title.trim()),
+                sottotitolo: snippet,
+                prompt: Some(prompt_text),
+            });
+        }
+
+        // 2. Card dedicata Briefing di Oggi se disponibile e non già duplicata dagli alert
+        if !has_briefing_alert {
+            if let Some(b) = proactive_state.briefing {
+                let today_iso = chrono::Local::now().format("%Y-%m-%d").to_string();
+                if b.date == today_iso {
+                    let subtitle: String = b
+                        .highlights
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| b.weather_summary.clone())
+                        .chars()
+                        .take(84)
+                        .collect();
+                    cards.push(CarCardItem {
+                        id: "car-briefing-oggi".to_string(),
+                        titolo: "Briefing di Oggi".to_string(),
+                        sottotitolo: subtitle,
+                        prompt: Some(b.chat_prompt),
+                    });
+                }
+            }
+        }
+
         cards.push(CarCardItem {
             id: "stato-atlas".to_string(),
             titolo: if has_key {
@@ -668,6 +714,8 @@ impl AtlasCore {
             }
         }
 
+        cards.truncate(6);
+
         CarCardsPayload {
             ai_online,
             has_api_key: has_key,
@@ -709,6 +757,56 @@ mod tests {
             .cards
             .iter()
             .any(|c| c.sottotitolo.contains("Comprare caffè")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_car_cards_includono_alert_proattivi_e_briefing() {
+        use crate::types::{MorningBriefingSnapshot, ProactiveAlert};
+
+        let dir = temp_core_dir();
+        let core = AtlasCore::new(&dir);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+        let alerts = vec![ProactiveAlert {
+            id: "cal_weather:test".to_string(),
+            kind: "calendar_weather".to_string(),
+            severity: "warning".to_string(),
+            title: "Pioggia prima di Riunione".to_string(),
+            body: "Pioggia moderata prevista alle 15:00 prima dell'impegno in centro.".to_string(),
+            created_at: "2026-12-08T10:00:00Z".to_string(),
+            action_prompt: "Dettagli meteo per la riunione".to_string(),
+            dismissed: false,
+        }];
+        let briefing = MorningBriefingSnapshot {
+            date: today,
+            generated_at: "2026-12-08T08:00:00Z".to_string(),
+            greeting: "Buongiorno".to_string(),
+            weather_summary: "Palermo: 18°C, Sereno".to_string(),
+            highlights: vec!["Meteo: Palermo 18°C · 1 impegno oggi".to_string()],
+            chat_prompt: "Briefing completo di oggi".to_string(),
+            ..Default::default()
+        };
+
+        core.store
+            .set_meta_value(
+                "proactive_alerts_json",
+                &serde_json::to_string(&alerts).unwrap(),
+            )
+            .unwrap();
+        core.store
+            .set_meta_value(
+                "proactive_briefing_json",
+                &serde_json::to_string(&briefing).unwrap(),
+            )
+            .unwrap();
+
+        let car = core.get_car_cards();
+        assert!(car.cards.len() <= 6);
+        assert!(car.cards[0].id.starts_with("proactive-"));
+        assert!(car.cards[0].titolo.contains("Pioggia prima di Riunione"));
+        assert_eq!(car.cards[1].id, "car-briefing-oggi");
 
         let _ = fs::remove_dir_all(&dir);
     }

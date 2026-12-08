@@ -11,6 +11,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AtlasTransport } from "./transport";
 import type {
   AutoSyncResponse,
+  AutostartStatus,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
@@ -360,5 +361,20 @@ export class TauriTransport implements AtlasTransport {
     shortcut?: string,
   ): Promise<{ ok: boolean; enabled: boolean; shortcut: string; error?: string }> {
     return invoke("set_global_shortcut", { enabled, shortcut: shortcut ?? null });
+  }
+
+  async getAutostartStatus(): Promise<AutostartStatus> {
+    return invoke("get_autostart_status");
+  }
+
+  async setAutostart(enabled: boolean): Promise<AutostartStatus> {
+    return invoke("set_autostart", { enabled });
+  }
+
+  async listenQuickOverlay(cb: (source: string) => void): Promise<() => void> {
+    const unlisten = await listen<{ source?: string }>("atlas://quick-overlay", (evt) => {
+      cb(String(evt.payload?.source || "hotkey"));
+    });
+    return unlisten;
   }
 }

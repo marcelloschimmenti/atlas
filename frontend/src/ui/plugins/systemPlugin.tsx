@@ -29,15 +29,41 @@ function barStyle(pct: number): React.CSSProperties {
 // ============================================================================
 
 function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
-  const { stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp } = useAtlasPluginData();
+  const {
+    stats,
+    refreshStats,
+    deviceProfile,
+    refreshDeviceProfile,
+    launchApp,
+    isDesktopNative,
+    autostartEnabled,
+    toggleAutostart,
+    hotkeyEnabled,
+    hotkeyCombo,
+    toggleHotkey,
+    openQuickOverlay,
+  } = useAtlasPluginData();
   const [appQuery, setAppQuery] = useState("");
   const [launchFeedback, setLaunchFeedback] = useState("");
+  const [integrationFeedback, setIntegrationFeedback] = useState("");
+
+  const androidBridge =
+    typeof window !== "undefined"
+      ? (window as unknown as {
+          AtlasAndroid?: {
+            openAssistantSettings?: () => boolean;
+            getSystemIntegrationInfo?: () => string;
+          };
+        }).AtlasAndroid
+      : undefined;
+  const isAndroidNative = Boolean(androidBridge?.openAssistantSettings);
 
   useEffect(() => {
     if (isOpen) {
       refreshStats();
       refreshDeviceProfile(false);
       setLaunchFeedback("");
+      setIntegrationFeedback("");
     }
   }, [isOpen, refreshStats, refreshDeviceProfile]);
 
@@ -165,6 +191,68 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             </small>
             <strong id="batt-val">{battVal}</strong>
           </div>
+        </div>
+
+        <div className="device-profile-card sys-integration-card">
+          <div className="device-profile-head">
+            <span className="storage-section-title">INTEGRAZIONE SISTEMA OS</span>
+            <span className="proactive-chip">
+              {isAndroidNative ? "Android Native" : isDesktopNative ? "Desktop Native" : "Web / PWA"}
+            </span>
+          </div>
+          <div className="proactive-actions-inline">
+            <button
+              type="button"
+              className="small-btn primary-mini"
+              onClick={() => {
+                onClose();
+                openQuickOverlay();
+              }}
+            >
+              Apri Richiamo Rapido (Ctrl+K)
+            </button>
+            {isDesktopNative && (
+              <>
+                <button
+                  type="button"
+                  className="small-btn"
+                  onClick={() => void toggleAutostart()}
+                >
+                  Avvio automatico PC: {autostartEnabled ? "ON" : "OFF"}
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  onClick={() => void toggleHotkey()}
+                  title={hotkeyCombo}
+                >
+                  Scorciatoia globale: {hotkeyEnabled ? "ON" : "OFF"}
+                </button>
+              </>
+            )}
+            {isAndroidNative && (
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => {
+                  const ok = androidBridge?.openAssistantSettings?.();
+                  setIntegrationFeedback(
+                    ok
+                      ? "Impostazioni assistente Android aperte: seleziona ATLAS come app assistente digitale."
+                      : "Apri Impostazioni Android → App predefinite → App assistente digitale per selezionare ATLAS.",
+                  );
+                }}
+              >
+                Imposta come Assistente Android
+              </button>
+            )}
+          </div>
+          {isAndroidNative && (
+            <div className="storage-muted">
+              Quick Settings Tile disponibile: abbassa la tendina Android → Modifica riquadri → aggiungi &quot;ATLAS&quot;. Anche Android Auto include gli alert proattivi e il Briefing.
+            </div>
+          )}
+          {integrationFeedback && <div className="storage-muted">{integrationFeedback}</div>}
         </div>
 
         <div className="device-apps-section">

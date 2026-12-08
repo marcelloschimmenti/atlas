@@ -24,6 +24,7 @@ const ROOT_DIR = path.resolve(__dirname, "../..");
 const ANDROID_GEN_DIR = path.join(ROOT_DIR, "src-tauri", "gen", "android");
 const AUTO_SRC_DIR = path.join(ROOT_DIR, "integrations", "android-auto");
 const MAIN_ACTIVITY_SRC = path.join(__dirname, "MainActivity.kt");
+const QUICK_TILE_SRC = path.join(__dirname, "AtlasQuickTileService.kt");
 const ANDROID_RES_SRC_DIR = path.join(__dirname, "res");
 
 const ANDROID_PERMISSIONS = [
@@ -95,6 +96,30 @@ const CAR_APP_SERVICE_XML = [
 
 const CAR_APP_GRADLE_DEP = `    implementation("androidx.car.app:app:1.4.0")`;
 
+const ASSIST_INTENT_FILTER_XML = [
+  `            <intent-filter>`,
+  `                <action android:name="android.intent.action.ASSIST" />`,
+  `                <category android:name="android.intent.category.DEFAULT" />`,
+  `            </intent-filter>`,
+  `            <intent-filter>`,
+  `                <action android:name="android.intent.action.VOICE_COMMAND" />`,
+  `                <category android:name="android.intent.category.DEFAULT" />`,
+  `            </intent-filter>`,
+].join("\n");
+
+const QUICK_TILE_SERVICE_XML = [
+  `        <service`,
+  `            android:name="com.atlas.assistant.AtlasQuickTileService"`,
+  `            android:label="ATLAS"`,
+  `            android:icon="@mipmap/ic_launcher"`,
+  `            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"`,
+  `            android:exported="true">`,
+  `            <intent-filter>`,
+  `                <action android:name="android.service.quicksettings.action.QS_TILE" />`,
+  `            </intent-filter>`,
+  `        </service>`,
+].join("\n");
+
 // ============================================================================
 // 2. Funzioni Pure di Patching Manifest & Gradle
 // ============================================================================
@@ -161,6 +186,20 @@ export function patchManifestXml(xmlInput) {
     );
   }
 
+  if (!xml.includes("android.intent.action.ASSIST")) {
+    xml = xml.replace(
+      /<\/activity>/,
+      `${ASSIST_INTENT_FILTER_XML}\n        </activity>`,
+    );
+  }
+
+  if (!xml.includes("com.atlas.assistant.AtlasQuickTileService")) {
+    xml = xml.replace(
+      /<\/application>/,
+      `${QUICK_TILE_SERVICE_XML}\n    </application>`,
+    );
+  }
+
   return xml;
 }
 
@@ -222,6 +261,11 @@ function runSelfCheck() {
     "com.google.android.gms.car.application",
     "androidx.car.app.minCarApiLevel",
     "com.atlas.assistant.auto.AtlasCarAppService",
+    "android.intent.action.ASSIST",
+    "android.intent.action.VOICE_COMMAND",
+    "com.atlas.assistant.AtlasQuickTileService",
+    "android.permission.BIND_QUICK_SETTINGS_TILE",
+    "android.service.quicksettings.action.QS_TILE",
   ]) {
     if (!patched.includes(needle) || !patchedWithQueries.includes(needle)) {
       throw new Error(`Patch manifest incompleta: manca '${needle}'.`);
@@ -248,9 +292,22 @@ function runSelfCheck() {
     "launchApp",
     "showNotification",
     "requestNotificationPermission",
+    "openAssistantSettings",
+    "consumePendingTrigger",
+    "onNewIntent",
   ]) {
     if (!mainActivitySource.includes(symbol)) {
       throw new Error(`MainActivity.kt deve implementare '${symbol}'.`);
+    }
+  }
+
+  if (!fs.existsSync(QUICK_TILE_SRC)) {
+    throw new Error(`AtlasQuickTileService.kt mancante: ${QUICK_TILE_SRC}`);
+  }
+  const quickTileSource = fs.readFileSync(QUICK_TILE_SRC, "utf-8");
+  for (const symbol of ["TileService", "onStartListening", "onClick"]) {
+    if (!quickTileSource.includes(symbol)) {
+      throw new Error(`AtlasQuickTileService.kt deve implementare '${symbol}'.`);
     }
   }
 
@@ -341,10 +398,11 @@ function applyToGeneratedAndroid() {
     path.join(xmlDestDir, "automotive_app_desc.xml"),
   );
 
-  // Copia MainActivity.kt (bridge sensori GPS/microfono/batteria) e modulo Kotlin Android Auto
+  // Copia MainActivity.kt (bridge sensori GPS/microfono/batteria), Quick Settings Tile e modulo Kotlin Android Auto
   const appKtDir = path.join(mainDir, "java", "com", "atlas", "assistant");
   fs.mkdirSync(appKtDir, { recursive: true });
   fs.copyFileSync(MAIN_ACTIVITY_SRC, path.join(appKtDir, "MainActivity.kt"));
+  fs.copyFileSync(QUICK_TILE_SRC, path.join(appKtDir, "AtlasQuickTileService.kt"));
 
   const ktDestDir = path.join(appKtDir, "auto");
   fs.mkdirSync(ktDestDir, { recursive: true });

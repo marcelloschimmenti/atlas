@@ -50,6 +50,15 @@ pub struct ShortcutStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AutostartStatus {
+    pub ok: bool,
+    pub enabled: bool,
+    pub supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 // ============================================================================
 // 2. Helper Finestra, System Tray & Scorciatoia Globale Desktop
 // ============================================================================
@@ -77,15 +86,247 @@ fn show_main_window(app: &AppHandle) {
 }
 
 #[cfg(desktop)]
-fn toggle_main_window(app: &AppHandle) {
+fn open_quick_overlay(app: &AppHandle, source: &str) {
+    show_main_window(app);
+    let _ = app.emit("atlas://quick-overlay", serde_json::json!({ "source": source }));
+}
+
+#[cfg(desktop)]
+fn toggle_main_window(app: &AppHandle, source: &str) {
     if let Some(win) = app.get_webview_window("main") {
         let is_visible = win.is_visible().unwrap_or(false);
         let is_focused = win.is_focused().unwrap_or(false);
         if is_visible && is_focused {
             let _ = win.hide();
         } else {
-            show_main_window(app);
+            open_quick_overlay(app, source);
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_autostart_enabled() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("reg.exe")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "ATLAS",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn autostart_plist_path() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join("Library/LaunchAgents/com.atlas.assistant.plist"))
+}
+
+#[cfg(target_os = "macos")]
+fn read_autostart_enabled() -> bool {
+    autostart_plist_path()
+        .map(|p| p.exists())
+        .unwrap_or(false)
+}
+
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+fn autostart_desktop_path() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return Some(PathBuf::from(xdg.trim()).join("autostart/atlas.desktop"));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config/autostart/atlas.desktop"))
+}
+
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+fn read_autostart_enabled() -> bool {
+    autostart_desktop_path()
+        .map(|p| p.exists())
+        .unwrap_or(false)
+}
+
+#[cfg(desktop)]
+fn apply_autostart(enabled: bool) -> AutostartStatus {
+    let exe_path = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            return AutostartStatus {
+                ok: false,
+                enabled: read_autostart_enabled(),
+                supported: true,
+                error: Some(format!("Percorso eseguibile non rilevato: {e}")),
+            };
+        }
+    };
+    let exe_str = exe_path.to_string_lossy().to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = if enabled {
+            let cmd_val = format!("\"{exe_str}\" --autostart");
+            std::process::Command::new("reg.exe")
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "ATLAS",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &cmd_val,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+        } else {
+            std::process::Command::new("reg.exe")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "ATLAS",
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+        };
+        return match out {
+            Ok(o) if o.status.success() || (!enabled && !read_autostart_enabled()) => AutostartStatus {
+                ok: true,
+                enabled,
+                supported: true,
+                error: None,
+            },
+            Ok(o) => AutostartStatus {
+                ok: false,
+                enabled: read_autostart_enabled(),
+                supported: true,
+                error: Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            },
+            Err(e) => AutostartStatus {
+                ok: false,
+                enabled: read_autostart_enabled(),
+                supported: true,
+                error: Some(e.to_string()),
+            },
+        };
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let Some(plist) = autostart_plist_path() else {
+            return AutostartStatus {
+                ok: false,
+                enabled: false,
+                supported: true,
+                error: Some("HOME non definita".to_string()),
+            };
+        };
+        let res = if enabled {
+            if let Some(parent) = plist.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let content = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.atlas.assistant</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe_str}</string>
+    <string>--autostart</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+"#
+            );
+            std::fs::write(&plist, content)
+        } else if plist.exists() {
+            std::fs::remove_file(&plist)
+        } else {
+            Ok(())
+        };
+        return match res {
+            Ok(()) => AutostartStatus {
+                ok: true,
+                enabled,
+                supported: true,
+                error: None,
+            },
+            Err(e) => AutostartStatus {
+                ok: false,
+                enabled: read_autostart_enabled(),
+                supported: true,
+                error: Some(e.to_string()),
+            },
+        };
+    }
+
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
+    {
+        let Some(desktop_file) = autostart_desktop_path() else {
+            return AutostartStatus {
+                ok: false,
+                enabled: false,
+                supported: true,
+                error: Some("Directory ~/.config non individuata".to_string()),
+            };
+        };
+        let res = if enabled {
+            if let Some(parent) = desktop_file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nVersion=1.0\nName=ATLAS\nComment=Assistente AI Personale ATLAS\nExec=\"{exe_str}\" --autostart\nX-GNOME-Autostart-enabled=true\nTerminal=false\n"
+            );
+            std::fs::write(&desktop_file, content)
+        } else if desktop_file.exists() {
+            std::fs::remove_file(&desktop_file)
+        } else {
+            Ok(())
+        };
+        return match res {
+            Ok(()) => AutostartStatus {
+                ok: true,
+                enabled,
+                supported: true,
+                error: None,
+            },
+            Err(e) => AutostartStatus {
+                ok: false,
+                enabled: read_autostart_enabled(),
+                supported: true,
+                error: Some(e.to_string()),
+            },
+        };
     }
 }
 
@@ -147,16 +388,18 @@ fn apply_global_shortcut(app: &AppHandle, enabled: bool, raw_combo: &str) -> Sho
 
 #[cfg(desktop)]
 fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
+    let overlay_item = MenuItem::with_id(app, "tray_overlay", "Richiamo Rapido (Overlay)", true, None::<&str>)?;
     let toggle_item = MenuItem::with_id(app, "tray_toggle", "Mostra / Nascondi ATLAS", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "tray_quit", "Esci da ATLAS", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&overlay_item, &toggle_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("atlas-tray")
         .menu(&menu)
         .tooltip("ATLAS — Assistente AI")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "tray_toggle" => toggle_main_window(app),
+            "tray_overlay" => open_quick_overlay(app, "tray"),
+            "tray_toggle" => toggle_main_window(app, "tray_toggle"),
             "tray_quit" => {
                 if let Some(st) = app.try_state::<AppState>() {
                     st.quitting.store(true, Ordering::SeqCst);
@@ -816,6 +1059,46 @@ fn set_global_shortcut(
     }
 }
 
+#[tauri::command]
+fn get_autostart_status() -> Result<AutostartStatus, String> {
+    #[cfg(desktop)]
+    {
+        Ok(AutostartStatus {
+            ok: true,
+            enabled: read_autostart_enabled(),
+            supported: true,
+            error: None,
+        })
+    }
+    #[cfg(not(desktop))]
+    {
+        Ok(AutostartStatus {
+            ok: true,
+            enabled: false,
+            supported: false,
+            error: None,
+        })
+    }
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
+    #[cfg(desktop)]
+    {
+        Ok(apply_autostart(enabled))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = enabled;
+        Ok(AutostartStatus {
+            ok: false,
+            enabled: false,
+            supported: false,
+            error: Some("Avvio automatico disponibile solo su desktop.".to_string()),
+        })
+    }
+}
+
 // ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
@@ -830,7 +1113,7 @@ pub fn run() {
         tauri_plugin_global_shortcut::Builder::new()
             .with_handler(|app, _shortcut, event| {
                 if event.state() == ShortcutState::Pressed {
-                    toggle_main_window(app);
+                    toggle_main_window(app, "hotkey");
                 }
             })
             .build(),
@@ -853,6 +1136,12 @@ pub fn run() {
                 // Registra la scorciatoia solo se abilitata esplicitamente dall'utente
                 if hotkey_attiva {
                     let _ = apply_global_shortcut(app.handle(), true, &hotkey_combo);
+                }
+                // Se lanciato al login con `--autostart`, resta silenzioso nella system tray
+                if std::env::args().any(|arg| arg == "--autostart") {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.hide();
+                    }
                 }
             }
 
@@ -938,6 +1227,8 @@ pub fn run() {
             restart_app,
             shutdown_app,
             set_global_shortcut,
+            get_autostart_status,
+            set_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

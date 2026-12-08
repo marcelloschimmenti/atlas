@@ -38,6 +38,7 @@ import { HoloOrb } from "./components/HoloOrb";
 import { Topbar } from "./components/Topbar";
 import { ApiKeysModal } from "./modals/ApiKeysModal";
 import { AppearanceModal, isLightModeActive, type AppearanceConfig } from "./modals/AppearanceModal";
+import { QuickOverlayModal } from "./modals/QuickOverlayModal";
 import { SavedChatsModal } from "./modals/SavedChatsModal";
 import { ShutdownModal } from "./modals/ShutdownModal";
 import { StorageModal } from "./modals/StorageModal";
@@ -62,6 +63,9 @@ interface AtlasAndroidBridge {
   getNotificationPermission?: () => string;
   requestNotificationPermission?: () => boolean;
   showNotification?: (title: string, body: string, tag: string) => boolean;
+  consumePendingTrigger?: () => string;
+  openAssistantSettings?: () => boolean;
+  getSystemIntegrationInfo?: () => string;
 }
 
 function getAtlasAndroidBridge(): AtlasAndroidBridge | undefined {
@@ -263,6 +267,9 @@ export function App() {
   tvModeRef.current = tvMode;
   const [hotkeyEnabled, setHotkeyEnabled] = useState(false);
   const [hotkeyCombo, setHotkeyCombo] = useState("CommandOrControl+Shift+Space");
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [quickOverlayOpen, setQuickOverlayOpen] = useState(false);
+  const [quickOverlaySource, setQuickOverlaySource] = useState("");
   const isDesktopNative = useMemo(() => Boolean(getTransport().isDesktopNative?.()), []);
 
   const sidebarPlugins = useMemo(() => pluginRegistry.getBySlot("sidebar"), []);
@@ -747,6 +754,57 @@ export function App() {
     } catch { }
   }, []);
 
+  const openQuickOverlay = useCallback((source = "menu") => {
+    setQuickOverlaySource(
+      source === "hotkey"
+        ? "Scorciatoia globale"
+        : source === "tray"
+          ? "System Tray"
+          : source === "quick_tile"
+            ? "Tile Android"
+            : source === "assist"
+              ? "Assistente Android"
+              : source === "kbd"
+                ? "Ctrl+K"
+                : "",
+    );
+    setQuickOverlayOpen(true);
+  }, []);
+
+  const toggleHotkey = useCallback(async () => {
+    const next = !hotkeyEnabled;
+    try {
+      const res = await getTransport().setGlobalShortcut?.(next, hotkeyCombo);
+      if (res && !res.ok) {
+        addClientNotification("warning", "Scorciatoia", res.error || "Scorciatoia globale occupata o non disponibile.");
+        setHotkeyEnabled(Boolean(res.enabled));
+        return;
+      }
+      const actualEnabled = res ? res.enabled : next;
+      setHotkeyEnabled(actualEnabled);
+      await getTransport().saveSettings({ hotkey_attiva: actualEnabled, hotkey_combo: res?.shortcut || hotkeyCombo });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Impossibile aggiornare la scorciatoia globale.";
+      addClientNotification("warning", "Scorciatoia", msg);
+    }
+  }, [hotkeyEnabled, hotkeyCombo, addClientNotification]);
+
+  const toggleAutostart = useCallback(async () => {
+    const next = !autostartEnabled;
+    try {
+      const res = await getTransport().setAutostart?.(next);
+      if (res && !res.ok) {
+        addClientNotification("warning", "Avvio automatico", res.error || "Impossibile aggiornare avvio automatico.");
+        setAutostartEnabled(Boolean(res.enabled));
+        return;
+      }
+      setAutostartEnabled(res ? Boolean(res.enabled) : next);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Errore avvio automatico sistema.";
+      addClientNotification("warning", "Avvio automatico", msg);
+    }
+  }, [autostartEnabled, addClientNotification]);
+
   // Intercettore log client e navigazione TV D-pad
   useEffect(() => {
     applyTvMode(tvMode);
@@ -859,6 +917,14 @@ export function App() {
 
       refreshStats();
       await refreshDeviceProfile(false);
+      if (isDesktopNative) {
+        try {
+          const autoRes = await getTransport().getAutostartStatus?.();
+          if (autoRes?.supported) {
+            setAutostartEnabled(Boolean(autoRes.enabled));
+          }
+        } catch { }
+      }
       await loadMemory(true);
       refreshNotifications();
       await refreshContinuity();
@@ -1076,9 +1142,61 @@ export function App() {
       askAtlasPrompt: (prompt: string) => {
         void sendMessage(prompt);
       },
+      isDesktopNative,
+      autostartEnabled,
+      toggleAutostart,
+      hotkeyEnabled,
+      hotkeyCombo,
+      toggleHotkey,
+      openQuickOverlay: () => openQuickOverlay("system"),
     }),
-    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault, proactiveState, proactiveBusy, refreshProactive, saveProactivePrefs, dismissProactiveAlert, resetProactiveHabits, sendMessage],
+    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault, proactiveState, proactiveBusy, refreshProactive, saveProactivePrefs, dismissProactiveAlert, resetProactiveHabits, sendMessage, isDesktopNative, autostartEnabled, toggleAutostart, hotkeyEnabled, hotkeyCombo, toggleHotkey, openQuickOverlay],
   );
+
+  // Listener scorciatoia Ctrl+K, evento Tauri Overlay Rapido e trigger nativi Android (Assist / Tile)
+  useEffect(() => {
+    const win = window as unknown as {
+      __atlasSystemTrigger?: (trigger: string) => void;
+    };
+    win.__atlasSystemTrigger = (trigger: string) => {
+      if (trigger === "quick_tile" || trigger === "assist") {
+        openQuickOverlay(trigger);
+      }
+    };
+    try {
+      const pending = getAtlasAndroidBridge()?.consumePendingTrigger?.();
+      if (pending === "quick_tile" || pending === "assist") {
+        openQuickOverlay(pending);
+      }
+    } catch { }
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        setQuickOverlaySource("Ctrl+K");
+        setQuickOverlayOpen((cur) => !cur);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    let unlistenOverlay: (() => void) | null = null;
+    if (getTransport().listenQuickOverlay) {
+      void getTransport()
+        .listenQuickOverlay?.((src) => {
+          openQuickOverlay(src);
+        })
+        .then((fn) => {
+          unlistenOverlay = fn;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      delete win.__atlasSystemTrigger;
+      window.removeEventListener("keydown", onKeyDown);
+      unlistenOverlay?.();
+    };
+  }, [openQuickOverlay]);
 
   if (offlineShutdown) {
     return (
@@ -1100,11 +1218,13 @@ export function App() {
         menuPlugins={menuPlugins}
         tvMode={tvMode}
         isDesktopNative={isDesktopNative}
+        autostartEnabled={autostartEnabled}
         hotkeyEnabled={hotkeyEnabled}
         restarting={restarting}
         onRefreshNotifications={refreshNotifications}
         onClearNotifications={clearAllNotifications}
         onOpenPlugin={(id) => setActivePluginModal(id)}
+        onOpenQuickOverlay={() => openQuickOverlay("menu")}
         onOpenThemes={() => setThemesOpen(true)}
         onOpenVoices={() => setVoicesOpen(true)}
         onOpenSettings={() => {
@@ -1117,23 +1237,8 @@ export function App() {
           setTvMode(next);
           applyTvMode(next);
         }}
-        onToggleHotkey={async () => {
-          const next = !hotkeyEnabled;
-          try {
-            const res = await getTransport().setGlobalShortcut?.(next, hotkeyCombo);
-            if (res && !res.ok) {
-              addClientNotification("warning", "Scorciatoia", res.error || "Scorciatoia globale occupata o non disponibile.");
-              setHotkeyEnabled(Boolean(res.enabled));
-              return;
-            }
-            const actualEnabled = res ? res.enabled : next;
-            setHotkeyEnabled(actualEnabled);
-            await getTransport().saveSettings({ hotkey_attiva: actualEnabled, hotkey_combo: res?.shortcut || hotkeyCombo });
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : "Impossibile aggiornare la scorciatoia globale.";
-            addClientNotification("warning", "Scorciatoia", msg);
-          }
-        }}
+        onToggleAutostart={toggleAutostart}
+        onToggleHotkey={toggleHotkey}
         onRestartServer={async () => {
           setRestarting(true);
           setOrbState("thinking");
@@ -1442,6 +1547,21 @@ export function App() {
           window.close();
           setOfflineShutdown(true);
         }}
+      />
+
+      <QuickOverlayModal
+        isOpen={quickOverlayOpen}
+        sourceLabel={quickOverlaySource}
+        aiControlsEnabled={aiControlsEnabled}
+        isStreaming={isStreaming}
+        installedApps={deviceProfile?.installed_apps ?? []}
+        topAlert={proactiveState?.alerts?.[0] ?? null}
+        onClose={() => setQuickOverlayOpen(false)}
+        onSendPrompt={(prompt) => {
+          void sendMessage(prompt);
+        }}
+        onLaunchApp={launchApp}
+        onOpenPlugin={(id) => setActivePluginModal(id)}
       />
     </AtlasPluginContext.Provider>
   );
