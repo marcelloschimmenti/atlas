@@ -1060,3 +1060,115 @@ pub struct CloudDocumentReadResult {
     pub summary: Option<String>,
     pub message: String,
 }
+
+// ============================================================================
+// 12. Tipi Domotica & Smart Home (Fase 9)
+// ============================================================================
+
+/// Dispositivo domotico normalizzato (Home Assistant o connettore LAN diretto).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeDevice {
+    pub id: String,
+    pub name: String,
+    /// Categoria: light | switch | plug | climate | cover | fan | lock | alarm | sensor | scene | media
+    pub kind: String,
+    /// Origine/protocollo: home_assistant | shelly | hue | wled | tasmota | webhook
+    pub protocol: String,
+    pub room: String,
+    /// Stato normalizzato: on | off | open | closed | locked | unlocked | armed | disarmed | unavailable | active
+    pub state: String,
+    pub online: bool,
+    pub controllable: bool,
+    pub is_critical: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_watts: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_on_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webhook_off_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub updated_at: String,
+}
+
+/// Singolo passo di una scena/routine domotica.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeSceneStep {
+    pub device_id: String,
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+}
+
+/// Scena o routine domotica locale salvata dall'utente.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeScene {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub steps: Vec<SmartHomeSceneStep>,
+    pub updated_at: String,
+}
+
+/// Configurazione domotica esposta alla UI (i segreti restano cifrati nel Vault).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeConfig {
+    pub enabled: bool,
+    pub ha_url: String,
+    pub ha_token_saved: bool,
+    pub hue_bridge_ip: String,
+    pub hue_key_saved: bool,
+    pub require_confirm_critical: bool,
+    pub auto_refresh_sec: u32,
+}
+
+/// Patch parziale per aggiornare la configurazione domotica e salvare eventuali segreti nel Vault.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeConfigPatch {
+    pub enabled: Option<bool>,
+    pub ha_url: Option<String>,
+    pub ha_token: Option<String>,
+    pub hue_bridge_ip: Option<String>,
+    pub hue_api_key: Option<String>,
+    pub require_confirm_critical: Option<bool>,
+    pub auto_refresh_sec: Option<u32>,
+}
+
+/// Stato completo della domotica per il widget e per il contesto AI.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeState {
+    pub config: SmartHomeConfig,
+    pub devices: Vec<SmartHomeDevice>,
+    pub scenes: Vec<SmartHomeScene>,
+    pub rooms: Vec<String>,
+    pub ha_connected: bool,
+    pub ha_error: Option<String>,
+    pub last_sync: Option<String>,
+}
+
+/// Risultato dell'esecuzione di un comando o di una scena domotica.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeCommandResult {
+    pub ok: bool,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<SmartHomeDevice>,
+    pub executed_steps: usize,
+}

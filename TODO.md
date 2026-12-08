@@ -3,7 +3,7 @@
 # 1. Nuove funzionalità
  - [x] (Completato in `v3.9.0` — Fase 7) Controllo multimediale e di sistema avanzato, come regolare volume, luminosità o gestire file e screenshot locali su comando *(controlli media/volume/luminosità, blocco/sospensione con conferma, cattura screenshot + analisi Vision AI e ricerca/lettura/riassunto/rinomina/spostamento file locali in whitelist protetta)*
  - [x] (Completato in `v3.8.0` — Fase 6) Briefing mattutino proattivo che incroci meteo, impegni del giorno ed email urgenti *(con classificazione locale email urgenti, mittenti prioritari, incrocio meteo × agenda, "Ascolta Briefing" e refresh periodico configurabile)*
- - Integrazione con la domotica per controllare luci e dispositivi di casa
+ - [x] (Completato in `v3.11.0` — Fase 9) Integrazione con la domotica per controllare luci e dispositivi di casa *(modulo `smarthome.rs` + parità Node/Express, Home Assistant REST API con token nel Vault, connettori LAN Shelly/Philips Hue/WLED/Tasmota/Webhook, scene multi-step, widget HUD "Casa & Domotica" con schedulazione periodica configurabile, conferma esplicita per serrature/allarmi e tag `[AZIONE:DOMOTICA]` / `[AZIONE:DOMOTICA_SCENA]`)*
  - [x] (Completato in `v3.10.0` — Fase 8) Accesso diretto a Google Drive e OneDrive per cercare, leggere e riassumere documenti al volo *(ricerca e lettura documenti `.docx`/`.pdf`/Google Docs/Sheets, tab Documenti in Workspace, riassunto AI, salvataggio negli Appunti e tag `[AZIONE:CLOUD_CERCA]`/`[AZIONE:CLOUD_LEGGI]`)*
 
 # 2. Miglioramenti

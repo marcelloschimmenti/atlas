@@ -9,6 +9,7 @@ pub mod device_control;
 pub mod models;
 pub mod notifications;
 pub mod proactive;
+pub mod smarthome;
 pub mod storage;
 pub mod system;
 pub mod types;
@@ -22,6 +23,7 @@ use crate::device_control::DeviceControlService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
+use crate::smarthome::SmartHomeService;
 use crate::storage::{
     chiave_valida, normalize_voice_id, ottieni_voci_disponibili, valida_nodo_meteo, MemoriaStore,
 };
@@ -36,8 +38,10 @@ use crate::types::{
     LocalFileSearchResult, MemoriaPayload, MemorySearchResult, NewChatResponse, NotifichePayload,
     OpenSavedChatResponse, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
     ProactiveState, ProvidersFlag, QuickAskResponse, SavedChatsResponse, ScreenshotResult,
-    SelectVoiceResponse, StorageStatus, StreamEvent, SystemStats, VoicesPayload, WeatherData,
-    WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
+    SelectVoiceResponse, SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch,
+    SmartHomeDevice, SmartHomeScene, SmartHomeState, StorageStatus, StreamEvent, SystemStats,
+    VoicesPayload, WeatherData, WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview,
+    DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -60,6 +64,7 @@ pub struct AtlasCore {
     cloud_sync: CloudSyncService,
     workspace: WorkspaceService,
     proactive: ProactiveService,
+    smarthome: SmartHomeService,
 }
 
 impl AtlasCore {
@@ -78,6 +83,7 @@ impl AtlasCore {
             device_control: DeviceControlService::new(),
             ai: AiService::new(client.clone()),
             cloud_sync: CloudSyncService::new(client.clone()),
+            smarthome: SmartHomeService::new(client.clone()),
             workspace: WorkspaceService::new(client),
             proactive: ProactiveService::new(),
         }
@@ -171,6 +177,7 @@ impl AtlasCore {
                 &self.meteo,
                 &self.cloud_sync,
                 &self.workspace,
+                &self.smarthome,
                 &self.notifiche,
                 message,
                 weather_context,
@@ -458,6 +465,12 @@ impl AtlasCore {
                 .device_control
                 .execute_confirmed_action(&self.store, action);
         }
+        if action.kind == "smarthome_command" {
+            return self
+                .smarthome
+                .execute_confirmed_action(&self.store, action)
+                .await;
+        }
         self.workspace
             .execute_action(&self.store, &self.cloud_sync, action)
             .await
@@ -602,6 +615,60 @@ impl AtlasCore {
     ) -> AtlasResult<LocalFileReadResult> {
         self.device_control
             .read_local_file(&self.store, path, max_chars)
+    }
+
+    /** Restituisce lo stato completo della domotica (Home Assistant + LAN locale + scene). */
+    pub async fn get_smarthome_state(&self) -> SmartHomeState {
+        self.smarthome.get_state(&self.store).await
+    }
+
+    /** Aggiorna la configurazione domotica e salva eventuali token nel Vault cifrato. */
+    pub fn save_smarthome_config(&self, patch: &SmartHomeConfigPatch) -> AtlasResult<SmartHomeConfig> {
+        self.smarthome.update_config(&self.store, patch)
+    }
+
+    /** Aggiunge o aggiorna un dispositivo domotico locale. */
+    pub fn upsert_smarthome_device(&self, device: SmartHomeDevice) -> AtlasResult<SmartHomeDevice> {
+        self.smarthome.upsert_device(&self.store, device)
+    }
+
+    /** Rimuove un dispositivo domotico locale per ID. */
+    pub fn remove_smarthome_device(&self, device_id: &str) -> AtlasResult<bool> {
+        self.smarthome.remove_device(&self.store, device_id)
+    }
+
+    /** Aggiunge o aggiorna una scena/routine domotica multi-step. */
+    pub fn upsert_smarthome_scene(&self, scene: SmartHomeScene) -> AtlasResult<SmartHomeScene> {
+        self.smarthome.upsert_scene(&self.store, scene)
+    }
+
+    /** Rimuove una scena domotica salvata. */
+    pub fn remove_smarthome_scene(&self, scene_id: &str) -> AtlasResult<bool> {
+        self.smarthome.remove_scene(&self.store, scene_id)
+    }
+
+    /** Esegue un comando domotico su un singolo dispositivo. */
+    pub async fn run_smarthome_command(
+        &self,
+        device_id: &str,
+        command: &str,
+        value: Option<Value>,
+        confirmed: bool,
+    ) -> AtlasResult<SmartHomeCommandResult> {
+        self.smarthome
+            .run_command(&self.store, device_id, command, value, confirmed)
+            .await
+    }
+
+    /** Esegue una scena domotica multi-step per ID o nome. */
+    pub async fn run_smarthome_scene(
+        &self,
+        scene_id: &str,
+        confirmed: bool,
+    ) -> AtlasResult<SmartHomeCommandResult> {
+        self.smarthome
+            .run_scene(&self.store, scene_id, confirmed)
+            .await
     }
 
     pub fn get_stats(&self) -> SystemStats {

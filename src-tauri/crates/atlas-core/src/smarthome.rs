@@ -1,0 +1,1589 @@
+//! ATLAS Core - Servizio Domotica & Smart Home (Fase 9)
+//!
+//! Gestisce dispositivi e scene domestiche tramite Home Assistant REST API
+//! e connettori LAN diretti gratuiti (Shelly Gen1/Gen2, Philips Hue Bridge,
+//! WLED, Tasmota e Webhook HTTP locali), senza nuove dipendenze esterne.
+//! Include guardrail di conferma esplicita per dispositivi critici (`lock`,
+//! `alarm` e comandi `unlock` / `disarm`) e injection compatta nel prompt AI.
+
+use crate::storage::MemoriaStore;
+use crate::types::{
+    AtlasError, AtlasResult, PendingAction, SmartHomeCommandResult, SmartHomeConfig,
+    SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState,
+    WorkspaceActionResult,
+};
+use chrono::Utc;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+// ============================================================================
+// 1. Costanti di Configurazione & Storage
+// ============================================================================
+
+const META_SMARTHOME_CONFIG: &str = "smarthome_config_v1";
+const META_SMARTHOME_DEVICES: &str = "smarthome_custom_devices_v1";
+const META_SMARTHOME_SCENES: &str = "smarthome_scenes_v1";
+const MAX_PROMPT_DEVICES: usize = 24;
+const HTTP_TIMEOUT_SECS: u64 = 6;
+
+// ============================================================================
+// 2. Strutture Interne Persistenti
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct SmartHomeStoredConfig {
+    enabled: bool,
+    ha_url: String,
+    hue_bridge_ip: String,
+    require_confirm_critical: bool,
+    auto_refresh_sec: u32,
+}
+
+impl Default for SmartHomeStoredConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ha_url: String::new(),
+            hue_bridge_ip: String::new(),
+            require_confirm_critical: true,
+            auto_refresh_sec: 15,
+        }
+    }
+}
+
+// ============================================================================
+// 3. Servizio Principale SmartHomeService
+// ============================================================================
+
+#[derive(Clone)]
+pub struct SmartHomeService {
+    client: Client,
+}
+
+impl SmartHomeService {
+    /** Inizializza il servizio domotica riusando il client HTTP condiviso di `AtlasCore`. */
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+
+    /** Restituisce la configurazione pubblica (con soli flag booleani per i segreti nel Vault). */
+    pub fn get_config(&self, store: &MemoriaStore) -> SmartHomeConfig {
+        let stored = load_stored_config(store);
+        let vault = store.get_vault_secrets();
+        SmartHomeConfig {
+            enabled: stored.enabled,
+            ha_url: stored.ha_url,
+            ha_token_saved: !vault.home_assistant_token.trim().is_empty(),
+            hue_bridge_ip: stored.hue_bridge_ip,
+            hue_key_saved: !vault.hue_api_key.trim().is_empty(),
+            require_confirm_critical: stored.require_confirm_critical,
+            auto_refresh_sec: normalize_refresh_sec(stored.auto_refresh_sec),
+        }
+    }
+
+    /** Aggiorna preferenze domotica e salva eventuali token cifrati nel Vault. */
+    pub fn update_config(
+        &self,
+        store: &MemoriaStore,
+        patch: &SmartHomeConfigPatch,
+    ) -> AtlasResult<SmartHomeConfig> {
+        let mut stored = load_stored_config(store);
+        if let Some(enabled) = patch.enabled {
+            stored.enabled = enabled;
+        }
+        if let Some(ref url) = patch.ha_url {
+            stored.ha_url = normalize_base_url(url);
+        }
+        if let Some(ref ip) = patch.hue_bridge_ip {
+            stored.hue_bridge_ip = normalize_host_or_url(ip);
+        }
+        if let Some(confirm) = patch.require_confirm_critical {
+            stored.require_confirm_critical = confirm;
+        }
+        if let Some(sec) = patch.auto_refresh_sec {
+            stored.auto_refresh_sec = normalize_refresh_sec(sec);
+        }
+
+        let ha_token_patch = patch.ha_token.as_ref().map(|s| s.trim().to_string());
+        let hue_key_patch = patch.hue_api_key.as_ref().map(|s| s.trim().to_string());
+        if ha_token_patch.is_some() || hue_key_patch.is_some() {
+            store.update_vault_secrets(|vault| {
+                if let Some(ref tok) = ha_token_patch {
+                    vault.home_assistant_token = tok.clone();
+                }
+                if let Some(ref key) = hue_key_patch {
+                    vault.hue_api_key = key.clone();
+                }
+            })?;
+        }
+
+        save_stored_config(store, &stored)?;
+        Ok(self.get_config(store))
+    }
+
+    /** Carica tutti i dispositivi locali personalizzati salvati dall'utente. */
+    pub fn list_custom_devices(&self, store: &MemoriaStore) -> Vec<SmartHomeDevice> {
+        load_custom_devices(store)
+    }
+
+    /** Crea o aggiorna un dispositivo domotico locale (Shelly, Hue, WLED, Tasmota, Webhook o alias HA). */
+    pub fn upsert_device(
+        &self,
+        store: &MemoriaStore,
+        mut device: SmartHomeDevice,
+    ) -> AtlasResult<SmartHomeDevice> {
+        let name = device.name.trim().to_string();
+        if name.is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Inserisci un nome valido per il dispositivo.".to_string(),
+            ));
+        }
+        device.name = name;
+        device.kind = normalize_device_kind(&device.kind);
+        device.protocol = normalize_protocol(&device.protocol);
+        device.room = if device.room.trim().is_empty() {
+            "Casa".to_string()
+        } else {
+            device.room.trim().to_string()
+        };
+        if device.state.trim().is_empty() {
+            device.state = "off".to_string();
+        }
+        device.is_critical = device.is_critical || is_critical_kind(&device.kind);
+        device.controllable = device.kind != "sensor";
+        device.online = true;
+        device.updated_at = now_iso();
+        if device.id.trim().is_empty() {
+            device.id = make_device_id(&device.protocol, &device.name, device.entity_id.as_deref());
+        } else {
+            device.id = device.id.trim().to_string();
+        }
+
+        if let Some(ref url) = device.endpoint_url {
+            let trimmed = url.trim().to_string();
+            device.endpoint_url = if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
+        if let Some(ref ent) = device.entity_id {
+            let trimmed = ent.trim().to_string();
+            device.entity_id = if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
+        if let Some(ref u) = device.webhook_on_url {
+            let trimmed = u.trim().to_string();
+            device.webhook_on_url = if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
+        if let Some(ref u) = device.webhook_off_url {
+            let trimmed = u.trim().to_string();
+            device.webhook_off_url = if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
+
+        let mut list = load_custom_devices(store);
+        if let Some(existing) = list.iter_mut().find(|d| d.id == device.id) {
+            *existing = device.clone();
+        } else {
+            list.push(device.clone());
+        }
+        save_custom_devices(store, &list)?;
+        Ok(device)
+    }
+
+    /** Elimina un dispositivo domotico locale dall'archivio di ATLAS. */
+    pub fn remove_device(&self, store: &MemoriaStore, device_id: &str) -> AtlasResult<bool> {
+        let target = device_id.trim();
+        if target.is_empty() {
+            return Ok(false);
+        }
+        let mut list = load_custom_devices(store);
+        let before = list.len();
+        list.retain(|d| d.id != target);
+        if list.len() != before {
+            save_custom_devices(store, &list)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /** Crea o aggiorna una scena/routine domotica multi-step. */
+    pub fn upsert_scene(
+        &self,
+        store: &MemoriaStore,
+        mut scene: SmartHomeScene,
+    ) -> AtlasResult<SmartHomeScene> {
+        let name = scene.name.trim().to_string();
+        if name.is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Inserisci un nome per la scena domotica.".to_string(),
+            ));
+        }
+        scene.name = name;
+        scene.description = scene.description.trim().to_string();
+        scene.updated_at = now_iso();
+        if scene.id.trim().is_empty() {
+            scene.id = format!("scene:{}", slugify(&scene.name));
+        } else {
+            scene.id = scene.id.trim().to_string();
+        }
+        scene.steps.retain(|s| !s.device_id.trim().is_empty() && !s.command.trim().is_empty());
+
+        let mut list = load_scenes(store);
+        if let Some(existing) = list.iter_mut().find(|s| s.id == scene.id) {
+            *existing = scene.clone();
+        } else {
+            list.push(scene.clone());
+        }
+        save_scenes(store, &list)?;
+        Ok(scene)
+    }
+
+    /** Elimina una scena/routine salvata. */
+    pub fn remove_scene(&self, store: &MemoriaStore, scene_id: &str) -> AtlasResult<bool> {
+        let target = scene_id.trim();
+        if target.is_empty() {
+            return Ok(false);
+        }
+        let mut list = load_scenes(store);
+        let before = list.len();
+        list.retain(|s| s.id != target);
+        if list.len() != before {
+            save_scenes(store, &list)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /** Recupera lo stato aggregato della casa (Home Assistant + dispositivi LAN locali + scene). */
+    pub async fn get_state(&self, store: &MemoriaStore) -> SmartHomeState {
+        let config = self.get_config(store);
+        let vault = store.get_vault_secrets();
+        let custom = load_custom_devices(store);
+        let scenes = load_scenes(store);
+
+        let mut devices = custom.clone();
+        let mut ha_connected = false;
+        let mut ha_error: Option<String> = None;
+
+        if config.enabled && !config.ha_url.trim().is_empty() && !vault.home_assistant_token.trim().is_empty() {
+            match self
+                .fetch_home_assistant_devices(&config.ha_url, &vault.home_assistant_token)
+                .await
+            {
+                Ok(ha_devices) => {
+                    ha_connected = true;
+                    merge_ha_devices(&mut devices, ha_devices);
+                }
+                Err(err) => {
+                    ha_error = Some(err.to_string());
+                }
+            }
+        }
+
+        // Se configurato un Hue Bridge e nessun errore bloccante, aggiorna eventuali luci Hue registrate
+        if config.enabled && !config.hue_bridge_ip.trim().is_empty() && !vault.hue_api_key.trim().is_empty() {
+            let _ = self
+                .refresh_hue_devices(&config.hue_bridge_ip, &vault.hue_api_key, &mut devices)
+                .await;
+        }
+
+        devices.sort_by(|a, b| a.room.cmp(&b.room).then_with(|| a.name.cmp(&b.name)));
+        let rooms = collect_sorted_rooms(&devices);
+
+        SmartHomeState {
+            config,
+            devices,
+            scenes,
+            rooms,
+            ha_connected,
+            ha_error,
+            last_sync: Some(now_iso()),
+        }
+    }
+
+    /** Esegue un comando su un dispositivo singolo (Home Assistant o connettore LAN diretto). */
+    pub async fn run_command(
+        &self,
+        store: &MemoriaStore,
+        device_id: &str,
+        command: &str,
+        value: Option<Value>,
+        confirmed: bool,
+    ) -> AtlasResult<SmartHomeCommandResult> {
+        let state = self.get_state(store).await;
+        let device = find_device(&state.devices, device_id).ok_or_else(|| {
+            AtlasError::Messaggio(format!("Dispositivo domotico non trovato: '{device_id}'."))
+        })?;
+
+        let norm_cmd = normalize_command(command);
+        let critical_action = is_critical_command(&device, &norm_cmd);
+        if state.config.require_confirm_critical && critical_action && !confirmed {
+            return Err(AtlasError::Messaggio(format!(
+                "Azione critica su '{}' ('{}'): richiede conferma esplicita.",
+                device.name, norm_cmd
+            )));
+        }
+
+        let updated = match device.protocol.as_str() {
+            "home_assistant" => {
+                let vault = store.get_vault_secrets();
+                self.dispatch_ha_command(
+                    &state.config.ha_url,
+                    &vault.home_assistant_token,
+                    &device,
+                    &norm_cmd,
+                    value.clone(),
+                )
+                .await?
+            }
+            "shelly" => self.dispatch_shelly_command(&device, &norm_cmd, value.clone()).await?,
+            "hue" => {
+                let vault = store.get_vault_secrets();
+                self.dispatch_hue_command(
+                    &state.config.hue_bridge_ip,
+                    &vault.hue_api_key,
+                    &device,
+                    &norm_cmd,
+                    value.clone(),
+                )
+                .await?
+            }
+            "wled" => self.dispatch_wled_command(&device, &norm_cmd, value.clone()).await?,
+            "tasmota" => self.dispatch_tasmota_command(&device, &norm_cmd, value.clone()).await?,
+            "webhook" => self.dispatch_webhook_command(&device, &norm_cmd, value.clone()).await?,
+            other => {
+                return Err(AtlasError::Messaggio(format!(
+                    "Protocollo domotico non supportato: {other}"
+                )))
+            }
+        };
+
+        // Se è un dispositivo salvato localmente, aggiorna stato locale in memoria
+        let mut custom = load_custom_devices(store);
+        if let Some(entry) = custom.iter_mut().find(|d| d.id == updated.id) {
+            *entry = updated.clone();
+            let _ = save_custom_devices(store, &custom);
+        }
+
+        Ok(SmartHomeCommandResult {
+            ok: true,
+            message: format!(
+                "{}: comando '{}' eseguito ({}).",
+                updated.name, norm_cmd, updated.state
+            ),
+            device: Some(updated),
+            executed_steps: 1,
+        })
+    }
+
+    /** Esegue in sequenza tutti i passi di una scena domotica salvata. */
+    pub async fn run_scene(
+        &self,
+        store: &MemoriaStore,
+        scene_id_or_name: &str,
+        confirmed: bool,
+    ) -> AtlasResult<SmartHomeCommandResult> {
+        let scenes = load_scenes(store);
+        let q = scene_id_or_name.trim().to_lowercase();
+        let scene = scenes
+            .into_iter()
+            .find(|s| s.id.to_lowercase() == q || s.name.to_lowercase() == q)
+            .ok_or_else(|| {
+                AtlasError::Messaggio(format!("Scena domotica non trovata: '{scene_id_or_name}'."))
+            })?;
+
+        let mut executed = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        for step in &scene.steps {
+            match self
+                .run_command(store, &step.device_id, &step.command, step.value.clone(), confirmed)
+                .await
+            {
+                Ok(_) => executed += 1,
+                Err(e) => errors.push(format!("{}: {}", step.device_id, e)),
+            }
+        }
+
+        if executed == 0 && !errors.is_empty() {
+            return Err(AtlasError::Messaggio(format!(
+                "Scena '{}' non eseguita: {}",
+                scene.name,
+                errors.join("; ")
+            )));
+        }
+
+        let suffix = if errors.is_empty() {
+            String::new()
+        } else {
+            format!(" (avvisi: {})", errors.join("; "))
+        };
+        Ok(SmartHomeCommandResult {
+            ok: true,
+            message: format!(
+                "Scena '{}' completata ({}/{} passaggi){}.",
+                scene.name,
+                executed,
+                scene.steps.len(),
+                suffix
+            ),
+            device: None,
+            executed_steps: executed,
+        })
+    }
+
+    /** Esegue un'azione domotica confermata dall'utente nella chat. */
+    pub async fn execute_confirmed_action(
+        &self,
+        store: &MemoriaStore,
+        action: &PendingAction,
+    ) -> AtlasResult<WorkspaceActionResult> {
+        let device_id = action
+            .payload
+            .get("device_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let command = action
+            .payload
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let value = action.payload.get("value").cloned();
+        let res = self
+            .run_command(store, device_id, command, value, true)
+            .await?;
+        Ok(WorkspaceActionResult {
+            ok: res.ok,
+            kind: action.kind.clone(),
+            message: res.message,
+            item_id: res.device.map(|d| d.id),
+            html_link: None,
+        })
+    }
+
+    /** Costruisce il blocco testuale sintetico per iniettare casa/dispositivi/scene nel system prompt AI. */
+    pub fn build_prompt_block(&self, state: &SmartHomeState) -> String {
+        if !state.config.enabled && state.devices.is_empty() && state.scenes.is_empty() {
+            return String::new();
+        }
+        format_smarthome_prompt_block(state)
+    }
+
+    // ------------------------------------------------------------------------
+    // Connettori specifici per protocollo
+    // ------------------------------------------------------------------------
+
+    async fn fetch_home_assistant_devices(
+        &self,
+        ha_url: &str,
+        ha_token: &str,
+    ) -> AtlasResult<Vec<SmartHomeDevice>> {
+        let endpoint = format!("{}/api/states", normalize_base_url(ha_url));
+        let resp = self
+            .client
+            .get(&endpoint)
+            .bearer_auth(ha_token.trim())
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(AtlasError::Messaggio(format!(
+                "Home Assistant HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        let body: Value = resp.json().await?;
+        Ok(parse_home_assistant_states(&body))
+    }
+
+    async fn dispatch_ha_command(
+        &self,
+        ha_url: &str,
+        ha_token: &str,
+        device: &SmartHomeDevice,
+        command: &str,
+        value: Option<Value>,
+    ) -> AtlasResult<SmartHomeDevice> {
+        if ha_url.trim().is_empty() || ha_token.trim().is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Configura URL e Long-Lived Token di Home Assistant nel pannello Casa.".to_string(),
+            ));
+        }
+        let entity_id = device
+            .entity_id
+            .clone()
+            .unwrap_or_else(|| device.id.trim_start_matches("ha:").to_string());
+        let domain = entity_id.split('.').next().unwrap_or("homeassistant");
+        let (service_domain, service_name, body) = build_ha_service_call(&entity_id, domain, &device.kind, command, value.clone());
+
+        let endpoint = format!(
+            "{}/api/services/{}/{}",
+            normalize_base_url(ha_url),
+            service_domain,
+            service_name
+        );
+        let resp = self
+            .client
+            .post(&endpoint)
+            .bearer_auth(ha_token.trim())
+            .json(&body)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(AtlasError::Messaggio(format!(
+                "Home Assistant ha rifiutato il comando (HTTP {}).",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(apply_optimistic_state(device, command, value))
+    }
+
+    async fn dispatch_shelly_command(
+        &self,
+        device: &SmartHomeDevice,
+        command: &str,
+        value: Option<Value>,
+    ) -> AtlasResult<SmartHomeDevice> {
+        let base = device
+            .endpoint_url
+            .as_deref()
+            .map(normalize_base_url)
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| {
+                AtlasError::Messaggio("Dispositivo Shelly privo di indirizzo/endpoint URL.".to_string())
+            })?;
+
+        let turn_on = match command {
+            "turn_on" | "on" | "open" => true,
+            "turn_off" | "off" | "close" => false,
+            "toggle" => device.state != "on",
+            "set_brightness" => extract_numeric_value(&value).unwrap_or(50.0) > 0.0,
+            _ => true,
+        };
+
+        // Prova prima API Shelly Gen2 RPC (`/rpc/Switch.Set`), con fallback automatico a Gen1 (`/relay/0?turn=...`)
+        let rpc_url = format!("{base}/rpc/Switch.Set");
+        let rpc_res = self
+            .client
+            .post(&rpc_url)
+            .json(&json!({ "id": 0, "on": turn_on }))
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .send()
+            .await;
+
+        let ok = match rpc_res {
+            Ok(r) if r.status().is_success() => true,
+            _ => {
+                let verb = if turn_on { "on" } else { "off" };
+                let gen1_url = format!("{base}/relay/0?turn={verb}");
+                let r1 = self
+                    .client
+                    .get(&gen1_url)
+                    .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+                    .send()
+                    .await?;
+                r1.status().is_success()
+            }
+        };
+
+        if !ok {
+            return Err(AtlasError::Messaggio(
+                "Il dispositivo Shelly non ha risposto positivamente.".to_string(),
+            ));
+        }
+
+        let effective_cmd = if turn_on { "turn_on" } else { "turn_off" };
+        Ok(apply_optimistic_state(device, effective_cmd, value))
+    }
+
+    async fn dispatch_hue_command(
+        &self,
+        hue_ip: &str,
+        hue_key: &str,
+        device: &SmartHomeDevice,
+        command: &str,
+        value: Option<Value>,
+    ) -> AtlasResult<SmartHomeDevice> {
+        let bridge_base = device
+            .endpoint_url
+            .as_deref()
+            .map(normalize_base_url)
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| normalize_host_or_url(hue_ip));
+        if bridge_base.is_empty() || hue_key.trim().is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Configura IP Bridge Hue e API Key Hue nelle impostazioni Domotica.".to_string(),
+            ));
+        }
+
+        let light_id = device
+            .entity_id
+            .as_deref()
+            .unwrap_or("1")
+            .trim()
+            .trim_start_matches("hue:");
+        let url = format!("{bridge_base}/api/{}/lights/{light_id}/state", hue_key.trim());
+
+        let mut payload = json!({});
+        match command {
+            "turn_on" | "on" => payload["on"] = json!(true),
+            "turn_off" | "off" => payload["on"] = json!(false),
+            "toggle" => payload["on"] = json!(device.state != "on"),
+            "set_brightness" => {
+                let pct = extract_numeric_value(&value).unwrap_or(100.0).clamp(0.0, 100.0);
+                if pct <= 0.0 {
+                    payload["on"] = json!(false);
+                } else {
+                    let bri = ((pct / 100.0) * 254.0).round() as u8;
+                    payload["on"] = json!(true);
+                    payload["bri"] = json!(bri.max(1));
+                }
+            }
+            _ => payload["on"] = json!(true),
+        }
+
+        let resp = self
+            .client
+            .put(&url)
+            .json(&payload)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(AtlasError::Messaggio(format!(
+                "Philips Hue Bridge HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(apply_optimistic_state(device, command, value))
+    }
+
+    async fn dispatch_wled_command(
+        &self,
+        device: &SmartHomeDevice,
+        command: &str,
+        value: Option<Value>,
+    ) -> AtlasResult<SmartHomeDevice> {
+        let base = device
+            .endpoint_url
+            .as_deref()
+            .map(normalize_base_url)
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| AtlasError::Messaggio("URL WLED mancante.".to_string()))?;
+        let url = format!("{base}/json/state");
+
+        let mut body = json!({});
+        match command {
+            "turn_on" | "on" => body["on"] = json!(true),
+            "turn_off" | "off" => body["on"] = json!(false),
+            "toggle" => body["on"] = json!(device.state != "on"),
+            "set_brightness" => {
+                let pct = extract_numeric_value(&value).unwrap_or(80.0).clamp(0.0, 100.0);
+                let bri = ((pct / 100.0) * 255.0).round() as u8;
+                body["on"] = json!(pct > 0.0);
+                body["bri"] = json!(bri);
+            }
+            _ => body["on"] = json!(true),
+        }
+
+        let resp = self
+            .client
+            .post(&url)
+            .json(&body)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(AtlasError::Messaggio(format!(
+                "WLED HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(apply_optimistic_state(device, command, value))
+    }
+
+    async fn dispatch_tasmota_command(
+        &self,
+        device: &SmartHomeDevice,
+        command: &str,
+        value: Option<Value>,
+    ) -> AtlasResult<SmartHomeDevice> {
+        let base = device
+            .endpoint_url
+            .as_deref()
+            .map(normalize_base_url)
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| AtlasError::Messaggio("URL Tasmota mancante.".to_string()))?;
+        let cmnd = match command {
+            "turn_on" | "on" => "Power%20On".to_string(),
+            "turn_off" | "off" => "Power%20Off".to_string(),
+            "toggle" => "Power%20Toggle".to_string(),
+            "set_brightness" => {
+                let pct = extract_numeric_value(&value).unwrap_or(100.0).clamp(0.0, 100.0) as u8;
+                format!("Dimmer%20{pct}")
+            }
+            _ => "Power%20Toggle".to_string(),
+        };
+        let url = format!("{base}/cm?cmnd={cmnd}");
+        let resp = self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(AtlasError::Messaggio(format!(
+                "Tasmota HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(apply_optimistic_state(device, command, value))
+    }
+
+    async fn dispatch_webhook_command(
+        &self,
+        device: &SmartHomeDevice,
+        command: &str,
+        value: Option<Value>,
+    ) -> AtlasResult<SmartHomeDevice> {
+        let turn_on = matches!(command, "turn_on" | "on" | "open" | "unlock" | "arm")
+            || (command == "toggle" && device.state != "on");
+        let target_url = if turn_on {
+            device
+                .webhook_on_url
+                .as_deref()
+                .or(device.endpoint_url.as_deref())
+        } else {
+            device
+                .webhook_off_url
+                .as_deref()
+                .or(device.endpoint_url.as_deref())
+        }
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AtlasError::Messaggio("URL Webhook non configurato.".to_string()))?;
+
+        let resp = self
+            .client
+            .post(target_url)
+            .json(&json!({
+                "device_id": device.id,
+                "name": device.name,
+                "command": command,
+                "value": value,
+            }))
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(AtlasError::Messaggio(format!(
+                "Webhook HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+        Ok(apply_optimistic_state(device, command, value))
+    }
+
+    async fn refresh_hue_devices(
+        &self,
+        hue_ip: &str,
+        hue_key: &str,
+        devices: &mut Vec<SmartHomeDevice>,
+    ) -> AtlasResult<()> {
+        let base = normalize_host_or_url(hue_ip);
+        if base.is_empty() || hue_key.trim().is_empty() {
+            return Ok(());
+        }
+        let url = format!("{base}/api/{}/lights", hue_key.trim());
+        let resp = self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Ok(());
+        }
+        let map: Value = resp.json().await?;
+        let Some(obj) = map.as_object() else {
+            return Ok(());
+        };
+        for (light_num, entry) in obj {
+            let name = entry
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Luce Hue")
+                .to_string();
+            let on = entry
+                .get("state")
+                .and_then(|s| s.get("on"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let bri = entry
+                .get("state")
+                .and_then(|s| s.get("bri"))
+                .and_then(|v| v.as_u64())
+                .map(|b| (((b as f64) / 254.0) * 100.0).round().clamp(0.0, 100.0) as u8);
+            let reachable = entry
+                .get("state")
+                .and_then(|s| s.get("reachable"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let id = format!("hue:{light_id}", light_id = light_num);
+            if let Some(existing) = devices.iter_mut().find(|d| d.id == id) {
+                existing.state = if on { "on" } else { "off" }.to_string();
+                existing.online = reachable;
+                existing.brightness = bri;
+                existing.updated_at = now_iso();
+            } else {
+                devices.push(SmartHomeDevice {
+                    id,
+                    name,
+                    kind: "light".to_string(),
+                    protocol: "hue".to_string(),
+                    room: "Philips Hue".to_string(),
+                    state: if on { "on" } else { "off" }.to_string(),
+                    online: reachable,
+                    controllable: true,
+                    is_critical: false,
+                    brightness: bri,
+                    temperature: None,
+                    target_temperature: None,
+                    power_watts: None,
+                    endpoint_url: Some(base.clone()),
+                    entity_id: Some(light_num.clone()),
+                    webhook_on_url: None,
+                    webhook_off_url: None,
+                    unit: None,
+                    updated_at: now_iso(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// 4. Parser Stati Home Assistant, Prompt AI & Guardrail Conferma
+// ============================================================================
+
+/** Converte l'array JSON restituito da `GET /api/states` di Home Assistant in dispositivi normalizzati. */
+pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
+    let Some(items) = raw.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let entity_id = item
+            .get("entity_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if entity_id.is_empty() {
+            continue;
+        }
+        let domain = entity_id.split('.').next().unwrap_or("");
+        let kind = match domain {
+            "light" => "light",
+            "switch" | "input_boolean" => "switch",
+            "climate" => "climate",
+            "cover" => "cover",
+            "fan" => "fan",
+            "lock" => "lock",
+            "alarm_control_panel" => "alarm",
+            "sensor" | "binary_sensor" => "sensor",
+            "media_player" => "media",
+            "scene" | "script" => "scene",
+            _ => continue,
+        };
+
+        let attrs = item.get("attributes").unwrap_or(&Value::Null);
+        let state_raw = item
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .trim()
+            .to_string();
+        let online = !matches!(state_raw.as_str(), "unavailable" | "unknown");
+        let name = attrs
+            .get("friendly_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(entity_id)
+            .to_string();
+        let room = attrs
+            .get("area_name")
+            .or_else(|| attrs.get("room"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Home Assistant")
+            .to_string();
+
+        let brightness = attrs
+            .get("brightness")
+            .and_then(|v| v.as_f64())
+            .map(|b| ((b / 255.0) * 100.0).round().clamp(0.0, 100.0) as u8);
+        let temperature = attrs
+            .get("current_temperature")
+            .and_then(|v| v.as_f64())
+            .or_else(|| {
+                let dc = attrs.get("device_class").and_then(|v| v.as_str()).unwrap_or("");
+                if dc == "temperature" {
+                    state_raw.parse::<f64>().ok()
+                } else {
+                    None
+                }
+            });
+        let target_temperature = attrs.get("temperature").and_then(|v| v.as_f64());
+        let power_watts = attrs
+            .get("current_power_w")
+            .or_else(|| attrs.get("power"))
+            .and_then(|v| v.as_f64());
+        let unit = attrs
+            .get("unit_of_measurement")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        let is_critical = is_critical_kind(kind)
+            || matches!(
+                attrs.get("device_class").and_then(|v| v.as_str()),
+                Some("lock" | "garage_door" | "door")
+            );
+
+        out.push(SmartHomeDevice {
+            id: format!("ha:{entity_id}"),
+            name,
+            kind: kind.to_string(),
+            protocol: "home_assistant".to_string(),
+            room,
+            state: state_raw,
+            online,
+            controllable: kind != "sensor",
+            is_critical,
+            brightness,
+            temperature,
+            target_temperature,
+            power_watts,
+            endpoint_url: None,
+            entity_id: Some(entity_id.to_string()),
+            webhook_on_url: None,
+            webhook_off_url: None,
+            unit,
+            updated_at: item
+                .get("last_updated")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(now_iso),
+        });
+    }
+    out
+}
+
+/** Formatta una sintesi compatta della casa da iniettare nel system prompt AI. */
+pub fn format_smarthome_prompt_block(state: &SmartHomeState) -> String {
+    let mut lines = Vec::new();
+    lines.push("DOMOTICA & CASA SMART (stato attuale):".to_string());
+    if !state.devices.is_empty() {
+        for dev in state.devices.iter().take(MAX_PROMPT_DEVICES) {
+            let mut details = Vec::new();
+            details.push(format!("stato={}", dev.state));
+            if let Some(bri) = dev.brightness {
+                details.push(format!("lum={bri}%"));
+            }
+            if let Some(t) = dev.temperature {
+                details.push(format!("temp={t:.1}°C"));
+            }
+            if let Some(tt) = dev.target_temperature {
+                details.push(format!("target={tt:.1}°C"));
+            }
+            if dev.is_critical {
+                details.push("critico".to_string());
+            }
+            lines.push(format!(
+                "- [{}] {} ({}, stanza: {}, id: {}): {}",
+                dev.kind,
+                dev.name,
+                dev.protocol,
+                dev.room,
+                dev.id,
+                details.join(", ")
+            ));
+        }
+    } else {
+        lines.push("- Nessun dispositivo configurato al momento.".to_string());
+    }
+    if !state.scenes.is_empty() {
+        let scene_names: Vec<String> = state
+            .scenes
+            .iter()
+            .take(12)
+            .map(|s| format!("{} (id:{})", s.name, s.id))
+            .collect();
+        lines.push(format!("Scene disponibili: {}", scene_names.join(", ")));
+    }
+    lines.join("\n")
+}
+
+/** Verifica se un tag `[AZIONE:DOMOTICA:{...}]` richiede conferma esplicita (`lock`/`alarm`/`unlock`/`disarm`). */
+pub fn parse_pending_smarthome_action(
+    store: &MemoriaStore,
+    payload_raw: &str,
+) -> Option<PendingAction> {
+    let parsed: Value = serde_json::from_str(payload_raw.trim()).ok()?;
+    let device_ref = parsed
+        .get("device_id")
+        .or_else(|| parsed.get("id"))
+        .or_else(|| parsed.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let command = normalize_command(
+        parsed
+            .get("command")
+            .or_else(|| parsed.get("action"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+    if device_ref.is_empty() || command.is_empty() {
+        return None;
+    }
+
+    let stored_cfg = load_stored_config(store);
+    if !stored_cfg.require_confirm_critical {
+        return None;
+    }
+
+    let custom = load_custom_devices(store);
+    let matched_custom = find_device(&custom, device_ref);
+    let ref_lower = device_ref.to_lowercase();
+    let is_crit_by_name = ref_lower.contains("lock.")
+        || ref_lower.contains("alarm")
+        || ref_lower.contains("serratura")
+        || ref_lower.contains("allarme");
+    let is_crit = matched_custom
+        .as_ref()
+        .map(|d| is_critical_command(d, &command))
+        .unwrap_or_else(|| {
+            is_crit_by_name || matches!(command.as_str(), "unlock" | "disarm" | "arm")
+        });
+
+    if !is_crit {
+        return None;
+    }
+
+    let display_name = matched_custom
+        .as_ref()
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| device_ref.to_string());
+    let dev_id = matched_custom
+        .as_ref()
+        .map(|d| d.id.clone())
+        .unwrap_or_else(|| device_ref.to_string());
+
+    Some(PendingAction {
+        id: format!("smarthome-{}", Utc::now().timestamp_millis()),
+        kind: "smarthome_command".to_string(),
+        title: format!("Conferma azione critica domotica: {display_name}"),
+        summary: format!("Comando '{command}' su '{display_name}' ({dev_id})."),
+        payload: json!({
+            "device_id": dev_id,
+            "command": command,
+            "value": parsed.get("value").cloned().unwrap_or(Value::Null),
+        }),
+    })
+}
+
+// ============================================================================
+// 5. Funzioni Helper Pure e Persistenza
+// ============================================================================
+
+fn load_stored_config(store: &MemoriaStore) -> SmartHomeStoredConfig {
+    store
+        .get_meta_value(META_SMARTHOME_CONFIG)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_stored_config(store: &MemoriaStore, cfg: &SmartHomeStoredConfig) -> AtlasResult<()> {
+    let raw = serde_json::to_string(cfg)?;
+    store.set_meta_value(META_SMARTHOME_CONFIG, &raw)
+}
+
+fn load_custom_devices(store: &MemoriaStore) -> Vec<SmartHomeDevice> {
+    store
+        .get_meta_value(META_SMARTHOME_DEVICES)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_custom_devices(store: &MemoriaStore, list: &[SmartHomeDevice]) -> AtlasResult<()> {
+    let raw = serde_json::to_string(list)?;
+    store.set_meta_value(META_SMARTHOME_DEVICES, &raw)
+}
+
+fn load_scenes(store: &MemoriaStore) -> Vec<SmartHomeScene> {
+    store
+        .get_meta_value(META_SMARTHOME_SCENES)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_scenes(store: &MemoriaStore, list: &[SmartHomeScene]) -> AtlasResult<()> {
+    let raw = serde_json::to_string(list)?;
+    store.set_meta_value(META_SMARTHOME_SCENES, &raw)
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339()
+}
+
+fn normalize_refresh_sec(sec: u32) -> u32 {
+    if sec == 0 {
+        0
+    } else {
+        sec.clamp(5, 3600)
+    }
+}
+
+fn normalize_base_url(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_string()
+}
+
+fn normalize_host_or_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+fn normalize_device_kind(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "light" | "luce" => "light",
+        "switch" | "interruttore" => "switch",
+        "plug" | "presa" => "plug",
+        "climate" | "termostato" | "clima" => "climate",
+        "cover" | "tapparella" => "cover",
+        "fan" | "ventilatore" => "fan",
+        "lock" | "serratura" => "lock",
+        "alarm" | "allarme" => "alarm",
+        "sensor" | "sensore" => "sensor",
+        "scene" | "scena" => "scene",
+        "media" => "media",
+        _ => "switch",
+    }
+    .to_string()
+}
+
+fn normalize_protocol(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "home_assistant" | "ha" => "home_assistant",
+        "shelly" => "shelly",
+        "hue" => "hue",
+        "wled" => "wled",
+        "tasmota" => "tasmota",
+        "webhook" => "webhook",
+        _ => "webhook",
+    }
+    .to_string()
+}
+
+fn normalize_command(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "on" | "accendi" | "turn_on" => "turn_on",
+        "off" | "spegni" | "turn_off" => "turn_off",
+        "toggle" | "inverti" | "commuta" => "toggle",
+        "brightness" | "set_brightness" | "luminosita" => "set_brightness",
+        "temp" | "set_temperature" | "temperatura" => "set_temperature",
+        "open" | "apri" => "open",
+        "close" | "chiudi" => "close",
+        "lock" | "blocca" => "lock",
+        "unlock" | "sblocca" => "unlock",
+        "arm" | "arma" => "arm",
+        "disarm" | "disarma" => "disarm",
+        other => return other.to_string(),
+    }
+    .to_string()
+}
+
+fn is_critical_kind(kind: &str) -> bool {
+    matches!(kind, "lock" | "alarm")
+}
+
+fn is_critical_command(device: &SmartHomeDevice, command: &str) -> bool {
+    device.is_critical
+        || is_critical_kind(&device.kind)
+        || matches!(command, "unlock" | "disarm" | "arm")
+}
+
+fn slugify(input: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in input.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('_');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+fn make_device_id(protocol: &str, name: &str, entity_id: Option<&str>) -> String {
+    if protocol == "home_assistant" {
+        if let Some(ent) = entity_id.map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("ha:{ent}");
+        }
+    }
+    format!("{protocol}:{}", slugify(name))
+}
+
+fn find_device(devices: &[SmartHomeDevice], query: &str) -> Option<SmartHomeDevice> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    devices
+        .iter()
+        .find(|d| {
+            d.id.to_lowercase() == q
+                || d.entity_id
+                    .as_deref()
+                    .map(|e| e.to_lowercase() == q)
+                    .unwrap_or(false)
+                || d.name.to_lowercase() == q
+        })
+        .cloned()
+        .or_else(|| {
+            devices
+                .iter()
+                .find(|d| d.name.to_lowercase().contains(&q))
+                .cloned()
+        })
+}
+
+fn merge_ha_devices(target: &mut Vec<SmartHomeDevice>, ha_devices: Vec<SmartHomeDevice>) {
+    for ha in ha_devices {
+        if let Some(existing) = target.iter_mut().find(|d| d.id == ha.id) {
+            // Mantiene eventuale nome/stanza personalizzati localmente dall'utente se presenti
+            existing.state = ha.state;
+            existing.online = ha.online;
+            existing.brightness = ha.brightness;
+            existing.temperature = ha.temperature;
+            existing.target_temperature = ha.target_temperature;
+            existing.power_watts = ha.power_watts;
+            existing.updated_at = ha.updated_at;
+        } else {
+            target.push(ha);
+        }
+    }
+}
+
+fn collect_sorted_rooms(devices: &[SmartHomeDevice]) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for d in devices {
+        if !d.room.trim().is_empty() {
+            set.insert(d.room.trim().to_string());
+        }
+    }
+    set.into_iter().collect()
+}
+
+fn extract_numeric_value(value: &Option<Value>) -> Option<f64> {
+    match value {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn build_ha_service_call(
+    entity_id: &str,
+    domain: &str,
+    kind: &str,
+    command: &str,
+    value: Option<Value>,
+) -> (&'static str, &'static str, Value) {
+    let mut body = json!({ "entity_id": entity_id });
+    match command {
+        "turn_on" => ("homeassistant", "turn_on", body),
+        "turn_off" => ("homeassistant", "turn_off", body),
+        "toggle" => ("homeassistant", "toggle", body),
+        "open" => ("cover", "open_cover", body),
+        "close" => ("cover", "close_cover", body),
+        "lock" => ("lock", "lock", body),
+        "unlock" => ("lock", "unlock", body),
+        "arm" => ("alarm_control_panel", "alarm_arm_away", body),
+        "disarm" => ("alarm_control_panel", "alarm_disarm", body),
+        "set_brightness" => {
+            let pct = extract_numeric_value(&value).unwrap_or(100.0).clamp(0.0, 100.0) as u8;
+            if pct == 0 {
+                ("light", "turn_off", body)
+            } else {
+                body["brightness_pct"] = json!(pct);
+                ("light", "turn_on", body)
+            }
+        }
+        "set_temperature" => {
+            let temp = extract_numeric_value(&value).unwrap_or(21.0).clamp(10.0, 32.0);
+            body["temperature"] = json!(temp);
+            ("climate", "set_temperature", body)
+        }
+        _ => {
+            if domain == "lock" || kind == "lock" {
+                ("lock", "lock", body)
+            } else {
+                ("homeassistant", "toggle", body)
+            }
+        }
+    }
+}
+
+fn apply_optimistic_state(
+    device: &SmartHomeDevice,
+    command: &str,
+    value: Option<Value>,
+) -> SmartHomeDevice {
+    let mut next = device.clone();
+    next.updated_at = now_iso();
+    match command {
+        "turn_on" => {
+            next.state = "on".to_string();
+        }
+        "turn_off" => {
+            next.state = "off".to_string();
+        }
+        "toggle" => {
+            next.state = if next.state == "on" { "off" } else { "on" }.to_string();
+        }
+        "open" => next.state = "open".to_string(),
+        "close" => next.state = "closed".to_string(),
+        "lock" => next.state = "locked".to_string(),
+        "unlock" => next.state = "unlocked".to_string(),
+        "arm" => next.state = "armed_away".to_string(),
+        "disarm" => next.state = "disarmed".to_string(),
+        "set_brightness" => {
+            if let Some(pct) = extract_numeric_value(&value) {
+                let p = pct.clamp(0.0, 100.0).round() as u8;
+                next.brightness = Some(p);
+                next.state = if p == 0 { "off" } else { "on" }.to_string();
+            }
+        }
+        "set_temperature" => {
+            if let Some(t) = extract_numeric_value(&value) {
+                next.target_temperature = Some((t * 10.0).round() / 10.0);
+                next.state = "heat".to_string();
+            }
+        }
+        _ => {}
+    }
+    next
+}
+
+// ============================================================================
+// 6. Test Unitari Offline
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn test_smarthome_config_devices_rooms_and_critical_guardrail() {
+        let root = std::env::temp_dir().join(format!(
+            "atlas_smarthome_test_1_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(1)
+        ));
+        let store = MemoriaStore::new(root.join("store"));
+        let svc = SmartHomeService::new(Client::new());
+
+        let cfg = svc
+            .update_config(
+                &store,
+                &SmartHomeConfigPatch {
+                    enabled: Some(true),
+                    ha_url: Some("http://homeassistant.local:8123/".to_string()),
+                    ha_token: Some("ha-secret-token-123".to_string()),
+                    hue_bridge_ip: Some("192.168.1.42".to_string()),
+                    hue_api_key: Some("hue-key-xyz".to_string()),
+                    require_confirm_critical: Some(true),
+                    auto_refresh_sec: Some(12),
+                },
+            )
+            .expect("aggiornamento config");
+        assert!(cfg.enabled);
+        assert_eq!(cfg.ha_url, "http://homeassistant.local:8123");
+        assert!(cfg.ha_token_saved);
+        assert!(cfg.hue_key_saved);
+        assert_eq!(cfg.hue_bridge_ip, "http://192.168.1.42");
+
+        // Inserisce una luce Shelly e una serratura critica
+        let lamp = svc
+            .upsert_device(
+                &store,
+                SmartHomeDevice {
+                    name: "Luce Salotto".to_string(),
+                    kind: "light".to_string(),
+                    protocol: "shelly".to_string(),
+                    room: "Soggiorno".to_string(),
+                    endpoint_url: Some("http://192.168.1.77".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("upsert luce");
+        assert!(!lamp.is_critical);
+
+        let door = svc
+            .upsert_device(
+                &store,
+                SmartHomeDevice {
+                    name: "Porta Ingresso".to_string(),
+                    kind: "lock".to_string(),
+                    protocol: "home_assistant".to_string(),
+                    room: "Ingresso".to_string(),
+                    entity_id: Some("lock.porta_ingresso".to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("upsert serratura");
+        assert!(door.is_critical);
+
+        // Guardrail: luce normale non genera pending action; serratura/unlock sì
+        let normal_pending = parse_pending_smarthome_action(
+            &store,
+            &json!({ "device_id": lamp.id, "command": "turn_on" }).to_string(),
+        );
+        assert!(normal_pending.is_none());
+
+        let crit_pending = parse_pending_smarthome_action(
+            &store,
+            &json!({ "device_id": door.id, "command": "unlock" }).to_string(),
+        )
+        .expect("azione critica attesa");
+        assert_eq!(crit_pending.kind, "smarthome_command");
+
+        // Scena multi-step salvata e rimovibile
+        let scene = svc
+            .upsert_scene(
+                &store,
+                SmartHomeScene {
+                    name: "Sera Cinema".to_string(),
+                    description: "Abbassa luce salotto".to_string(),
+                    steps: vec![crate::types::SmartHomeSceneStep {
+                        device_id: lamp.id.clone(),
+                        command: "set_brightness".to_string(),
+                        value: Some(json!(25)),
+                    }],
+                    ..Default::default()
+                },
+            )
+            .expect("upsert scena");
+        assert_eq!(scene.id, "scene:sera_cinema");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let state = rt.block_on(svc.get_state(&store));
+        assert_eq!(state.devices.len(), 2);
+        assert_eq!(state.rooms, vec!["Ingresso".to_string(), "Soggiorno".to_string()]);
+        assert_eq!(state.scenes.len(), 1);
+
+        // Verifica supporto auto_refresh_sec = 0 (solo manuale) e ripristino periodico
+        let manual_cfg = svc
+            .update_config(
+                &store,
+                &SmartHomeConfigPatch {
+                    auto_refresh_sec: Some(0),
+                    ..Default::default()
+                },
+            )
+            .expect("config manuale");
+        assert_eq!(manual_cfg.auto_refresh_sec, 0);
+
+        let periodic_cfg = svc
+            .update_config(
+                &store,
+                &SmartHomeConfigPatch {
+                    auto_refresh_sec: Some(30),
+                    ..Default::default()
+                },
+            )
+            .expect("config periodica");
+        assert_eq!(periodic_cfg.auto_refresh_sec, 30);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_parse_home_assistant_states_and_prompt_block() {
+        let ha_json = json!([
+            {
+                "entity_id": "light.soggiorno",
+                "state": "on",
+                "attributes": {
+                    "friendly_name": "Lampada Soggiorno",
+                    "area_name": "Soggiorno",
+                    "brightness": 128
+                }
+            },
+            {
+                "entity_id": "climate.casa",
+                "state": "heat",
+                "attributes": {
+                    "friendly_name": "Termostato Casa",
+                    "area_name": "Corridoio",
+                    "current_temperature": 20.5,
+                    "temperature": 22.0
+                }
+            },
+            {
+                "entity_id": "lock.garage",
+                "state": "locked",
+                "attributes": {
+                    "friendly_name": "Basculante Garage",
+                    "area_name": "Garage"
+                }
+            }
+        ]);
+
+        let devices = parse_home_assistant_states(&ha_json);
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0].brightness, Some(50));
+        assert_eq!(devices[1].temperature, Some(20.5));
+        assert_eq!(devices[1].target_temperature, Some(22.0));
+        assert!(devices[2].is_critical);
+
+        let state = SmartHomeState {
+            config: SmartHomeConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            devices,
+            scenes: vec![SmartHomeScene {
+                id: "scene:buonanotte".to_string(),
+                name: "Buonanotte".to_string(),
+                description: "Spegni tutto".to_string(),
+                steps: vec![],
+                updated_at: String::new(),
+            }],
+            rooms: vec!["Corridoio".into(), "Garage".into(), "Soggiorno".into()],
+            ha_connected: true,
+            ha_error: None,
+            last_sync: None,
+        };
+
+        let prompt = format_smarthome_prompt_block(&state);
+        assert!(prompt.contains("Lampada Soggiorno"));
+        assert!(prompt.contains("lum=50%"));
+        assert!(prompt.contains("Basculante Garage"));
+        assert!(prompt.contains("critico"));
+        assert!(prompt.contains("Buonanotte"));
+    }
+}

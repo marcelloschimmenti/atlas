@@ -5789,3 +5789,286 @@ body.mode-light .workspace-doc-viewer {
 body.mode-light .workspace-doc-pre {
   background: #f8fafc;
 }
+
+/* ========================================================================== */
+/* 24. Fase 9: Domotica & Smart Home                                          */
+/* ========================================================================== */
+
+.smarthome-dialog {
+  max-width: 720px;
+}
+
+.smarthome-body {
+  gap: 12px;
+}
+
+.smarthome-refresh-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.smarthome-refresh-select {
+  min-width: 175px;
+}
+
+.smarthome-sync-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
+.smarthome-err-inline {
+  font-size: 0.76rem;
+  color: #fca5a5;
+}
+
+.smarthome-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 0.82rem;
+  border: 1px solid var(--border-bright);
+  background: rgba(0, 229, 255, 0.08);
+  color: var(--text);
+}
+
+.smarthome-feedback.ok {
+  border-color: rgba(34, 197, 94, 0.5);
+  background: rgba(22, 163, 74, 0.14);
+}
+
+.smarthome-feedback.err {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.smarthome-confirm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: rgba(180, 83, 9, 0.18);
+}
+
+.smarthome-confirm-text {
+  font-size: 0.82rem;
+  color: var(--text);
+}
+
+.smarthome-confirm-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.smarthome-danger-btn {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
+.smarthome-danger-btn:hover {
+  border-color: rgba(248, 113, 113, 0.85);
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.smarthome-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.smarthome-rooms-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.smarthome-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 10px;
+}
+
+.smarthome-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(6, 16, 30, 0.62);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.smarthome-card.active {
+  border-color: rgba(0, 229, 255, 0.55);
+}
+
+.smarthome-card.critical {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.smarthome-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.smarthome-dev-name {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.smarthome-dev-meta {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+.smarthome-state-badge {
+  font-size: 0.72rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.smarthome-state-badge.on {
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #4ade80;
+  background: rgba(20, 83, 45, 0.28);
+}
+
+.smarthome-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.76rem;
+  color: var(--text-dim);
+}
+
+.smarthome-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.smarthome-climate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.smarthome-temp-val {
+  font-family: var(--font-hud);
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--cyan);
+}
+
+.smarthome-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+
+.smarthome-slider-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--cyan);
+}
+
+.smarthome-scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.smarthome-scene-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(6, 16, 30, 0.62);
+}
+
+.smarthome-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.smarthome-form-row .storage-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.smarthome-step-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.smarthome-step-chip button {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  margin-left: 4px;
+  padding: 0 2px;
+}
+
+.smarthome-empty {
+  border-style: dashed;
+}
+
+body.mode-light .smarthome-card,
+body.mode-light .smarthome-scene-card {
+  background: #ffffff;
+}
+
+body.mode-light .smarthome-feedback {
+  background: rgba(14, 165, 233, 0.1);
+}
+
+body.mode-light .smarthome-danger-btn {
+  color: #b91c1c;
+}
+
+body.mode-light .smarthome-err-inline {
+  color: #b91c1c;
+}
+
+@media (max-width: 640px) {
+  .smarthome-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .smarthome-refresh-bar {
+    width: 100%;
+  }
+
+  .smarthome-refresh-select {
+    width: 100%;
+  }
+}

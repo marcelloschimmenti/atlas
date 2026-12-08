@@ -67,6 +67,11 @@ pub struct VaultSecrets {
     pub cloud_sync_passphrase: String,
     #[serde(skip_serializing_if = "is_false")]
     pub cloud_sync_include_keys: bool,
+    // Segreti domotica locali (Home Assistant & Philips Hue Bridge, mai esportati in chiaro)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub home_assistant_token: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hue_api_key: String,
 }
 
 impl VaultSecrets {

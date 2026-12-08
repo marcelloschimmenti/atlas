@@ -441,6 +441,84 @@ app.post("/api/workspace/documents/read", async (req: Request, res: Response) =>
   }
 });
 
+app.get("/api/smarthome/state", async (_req: Request, res: Response) => {
+  try {
+    res.json(await brain.ottieniStatoSmartHome());
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ errore: msg });
+  }
+});
+
+app.post("/api/smarthome/config", (req: Request, res: Response) => {
+  try {
+    res.json(brain.aggiornaConfigSmartHome(req.body || {}));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/smarthome/devices", (req: Request, res: Response) => {
+  try {
+    res.json(brain.salvaDispositivoSmartHome(req.body || {}));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.delete("/api/smarthome/devices/:id", (req: Request, res: Response) => {
+  try {
+    res.json({ ok: brain.rimuoviDispositivoSmartHome(String(req.params.id || "")) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/smarthome/scenes", (req: Request, res: Response) => {
+  try {
+    res.json(brain.salvaScenaSmartHome(req.body || {}));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.delete("/api/smarthome/scenes/:id", (req: Request, res: Response) => {
+  try {
+    res.json({ ok: brain.rimuoviScenaSmartHome(String(req.params.id || "")) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/smarthome/command", async (req: Request, res: Response) => {
+  try {
+    const deviceId = String(req.body?.device_id ?? "").trim();
+    const command = String(req.body?.command ?? "").trim();
+    const value = req.body?.value;
+    const confirmed = Boolean(req.body?.confirmed);
+    res.json(await brain.eseguiComandoSmartHome(deviceId, command, value, confirmed));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/smarthome/scene/run", async (req: Request, res: Response) => {
+  try {
+    const sceneId = String(req.body?.scene_id ?? "").trim();
+    const confirmed = Boolean(req.body?.confirmed);
+    res.json(await brain.eseguiScenaSmartHome(sceneId, confirmed));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
 app.post("/api/chat", async (req: Request, res: Response) => {
   const messaggio = String(req.body?.message ?? "").trim();
   if (!messaggio) {

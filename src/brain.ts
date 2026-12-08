@@ -581,6 +581,8 @@ interface VaultSecretsNode {
   microsoft_email?: string;
   cloud_sync_passphrase?: string;
   cloud_sync_include_keys?: boolean;
+  home_assistant_token?: string;
+  hue_api_key?: string;
 }
 
 function getOrCreateDeviceKeyNode(): Buffer {
@@ -3252,6 +3254,25 @@ async function eseguiAzione(tagAzione: string): Promise<string | null> {
       return err instanceof Error ? err.message : String(err);
     }
   }
+  if (tipo === "DOMOTICA" && argomento) {
+    try {
+      const parsed = JSON.parse(argomento) as Record<string, unknown>;
+      const devId = String(parsed.device_id || parsed.id || parsed.name || "").trim();
+      const command = String(parsed.command || parsed.action || "toggle").trim();
+      const res = await eseguiComandoSmartHome(devId, command, parsed.value, false);
+      return res.message;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+  if (tipo === "DOMOTICA_SCENA" && argomento) {
+    try {
+      const res = await eseguiScenaSmartHome(argomento, false);
+      return res.message;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
   return null;
 }
 
@@ -3675,7 +3696,11 @@ function formattaContestoDispositivoNode(device: DeviceProfile, stats: ReturnTyp
   return righe.join("\n");
 }
 
-function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherData | null | undefined): string {
+function buildSystemInstruction(
+  memoria: MemoriaAtlas,
+  weatherContext: WeatherData | null | undefined,
+  smartHomeBlock = "",
+): string {
   const nomeUtente = ottieniNomeUtente();
   const oraAttuale = formatDateTimeNow();
   const fattiTesto = memoria.fatti.length
@@ -3718,6 +3743,7 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
   const cartelleAutorizzate = allowedDirs.length
     ? allowedDirs.slice(0, 5).join(", ")
     : "Nessuna cartella locale autorizzata.";
+  const sezioneDomotica = smartHomeBlock.trim() ? `${smartHomeBlock.trim()}\n\n` : "";
 
   return (
     `Sei ATLAS, un assistente personale AI elegante, brillante e preciso. ` +
@@ -3727,6 +3753,7 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     `Cartelle locali autorizzate per file/documenti: ${cartelleAutorizzate}\n\n` +
     `POSIZIONE E METEO LOCALE:\n${contestoMeteo}\n\n` +
     `INTEGRAZIONI WORKSPACE:\n${statoWorkspace}\n\n` +
+    `${sezioneDomotica}` +
     `${sezioneAbitudini}` +
     `MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n${fattiTesto}\n\n` +
     `REGOLE DI RAGIONAMENTO:\n` +
@@ -3762,7 +3789,10 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     `  [AZIONE:CALENDARIO_MODIFICA:{"event_id":"id","summary":"Titolo","start":"...","end":"...","location":""}]\n` +
     `  [AZIONE:ATTIVITA_CREA:{"title":"Titolo","notes":"","due":"YYYY-MM-DD"}]\n` +
     `  [AZIONE:ATTIVITA_COMPLETA:{"task_id":"id","title":"Titolo"}]\n` +
-    `  [AZIONE:MAIL_BOZZA:{"to":"email@esempio.com","subject":"Oggetto","body":"Testo bozza"}]\n`
+    `  [AZIONE:MAIL_BOZZA:{"to":"email@esempio.com","subject":"Oggetto","body":"Testo bozza"}]\n` +
+    `- Se l'utente chiede di controllare luci, prese, termostati, tapparelle, serrature, allarmi o scene di casa (per serrature/allarmi o \`unlock\`/\`disarm\` parte sempre conferma in chat), aggiungi alla fine:\n` +
+    `  [AZIONE:DOMOTICA:{"device_id":"id_o_nome","command":"turn_on|turn_off|toggle|set_brightness|set_temperature|open|close|lock|unlock|arm|disarm","value":null}]\n` +
+    `  [AZIONE:DOMOTICA_SCENA:nome_o_id_scena]\n`
   );
 }
 
@@ -3789,7 +3819,8 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
 
   registraInterazioneAbitudiniNode(messaggioUtente);
   const memoria = caricaMemoria();
-  const istruzioniSistema = buildSystemInstruction(memoria, weatherContext);
+  const shBlock = costruisciBloccoPromptSmartHome(await ottieniStatoSmartHome());
+  const istruzioniSistema = buildSystemInstruction(memoria, weatherContext, shBlock);
   const contents: ContentTurn[] = memoria.conversazione.slice(-14).map((msg) => ({
     role: msg.role,
     parts: [{ text: msg.text }],
@@ -3839,7 +3870,9 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
       const actType = (colon === -1 ? azioneEseguita : azioneEseguita.slice(0, colon)).trim().toUpperCase();
       const actArg = colon === -1 ? "" : azioneEseguita.slice(colon + 1).trim();
       const maybePending =
-        parsePendingWorkspaceActionNode(actType, actArg) || parsePendingDeviceActionNode(actType, actArg);
+        parsePendingWorkspaceActionNode(actType, actArg) ||
+        parsePendingDeviceActionNode(actType, actArg) ||
+        (actType === "DOMOTICA" ? parsePendingSmartHomeActionNode(actArg) : null);
       if (maybePending) {
         pendingAction = maybePending;
       } else {
@@ -3916,7 +3949,8 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
 
   registraInterazioneAbitudiniNode(messaggioUtente);
   const memoria = caricaMemoria();
-  const istruzioniSistema = buildSystemInstruction(memoria, weatherContext);
+  const shBlock = costruisciBloccoPromptSmartHome(await ottieniStatoSmartHome());
+  const istruzioniSistema = buildSystemInstruction(memoria, weatherContext, shBlock);
   const contents: ContentTurn[] = memoria.conversazione.slice(-14).map((msg) => ({
     role: msg.role,
     parts: [{ text: msg.text }],
@@ -3996,7 +4030,9 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
       const actType = (colon === -1 ? azioneEseguita : azioneEseguita.slice(0, colon)).trim().toUpperCase();
       const actArg = colon === -1 ? "" : azioneEseguita.slice(colon + 1).trim();
       const maybePending =
-        parsePendingWorkspaceActionNode(actType, actArg) || parsePendingDeviceActionNode(actType, actArg);
+        parsePendingWorkspaceActionNode(actType, actArg) ||
+        parsePendingDeviceActionNode(actType, actArg) ||
+        (actType === "DOMOTICA" ? parsePendingSmartHomeActionNode(actArg) : null);
       if (maybePending) {
         pendingAction = maybePending;
       } else {
@@ -6670,6 +6706,9 @@ export async function eseguiAzioneWorkspace(action: PendingActionNode): Promise<
   if (action?.kind?.startsWith("system_") || action?.kind?.startsWith("file_")) {
     return eseguiAzioneDispositivoConfermata(action);
   }
+  if (action?.kind === "smarthome_command") {
+    return eseguiAzioneSmartHomeConfermata(action);
+  }
   const status = ottieniStatoCloudSync();
   const p = action?.payload || {};
   const requestedProv = String(p.provider || "").trim().toLowerCase();
@@ -8690,5 +8729,804 @@ export async function leggiDocumentoCloud(
     content,
     summary,
     message: truncated ? `Estratti i primi ${maxChars} caratteri dal documento cloud.` : "Documento cloud letto correttamente.",
+  };
+}
+
+// ============================================================================
+// 18. Domotica & Smart Home (Home Assistant + Connettori LAN Diretti — Fase 9)
+// ============================================================================
+
+export interface SmartHomeDeviceNode {
+  id: string;
+  name: string;
+  kind: string;
+  protocol: string;
+  room: string;
+  state: string;
+  online: boolean;
+  controllable: boolean;
+  is_critical: boolean;
+  brightness?: number | null;
+  temperature?: number | null;
+  target_temperature?: number | null;
+  power_watts?: number | null;
+  endpoint_url?: string | null;
+  entity_id?: string | null;
+  webhook_on_url?: string | null;
+  webhook_off_url?: string | null;
+  unit?: string | null;
+  updated_at: string;
+}
+
+export interface SmartHomeSceneStepNode {
+  device_id: string;
+  command: string;
+  value?: unknown;
+}
+
+export interface SmartHomeSceneNode {
+  id: string;
+  name: string;
+  description: string;
+  steps: SmartHomeSceneStepNode[];
+  updated_at: string;
+}
+
+export interface SmartHomeConfigNode {
+  enabled: boolean;
+  ha_url: string;
+  ha_token_saved: boolean;
+  hue_bridge_ip: string;
+  hue_key_saved: boolean;
+  require_confirm_critical: boolean;
+  auto_refresh_sec: number;
+}
+
+export interface SmartHomeConfigPatchNode {
+  enabled?: boolean;
+  ha_url?: string;
+  ha_token?: string;
+  hue_bridge_ip?: string;
+  hue_api_key?: string;
+  require_confirm_critical?: boolean;
+  auto_refresh_sec?: number;
+}
+
+export interface SmartHomeStateNode {
+  config: SmartHomeConfigNode;
+  devices: SmartHomeDeviceNode[];
+  scenes: SmartHomeSceneNode[];
+  rooms: string[];
+  ha_connected: boolean;
+  ha_error: string | null;
+  last_sync: string | null;
+}
+
+export interface SmartHomeCommandResultNode {
+  ok: boolean;
+  message: string;
+  device?: SmartHomeDeviceNode | null;
+  executed_steps: number;
+}
+
+interface SmartHomeStoredConfigNode {
+  enabled: boolean;
+  ha_url: string;
+  hue_bridge_ip: string;
+  require_confirm_critical: boolean;
+  auto_refresh_sec: number;
+}
+
+function getDefaultSmartHomeStoredNode(): SmartHomeStoredConfigNode {
+  return {
+    enabled: false,
+    ha_url: "",
+    hue_bridge_ip: "",
+    require_confirm_critical: true,
+    auto_refresh_sec: 15,
+  };
+}
+
+function normalizeRefreshSecNode(sec: unknown, fallback = 15): number {
+  if (typeof sec !== "number" || Number.isNaN(sec)) return fallback;
+  const rounded = Math.round(sec);
+  if (rounded <= 0) return 0;
+  return Math.min(3600, Math.max(5, rounded));
+}
+
+function loadSmartHomeMetaNode(): {
+  cfg: SmartHomeStoredConfigNode;
+  devices: SmartHomeDeviceNode[];
+  scenes: SmartHomeSceneNode[];
+} {
+  const mem = caricaMemoria() as unknown as Record<string, unknown>;
+  const rawCfg = (mem.smarthome_config as Partial<SmartHomeStoredConfigNode>) || {};
+  const def = getDefaultSmartHomeStoredNode();
+  return {
+    cfg: {
+      enabled: rawCfg.enabled ?? def.enabled,
+      ha_url: String(rawCfg.ha_url || "").trim().replace(/\/+$/, ""),
+      hue_bridge_ip: normalizeSmartHomeHostNode(String(rawCfg.hue_bridge_ip || "")),
+      require_confirm_critical: rawCfg.require_confirm_critical ?? def.require_confirm_critical,
+      auto_refresh_sec:
+        rawCfg.auto_refresh_sec === undefined
+          ? def.auto_refresh_sec
+          : normalizeRefreshSecNode(rawCfg.auto_refresh_sec, def.auto_refresh_sec),
+    },
+    devices: Array.isArray(mem.smarthome_devices) ? (mem.smarthome_devices as SmartHomeDeviceNode[]) : [],
+    scenes: Array.isArray(mem.smarthome_scenes) ? (mem.smarthome_scenes as SmartHomeSceneNode[]) : [],
+  };
+}
+
+function saveSmartHomeMetaNode(patch: {
+  cfg?: SmartHomeStoredConfigNode;
+  devices?: SmartHomeDeviceNode[];
+  scenes?: SmartHomeSceneNode[];
+}): void {
+  const mem = caricaMemoria() as unknown as Record<string, unknown>;
+  if (patch.cfg) mem.smarthome_config = patch.cfg;
+  if (patch.devices) mem.smarthome_devices = patch.devices;
+  if (patch.scenes) mem.smarthome_scenes = patch.scenes;
+  salvaMemoria(mem as unknown as MemoriaAtlas);
+}
+
+function normalizeSmartHomeHostNode(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  return trimmed.startsWith("http://") || trimmed.startsWith("https://") ? trimmed : `http://${trimmed}`;
+}
+
+function slugifySmartHomeNode(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function normalizeDeviceKindNode(raw: string): string {
+  const k = raw.trim().toLowerCase();
+  if (k === "luce") return "light";
+  if (k === "interruttore") return "switch";
+  if (k === "presa") return "plug";
+  if (k === "termostato" || k === "clima") return "climate";
+  if (k === "tapparella") return "cover";
+  if (k === "ventilatore") return "fan";
+  if (k === "serratura") return "lock";
+  if (k === "allarme") return "alarm";
+  if (k === "sensore") return "sensor";
+  if (k === "scena") return "scene";
+  if (["light", "switch", "plug", "climate", "cover", "fan", "lock", "alarm", "sensor", "scene", "media"].includes(k)) {
+    return k;
+  }
+  return "switch";
+}
+
+function normalizeSmartHomeCommandNode(raw: string): string {
+  const c = raw.trim().toLowerCase();
+  if (["on", "accendi", "turn_on"].includes(c)) return "turn_on";
+  if (["off", "spegni", "turn_off"].includes(c)) return "turn_off";
+  if (["toggle", "inverti", "commuta"].includes(c)) return "toggle";
+  if (["brightness", "set_brightness", "luminosita"].includes(c)) return "set_brightness";
+  if (["temp", "set_temperature", "temperatura"].includes(c)) return "set_temperature";
+  if (["open", "apri"].includes(c)) return "open";
+  if (["close", "chiudi"].includes(c)) return "close";
+  if (["lock", "blocca"].includes(c)) return "lock";
+  if (["unlock", "sblocca"].includes(c)) return "unlock";
+  if (["arm", "arma"].includes(c)) return "arm";
+  if (["disarm", "disarma"].includes(c)) return "disarm";
+  return c;
+}
+
+function isCriticalSmartHomeCommandNode(device: SmartHomeDeviceNode, cmd: string): boolean {
+  return (
+    device.is_critical ||
+    device.kind === "lock" ||
+    device.kind === "alarm" ||
+    ["unlock", "disarm", "arm"].includes(cmd)
+  );
+}
+
+function findSmartHomeDeviceNode(devices: SmartHomeDeviceNode[], query: string): SmartHomeDeviceNode | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  return (
+    devices.find(
+      (d) =>
+        d.id.toLowerCase() === q ||
+        String(d.entity_id || "").toLowerCase() === q ||
+        d.name.toLowerCase() === q,
+    ) ||
+    devices.find((d) => d.name.toLowerCase().includes(q)) ||
+    null
+  );
+}
+
+function parseHomeAssistantStatesNode(raw: unknown): SmartHomeDeviceNode[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SmartHomeDeviceNode[] = [];
+  for (const item of raw as Array<Record<string, unknown>>) {
+    const entityId = String(item.entity_id || "").trim();
+    if (!entityId) continue;
+    const domain = entityId.split(".")[0] || "";
+    const domainMap: Record<string, string> = {
+      light: "light",
+      switch: "switch",
+      input_boolean: "switch",
+      climate: "climate",
+      cover: "cover",
+      fan: "fan",
+      lock: "lock",
+      alarm_control_panel: "alarm",
+      sensor: "sensor",
+      binary_sensor: "sensor",
+      media_player: "media",
+      scene: "scene",
+      script: "scene",
+    };
+    const kind = domainMap[domain];
+    if (!kind) continue;
+
+    const attrs = (item.attributes as Record<string, unknown>) || {};
+    const stateRaw = String(item.state || "unknown").trim();
+    const online = stateRaw !== "unavailable" && stateRaw !== "unknown";
+    const name = String(attrs.friendly_name || "").trim() || entityId;
+    const room = String(attrs.area_name || attrs.room || "").trim() || "Home Assistant";
+    const brightness =
+      typeof attrs.brightness === "number"
+        ? Math.min(100, Math.max(0, Math.round((attrs.brightness / 255) * 100)))
+        : null;
+    const dc = String(attrs.device_class || "");
+    const temperature =
+      typeof attrs.current_temperature === "number"
+        ? attrs.current_temperature
+        : dc === "temperature" && !Number.isNaN(Number(stateRaw))
+          ? Number(stateRaw)
+          : null;
+    const targetTemp = typeof attrs.temperature === "number" ? attrs.temperature : null;
+    const powerW =
+      typeof attrs.current_power_w === "number"
+        ? attrs.current_power_w
+        : typeof attrs.power === "number"
+          ? attrs.power
+          : null;
+    const isCritical =
+      kind === "lock" || kind === "alarm" || ["lock", "garage_door", "door"].includes(dc);
+
+    out.push({
+      id: `ha:${entityId}`,
+      name,
+      kind,
+      protocol: "home_assistant",
+      room,
+      state: stateRaw,
+      online,
+      controllable: kind !== "sensor",
+      is_critical: isCritical,
+      brightness,
+      temperature,
+      target_temperature: targetTemp,
+      power_watts: powerW,
+      endpoint_url: null,
+      entity_id: entityId,
+      webhook_on_url: null,
+      webhook_off_url: null,
+      unit: attrs.unit_of_measurement ? String(attrs.unit_of_measurement) : null,
+      updated_at: String(item.last_updated || new Date().toISOString()),
+    });
+  }
+  return out;
+}
+
+function applyOptimisticSmartHomeStateNode(
+  device: SmartHomeDeviceNode,
+  command: string,
+  value?: unknown,
+): SmartHomeDeviceNode {
+  const next: SmartHomeDeviceNode = { ...device, updated_at: new Date().toISOString() };
+  const num = typeof value === "number" ? value : Number(value);
+  if (command === "turn_on") next.state = "on";
+  else if (command === "turn_off") next.state = "off";
+  else if (command === "toggle") next.state = next.state === "on" ? "off" : "on";
+  else if (command === "open") next.state = "open";
+  else if (command === "close") next.state = "closed";
+  else if (command === "lock") next.state = "locked";
+  else if (command === "unlock") next.state = "unlocked";
+  else if (command === "arm") next.state = "armed_away";
+  else if (command === "disarm") next.state = "disarmed";
+  else if (command === "set_brightness" && !Number.isNaN(num)) {
+    const pct = Math.min(100, Math.max(0, Math.round(num)));
+    next.brightness = pct;
+    next.state = pct === 0 ? "off" : "on";
+  } else if (command === "set_temperature" && !Number.isNaN(num)) {
+    next.target_temperature = Math.round(num * 10) / 10;
+    next.state = "heat";
+  }
+  return next;
+}
+
+/** Restituisce la configurazione pubblica domotica (senza esporre i token cifrati nel Vault). */
+export function ottieniConfigSmartHome(): SmartHomeConfigNode {
+  const { cfg } = loadSmartHomeMetaNode();
+  const vault = loadVaultSecretsNode();
+  return {
+    enabled: cfg.enabled,
+    ha_url: cfg.ha_url,
+    ha_token_saved: Boolean(vault.home_assistant_token?.trim()),
+    hue_bridge_ip: cfg.hue_bridge_ip,
+    hue_key_saved: Boolean(vault.hue_api_key?.trim()),
+    require_confirm_critical: cfg.require_confirm_critical,
+    auto_refresh_sec: cfg.auto_refresh_sec,
+  };
+}
+
+/** Aggiorna preferenze domotica e salva eventuali segreti Home Assistant / Hue nel Vault AES-GCM. */
+export function aggiornaConfigSmartHome(patch: SmartHomeConfigPatchNode): SmartHomeConfigNode {
+  const { cfg } = loadSmartHomeMetaNode();
+  if (typeof patch.enabled === "boolean") cfg.enabled = patch.enabled;
+  if (typeof patch.ha_url === "string") cfg.ha_url = patch.ha_url.trim().replace(/\/+$/, "");
+  if (typeof patch.hue_bridge_ip === "string") cfg.hue_bridge_ip = normalizeSmartHomeHostNode(patch.hue_bridge_ip);
+  if (typeof patch.require_confirm_critical === "boolean") cfg.require_confirm_critical = patch.require_confirm_critical;
+  if (typeof patch.auto_refresh_sec === "number") {
+    cfg.auto_refresh_sec = normalizeRefreshSecNode(patch.auto_refresh_sec, 15);
+  }
+
+  if (typeof patch.ha_token === "string" || typeof patch.hue_api_key === "string") {
+    const vault = loadVaultSecretsNode();
+    if (typeof patch.ha_token === "string") vault.home_assistant_token = patch.ha_token.trim();
+    if (typeof patch.hue_api_key === "string") vault.hue_api_key = patch.hue_api_key.trim();
+    writeVaultFileNode(vault);
+  }
+
+  saveSmartHomeMetaNode({ cfg });
+  return ottieniConfigSmartHome();
+}
+
+/** Salva o aggiorna un dispositivo domotico locale. */
+export function salvaDispositivoSmartHome(raw: Partial<SmartHomeDeviceNode>): SmartHomeDeviceNode {
+  const name = String(raw.name || "").trim();
+  if (!name) throw new Error("Inserisci un nome valido per il dispositivo.");
+  const { devices } = loadSmartHomeMetaNode();
+  const protocol = String(raw.protocol || "webhook").trim().toLowerCase();
+  const kind = normalizeDeviceKindNode(String(raw.kind || "switch"));
+  const entityId = String(raw.entity_id || "").trim() || null;
+  const id =
+    String(raw.id || "").trim() ||
+    (protocol === "home_assistant" && entityId ? `ha:${entityId}` : `${protocol}:${slugifySmartHomeNode(name)}`);
+
+  const item: SmartHomeDeviceNode = {
+    id,
+    name,
+    kind,
+    protocol,
+    room: String(raw.room || "").trim() || "Casa",
+    state: String(raw.state || "off").trim() || "off",
+    online: true,
+    controllable: kind !== "sensor",
+    is_critical: Boolean(raw.is_critical) || kind === "lock" || kind === "alarm",
+    brightness: raw.brightness ?? null,
+    temperature: raw.temperature ?? null,
+    target_temperature: raw.target_temperature ?? null,
+    power_watts: raw.power_watts ?? null,
+    endpoint_url: String(raw.endpoint_url || "").trim() || null,
+    entity_id: entityId,
+    webhook_on_url: String(raw.webhook_on_url || "").trim() || null,
+    webhook_off_url: String(raw.webhook_off_url || "").trim() || null,
+    unit: String(raw.unit || "").trim() || null,
+    updated_at: new Date().toISOString(),
+  };
+
+  const idx = devices.findIndex((d) => d.id === id);
+  if (idx >= 0) devices[idx] = item;
+  else devices.push(item);
+  saveSmartHomeMetaNode({ devices });
+  return item;
+}
+
+/** Rimuove un dispositivo domotico locale dall'archivio. */
+export function rimuoviDispositivoSmartHome(deviceId: string): boolean {
+  const { devices } = loadSmartHomeMetaNode();
+  const filtered = devices.filter((d) => d.id !== deviceId.trim());
+  if (filtered.length !== devices.length) {
+    saveSmartHomeMetaNode({ devices: filtered });
+    return true;
+  }
+  return false;
+}
+
+/** Salva o aggiorna una scena/routine domotica multi-step. */
+export function salvaScenaSmartHome(raw: Partial<SmartHomeSceneNode>): SmartHomeSceneNode {
+  const name = String(raw.name || "").trim();
+  if (!name) throw new Error("Inserisci un nome per la scena domotica.");
+  const { scenes } = loadSmartHomeMetaNode();
+  const id = String(raw.id || "").trim() || `scene:${slugifySmartHomeNode(name)}`;
+  const steps = Array.isArray(raw.steps)
+    ? raw.steps.filter((s) => String(s.device_id || "").trim() && String(s.command || "").trim())
+    : [];
+  const item: SmartHomeSceneNode = {
+    id,
+    name,
+    description: String(raw.description || "").trim(),
+    steps,
+    updated_at: new Date().toISOString(),
+  };
+  const idx = scenes.findIndex((s) => s.id === id);
+  if (idx >= 0) scenes[idx] = item;
+  else scenes.push(item);
+  saveSmartHomeMetaNode({ scenes });
+  return item;
+}
+
+/** Rimuove una scena domotica salvata. */
+export function rimuoviScenaSmartHome(sceneId: string): boolean {
+  const { scenes } = loadSmartHomeMetaNode();
+  const filtered = scenes.filter((s) => s.id !== sceneId.trim());
+  if (filtered.length !== scenes.length) {
+    saveSmartHomeMetaNode({ scenes: filtered });
+    return true;
+  }
+  return false;
+}
+
+/** Recupera stato completo domotica (Home Assistant + Hue Bridge + dispositivi locali + scene). */
+export async function ottieniStatoSmartHome(): Promise<SmartHomeStateNode> {
+  const config = ottieniConfigSmartHome();
+  const vault = loadVaultSecretsNode();
+  const { devices: custom, scenes } = loadSmartHomeMetaNode();
+  const devices: SmartHomeDeviceNode[] = [...custom];
+  let haConnected = false;
+  let haError: string | null = null;
+
+  if (config.enabled && config.ha_url && vault.home_assistant_token?.trim()) {
+    try {
+      const resp = await fetch(`${config.ha_url}/api/states`, {
+        headers: { Authorization: `Bearer ${vault.home_assistant_token.trim()}` },
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (!resp.ok) {
+        haError = `Home Assistant HTTP ${resp.status}`;
+      } else {
+        const haDevices = parseHomeAssistantStatesNode(await resp.json());
+        haConnected = true;
+        for (const ha of haDevices) {
+          const ex = devices.find((d) => d.id === ha.id);
+          if (ex) {
+            ex.state = ha.state;
+            ex.online = ha.online;
+            ex.brightness = ha.brightness;
+            ex.temperature = ha.temperature;
+            ex.target_temperature = ha.target_temperature;
+            ex.power_watts = ha.power_watts;
+            ex.updated_at = ha.updated_at;
+          } else {
+            devices.push(ha);
+          }
+        }
+      }
+    } catch (err) {
+      haError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  if (config.enabled && config.hue_bridge_ip && vault.hue_api_key?.trim()) {
+    try {
+      const resp = await fetch(`${config.hue_bridge_ip}/api/${vault.hue_api_key.trim()}/lights`, {
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (resp.ok) {
+        const map = (await resp.json()) as Record<string, Record<string, unknown>>;
+        for (const [lightNum, entry] of Object.entries(map || {})) {
+          const st = (entry.state as Record<string, unknown>) || {};
+          const bri = typeof st.bri === "number" ? Math.round((st.bri / 254) * 100) : null;
+          const id = `hue:${lightNum}`;
+          const ex = devices.find((d) => d.id === id);
+          if (ex) {
+            ex.state = st.on ? "on" : "off";
+            ex.online = st.reachable !== false;
+            ex.brightness = bri;
+            ex.updated_at = new Date().toISOString();
+          } else {
+            devices.push({
+              id,
+              name: String(entry.name || "Luce Hue"),
+              kind: "light",
+              protocol: "hue",
+              room: "Philips Hue",
+              state: st.on ? "on" : "off",
+              online: st.reachable !== false,
+              controllable: true,
+              is_critical: false,
+              brightness: bri,
+              endpoint_url: config.hue_bridge_ip,
+              entity_id: lightNum,
+              updated_at: new Date().toISOString(),
+            });
+          }
+        }
+      }
+    } catch { }
+  }
+
+  devices.sort((a, b) => a.room.localeCompare(b.room) || a.name.localeCompare(b.name));
+  const rooms = Array.from(new Set(devices.map((d) => d.room.trim()).filter(Boolean))).sort();
+
+  return {
+    config,
+    devices,
+    scenes,
+    rooms,
+    ha_connected: haConnected,
+    ha_error: haError,
+    last_sync: new Date().toISOString(),
+  };
+}
+
+/** Costruisce il blocco testuale sintetico della casa da iniettare nel prompt AI. */
+export function costruisciBloccoPromptSmartHome(state: SmartHomeStateNode): string {
+  if (!state.config.enabled && state.devices.length === 0 && state.scenes.length === 0) return "";
+  const lines: string[] = ["DOMOTICA & CASA SMART (stato attuale):"];
+  if (state.devices.length > 0) {
+    for (const dev of state.devices.slice(0, 24)) {
+      const parts = [`stato=${dev.state}`];
+      if (typeof dev.brightness === "number") parts.push(`lum=${dev.brightness}%`);
+      if (typeof dev.temperature === "number") parts.push(`temp=${dev.temperature.toFixed(1)}°C`);
+      if (typeof dev.target_temperature === "number") parts.push(`target=${dev.target_temperature.toFixed(1)}°C`);
+      if (dev.is_critical) parts.push("critico");
+      lines.push(`- [${dev.kind}] ${dev.name} (${dev.protocol}, stanza: ${dev.room}, id: ${dev.id}): ${parts.join(", ")}`);
+    }
+  } else {
+    lines.push("- Nessun dispositivo configurato al momento.");
+  }
+  if (state.scenes.length > 0) {
+    lines.push(`Scene disponibili: ${state.scenes.slice(0, 12).map((s) => `${s.name} (id:${s.id})`).join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
+function parsePendingSmartHomeActionNode(payloadRaw: string): PendingActionNode | null {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(payloadRaw.trim()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const deviceRef = String(parsed.device_id || parsed.id || parsed.name || "").trim();
+  const cmd = normalizeSmartHomeCommandNode(String(parsed.command || parsed.action || ""));
+  if (!deviceRef || !cmd) return null;
+
+  const { cfg, devices } = loadSmartHomeMetaNode();
+  if (!cfg.require_confirm_critical) return null;
+
+  const matched = findSmartHomeDeviceNode(devices, deviceRef);
+  const low = deviceRef.toLowerCase();
+  const isCrit = matched
+    ? isCriticalSmartHomeCommandNode(matched, cmd)
+    : low.includes("lock.") || low.includes("alarm") || low.includes("serratura") || low.includes("allarme") || ["unlock", "disarm", "arm"].includes(cmd);
+
+  if (!isCrit) return null;
+  const displayName = matched ? matched.name : deviceRef;
+  const devId = matched ? matched.id : deviceRef;
+  return {
+    id: `smarthome-${Date.now()}`,
+    kind: "smarthome_command",
+    title: `Conferma azione critica domotica: ${displayName}`,
+    summary: `Comando '${cmd}' su '${displayName}' (${devId}).`,
+    payload: { device_id: devId, command: cmd, value: parsed.value ?? null },
+  };
+}
+
+/** Esegue un comando domotico su Home Assistant o connettore LAN locale. */
+export async function eseguiComandoSmartHome(
+  deviceId: string,
+  command: string,
+  value?: unknown,
+  confirmed = false,
+): Promise<SmartHomeCommandResultNode> {
+  const st = await ottieniStatoSmartHome();
+  const device = findSmartHomeDeviceNode(st.devices, deviceId);
+  if (!device) throw new Error(`Dispositivo domotico non trovato: '${deviceId}'.`);
+
+  const normCmd = normalizeSmartHomeCommandNode(command);
+  if (st.config.require_confirm_critical && isCriticalSmartHomeCommandNode(device, normCmd) && !confirmed) {
+    throw new Error(`Azione critica su '${device.name}' ('${normCmd}'): richiede conferma esplicita.`);
+  }
+
+  const vault = loadVaultSecretsNode();
+  const num = typeof value === "number" ? value : Number(value);
+
+  if (device.protocol === "home_assistant") {
+    const haToken = vault.home_assistant_token?.trim() || "";
+    if (!st.config.ha_url || !haToken) {
+      throw new Error("Configura URL e Long-Lived Token di Home Assistant nel pannello Casa.");
+    }
+    const entityId = device.entity_id || device.id.replace(/^ha:/, "");
+    const domain = entityId.split(".")[0] || "homeassistant";
+    let svcDomain = "homeassistant";
+    let svcName = "toggle";
+    const body: Record<string, unknown> = { entity_id: entityId };
+    if (normCmd === "turn_on") svcName = "turn_on";
+    else if (normCmd === "turn_off") svcName = "turn_off";
+    else if (normCmd === "open") {
+      svcDomain = "cover";
+      svcName = "open_cover";
+    } else if (normCmd === "close") {
+      svcDomain = "cover";
+      svcName = "close_cover";
+    } else if (normCmd === "lock") {
+      svcDomain = "lock";
+      svcName = "lock";
+    } else if (normCmd === "unlock") {
+      svcDomain = "lock";
+      svcName = "unlock";
+    } else if (normCmd === "arm") {
+      svcDomain = "alarm_control_panel";
+      svcName = "alarm_arm_away";
+    } else if (normCmd === "disarm") {
+      svcDomain = "alarm_control_panel";
+      svcName = "alarm_disarm";
+    } else if (normCmd === "set_brightness") {
+      const pct = Number.isNaN(num) ? 100 : Math.min(100, Math.max(0, Math.round(num)));
+      svcDomain = "light";
+      svcName = pct === 0 ? "turn_off" : "turn_on";
+      if (pct > 0) body.brightness_pct = pct;
+    } else if (normCmd === "set_temperature") {
+      svcDomain = "climate";
+      svcName = "set_temperature";
+      body.temperature = Number.isNaN(num) ? 21 : Math.min(32, Math.max(10, num));
+    } else if (domain === "lock") {
+      svcDomain = "lock";
+      svcName = "lock";
+    }
+
+    const resp = await fetch(`${st.config.ha_url}/api/services/${svcDomain}/${svcName}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${haToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!resp.ok) throw new Error(`Home Assistant ha rifiutato il comando (HTTP ${resp.status}).`);
+  } else if (device.protocol === "shelly") {
+    const base = String(device.endpoint_url || "").trim().replace(/\/+$/, "");
+    if (!base) throw new Error("Dispositivo Shelly privo di endpoint URL.");
+    const turnOn = normCmd === "toggle" ? device.state !== "on" : !["turn_off", "off", "close"].includes(normCmd);
+    let ok = false;
+    try {
+      const r2 = await fetch(`${base}/rpc/Switch.Set`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: 0, on: turnOn }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      ok = r2.ok;
+    } catch { }
+    if (!ok) {
+      const r1 = await fetch(`${base}/relay/0?turn=${turnOn ? "on" : "off"}`, { signal: AbortSignal.timeout(5_000) });
+      ok = r1.ok;
+    }
+    if (!ok) throw new Error("Il dispositivo Shelly non ha risposto positivamente.");
+  } else if (device.protocol === "hue") {
+    const base = normalizeSmartHomeHostNode(device.endpoint_url || st.config.hue_bridge_ip);
+    const key = vault.hue_api_key?.trim() || "";
+    if (!base || !key) throw new Error("Configura IP Bridge Hue e API Key Hue nelle impostazioni Domotica.");
+    const lightId = String(device.entity_id || "1").replace(/^hue:/, "");
+    const payload: Record<string, unknown> = {};
+    if (normCmd === "turn_off") payload.on = false;
+    else if (normCmd === "toggle") payload.on = device.state !== "on";
+    else if (normCmd === "set_brightness") {
+      const pct = Number.isNaN(num) ? 100 : Math.min(100, Math.max(0, num));
+      payload.on = pct > 0;
+      if (pct > 0) payload.bri = Math.max(1, Math.round((pct / 100) * 254));
+    } else payload.on = true;
+    const resp = await fetch(`${base}/api/${key}/lights/${lightId}/state`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!resp.ok) throw new Error(`Philips Hue Bridge HTTP ${resp.status}.`);
+  } else if (device.protocol === "wled") {
+    const base = String(device.endpoint_url || "").trim().replace(/\/+$/, "");
+    if (!base) throw new Error("URL WLED mancante.");
+    const body: Record<string, unknown> = {};
+    if (normCmd === "turn_off") body.on = false;
+    else if (normCmd === "toggle") body.on = device.state !== "on";
+    else if (normCmd === "set_brightness") {
+      const pct = Number.isNaN(num) ? 80 : Math.min(100, Math.max(0, num));
+      body.on = pct > 0;
+      body.bri = Math.round((pct / 100) * 255);
+    } else body.on = true;
+    const resp = await fetch(`${base}/json/state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!resp.ok) throw new Error(`WLED HTTP ${resp.status}.`);
+  } else if (device.protocol === "tasmota") {
+    const base = String(device.endpoint_url || "").trim().replace(/\/+$/, "");
+    if (!base) throw new Error("URL Tasmota mancante.");
+    let cmnd = "Power%20Toggle";
+    if (normCmd === "turn_on") cmnd = "Power%20On";
+    else if (normCmd === "turn_off") cmnd = "Power%20Off";
+    else if (normCmd === "set_brightness") {
+      const pct = Number.isNaN(num) ? 100 : Math.min(100, Math.max(0, Math.round(num)));
+      cmnd = `Dimmer%20${pct}`;
+    }
+    const resp = await fetch(`${base}/cm?cmnd=${cmnd}`, { signal: AbortSignal.timeout(5_000) });
+    if (!resp.ok) throw new Error(`Tasmota HTTP ${resp.status}.`);
+  } else {
+    const turnOn = normCmd === "toggle" ? device.state !== "on" : ["turn_on", "on", "open", "unlock", "arm"].includes(normCmd);
+    const targetUrl = (turnOn ? device.webhook_on_url : device.webhook_off_url) || device.endpoint_url || "";
+    if (!targetUrl.trim()) throw new Error("URL Webhook non configurato.");
+    const resp = await fetch(targetUrl.trim(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device_id: device.id, name: device.name, command: normCmd, value }),
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!resp.ok) throw new Error(`Webhook HTTP ${resp.status}.`);
+  }
+
+  const updated = applyOptimisticSmartHomeStateNode(device, normCmd, value);
+  const { devices } = loadSmartHomeMetaNode();
+  const idx = devices.findIndex((d) => d.id === updated.id);
+  if (idx >= 0) {
+    devices[idx] = updated;
+    saveSmartHomeMetaNode({ devices });
+  }
+
+  return {
+    ok: true,
+    message: `${updated.name}: comando '${normCmd}' eseguito (${updated.state}).`,
+    device: updated,
+    executed_steps: 1,
+  };
+}
+
+/** Esegue in sequenza i passi di una scena domotica salvata. */
+export async function eseguiScenaSmartHome(
+  sceneIdOrName: string,
+  confirmed = false,
+): Promise<SmartHomeCommandResultNode> {
+  const { scenes } = loadSmartHomeMetaNode();
+  const q = sceneIdOrName.trim().toLowerCase();
+  const scene = scenes.find((s) => s.id.toLowerCase() === q || s.name.toLowerCase() === q);
+  if (!scene) throw new Error(`Scena domotica non trovata: '${sceneIdOrName}'.`);
+
+  let executed = 0;
+  const errors: string[] = [];
+  for (const step of scene.steps) {
+    try {
+      await eseguiComandoSmartHome(step.device_id, step.command, step.value, confirmed);
+      executed += 1;
+    } catch (err) {
+      errors.push(`${step.device_id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (executed === 0 && errors.length > 0) {
+    throw new Error(`Scena '${scene.name}' non eseguita: ${errors.join("; ")}`);
+  }
+  const suffix = errors.length > 0 ? ` (avvisi: ${errors.join("; ")})` : "";
+  return {
+    ok: true,
+    message: `Scena '${scene.name}' completata (${executed}/${scene.steps.length} passaggi)${suffix}.`,
+    device: null,
+    executed_steps: executed,
+  };
+}
+
+async function eseguiAzioneSmartHomeConfermata(action: PendingActionNode): Promise<WorkspaceActionResultNode> {
+  const p = action.payload || {};
+  const res = await eseguiComandoSmartHome(
+    String(p.device_id || ""),
+    String(p.command || ""),
+    p.value,
+    true,
+  );
+  return {
+    ok: res.ok,
+    kind: action.kind,
+    message: res.message,
+    item_id: res.device?.id,
   };
 }

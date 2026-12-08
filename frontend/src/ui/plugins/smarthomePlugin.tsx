@@ -1,0 +1,1148 @@
+/**
+ * ATLAS HUD Plugin - Modale Casa & Domotica (`SMARTHOME`)
+ *
+ * Controlla dispositivi domestici via Home Assistant REST API e connettori
+ * LAN diretti gratuiti (Shelly, Philips Hue Bridge, WLED, Tasmota, Webhook).
+ * Uniformato al design system HUD di ATLAS (Workspace / Briefing), con
+ * aggiornamento manuale tramite tasto `Aggiorna` e schedulazione periodica automatica.
+ */
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
+import { getTransport } from "../../core/transport";
+import type {
+  SmartHomeDevice,
+  SmartHomeScene,
+  SmartHomeSceneStep,
+  SmartHomeState,
+} from "../../core/types";
+import { DraggableModal } from "../components/DraggableModal";
+import { IconHome } from "../icons";
+
+// ============================================================================
+// 1. Etichette, Opzioni Schedulazione & Helper Puri
+// ============================================================================
+
+const KIND_LABELS: Record<string, string> = {
+  light: "Luce",
+  switch: "Interruttore",
+  plug: "Presa",
+  climate: "Clima",
+  cover: "Tapparella",
+  fan: "Ventola",
+  lock: "Serratura",
+  alarm: "Allarme",
+  sensor: "Sensore",
+  scene: "Scena",
+  media: "Media",
+};
+
+const PROTOCOL_LABELS: Record<string, string> = {
+  home_assistant: "Home Assistant",
+  shelly: "Shelly LAN",
+  hue: "Philips Hue",
+  wled: "WLED",
+  tasmota: "Tasmota",
+  webhook: "Webhook",
+};
+
+const SMARTHOME_REFRESH_OPTIONS: Array<{ value: number; label: string; shortLabel: string }> = [
+  { value: 0, label: "Solo manuale (tasto Aggiorna)", shortLabel: "Solo manuale" },
+  { value: 10, label: "Ogni 10 secondi", shortLabel: "Auto ogni 10s" },
+  { value: 15, label: "Ogni 15 secondi", shortLabel: "Auto ogni 15s" },
+  { value: 30, label: "Ogni 30 secondi", shortLabel: "Auto ogni 30s" },
+  { value: 60, label: "Ogni 1 minuto", shortLabel: "Auto ogni 1 min" },
+  { value: 300, label: "Ogni 5 minuti", shortLabel: "Auto ogni 5 min" },
+  { value: 900, label: "Ogni 15 minuti", shortLabel: "Auto ogni 15 min" },
+];
+
+function isDeviceActive(dev: SmartHomeDevice): boolean {
+  const s = dev.state.toLowerCase();
+  return (
+    s === "on" ||
+    s === "open" ||
+    s === "heat" ||
+    s === "cool" ||
+    s === "unlocked" ||
+    s.startsWith("armed") ||
+    s === "playing"
+  );
+}
+
+function formatStateLabel(dev: SmartHomeDevice): string {
+  const s = dev.state.toLowerCase();
+  if (s === "on") return "Acceso";
+  if (s === "off") return "Spento";
+  if (s === "open") return "Aperto";
+  if (s === "closed") return "Chiuso";
+  if (s === "locked") return "Bloccata";
+  if (s === "unlocked") return "Sbloccata";
+  if (s.startsWith("armed")) return "Inserito";
+  if (s === "disarmed") return "Disinserito";
+  if (s === "unavailable" || s === "unknown") return "Non raggiungibile";
+  return dev.unit ? `${dev.state} ${dev.unit}` : dev.state;
+}
+
+function formatSyncTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("it-IT", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function describeRefreshSchedule(sec: number): string {
+  if (sec <= 0) return "Solo manuale";
+  const preset = SMARTHOME_REFRESH_OPTIONS.find((opt) => opt.value === sec);
+  if (preset) return preset.shortLabel;
+  if (sec >= 60 && sec % 60 === 0) return `Auto ogni ${sec / 60} min`;
+  return `Auto ogni ${sec}s`;
+}
+
+// ============================================================================
+// 2. Componente Modale Domotica (`SMARTHOME`)
+// ============================================================================
+
+function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  const [tab, setTab] = useState<"dashboard" | "scenes" | "setup">("dashboard");
+  const [state, setState] = useState<SmartHomeState | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState("");
+  const [selectedRoom, setSelectedRoom] = useState("Tutte");
+  const [feedback, setFeedback] = useState("");
+  const [feedbackKind, setFeedbackKind] = useState<"ok" | "err" | "info">("info");
+
+  // Conferma esplicita inline per comandi/scene su dispositivi critici (lock/alarm)
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    type: "device" | "scene";
+    id: string;
+    label: string;
+    command: string;
+    value?: unknown;
+  } | null>(null);
+
+  // Stato form configurazione hub (Home Assistant + Hue Bridge) e schedulazione
+  const [cfgEnabled, setCfgEnabled] = useState(true);
+  const [cfgHaUrl, setCfgHaUrl] = useState("");
+  const [cfgHaToken, setCfgHaToken] = useState("");
+  const [cfgHueIp, setCfgHueIp] = useState("");
+  const [cfgHueKey, setCfgHueKey] = useState("");
+  const [cfgConfirmCritical, setCfgConfirmCritical] = useState(true);
+  const [cfgRefreshSec, setCfgRefreshSec] = useState(15);
+
+  // Stato form nuovo dispositivo LAN / alias HA
+  const [devName, setDevName] = useState("");
+  const [devKind, setDevKind] = useState("light");
+  const [devProtocol, setDevProtocol] = useState("shelly");
+  const [devRoom, setDevRoom] = useState("Soggiorno");
+  const [devEndpoint, setDevEndpoint] = useState("");
+  const [devEntityId, setDevEntityId] = useState("");
+  const [devWebhookOff, setDevWebhookOff] = useState("");
+  const [devCritical, setDevCritical] = useState(false);
+
+  // Stato form nuova scena multi-step
+  const [sceneName, setSceneName] = useState("");
+  const [sceneDesc, setSceneDesc] = useState("");
+  const [sceneSteps, setSceneSteps] = useState<SmartHomeSceneStep[]>([]);
+  const [stepDevId, setStepDevId] = useState("");
+  const [stepCommand, setStepCommand] = useState("turn_on");
+  const [stepValue, setStepValue] = useState("");
+
+  const notify = (msg: string, kind: "ok" | "err" | "info" = "info") => {
+    setFeedback(msg);
+    setFeedbackKind(kind);
+  };
+
+  const syncFormFromState = useCallback(
+    (data: SmartHomeState) => {
+      setCfgEnabled(data.config.enabled);
+      setCfgHaUrl(data.config.ha_url);
+      setCfgHueIp(data.config.hue_bridge_ip);
+      setCfgConfirmCritical(data.config.require_confirm_critical);
+      setCfgRefreshSec(
+        typeof data.config.auto_refresh_sec === "number" ? data.config.auto_refresh_sec : 15,
+      );
+      if (data.devices.length > 0 && !stepDevId) {
+        const firstCtrl = data.devices.find((d) => d.controllable) || data.devices[0];
+        if (firstCtrl) setStepDevId(firstCtrl.id);
+      }
+    },
+    [stepDevId],
+  );
+
+  const loadState = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const data = await getTransport().getSmartHomeState();
+        setState(data);
+        syncFormFromState(data);
+      } catch (err) {
+        if (!silent) notify(err instanceof Error ? err.message : String(err), "err");
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [syncFormFromState],
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    void loadState(false);
+  }, [isOpen, loadState]);
+
+  const activeRefreshSec =
+    typeof state?.config.auto_refresh_sec === "number" ? state.config.auto_refresh_sec : cfgRefreshSec;
+
+  // Schedulazione periodica automatica finché la modale è aperta e l'intervallo è > 0
+  useEffect(() => {
+    if (!isOpen || activeRefreshSec <= 0) return;
+    const ms = Math.max(5, Math.min(3600, activeRefreshSec)) * 1000;
+    const id = window.setInterval(() => {
+      void loadState(true);
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [isOpen, activeRefreshSec, loadState]);
+
+  const handleQuickRefreshSchedule = async (sec: number) => {
+    setCfgRefreshSec(sec);
+    setBusyId("schedule");
+    try {
+      const updatedCfg = await getTransport().saveSmartHomeConfig({ auto_refresh_sec: sec });
+      setState((prev) => (prev ? { ...prev, config: updatedCfg } : prev));
+      notify(
+        sec > 0
+          ? `Aggiornamento automatico domotica impostato (${describeRefreshSchedule(sec)}).`
+          : "Aggiornamento periodico disattivato: usa il tasto Aggiorna in alto.",
+        "ok",
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const executeDeviceCommand = async (
+    dev: SmartHomeDevice,
+    command: string,
+    value?: unknown,
+    bypassConfirm = false,
+  ) => {
+    const needsGuard =
+      Boolean(state?.config.require_confirm_critical ?? true) &&
+      (dev.is_critical ||
+        dev.kind === "lock" ||
+        dev.kind === "alarm" ||
+        command === "unlock" ||
+        command === "disarm" ||
+        command === "arm");
+    if (needsGuard && !bypassConfirm) {
+      setPendingConfirm({
+        type: "device",
+        id: dev.id,
+        label: `${dev.name} (${dev.room})`,
+        command,
+        value,
+      });
+      return;
+    }
+
+    setBusyId(dev.id);
+    setPendingConfirm(null);
+    try {
+      const res = await getTransport().runSmartHomeCommand(dev.id, command, value, true);
+      notify(res.message, res.ok ? "ok" : "err");
+      await loadState(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const executeScene = async (scene: SmartHomeScene, bypassConfirm = false) => {
+    const needsGuard =
+      Boolean(state?.config.require_confirm_critical ?? true) &&
+      scene.steps.some((st) => {
+        const dev = state?.devices.find((d) => d.id === st.device_id);
+        return Boolean(
+          dev?.is_critical ||
+            dev?.kind === "lock" ||
+            dev?.kind === "alarm" ||
+            st.command === "unlock" ||
+            st.command === "disarm",
+        );
+      });
+    if (needsGuard && !bypassConfirm) {
+      setPendingConfirm({
+        type: "scene",
+        id: scene.id,
+        label: `Scena "${scene.name}"`,
+        command: "run_scene",
+      });
+      return;
+    }
+
+    setBusyId(scene.id);
+    setPendingConfirm(null);
+    try {
+      const res = await getTransport().runSmartHomeScene(scene.id, true);
+      notify(res.message, res.ok ? "ok" : "err");
+      await loadState(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleSaveConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusyId("cfg");
+    try {
+      await getTransport().saveSmartHomeConfig({
+        enabled: cfgEnabled,
+        ha_url: cfgHaUrl.trim(),
+        ...(cfgHaToken.trim() ? { ha_token: cfgHaToken.trim() } : {}),
+        hue_bridge_ip: cfgHueIp.trim(),
+        ...(cfgHueKey.trim() ? { hue_api_key: cfgHueKey.trim() } : {}),
+        require_confirm_critical: cfgConfirmCritical,
+        auto_refresh_sec: cfgRefreshSec,
+      });
+      setCfgHaToken("");
+      setCfgHueKey("");
+      notify("Configurazione domotica salvata (eventuali token cifrati nel Vault).", "ok");
+      await loadState(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleAddDevice = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!devName.trim()) return;
+    setBusyId("add_dev");
+    try {
+      const created = await getTransport().upsertSmartHomeDevice({
+        id: "",
+        name: devName.trim(),
+        kind: devKind,
+        protocol: devProtocol,
+        room: devRoom.trim() || "Casa",
+        state: "off",
+        online: true,
+        controllable: devKind !== "sensor",
+        is_critical: devCritical || devKind === "lock" || devKind === "alarm",
+        endpoint_url: devEndpoint.trim() || null,
+        entity_id: devEntityId.trim() || null,
+        webhook_on_url: devProtocol === "webhook" ? devEndpoint.trim() || null : null,
+        webhook_off_url: devProtocol === "webhook" ? devWebhookOff.trim() || null : null,
+        updated_at: new Date().toISOString(),
+      });
+      setDevName("");
+      setDevEndpoint("");
+      setDevEntityId("");
+      setDevWebhookOff("");
+      setDevCritical(false);
+      notify(`Dispositivo '${created.name}' aggiunto in ${created.room}.`, "ok");
+      await loadState(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleDeleteDevice = async (devId: string) => {
+    setBusyId(devId);
+    try {
+      await getTransport().removeSmartHomeDevice(devId);
+      notify("Dispositivo locale rimosso.", "ok");
+      await loadState(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleAddSceneStep = () => {
+    if (!stepDevId || !stepCommand) return;
+    const rawVal = stepValue.trim();
+    let parsedVal: unknown = undefined;
+    if (rawVal !== "") {
+      const n = Number(rawVal);
+      parsedVal = Number.isNaN(n) ? rawVal : n;
+    }
+    setSceneSteps((prev) => [...prev, { device_id: stepDevId, command: stepCommand, value: parsedVal }]);
+    setStepValue("");
+  };
+
+  const handleSaveScene = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!sceneName.trim() || sceneSteps.length === 0) {
+      notify("Inserisci il nome della scena e almeno un passaggio.", "err");
+      return;
+    }
+    setBusyId("add_scene");
+    try {
+      const saved = await getTransport().upsertSmartHomeScene({
+        id: "",
+        name: sceneName.trim(),
+        description: sceneDesc.trim(),
+        steps: sceneSteps,
+        updated_at: new Date().toISOString(),
+      });
+      setSceneName("");
+      setSceneDesc("");
+      setSceneSteps([]);
+      notify(`Scena '${saved.name}' salvata.`, "ok");
+      await loadState(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleDeleteScene = async (sceneId: string) => {
+    setBusyId(sceneId);
+    try {
+      await getTransport().removeSmartHomeScene(sceneId);
+      notify("Scena eliminata.", "ok");
+      await loadState(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const rooms = ["Tutte", ...(state?.rooms || [])];
+  const visibleDevices = (state?.devices || []).filter(
+    (d) => selectedRoom === "Tutte" || d.room === selectedRoom,
+  );
+  const lastSyncFormatted = formatSyncTime(state?.last_sync);
+  const hasCustomRefresh =
+    !SMARTHOME_REFRESH_OPTIONS.some((opt) => opt.value === activeRefreshSec) && activeRefreshSec > 0;
+
+  return (
+    <DraggableModal
+      id="smarthomeModal"
+      isOpen={isOpen}
+      onClose={onClose}
+      cardClassName="workspace-modal-card smarthome-dialog"
+      title={
+        <span className="card-title-ico">
+          <IconHome />
+          CASA &amp; DOMOTICA
+        </span>
+      }
+      headerActions={
+        <button
+          type="button"
+          className="small-btn"
+          onClick={() => void loadState(false)}
+          disabled={loading}
+          title="Aggiorna manualmente stato dispositivi e hub"
+        >
+          {loading ? "..." : "Aggiorna"}
+        </button>
+      }
+    >
+      <div className="workspace-modal-body smarthome-body">
+        <div className="workspace-account-bar">
+          <div className="workspace-account-pills">
+            <span className={`cloud-status-pill${state?.ha_connected ? " connected" : ""}`}>
+              {state?.ha_connected ? "Home Assistant connesso" : "Hub LAN / Locale"}
+            </span>
+            <span className="proactive-chip">
+              {state?.devices.length ?? 0} dispositivi · {state?.scenes.length ?? 0} scene
+            </span>
+          </div>
+          <div className="smarthome-refresh-bar">
+            <select
+              className="workspace-provider-select smarthome-refresh-select"
+              value={activeRefreshSec}
+              disabled={busyId === "schedule"}
+              aria-label="Frequenza aggiornamento automatico domotica"
+              title="Schedulazione periodica aggiornamento stato casa"
+              onChange={(e) => void handleQuickRefreshSchedule(Number(e.target.value))}
+            >
+              {hasCustomRefresh && (
+                <option value={activeRefreshSec}>{describeRefreshSchedule(activeRefreshSec)}</option>
+              )}
+              {SMARTHOME_REFRESH_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.value === 0 ? "Aggiorna: Solo manuale" : `Aggiorna: ${opt.shortLabel}`}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="smarthome-sync-meta storage-muted">
+          <span>
+            {lastSyncFormatted
+              ? `Ultimo controllo alle ${lastSyncFormatted}`
+              : "In attesa del primo rilevamento"}
+            {` · ${describeRefreshSchedule(activeRefreshSec)}`}
+          </span>
+          {state?.ha_error && <span className="smarthome-err-inline">{state.ha_error}</span>}
+        </div>
+
+        <div className="workspace-tabs" role="tablist" aria-label="Sezioni Casa e Domotica">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "dashboard"}
+            className={`small-btn workspace-tab-btn${tab === "dashboard" ? " active" : ""}`}
+            onClick={() => setTab("dashboard")}
+          >
+            Stanze &amp; Controlli ({state?.devices.length ?? 0})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "scenes"}
+            className={`small-btn workspace-tab-btn${tab === "scenes" ? " active" : ""}`}
+            onClick={() => setTab("scenes")}
+          >
+            Scene ({state?.scenes.length ?? 0})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "setup"}
+            className={`small-btn workspace-tab-btn${tab === "setup" ? " active" : ""}`}
+            onClick={() => setTab("setup")}
+          >
+            Dispositivi &amp; Hub
+          </button>
+        </div>
+
+        {feedback && (
+          <div className={`smarthome-feedback ${feedbackKind}`}>
+            <span>{feedback}</span>
+            <button type="button" className="small-btn" onClick={() => setFeedback("")}>
+              ×
+            </button>
+          </div>
+        )}
+
+        {pendingConfirm && (
+          <div className="smarthome-confirm-bar">
+            <div className="smarthome-confirm-text">
+              <strong>Conferma azione critica:</strong> eseguire <code>{pendingConfirm.command}</code> su{" "}
+              <span>{pendingConfirm.label}</span>?
+            </div>
+            <div className="smarthome-confirm-actions">
+              <button
+                type="button"
+                className="small-btn primary-mini"
+                onClick={() => {
+                  if (pendingConfirm.type === "device") {
+                    const dev = state?.devices.find((d) => d.id === pendingConfirm.id);
+                    if (dev) void executeDeviceCommand(dev, pendingConfirm.command, pendingConfirm.value, true);
+                  } else {
+                    const sc = state?.scenes.find((s) => s.id === pendingConfirm.id);
+                    if (sc) void executeScene(sc, true);
+                  }
+                }}
+              >
+                Conferma
+              </button>
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => setPendingConfirm(null)}
+              >
+                Annulla
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tab === "dashboard" && (
+          <div className="smarthome-section">
+            {rooms.length > 1 && (
+              <div className="smarthome-rooms-bar">
+                {rooms.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    className={`small-btn workspace-tab-btn${selectedRoom === r ? " active" : ""}`}
+                    onClick={() => setSelectedRoom(r)}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {visibleDevices.length === 0 ? (
+              <section className="storage-section smarthome-empty">
+                <span className="storage-section-title">NESSUN DISPOSITIVO CONFIGURATO</span>
+                <p className="notes-hint">
+                  Apri <strong>Dispositivi &amp; Hub</strong> per collegare <strong>Home Assistant</strong> oppure
+                  aggiungere luci/prese LAN (Shelly, Philips Hue, WLED, Tasmota, Webhook HTTP).
+                </p>
+                <button
+                  type="button"
+                  className="small-btn primary-mini"
+                  onClick={() => setTab("setup")}
+                >
+                  Configura Casa
+                </button>
+              </section>
+            ) : (
+              <div className="smarthome-grid">
+                {visibleDevices.map((dev) => {
+                  const active = isDeviceActive(dev);
+                  const isBusy = busyId === dev.id;
+                  return (
+                    <div
+                      key={dev.id}
+                      className={`smarthome-card ${active ? "active" : ""} ${dev.is_critical ? "critical" : ""}`}
+                    >
+                      <div className="smarthome-card-top">
+                        <div>
+                          <div className="smarthome-dev-name">{dev.name}</div>
+                          <div className="smarthome-dev-meta">
+                            {dev.room} · {KIND_LABELS[dev.kind] || dev.kind} ·{" "}
+                            {PROTOCOL_LABELS[dev.protocol] || dev.protocol}
+                          </div>
+                        </div>
+                        <span className={`smarthome-state-badge ${active ? "on" : ""}`}>
+                          {formatStateLabel(dev)}
+                        </span>
+                      </div>
+
+                      {(typeof dev.temperature === "number" ||
+                        typeof dev.target_temperature === "number" ||
+                        typeof dev.power_watts === "number") && (
+                        <div className="smarthome-metrics">
+                          {typeof dev.temperature === "number" && (
+                            <span>Temp: {dev.temperature.toFixed(1)}°C</span>
+                          )}
+                          {typeof dev.target_temperature === "number" && (
+                            <span>Target: {dev.target_temperature.toFixed(1)}°C</span>
+                          )}
+                          {typeof dev.power_watts === "number" && (
+                            <span>Potenza: {Math.round(dev.power_watts)} W</span>
+                          )}
+                        </div>
+                      )}
+
+                      {dev.controllable && (
+                        <div className="smarthome-controls">
+                          {dev.kind === "lock" ? (
+                            <div className="proactive-actions-inline">
+                              <button
+                                type="button"
+                                className="small-btn"
+                                disabled={isBusy}
+                                onClick={() => void executeDeviceCommand(dev, "lock")}
+                              >
+                                Blocca
+                              </button>
+                              <button
+                                type="button"
+                                className="small-btn smarthome-danger-btn"
+                                disabled={isBusy}
+                                onClick={() => void executeDeviceCommand(dev, "unlock")}
+                              >
+                                Sblocca
+                              </button>
+                            </div>
+                          ) : dev.kind === "alarm" ? (
+                            <div className="proactive-actions-inline">
+                              <button
+                                type="button"
+                                className="small-btn"
+                                disabled={isBusy}
+                                onClick={() => void executeDeviceCommand(dev, "arm")}
+                              >
+                                Inserisci
+                              </button>
+                              <button
+                                type="button"
+                                className="small-btn smarthome-danger-btn"
+                                disabled={isBusy}
+                                onClick={() => void executeDeviceCommand(dev, "disarm")}
+                              >
+                                Disinserisci
+                              </button>
+                            </div>
+                          ) : dev.kind === "cover" ? (
+                            <div className="proactive-actions-inline">
+                              <button
+                                type="button"
+                                className="small-btn"
+                                disabled={isBusy}
+                                onClick={() => void executeDeviceCommand(dev, "open")}
+                              >
+                                Apri
+                              </button>
+                              <button
+                                type="button"
+                                className="small-btn"
+                                disabled={isBusy}
+                                onClick={() => void executeDeviceCommand(dev, "close")}
+                              >
+                                Chiudi
+                              </button>
+                            </div>
+                          ) : dev.kind === "climate" ? (
+                            <div className="smarthome-climate-row">
+                              <button
+                                type="button"
+                                className="small-btn"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void executeDeviceCommand(
+                                    dev,
+                                    "set_temperature",
+                                    (dev.target_temperature ?? 21) - 0.5,
+                                  )
+                                }
+                              >
+                                -0.5°
+                              </button>
+                              <span className="smarthome-temp-val">
+                                {(dev.target_temperature ?? dev.temperature ?? 21).toFixed(1)}°C
+                              </span>
+                              <button
+                                type="button"
+                                className="small-btn"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void executeDeviceCommand(
+                                    dev,
+                                    "set_temperature",
+                                    (dev.target_temperature ?? 21) + 0.5,
+                                  )
+                                }
+                              >
+                                +0.5°
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className={`small-btn ${active ? "primary-mini" : ""}`}
+                              disabled={isBusy}
+                              onClick={() =>
+                                void executeDeviceCommand(dev, active ? "turn_off" : "turn_on")
+                              }
+                            >
+                              {isBusy ? "..." : active ? "Spegni" : "Accendi"}
+                            </button>
+                          )}
+
+                          {(dev.kind === "light" || dev.protocol === "wled") && (
+                            <div className="smarthome-slider-row">
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                step={5}
+                                value={dev.brightness ?? (active ? 100 : 0)}
+                                aria-label={`Luminosità ${dev.name}`}
+                                onChange={(e) =>
+                                  void executeDeviceCommand(
+                                    dev,
+                                    "set_brightness",
+                                    Number(e.target.value),
+                                  )
+                                }
+                              />
+                              <span>{dev.brightness ?? (active ? 100 : 0)}%</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "scenes" && (
+          <div className="smarthome-section">
+            <section className="storage-section">
+              <span className="storage-section-title">SCENE SALVATE ({state?.scenes.length ?? 0})</span>
+              {(state?.scenes || []).length === 0 ? (
+                <p className="storage-muted">
+                  Nessuna scena ancora creata. Combina più dispositivi (es. &quot;Sera Cinema&quot; o
+                  &quot;Esco di casa&quot;) nel riquadro qui sotto.
+                </p>
+              ) : (
+                <div className="smarthome-scene-list">
+                  {state?.scenes.map((sc) => (
+                    <div key={sc.id} className="smarthome-scene-card">
+                      <div>
+                        <div className="smarthome-dev-name">{sc.name}</div>
+                        <div className="smarthome-dev-meta">
+                          {sc.description || `${sc.steps.length} azioni collegate`}
+                        </div>
+                      </div>
+                      <div className="smarthome-confirm-actions">
+                        <button
+                          type="button"
+                          className="small-btn primary-mini"
+                          disabled={busyId === sc.id}
+                          onClick={() => void executeScene(sc)}
+                        >
+                          {busyId === sc.id ? "Avvio..." : "Esegui"}
+                        </button>
+                        <button
+                          type="button"
+                          className="small-btn"
+                          disabled={busyId === sc.id}
+                          onClick={() => void handleDeleteScene(sc.id)}
+                        >
+                          Elimina
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <form className="storage-section" onSubmit={(e) => void handleSaveScene(e)}>
+              <span className="storage-section-title">NUOVA SCENA MULTI-STEP</span>
+              <div className="smarthome-form-row">
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Nome scena (es. Buonanotte)"
+                  value={sceneName}
+                  onChange={(e) => setSceneName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Descrizione breve (opzionale)"
+                  value={sceneDesc}
+                  onChange={(e) => setSceneDesc(e.target.value)}
+                />
+              </div>
+              <div className="smarthome-form-row">
+                <select
+                  className="storage-input"
+                  value={stepDevId}
+                  onChange={(e) => setStepDevId(e.target.value)}
+                >
+                  <option value="">Seleziona dispositivo...</option>
+                  {(state?.devices || [])
+                    .filter((d) => d.controllable)
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.room})
+                      </option>
+                    ))}
+                </select>
+                <select
+                  className="storage-input"
+                  value={stepCommand}
+                  onChange={(e) => setStepCommand(e.target.value)}
+                >
+                  <option value="turn_on">Accendi</option>
+                  <option value="turn_off">Spegni</option>
+                  <option value="toggle">Inverti</option>
+                  <option value="set_brightness">Luminosità (%)</option>
+                  <option value="set_temperature">Temperatura (°C)</option>
+                  <option value="open">Apri</option>
+                  <option value="close">Chiudi</option>
+                  <option value="lock">Blocca</option>
+                </select>
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Valore opz."
+                  value={stepValue}
+                  onChange={(e) => setStepValue(e.target.value)}
+                  style={{ maxWidth: 100 }}
+                />
+                <button type="button" className="small-btn" onClick={handleAddSceneStep}>
+                  + Passo
+                </button>
+              </div>
+              {sceneSteps.length > 0 && (
+                <div className="smarthome-step-pills">
+                  {sceneSteps.map((st, idx) => (
+                    <span key={`${st.device_id}-${idx}`} className="proactive-chip smarthome-step-chip">
+                      {st.device_id} → {st.command}
+                      {st.value !== undefined ? `(${String(st.value)})` : ""}
+                      <button
+                        type="button"
+                        onClick={() => setSceneSteps((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div>
+                <button
+                  type="submit"
+                  className="small-btn primary-mini"
+                  disabled={busyId === "add_scene"}
+                >
+                  Salva Scena
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {tab === "setup" && (
+          <div className="smarthome-section">
+            <form className="storage-section" onSubmit={(e) => void handleSaveConfig(e)}>
+              <span className="storage-section-title">
+                HUB HOME ASSISTANT, PHILIPS HUE &amp; SCHEDULAZIONE (TOKEN CIFRATI NEL VAULT)
+              </span>
+              <div className="proactive-prefs-grid">
+                <label className="storage-check-label">
+                  <input
+                    type="checkbox"
+                    checked={cfgEnabled}
+                    onChange={(e) => setCfgEnabled(e.target.checked)}
+                  />
+                  <span>Abilita integrazione domotica e contesto casa in chat AI</span>
+                </label>
+                <label className="storage-check-label">
+                  <input
+                    type="checkbox"
+                    checked={cfgConfirmCritical}
+                    onChange={(e) => setCfgConfirmCritical(e.target.checked)}
+                  />
+                  <span>Richiedi conferma esplicita per serrature, allarmi e sblocchi</span>
+                </label>
+              </div>
+
+              <div className="smarthome-form-row">
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="URL Home Assistant (es. http://homeassistant.local:8123)"
+                  value={cfgHaUrl}
+                  onChange={(e) => setCfgHaUrl(e.target.value)}
+                />
+                <input
+                  type="password"
+                  className="storage-input"
+                  placeholder={
+                    state?.config.ha_token_saved
+                      ? "Token HA già salvato nel Vault (scrivi per sostituire)"
+                      : "Long-Lived Access Token Home Assistant"
+                  }
+                  value={cfgHaToken}
+                  onChange={(e) => setCfgHaToken(e.target.value)}
+                />
+              </div>
+
+              <div className="smarthome-form-row">
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="IP Bridge Philips Hue (es. 192.168.1.50)"
+                  value={cfgHueIp}
+                  onChange={(e) => setCfgHueIp(e.target.value)}
+                />
+                <input
+                  type="password"
+                  className="storage-input"
+                  placeholder={
+                    state?.config.hue_key_saved
+                      ? "API Key Hue salvata nel Vault (scrivi per sostituire)"
+                      : "Philips Hue API Key (opzionale)"
+                  }
+                  value={cfgHueKey}
+                  onChange={(e) => setCfgHueKey(e.target.value)}
+                />
+              </div>
+
+              <div className="proactive-selects-grid">
+                <label className="proactive-select-field">
+                  <span>Aggiornamento automatico periodico</span>
+                  <select
+                    value={cfgRefreshSec}
+                    onChange={(e) => setCfgRefreshSec(Number(e.target.value))}
+                  >
+                    {hasCustomRefresh && cfgRefreshSec > 0 && (
+                      <option value={cfgRefreshSec}>Ogni {cfgRefreshSec} secondi</option>
+                    )}
+                    {SMARTHOME_REFRESH_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div>
+                <button type="submit" className="small-btn primary-mini" disabled={busyId === "cfg"}>
+                  {busyId === "cfg" ? "Salvataggio..." : "Salva Hub & Sicurezza"}
+                </button>
+              </div>
+            </form>
+
+            <form className="storage-section" onSubmit={(e) => void handleAddDevice(e)}>
+              <span className="storage-section-title">AGGIUNGI DISPOSITIVO LAN DIRETTO O ALIAS</span>
+              <div className="smarthome-form-row">
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Nome dispositivo (es. Luce Scrivania)"
+                  value={devName}
+                  onChange={(e) => setDevName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Stanza (es. Studio)"
+                  value={devRoom}
+                  onChange={(e) => setDevRoom(e.target.value)}
+                />
+              </div>
+              <div className="smarthome-form-row">
+                <select
+                  className="storage-input"
+                  value={devProtocol}
+                  onChange={(e) => setDevProtocol(e.target.value)}
+                >
+                  <option value="shelly">Shelly Gen1/Gen2 (LAN)</option>
+                  <option value="hue">Philips Hue Luce (LAN)</option>
+                  <option value="wled">WLED LED Strip (LAN)</option>
+                  <option value="tasmota">Tasmota HTTP (LAN)</option>
+                  <option value="webhook">Webhook HTTP Locale</option>
+                  <option value="home_assistant">Entity Home Assistant</option>
+                </select>
+                <select
+                  className="storage-input"
+                  value={devKind}
+                  onChange={(e) => setDevKind(e.target.value)}
+                >
+                  <option value="light">Luce</option>
+                  <option value="switch">Interruttore</option>
+                  <option value="plug">Presa Smart</option>
+                  <option value="climate">Termostato / Clima</option>
+                  <option value="cover">Tapparella</option>
+                  <option value="fan">Ventilatore</option>
+                  <option value="lock">Serratura (Critico)</option>
+                  <option value="alarm">Allarme (Critico)</option>
+                </select>
+              </div>
+              <div className="smarthome-form-row">
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder={
+                    devProtocol === "webhook"
+                      ? "URL Webhook ON (es. http://192.168.1.90/on)"
+                      : devProtocol === "home_assistant"
+                        ? "Entity ID (es. light.studio)"
+                        : "URL o IP dispositivo (es. http://192.168.1.77)"
+                  }
+                  value={devProtocol === "home_assistant" ? devEntityId : devEndpoint}
+                  onChange={(e) =>
+                    devProtocol === "home_assistant"
+                      ? setDevEntityId(e.target.value)
+                      : setDevEndpoint(e.target.value)
+                  }
+                />
+                {devProtocol === "hue" && (
+                  <input
+                    type="text"
+                    className="storage-input"
+                    placeholder="ID Luce Hue (es. 1)"
+                    value={devEntityId}
+                    onChange={(e) => setDevEntityId(e.target.value)}
+                    style={{ maxWidth: 140 }}
+                  />
+                )}
+                {devProtocol === "webhook" && (
+                  <input
+                    type="text"
+                    className="storage-input"
+                    placeholder="URL Webhook OFF (opz.)"
+                    value={devWebhookOff}
+                    onChange={(e) => setDevWebhookOff(e.target.value)}
+                  />
+                )}
+              </div>
+              <label className="storage-check-label">
+                <input
+                  type="checkbox"
+                  checked={devCritical}
+                  onChange={(e) => setDevCritical(e.target.checked)}
+                />
+                <span>Dispositivo critico (richiede conferma prima dell&apos;esecuzione)</span>
+              </label>
+              <div>
+                <button
+                  type="submit"
+                  className="small-btn primary-mini"
+                  disabled={busyId === "add_dev"}
+                >
+                  Aggiungi Dispositivo
+                </button>
+              </div>
+            </form>
+
+            {(state?.devices || []).filter((d) => d.protocol !== "home_assistant").length > 0 && (
+              <section className="storage-section">
+                <span className="storage-section-title">DISPOSITIVI LOCALI SALVATI</span>
+                <div className="smarthome-scene-list">
+                  {state?.devices
+                    .filter((d) => d.protocol !== "home_assistant")
+                    .map((d) => (
+                      <div key={d.id} className="smarthome-scene-card">
+                        <div>
+                          <div className="smarthome-dev-name">{d.name}</div>
+                          <div className="smarthome-dev-meta">
+                            {d.room} · {d.protocol} · {d.endpoint_url || d.entity_id || d.id}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="small-btn"
+                          onClick={() => void handleDeleteDevice(d.id)}
+                        >
+                          Rimuovi
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+    </DraggableModal>
+  );
+}
+
+export const smarthomePlugin: AtlasPluginDefinition = {
+  id: "smarthome",
+  title: "Casa & Domotica",
+  description: "Luci, prese, termostati, tapparelle, scene e Home Assistant",
+  slot: "modal",
+  order: 28,
+  showInWidgetsMenu: true,
+  icon: <IconHome />,
+  render: SmartHomeModalPlugin,
+};

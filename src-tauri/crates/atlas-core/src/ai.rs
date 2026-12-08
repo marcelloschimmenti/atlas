@@ -9,6 +9,7 @@ use crate::device_control::{parse_pending_device_action, DeviceControlService};
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
+use crate::smarthome::{parse_pending_smarthome_action, SmartHomeService};
 use crate::storage::{
     chiave_valida, format_date_time_now, normalize_voice_id, stile_voce_gemini, MemoriaStore,
 };
@@ -233,6 +234,7 @@ fn build_system_instruction(
     cloud_status: &CloudSyncStatus,
     habits_block: &str,
     allowed_dirs: &[String],
+    smarthome_block: &str,
 ) -> String {
     let nome_utente = mem.impostazioni.nome_utente.trim();
     let ora_attuale = format_date_time_now();
@@ -299,6 +301,11 @@ fn build_system_instruction(
             habits_block.trim()
         )
     };
+    let sezione_domotica = if smarthome_block.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", smarthome_block.trim())
+    };
     let cartelle_autorizzate = if allowed_dirs.is_empty() {
         "Nessuna cartella locale autorizzata.".to_string()
     } else {
@@ -318,6 +325,7 @@ DISPOSITIVO E SISTEMA ATTUALE:\n{contesto_dispositivo}\n\
 Cartelle locali autorizzate per file/documenti: {cartelle_autorizzate}\n\n\
 POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n\
 INTEGRAZIONI WORKSPACE:\n{stato_workspace}\n\n\
+{sezione_domotica}\
 {sezione_abitudini}\
 MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n{fatti_testo}\n\n\
 REGOLE DI RAGIONAMENTO:\n\
@@ -353,7 +361,10 @@ REGOLE DI RAGIONAMENTO:\n\
   [AZIONE:CALENDARIO_MODIFICA:{{\"event_id\":\"id\",\"summary\":\"Titolo\",\"start\":\"...\",\"end\":\"...\",\"location\":\"\"}}]\n\
   [AZIONE:ATTIVITA_CREA:{{\"title\":\"Titolo\",\"notes\":\"\",\"due\":\"YYYY-MM-DD\"}}]\n\
   [AZIONE:ATTIVITA_COMPLETA:{{\"task_id\":\"id\",\"title\":\"Titolo\"}}]\n\
-  [AZIONE:MAIL_BOZZA:{{\"to\":\"email@esempio.com\",\"subject\":\"Oggetto\",\"body\":\"Testo bozza\"}}]\n"
+  [AZIONE:MAIL_BOZZA:{{\"to\":\"email@esempio.com\",\"subject\":\"Oggetto\",\"body\":\"Testo bozza\"}}]\n\
+- Se l'utente chiede di controllare luci, prese, termostati, tapparelle, serrature, allarmi o scene di casa (per serrature/allarmi o `unlock`/`disarm` parte sempre conferma in chat), aggiungi alla fine:\n\
+  [AZIONE:DOMOTICA:{{\"device_id\":\"id_o_nome\",\"command\":\"turn_on|turn_off|toggle|set_brightness|set_temperature|open|close|lock|unlock|arm|disarm\",\"value\":null}}]\n\
+  [AZIONE:DOMOTICA_SCENA:nome_o_id_scena]\n"
     )
 }
 
@@ -570,6 +581,7 @@ impl AiService {
         meteo: &MeteoService,
         cloud: &CloudSyncService,
         workspace: &WorkspaceService,
+        smarthome: &SmartHomeService,
         notifiche: &Arc<RegistroNotifiche>,
     ) -> Option<String> {
         let mut parts = tag_azione.splitn(2, ':');
@@ -944,6 +956,38 @@ impl AiService {
                             )),
                         }
                     }
+                    Err(e) => Some(e.to_string()),
+                }
+            }
+            "DOMOTICA" if !arg.is_empty() => {
+                let Ok(parsed) = serde_json::from_str::<Value>(arg) else {
+                    return Some("Formato comando domotica non valido.".to_string());
+                };
+                let device_id = parsed
+                    .get("device_id")
+                    .or_else(|| parsed.get("id"))
+                    .or_else(|| parsed.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let command = parsed
+                    .get("command")
+                    .or_else(|| parsed.get("action"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("toggle")
+                    .trim();
+                let value = parsed.get("value").cloned().filter(|v| !v.is_null());
+                match smarthome
+                    .run_command(store, device_id, command, value, false)
+                    .await
+                {
+                    Ok(res) => Some(res.message),
+                    Err(e) => Some(e.to_string()),
+                }
+            }
+            "DOMOTICA_SCENA" if !arg.is_empty() => {
+                match smarthome.run_scene(store, arg, false).await {
+                    Ok(res) => Some(res.message),
                     Err(e) => Some(e.to_string()),
                 }
             }
@@ -1510,6 +1554,7 @@ impl AiService {
         meteo: &MeteoService,
         cloud: &CloudSyncService,
         workspace: &WorkspaceService,
+        smarthome: &SmartHomeService,
         notifiche: &Arc<RegistroNotifiche>,
         messaggio_utente: &str,
         weather_context: Option<WeatherData>,
@@ -1535,6 +1580,8 @@ impl AiService {
         let cloud_status = cloud.get_status(store);
         let habits_block = ProactiveService::new().build_habits_prompt_block(store);
         let allowed_dirs = device_control.get_allowed_dirs(store);
+        let smarthome_state = smarthome.get_state(store).await;
+        let smarthome_block = smarthome.build_prompt_block(&smarthome_state);
         let system_instruction = build_system_instruction(
             &mem,
             weather_context.as_ref(),
@@ -1543,6 +1590,7 @@ impl AiService {
             &cloud_status,
             &habits_block,
             &allowed_dirs,
+            &smarthome_block,
         );
         let mut turns: Vec<TurnoAi> = mem
             .conversazione
@@ -1741,6 +1789,13 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
             let arg = parts.next().unwrap_or("").trim();
             if let Some(pending) = parse_pending_workspace_action(&tipo, arg)
                 .or_else(|| parse_pending_device_action(&tipo, arg))
+                .or_else(|| {
+                    if tipo == "DOMOTICA" {
+                        parse_pending_smarthome_action(store, arg)
+                    } else {
+                        None
+                    }
+                })
             {
                 pending_action = Some(pending);
             } else if let Some(esito) = self
@@ -1753,6 +1808,7 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
                     meteo,
                     cloud,
                     workspace,
+                    smarthome,
                     notifiche,
                 )
                 .await
@@ -1967,6 +2023,7 @@ mod tests {
             &cloud_status,
             "- Temi ricorrenti dell'utente: Programmazione & Tech.",
             &[],
+            "",
         );
         assert!(prompt.contains("Giulia"));
         assert!(prompt.contains("Preferisce risposte concise"));
@@ -2019,7 +2076,7 @@ mod tests {
             ..Default::default()
         };
 
-        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "", &[]);
+        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "", &[], "");
         assert!(prompt.contains("Pixel 9"));
         assert!(prompt.contains("WhatsApp"));
         assert!(prompt.contains("dispositivo mobile"));

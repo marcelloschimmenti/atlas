@@ -40,6 +40,12 @@ import type {
   ProactivePreferences,
   ProactiveState,
   ScreenshotResult,
+  SmartHomeCommandResult,
+  SmartHomeConfig,
+  SmartHomeConfigPatch,
+  SmartHomeDevice,
+  SmartHomeScene,
+  SmartHomeState,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -434,6 +440,51 @@ export class TauriTransport implements AtlasTransport {
 
   async resetProactiveHabits(): Promise<ProactiveState> {
     return invoke("reset_proactive_habits");
+  }
+
+  async getSmartHomeState(): Promise<SmartHomeState> {
+    return invoke("get_smarthome_state");
+  }
+
+  async saveSmartHomeConfig(patch: SmartHomeConfigPatch): Promise<SmartHomeConfig> {
+    return invoke("save_smarthome_config", { patch });
+  }
+
+  async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {
+    return invoke("upsert_smarthome_device", { device });
+  }
+
+  async removeSmartHomeDevice(deviceId: string): Promise<boolean> {
+    return invoke("remove_smarthome_device", { deviceId });
+  }
+
+  async upsertSmartHomeScene(scene: SmartHomeScene): Promise<SmartHomeScene> {
+    return invoke("upsert_smarthome_scene", { scene });
+  }
+
+  async removeSmartHomeScene(sceneId: string): Promise<boolean> {
+    return invoke("remove_smarthome_scene", { sceneId });
+  }
+
+  async runSmartHomeCommand(
+    deviceId: string,
+    command: string,
+    value?: unknown,
+    confirmed = false,
+  ): Promise<SmartHomeCommandResult> {
+    return invoke("run_smarthome_command", {
+      deviceId,
+      command,
+      value: value ?? null,
+      confirmed,
+    });
+  }
+
+  async runSmartHomeScene(
+    sceneId: string,
+    confirmed = false,
+  ): Promise<SmartHomeCommandResult> {
+    return invoke("run_smarthome_scene", { sceneId, confirmed });
   }
 
   async sendNativeNotification(title: string, body: string): Promise<boolean> {

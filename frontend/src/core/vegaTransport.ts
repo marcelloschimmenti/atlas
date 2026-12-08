@@ -38,6 +38,12 @@ import type {
   ProactivePreferences,
   ProactiveState,
   ScreenshotResult,
+  SmartHomeCommandResult,
+  SmartHomeConfig,
+  SmartHomeConfigPatch,
+  SmartHomeDevice,
+  SmartHomeScene,
+  SmartHomeState,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -598,6 +604,72 @@ export class VegaTransport implements AtlasTransport {
 
   async resetProactiveHabits(): Promise<ProactiveState> {
     return this.getProactiveState();
+  }
+
+  async getSmartHomeState(): Promise<SmartHomeState> {
+    return {
+      config: {
+        enabled: false,
+        ha_url: "",
+        ha_token_saved: false,
+        hue_bridge_ip: "",
+        hue_key_saved: false,
+        require_confirm_critical: true,
+        auto_refresh_sec: 15,
+      },
+      devices: [],
+      scenes: [],
+      rooms: [],
+      ha_connected: false,
+      ha_error: "Domotica completa disponibile su Desktop, Mobile e Web.",
+      last_sync: null,
+    };
+  }
+
+  async saveSmartHomeConfig(patch: SmartHomeConfigPatch): Promise<SmartHomeConfig> {
+    return {
+      enabled: Boolean(patch.enabled),
+      ha_url: patch.ha_url || "",
+      ha_token_saved: false,
+      hue_bridge_ip: patch.hue_bridge_ip || "",
+      hue_key_saved: false,
+      require_confirm_critical: patch.require_confirm_critical ?? true,
+      auto_refresh_sec: patch.auto_refresh_sec ?? 15,
+    };
+  }
+
+  async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {
+    return device;
+  }
+
+  async removeSmartHomeDevice(): Promise<boolean> {
+    return false;
+  }
+
+  async upsertSmartHomeScene(scene: SmartHomeScene): Promise<SmartHomeScene> {
+    return scene;
+  }
+
+  async removeSmartHomeScene(): Promise<boolean> {
+    return false;
+  }
+
+  async runSmartHomeCommand(): Promise<SmartHomeCommandResult> {
+    return {
+      ok: false,
+      message: "Controllo domotica non attivo su runtime TV.",
+      device: null,
+      executed_steps: 0,
+    };
+  }
+
+  async runSmartHomeScene(): Promise<SmartHomeCommandResult> {
+    return {
+      ok: false,
+      message: "Controllo domotica non attivo su runtime TV.",
+      device: null,
+      executed_steps: 0,
+    };
   }
 
   async restartServer(): Promise<void> {

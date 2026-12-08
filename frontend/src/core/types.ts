@@ -683,3 +683,92 @@ export interface CloudDocumentReadResult {
   summary?: string | null;
   message: string;
 }
+
+// ============================================================================
+// 10. Tipi Domotica & Smart Home (Fase 9)
+// ============================================================================
+
+export interface SmartHomeDevice {
+  id: string;
+  name: string;
+  kind:
+    | "light"
+    | "switch"
+    | "plug"
+    | "climate"
+    | "cover"
+    | "fan"
+    | "lock"
+    | "alarm"
+    | "sensor"
+    | "scene"
+    | "media"
+    | string;
+  protocol: "home_assistant" | "shelly" | "hue" | "wled" | "tasmota" | "webhook" | string;
+  room: string;
+  state: string;
+  online: boolean;
+  controllable: boolean;
+  is_critical: boolean;
+  brightness?: number | null;
+  temperature?: number | null;
+  target_temperature?: number | null;
+  power_watts?: number | null;
+  endpoint_url?: string | null;
+  entity_id?: string | null;
+  webhook_on_url?: string | null;
+  webhook_off_url?: string | null;
+  unit?: string | null;
+  updated_at: string;
+}
+
+export interface SmartHomeSceneStep {
+  device_id: string;
+  command: string;
+  value?: unknown;
+}
+
+export interface SmartHomeScene {
+  id: string;
+  name: string;
+  description: string;
+  steps: SmartHomeSceneStep[];
+  updated_at: string;
+}
+
+export interface SmartHomeConfig {
+  enabled: boolean;
+  ha_url: string;
+  ha_token_saved: boolean;
+  hue_bridge_ip: string;
+  hue_key_saved: boolean;
+  require_confirm_critical: boolean;
+  auto_refresh_sec: number;
+}
+
+export interface SmartHomeConfigPatch {
+  enabled?: boolean;
+  ha_url?: string;
+  ha_token?: string;
+  hue_bridge_ip?: string;
+  hue_api_key?: string;
+  require_confirm_critical?: boolean;
+  auto_refresh_sec?: number;
+}
+
+export interface SmartHomeState {
+  config: SmartHomeConfig;
+  devices: SmartHomeDevice[];
+  scenes: SmartHomeScene[];
+  rooms: string[];
+  ha_connected: boolean;
+  ha_error: string | null;
+  last_sync: string | null;
+}
+
+export interface SmartHomeCommandResult {
+  ok: boolean;
+  message: string;
+  device?: SmartHomeDevice | null;
+  executed_steps: number;
+}

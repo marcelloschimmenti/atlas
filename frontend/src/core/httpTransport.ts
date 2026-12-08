@@ -36,6 +36,12 @@ import type {
   ProactivePreferences,
   ProactiveState,
   ScreenshotResult,
+  SmartHomeCommandResult,
+  SmartHomeConfig,
+  SmartHomeConfigPatch,
+  SmartHomeDevice,
+  SmartHomeScene,
+  SmartHomeState,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -538,6 +544,69 @@ export class HttpTransport implements AtlasTransport {
 
   async resetProactiveHabits(): Promise<ProactiveState> {
     return requestJson("/api/proactive/habits/reset", { method: "POST" });
+  }
+
+  async getSmartHomeState(): Promise<SmartHomeState> {
+    return requestJson("/api/smarthome/state");
+  }
+
+  async saveSmartHomeConfig(patch: SmartHomeConfigPatch): Promise<SmartHomeConfig> {
+    return requestJson("/api/smarthome/config", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {
+    return requestJson("/api/smarthome/devices", {
+      method: "POST",
+      body: JSON.stringify(device),
+    });
+  }
+
+  async removeSmartHomeDevice(deviceId: string): Promise<boolean> {
+    const res = await requestJson<{ ok: boolean }>(
+      `/api/smarthome/devices/${encodeURIComponent(deviceId)}`,
+      { method: "DELETE" },
+    );
+    return Boolean(res.ok);
+  }
+
+  async upsertSmartHomeScene(scene: SmartHomeScene): Promise<SmartHomeScene> {
+    return requestJson("/api/smarthome/scenes", {
+      method: "POST",
+      body: JSON.stringify(scene),
+    });
+  }
+
+  async removeSmartHomeScene(sceneId: string): Promise<boolean> {
+    const res = await requestJson<{ ok: boolean }>(
+      `/api/smarthome/scenes/${encodeURIComponent(sceneId)}`,
+      { method: "DELETE" },
+    );
+    return Boolean(res.ok);
+  }
+
+  async runSmartHomeCommand(
+    deviceId: string,
+    command: string,
+    value?: unknown,
+    confirmed = false,
+  ): Promise<SmartHomeCommandResult> {
+    return requestJson("/api/smarthome/command", {
+      method: "POST",
+      body: JSON.stringify({ device_id: deviceId, command, value, confirmed }),
+    });
+  }
+
+  async runSmartHomeScene(
+    sceneId: string,
+    confirmed = false,
+  ): Promise<SmartHomeCommandResult> {
+    return requestJson("/api/smarthome/scene/run", {
+      method: "POST",
+      body: JSON.stringify({ scene_id: sceneId, confirmed }),
+    });
   }
 
   async restartServer(): Promise<void> {

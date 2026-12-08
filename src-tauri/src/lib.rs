@@ -15,7 +15,8 @@ use atlas_core::types::{
     SelectVoiceResponse, StorageStatus, SystemStats, VoicesPayload, WeatherData,
     WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_HOTKEY_COMBO,
     DeviceControlResult, DeviceControlState, LocalFileReadResult, LocalFileSearchResult,
-    ScreenshotResult,
+    ScreenshotResult, SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch,
+    SmartHomeDevice, SmartHomeScene, SmartHomeState,
 };
 use atlas_core::AtlasCore;
 use serde::Serialize;
@@ -1031,6 +1032,94 @@ async fn read_cloud_document(
 }
 
 #[tauri::command]
+async fn get_smarthome_state(state: State<'_, AppState>) -> Result<SmartHomeState, String> {
+    Ok(state.core.get_smarthome_state().await)
+}
+
+#[tauri::command]
+fn save_smarthome_config(
+    state: State<'_, AppState>,
+    patch: SmartHomeConfigPatch,
+) -> Result<SmartHomeConfig, String> {
+    state
+        .core
+        .save_smarthome_config(&patch)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn upsert_smarthome_device(
+    state: State<'_, AppState>,
+    device: SmartHomeDevice,
+) -> Result<SmartHomeDevice, String> {
+    state
+        .core
+        .upsert_smarthome_device(device)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_smarthome_device(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, String> {
+    state
+        .core
+        .remove_smarthome_device(&device_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn upsert_smarthome_scene(
+    state: State<'_, AppState>,
+    scene: SmartHomeScene,
+) -> Result<SmartHomeScene, String> {
+    state
+        .core
+        .upsert_smarthome_scene(scene)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_smarthome_scene(
+    state: State<'_, AppState>,
+    scene_id: String,
+) -> Result<bool, String> {
+    state
+        .core
+        .remove_smarthome_scene(&scene_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_smarthome_command(
+    state: State<'_, AppState>,
+    device_id: String,
+    command: String,
+    value: Option<Value>,
+    confirmed: Option<bool>,
+) -> Result<SmartHomeCommandResult, String> {
+    state
+        .core
+        .run_smarthome_command(&device_id, &command, value, confirmed.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_smarthome_scene(
+    state: State<'_, AppState>,
+    scene_id: String,
+    confirmed: Option<bool>,
+) -> Result<SmartHomeCommandResult, String> {
+    state
+        .core
+        .run_smarthome_scene(&scene_id, confirmed.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn clear_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
     Ok(state.core.clear_notifications())
 }
@@ -1360,6 +1449,14 @@ pub fn run() {
             execute_workspace_action,
             search_cloud_documents,
             read_cloud_document,
+            get_smarthome_state,
+            save_smarthome_config,
+            upsert_smarthome_device,
+            remove_smarthome_device,
+            upsert_smarthome_scene,
+            remove_smarthome_scene,
+            run_smarthome_command,
+            run_smarthome_scene,
             get_weather,
             suggest_cities,
             get_voices,

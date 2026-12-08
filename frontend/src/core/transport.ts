@@ -38,6 +38,12 @@ import type {
   ProactivePreferences,
   ProactiveState,
   ScreenshotResult,
+  SmartHomeCommandResult,
+  SmartHomeConfig,
+  SmartHomeConfigPatch,
+  SmartHomeDevice,
+  SmartHomeScene,
+  SmartHomeState,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -168,6 +174,19 @@ export interface AtlasTransport {
   ): Promise<ProactiveEvaluateResponse>;
   dismissProactiveAlert(alertId: string): Promise<ProactiveState>;
   resetProactiveHabits(): Promise<ProactiveState>;
+  getSmartHomeState(): Promise<SmartHomeState>;
+  saveSmartHomeConfig(patch: SmartHomeConfigPatch): Promise<SmartHomeConfig>;
+  upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice>;
+  removeSmartHomeDevice(deviceId: string): Promise<boolean>;
+  upsertSmartHomeScene(scene: SmartHomeScene): Promise<SmartHomeScene>;
+  removeSmartHomeScene(sceneId: string): Promise<boolean>;
+  runSmartHomeCommand(
+    deviceId: string,
+    command: string,
+    value?: unknown,
+    confirmed?: boolean,
+  ): Promise<SmartHomeCommandResult>;
+  runSmartHomeScene(sceneId: string, confirmed?: boolean): Promise<SmartHomeCommandResult>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   restartServer(): Promise<void>;
   shutdownServer(): Promise<void>;
