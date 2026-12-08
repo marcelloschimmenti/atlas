@@ -278,6 +278,48 @@ app.post("/api/cloud/sync", async (req: Request, res: Response) => {
   }
 });
 
+app.get("/api/continuity/state", (_req: Request, res: Response) => {
+  res.json(brain.ottieniStatoContinuita());
+});
+
+app.post("/api/continuity/config", (req: Request, res: Response) => {
+  try {
+    const enabled = Boolean(req.body?.enabled);
+    const provider = typeof req.body?.provider === "string" ? req.body.provider : null;
+    res.json(brain.configuraAutoSync(enabled, provider));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/continuity/sync", async (req: Request, res: Response) => {
+  try {
+    const reason = typeof req.body?.reason === "string" ? req.body.reason : "check";
+    const result = await brain.eseguiAutoSync(reason);
+    if (result.keys_imported > 0) {
+      brain.resetCaches();
+    }
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/continuity/handoff/accept", async (_req: Request, res: Response) => {
+  try {
+    res.json(await brain.accettaHandoffSessione());
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/continuity/handoff/dismiss", (_req: Request, res: Response) => {
+  res.json(brain.ignoraHandoffSessione());
+});
+
 app.get("/api/workspace/overview", async (_req: Request, res: Response) => {
   try {
     res.json(await brain.ottieniPanoramicaWorkspace());

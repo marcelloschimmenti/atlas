@@ -48,6 +48,8 @@ export interface MemoriaPayload {
   conversazione: MessaggioChat[];
   chat_salvate?: ChatSalvataMeta[];
   chat_attiva_id?: string | null;
+  session_id?: string;
+  session_updated_at?: string;
 }
 
 export interface ModelloAi {
@@ -341,6 +343,59 @@ export interface CloudSyncStatus {
   last_sync_summary: string;
   has_saved_passphrase: boolean;
   saved_include_keys: boolean;
+  auto_sync_enabled?: boolean;
+  auto_sync_provider?: string;
+  auto_sync_ready?: boolean;
+  device_id?: string;
+  session_id?: string;
+}
+
+export interface SessionHandoffCandidate {
+  session_id: string;
+  chat_id: string | null;
+  title: string;
+  updated_at: string;
+  device_id: string;
+  device_kind: string;
+  device_label: string;
+  provider: string;
+  preview: string;
+  messages_count: number;
+  notes_count: number;
+}
+
+export interface ContinuityState {
+  device_id: string;
+  device_kind: string;
+  device_label: string;
+  session_id: string;
+  session_updated_at: string;
+  auto_sync_enabled: boolean;
+  auto_sync_provider: string;
+  auto_sync_ready: boolean;
+  last_auto_sync_at: string;
+  last_auto_sync_error: string;
+  pending_handoff: SessionHandoffCandidate | null;
+}
+
+export interface AutoSyncResponse {
+  ok: boolean;
+  skipped: boolean;
+  reason: string;
+  providers_synced: string[];
+  facts_imported: number;
+  chats_imported: number;
+  keys_imported: number;
+  handoff_detected: boolean;
+  continuity: ContinuityState;
+}
+
+export interface HandoffActionResponse {
+  ok: boolean;
+  applied: boolean;
+  message: string;
+  memory: MemoriaPayload;
+  continuity: ContinuityState;
 }
 
 export interface GoogleAuthStartResponse {

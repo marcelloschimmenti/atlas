@@ -5,12 +5,14 @@
 //! scorciatoia globale da tastiera (disattivata di default).
 
 use atlas_core::types::{
-    BackupExportResponse, BackupImportResponse, CatalogoModelliAi, CloudSyncActionResponse,
-    CloudSyncStatus, DeleteChatResponse, DeviceContextOverride, DeviceProfile, FattoMemoria,
-    GoogleAuthStartResponse, ImpostazioniComplete, LaunchAppResponse, MemoriaPayload,
+    AutoSyncResponse, BackupExportResponse, BackupImportResponse, CatalogoModelliAi,
+    CloudSyncActionResponse, CloudSyncStatus, ContinuityState, DeleteChatResponse,
+    DeviceContextOverride, DeviceProfile, FattoMemoria, GoogleAuthStartResponse,
+    HandoffActionResponse, ImpostazioniComplete, LaunchAppResponse, MemoriaPayload,
     MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, PendingAction,
     SavedChatsResponse, SelectVoiceResponse, StorageStatus, SystemStats, VoicesPayload,
-    WeatherData, WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_HOTKEY_COMBO,
+    WeatherData, WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview,
+    DEFAULT_HOTKEY_COMBO,
 };
 use atlas_core::AtlasCore;
 use serde::Serialize;
@@ -442,6 +444,47 @@ async fn sync_cloud(
 }
 
 #[tauri::command]
+fn get_continuity_state(state: State<'_, AppState>) -> Result<ContinuityState, String> {
+    Ok(state.core.get_continuity_state())
+}
+
+#[tauri::command]
+fn configure_auto_sync(
+    state: State<'_, AppState>,
+    enabled: bool,
+    provider: Option<String>,
+) -> Result<ContinuityState, String> {
+    state
+        .core
+        .configure_auto_sync(enabled, provider.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_auto_sync(
+    state: State<'_, AppState>,
+    reason: Option<String>,
+) -> Result<AutoSyncResponse, String> {
+    Ok(state
+        .core
+        .run_auto_sync(reason.as_deref().unwrap_or("check"))
+        .await)
+}
+
+#[tauri::command]
+fn accept_session_handoff(state: State<'_, AppState>) -> Result<HandoffActionResponse, String> {
+    state
+        .core
+        .accept_session_handoff()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dismiss_session_handoff(state: State<'_, AppState>) -> Result<ContinuityState, String> {
+    Ok(state.core.dismiss_session_handoff())
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<bool, String> {
     let clean = url.trim();
     let allowed = clean.starts_with("https://accounts.google.com/")
@@ -740,6 +783,11 @@ pub fn run() {
             save_cloud_passphrase,
             sync_google_drive,
             sync_cloud,
+            get_continuity_state,
+            configure_auto_sync,
+            run_auto_sync,
+            accept_session_handoff,
+            dismiss_session_handoff,
             open_external_url,
             get_stats,
             get_device_profile,

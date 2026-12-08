@@ -13,6 +13,7 @@ import { getTransport } from "../core/transport";
 import { applyTvMode, detectTvEnvironment, getSavedTvMode, installTvNavigation } from "../core/tvNavigation";
 import type {
   CatalogoModelliAi,
+  ContinuityState,
   DeviceContextOverride,
   DeviceProfile,
   FattoMemoria,
@@ -233,6 +234,12 @@ export function App() {
   const [storageOpen, setStorageOpen] = useState(false);
   const [settingsInfoMsg, setSettingsInfoMsg] = useState("");
   const [shutdownOpen, setShutdownOpen] = useState(false);
+  const [continuity, setContinuity] = useState<ContinuityState | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const autoSyncDebounceRef = useRef<number | null>(null);
+  const lastAutoCheckTsRef = useRef(0);
+  const isStreamingRef = useRef(false);
+  isStreamingRef.current = isStreaming;
 
   // Aspetto & Modalita' TV D-pad
   const [savedAppearance, setSavedAppearance] = useState<AppearanceConfig>({
@@ -600,6 +607,86 @@ export function App() {
   const refreshWeatherRef = useRef(refreshWeather);
   refreshWeatherRef.current = refreshWeather;
 
+  const refreshContinuity = useCallback(async () => {
+    try {
+      const state = await getTransport().getContinuityState();
+      setContinuity(state);
+    } catch { }
+  }, []);
+
+  const triggerAutoSync = useCallback(
+    async (reason: "check" | "push") => {
+      if (reason === "check" && isStreamingRef.current) return;
+      try {
+        const res = await getTransport().runAutoSync(reason);
+        setContinuity(res.continuity);
+        if (!res.skipped) {
+          if (res.facts_imported > 0 || res.chats_imported > 0) {
+            await loadMemory(false);
+          }
+          if (res.keys_imported > 0) {
+            setOfflineNotifDismissed(false);
+            setAiControlsEnabled(true);
+            await loadAiModels("", null, true);
+          }
+        }
+      } catch { }
+    },
+    [loadAiModels, loadMemory],
+  );
+
+  const scheduleAutoSyncPush = useCallback(() => {
+    if (autoSyncDebounceRef.current !== null) {
+      window.clearTimeout(autoSyncDebounceRef.current);
+    }
+    autoSyncDebounceRef.current = window.setTimeout(() => {
+      autoSyncDebounceRef.current = null;
+      if (!isStreamingRef.current) {
+        void triggerAutoSync("push");
+      }
+    }, 3500);
+  }, [triggerAutoSync]);
+
+  const handleAcceptHandoff = useCallback(async () => {
+    if (handoffBusy || isStreamingRef.current) return;
+    setHandoffBusy(true);
+    try {
+      const res = await getTransport().acceptSessionHandoff();
+      setContinuity(res.continuity);
+      if (res.applied) {
+        setFacts(res.memory.fatti || []);
+        setMessages(
+          res.memory.conversazione && res.memory.conversazione.length > 0
+            ? res.memory.conversazione
+            : [
+                {
+                  role: "model",
+                  text: res.message || "Sessione ripresa dall'altro dispositivo.",
+                  time: nowTimeHHMM(),
+                  isSystem: true,
+                },
+              ],
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || "Errore ripresa sessione remota.");
+      addClientNotification("warning", "Continuità", msg);
+    } finally {
+      setHandoffBusy(false);
+    }
+  }, [handoffBusy, addClientNotification]);
+
+  const handleDismissHandoff = useCallback(async () => {
+    if (handoffBusy) return;
+    setHandoffBusy(true);
+    try {
+      const next = await getTransport().dismissSessionHandoff();
+      setContinuity(next);
+    } catch { } finally {
+      setHandoffBusy(false);
+    }
+  }, [handoffBusy]);
+
   // Intercettore log client e navigazione TV D-pad
   useEffect(() => {
     applyTvMode(tvMode);
@@ -711,9 +798,14 @@ export function App() {
       }
 
       refreshStats();
-      refreshDeviceProfile(false);
-      loadMemory(true);
+      await refreshDeviceProfile(false);
+      await loadMemory(true);
       refreshNotifications();
+      await refreshContinuity();
+      lastAutoCheckTsRef.current = Date.now();
+      if (active) {
+        void triggerAutoSync("check");
+      }
     };
 
     init();
@@ -725,13 +817,34 @@ export function App() {
     const weatherTimer = window.setInterval(() => {
       refreshWeatherRef.current();
     }, 600000);
+    const continuityTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !isStreamingRef.current) {
+        lastAutoCheckTsRef.current = Date.now();
+        void triggerAutoSync("check");
+      }
+    }, 90000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible" && !isStreamingRef.current) {
+        const now = Date.now();
+        if (now - lastAutoCheckTsRef.current >= 45000) {
+          lastAutoCheckTsRef.current = now;
+          void triggerAutoSync("check");
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       active = false;
       window.clearInterval(statsTimer);
       window.clearInterval(weatherTimer);
+      window.clearInterval(continuityTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (autoSyncDebounceRef.current !== null) {
+        window.clearTimeout(autoSyncDebounceRef.current);
+      }
     };
-  }, [fetchWeather, loadAiModels, loadMemory, loadWeatherFromSettings, refreshDeviceProfile, refreshNotifications, refreshStats, updateOnlineIndicator]);
+  }, [fetchWeather, loadAiModels, loadMemory, loadWeatherFromSettings, refreshContinuity, refreshDeviceProfile, refreshNotifications, refreshStats, triggerAutoSync, updateOnlineIndicator]);
 
   // Invio messaggio in streaming SSE
   const sendMessage = useCallback(
@@ -807,6 +920,7 @@ export function App() {
             }
             setOrbState("idle");
             setOrbLabel("Pronto!");
+            scheduleAutoSyncPush();
           } else if (evt.type === "error") {
             throw new Error(evt.message || "Errore risposta AI");
           }
@@ -837,7 +951,8 @@ export function App() {
       setFacts(data.chat.appunti);
     }
     await loadMemory(false);
-  }, [loadMemory]);
+    scheduleAutoSyncPush();
+  }, [loadMemory, scheduleAutoSyncPush]);
 
   // Context dati condivisi per tutti i plugin modulari
   const pluginDataContext = useMemo<AtlasPluginDataContext>(
@@ -851,10 +966,12 @@ export function App() {
       addFact: async (testo: string) => {
         await getTransport().addMemory(testo);
         await loadMemory(false);
+        scheduleAutoSyncPush();
       },
       deleteFact: async (id: number) => {
         await getTransport().deleteMemory(id);
         await loadMemory(false);
+        scheduleAutoSyncPush();
       },
       weather,
       weatherRefreshing,
@@ -880,7 +997,7 @@ export function App() {
       },
       suggestWeatherCities: (q: string) => getTransport().suggestCities(q),
     }),
-    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault],
+    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault],
   );
 
   if (offlineShutdown) {
@@ -1021,6 +1138,7 @@ export function App() {
               setFacts([]);
               await loadMemory(false);
               setMessages([{ role: "model", text: "Nuova chat avviata. Come posso aiutarti?", time: nowTimeHHMM(), isSystem: true }]);
+              scheduleAutoSyncPush();
             } catch { }
           }}
           onOpenSavedChats={() => setChatsOpen(true)}
@@ -1037,6 +1155,7 @@ export function App() {
                   isSystem: true,
                 },
               ]);
+              scheduleAutoSyncPush();
             } catch { }
           }}
           onEditMessage={async (idx, newText) => {
@@ -1072,15 +1191,22 @@ export function App() {
                   isSystem: true,
                 },
               ]);
+              scheduleAutoSyncPush();
             } catch { }
           }}
           onSaveToNotes={async (text) => {
             try {
               await getTransport().addMemory(text);
               await loadMemory(false);
+              scheduleAutoSyncPush();
             } catch { }
           }}
           onSpeakText={(t) => speakText(t)}
+          handoffCandidate={continuity?.pending_handoff ?? null}
+          handoffBusy={handoffBusy}
+          autoSyncActive={Boolean(continuity?.auto_sync_ready)}
+          onAcceptHandoff={handleAcceptHandoff}
+          onDismissHandoff={handleDismissHandoff}
           onConfirmPendingAction={async (idx) => {
             const targetMsg = messages[idx];
             const action = targetMsg?.pending_action;
@@ -1175,6 +1301,7 @@ export function App() {
         isOpen={chatsOpen}
         onClose={() => setChatsOpen(false)}
         onOpenChat={openSavedChatById}
+        onChatDeleted={() => scheduleAutoSyncPush()}
       />
 
       <StorageModal
@@ -1189,6 +1316,11 @@ export function App() {
             await loadAiModels("", null, true);
           }
           await refreshNotifications();
+          await refreshContinuity();
+        }}
+        onContinuityChanged={() => {
+          void refreshContinuity();
+          void triggerAutoSync("push");
         }}
       />
 

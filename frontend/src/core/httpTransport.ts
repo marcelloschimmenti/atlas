@@ -7,16 +7,19 @@
 
 import type { AtlasTransport } from "./transport";
 import type {
+  AutoSyncResponse,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
   CloudSyncActionResponse,
   CloudSyncStatus,
+  ContinuityState,
   DeviceContextOverride,
   DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
+  HandoffActionResponse,
   ImpostazioniComplete,
   LaunchAppResponse,
   MemoriaPayload,
@@ -279,6 +282,35 @@ export class HttpTransport implements AtlasTransport {
       method: "POST",
       body: JSON.stringify({ passphrase, include_keys: includeKeys }),
     });
+  }
+
+  async getContinuityState(): Promise<ContinuityState> {
+    return requestJson("/api/continuity/state");
+  }
+
+  async configureAutoSync(
+    enabled: boolean,
+    provider: string | null = null,
+  ): Promise<ContinuityState> {
+    return requestJson("/api/continuity/config", {
+      method: "POST",
+      body: JSON.stringify({ enabled, provider }),
+    });
+  }
+
+  async runAutoSync(reason: "check" | "push" = "check"): Promise<AutoSyncResponse> {
+    return requestJson("/api/continuity/sync", {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    });
+  }
+
+  async acceptSessionHandoff(): Promise<HandoffActionResponse> {
+    return requestJson("/api/continuity/handoff/accept", { method: "POST" });
+  }
+
+  async dismissSessionHandoff(): Promise<ContinuityState> {
+    return requestJson("/api/continuity/handoff/dismiss", { method: "POST" });
   }
 
   async getWorkspaceOverview(): Promise<WorkspaceOverview> {

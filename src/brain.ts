@@ -151,8 +151,53 @@ export interface MemoriaAtlas {
   conversazione: MessaggioChat[];
   chat_salvate: ChatSalvata[];
   chat_attiva_id: string | null;
+  session_id?: string;
+  session_updated_at?: string;
   voce?: string;
   impostazioni: Impostazioni;
+}
+
+export interface ActiveSessionSnapshotNode {
+  session_id: string;
+  chat_id: string | null;
+  title: string;
+  updated_at: string;
+  device_id: string;
+  device_kind: string;
+  device_label: string;
+  preview: string;
+  messages_count: number;
+  notes_count: number;
+  conversazione: MessaggioChat[];
+  appunti: FattoMemoria[];
+}
+
+export interface SessionHandoffCandidateNode {
+  session_id: string;
+  chat_id: string | null;
+  title: string;
+  updated_at: string;
+  device_id: string;
+  device_kind: string;
+  device_label: string;
+  provider: string;
+  preview: string;
+  messages_count: number;
+  notes_count: number;
+}
+
+export interface ContinuityStateNode {
+  device_id: string;
+  device_kind: string;
+  device_label: string;
+  session_id: string;
+  session_updated_at: string;
+  auto_sync_enabled: boolean;
+  auto_sync_provider: string;
+  auto_sync_ready: boolean;
+  last_auto_sync_at: string;
+  last_auto_sync_error: string;
+  pending_handoff: SessionHandoffCandidateNode | null;
 }
 
 export interface FonteWeb {
@@ -418,6 +463,8 @@ function createDefaultMemoria(): MemoriaAtlas {
     conversazione: [],
     chat_salvate: [],
     chat_attiva_id: null,
+    session_id: crypto.randomUUID(),
+    session_updated_at: "",
     impostazioni: createDefaultImpostazioni(),
   };
 }
@@ -479,11 +526,24 @@ function normalizeMemoria(raw: unknown): MemoriaAtlas {
     },
   };
 
+  const fatti = Array.isArray(obj.fatti) ? (obj.fatti as FattoMemoria[]) : [];
+  const conversazione = Array.isArray(obj.conversazione) ? (obj.conversazione as MessaggioChat[]) : [];
+  const chat_salvate = Array.isArray(obj.chat_salvate) ? (obj.chat_salvate as ChatSalvata[]) : [];
+  const chat_attiva_id = typeof obj.chat_attiva_id === "string" ? obj.chat_attiva_id : null;
+  const rawSid = typeof obj.session_id === "string" ? obj.session_id.trim() : "";
+  const session_id = rawSid || (chat_attiva_id ? chat_attiva_id.trim() : "") || crypto.randomUUID();
+  let session_updated_at = typeof obj.session_updated_at === "string" ? obj.session_updated_at.trim() : "";
+  if (!session_updated_at && (conversazione.length > 0 || fatti.length > 0)) {
+    session_updated_at = new Date().toISOString();
+  }
+
   return {
-    fatti: Array.isArray(obj.fatti) ? (obj.fatti as FattoMemoria[]) : [],
-    conversazione: Array.isArray(obj.conversazione) ? (obj.conversazione as MessaggioChat[]) : [],
-    chat_salvate: Array.isArray(obj.chat_salvate) ? (obj.chat_salvate as ChatSalvata[]) : [],
-    chat_attiva_id: typeof obj.chat_attiva_id === "string" ? obj.chat_attiva_id : null,
+    fatti,
+    conversazione,
+    chat_salvate,
+    chat_attiva_id,
+    session_id,
+    session_updated_at,
     impostazioni,
   };
 }
@@ -707,6 +767,39 @@ function setMetaFlagNode(db: DatabaseSync, key: string, value: string): void {
   db.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?, ?)").run(key, value);
 }
 
+function getMetaValueNode(key: string): string {
+  ensureSqliteInitializedNode();
+  try {
+    return withSqliteDbNode((db) => readMetaFlagNode(db, key) || "");
+  } catch {
+    return "";
+  }
+}
+
+function setMetaValueNode(key: string, value: string): void {
+  ensureSqliteInitializedNode();
+  try {
+    withSqliteDbNode((db) => setMetaFlagNode(db, key, value));
+  } catch { }
+}
+
+function deleteMetaValueNode(key: string): void {
+  ensureSqliteInitializedNode();
+  try {
+    withSqliteDbNode((db) => {
+      db.prepare("DELETE FROM kv_meta WHERE key = ?").run(key);
+    });
+  } catch { }
+}
+
+function getOrCreateDeviceIdNode(): string {
+  const existing = getMetaValueNode("device_id").trim();
+  if (existing) return existing;
+  const fresh = crypto.randomUUID();
+  setMetaValueNode("device_id", fresh);
+  return fresh;
+}
+
 function writeMemoriaToDbNode(db: DatabaseSync, mem: MemoriaAtlas, migrated?: boolean): void {
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -759,6 +852,14 @@ function writeMemoriaToDbNode(db: DatabaseSync, mem: MemoriaAtlas, migrated?: bo
       setMetaFlagNode(db, "chat_attiva_id", clean.chat_attiva_id);
     } else {
       db.exec("DELETE FROM kv_meta WHERE key = 'chat_attiva_id'");
+    }
+    if (clean.session_id && clean.session_id.trim()) {
+      setMetaFlagNode(db, "active_session_id", clean.session_id.trim());
+    }
+    if (clean.session_updated_at && clean.session_updated_at.trim()) {
+      setMetaFlagNode(db, "active_session_updated_at", clean.session_updated_at.trim());
+    } else {
+      db.exec("DELETE FROM kv_meta WHERE key = 'active_session_updated_at'");
     }
     setMetaFlagNode(db, "initialized", "1");
     setMetaFlagNode(db, "schema_version", "1");
@@ -840,11 +941,15 @@ function readMemoriaFromDbNode(db: DatabaseSync): MemoriaAtlas {
   });
 
   const activeId = readMetaFlagNode(db, "chat_attiva_id");
+  const sessionId = (readMetaFlagNode(db, "active_session_id") || "").trim();
+  const sessionUpdatedAt = (readMetaFlagNode(db, "active_session_updated_at") || "").trim();
   const norm = normalizeMemoria({
     fatti,
     conversazione,
     chat_salvate,
     chat_attiva_id: activeId && activeId.trim() ? activeId : null,
+    session_id: sessionId,
+    session_updated_at: sessionUpdatedAt,
     impostazioni: rawImp,
   });
 
@@ -862,8 +967,18 @@ function ensureSqliteInitializedNode(): void {
   try {
     withSqliteDbNode((db) => {
       if (readMetaFlagNode(db, "initialized") === "1") {
+        if (!(readMetaFlagNode(db, "device_id") || "").trim()) {
+          setMetaFlagNode(db, "device_id", crypto.randomUUID());
+        }
+        if (!(readMetaFlagNode(db, "active_session_id") || "").trim()) {
+          const seedSid = (readMetaFlagNode(db, "chat_attiva_id") || "").trim() || crypto.randomUUID();
+          setMetaFlagNode(db, "active_session_id", seedSid);
+        }
         sqliteSchemaInitialized = true;
         return;
+      }
+      if (!(readMetaFlagNode(db, "device_id") || "").trim()) {
+        setMetaFlagNode(db, "device_id", crypto.randomUUID());
       }
 
       const legacyCandidates = FILE_ROOT_LEGACY_MEMORIA !== FILE_MEMORIA
@@ -1830,8 +1945,72 @@ function syncActiveSavedChatNode(memoria: MemoriaAtlas): void {
   }
 }
 
+function touchActiveSessionNode(memoria: MemoriaAtlas): void {
+  if (!memoria.session_id || !memoria.session_id.trim()) {
+    memoria.session_id = crypto.randomUUID();
+  }
+  memoria.session_updated_at = new Date().toISOString();
+}
+
+const MAX_TOMBSTONES_NODE = 500;
+const META_DELETED_CHATS_NODE = "sync_deleted_chats_json";
+const META_DELETED_FACTS_NODE = "sync_deleted_facts_json";
+
+function loadTombstoneMapNode(key: string): Record<string, string> {
+  const raw = getMetaValueNode(key);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === "string" && k.trim()) out[k.trim()] = v.trim();
+      }
+      return out;
+    }
+  } catch { }
+  return {};
+}
+
+function saveTombstoneMapNode(key: string, map: Record<string, string>): void {
+  const entries = Object.entries(map);
+  if (entries.length > MAX_TOMBSTONES_NODE) {
+    entries.sort((a, b) => b[1].localeCompare(a[1]));
+    entries.length = MAX_TOMBSTONES_NODE;
+  }
+  const capped = Object.fromEntries(entries);
+  setMetaValueNode(key, JSON.stringify(capped));
+}
+
+function recordDeletedChatNode(chatId: string): void {
+  const clean = String(chatId || "").trim();
+  if (!clean) return;
+  const map = loadTombstoneMapNode(META_DELETED_CHATS_NODE);
+  map[clean] = new Date().toISOString();
+  saveTombstoneMapNode(META_DELETED_CHATS_NODE, map);
+}
+
+function recordDeletedFactNode(text: string): void {
+  const clean = String(text || "").trim().toLowerCase();
+  if (!clean) return;
+  const map = loadTombstoneMapNode(META_DELETED_FACTS_NODE);
+  map[clean] = new Date().toISOString();
+  saveTombstoneMapNode(META_DELETED_FACTS_NODE, map);
+}
+
+function clearDeletedFactNode(text: string): void {
+  const clean = String(text || "").trim().toLowerCase();
+  if (!clean) return;
+  const map = loadTombstoneMapNode(META_DELETED_FACTS_NODE);
+  if (clean in map) {
+    delete map[clean];
+    saveTombstoneMapNode(META_DELETED_FACTS_NODE, map);
+  }
+}
+
 /** Aggiunge un nuovo appunto legato alla chat attiva. */
 export function aggiungiFatto(testo: string): FattoMemoria {
+  clearDeletedFactNode(testo);
   const memoria = caricaMemoria();
   const nuovoId = memoria.fatti.reduce((max, f) => Math.max(max, f.id || 0), 0) + 1;
   const voce: FattoMemoria = {
@@ -1840,6 +2019,7 @@ export function aggiungiFatto(testo: string): FattoMemoria {
     testo: testo.trim(),
   };
   memoria.fatti.push(voce);
+  touchActiveSessionNode(memoria);
   syncActiveSavedChatNode(memoria);
   salvaMemoria(memoria);
   return voce;
@@ -1847,9 +2027,12 @@ export function aggiungiFatto(testo: string): FattoMemoria {
 
 export function eliminaFatto(fattoId: number): boolean {
   const memoria = caricaMemoria();
+  const deleted = memoria.fatti.find((f) => f.id === fattoId);
   const prima = memoria.fatti.length;
   memoria.fatti = memoria.fatti.filter((f) => f.id !== fattoId);
   if (memoria.fatti.length < prima) {
+    if (deleted?.testo) recordDeletedFactNode(deleted.testo);
+    touchActiveSessionNode(memoria);
     syncActiveSavedChatNode(memoria);
     salvaMemoria(memoria);
     return true;
@@ -1861,6 +2044,8 @@ export function cancellaConversazione(): void {
   const memoria = caricaMemoria();
   memoria.conversazione = [];
   memoria.chat_attiva_id = null;
+  memoria.session_id = crypto.randomUUID();
+  memoria.session_updated_at = "";
   salvaMemoria(memoria);
 }
 
@@ -1868,6 +2053,7 @@ export function troncaConversazione(keepCount: number): MessaggioChat[] {
   const memoria = caricaMemoria();
   const n = Math.max(0, Math.floor(Number(keepCount) || 0));
   memoria.conversazione = memoria.conversazione.slice(0, n);
+  touchActiveSessionNode(memoria);
   syncActiveSavedChatNode(memoria);
   salvaMemoria(memoria);
   return memoria.conversazione;
@@ -1942,8 +2128,13 @@ async function salvaChatCorrenteInMemoria(memoria: MemoriaAtlas): Promise<ChatSa
     }
   }
 
+  const sid = (memoria.session_id || "").trim();
+  const newId = sid && !memoria.chat_salvate.some((c) => c.id === sid)
+    ? sid
+    : crypto.randomBytes(6).toString("hex");
+
   const nuova: ChatSalvata = {
-    id: crypto.randomBytes(6).toString("hex"),
+    id: newId,
     titolo: await generaTitoloChat(messaggiCopia, appuntiCopia),
     creata_il: oraStr,
     aggiornata_il: oraStr,
@@ -1972,6 +2163,9 @@ export async function biforcaChat(keepCount: number): Promise<MessaggioChat[]> {
   const n = Math.max(0, Math.floor(Number(keepCount) || 0));
   memoria.conversazione = conv.slice(0, n);
   memoria.chat_attiva_id = null;
+  memoria.session_id = crypto.randomUUID();
+  memoria.session_updated_at =
+    memoria.conversazione.length > 0 || memoria.fatti.length > 0 ? new Date().toISOString() : "";
   salvaMemoria(memoria);
   return memoria.conversazione;
 }
@@ -1985,6 +2179,8 @@ export async function salvaENuovaChat() {
   memoria.conversazione = [];
   memoria.fatti = [];
   memoria.chat_attiva_id = null;
+  memoria.session_id = crypto.randomUUID();
+  memoria.session_updated_at = "";
   salvaMemoria(memoria);
   return salvata ? riassuntoChat(salvata) : null;
 }
@@ -2010,6 +2206,8 @@ export async function apriChatSalvata(chatId: string): Promise<ChatSalvata | nul
     memoria.conversazione = [...(target.messaggi || [])];
     memoria.fatti = [...(target.appunti || [])];
     memoria.chat_attiva_id = target.id;
+    memoria.session_id = target.id;
+    memoria.session_updated_at = new Date().toISOString();
     salvaMemoria(memoria);
   }
   return target;
@@ -2020,6 +2218,7 @@ export function eliminaChatSalvata(chatId: string): boolean {
   const prima = memoria.chat_salvate.length;
   memoria.chat_salvate = memoria.chat_salvate.filter((c) => c.id !== chatId);
   if (memoria.chat_salvate.length < prima) {
+    recordDeletedChatNode(chatId);
     if (memoria.chat_attiva_id === chatId) {
       memoria.chat_attiva_id = null;
     }
@@ -3477,6 +3676,7 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
     memAgg.conversazione.push({ role: "user", text: messaggioUtente, time: oraMsg });
     memAgg.conversazione.push({ role: "model", text: testoPulito, time: oraMsg });
     memAgg.conversazione = memAgg.conversazione.slice(-60);
+    touchActiveSessionNode(memAgg);
     syncActiveSavedChatNode(memAgg);
     salvaMemoria(memAgg);
 
@@ -3631,6 +3831,7 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
     memAgg.conversazione.push({ role: "user", text: messaggioUtente, time: oraMsg });
     memAgg.conversazione.push({ role: "model", text: testoPulito, time: oraMsg });
     memAgg.conversazione = memAgg.conversazione.slice(-60);
+    touchActiveSessionNode(memAgg);
     syncActiveSavedChatNode(memAgg);
     salvaMemoria(memAgg);
 
@@ -3876,8 +4077,52 @@ export function cercaInMemoria(query: string, limit = 20) {
   }
 }
 
+function buildSessionPreviewNode(messaggi: MessaggioChat[], appunti: FattoMemoria[]): string {
+  const lastMsg = [...(messaggi || [])].reverse().find((m) => String(m.text || "").trim());
+  const raw = lastMsg?.text
+    || [...(appunti || [])].reverse().find((a) => String(a.testo || "").trim())?.testo
+    || "";
+  const compact = String(raw).replace(/\s+/g, " ").trim();
+  if (compact.length <= 120) return compact;
+  return `${compact.slice(0, 120).trimEnd()}...`;
+}
+
+function handoffTokenNode(sessionId: string, updatedAt: string): string {
+  return `${String(sessionId || "").trim()}::${String(updatedAt || "").trim()}`;
+}
+
+/** Costruisce lo snapshot della sessione locale attiva, se contiene messaggi o appunti. */
+export function buildLocalActiveSessionNode(): ActiveSessionSnapshotNode | null {
+  const mem = caricaMemoria();
+  if (!mem.conversazione.length && !mem.fatti.length) return null;
+  const prof = ottieniProfiloDispositivo(false);
+  const existing = mem.chat_attiva_id
+    ? mem.chat_salvate.find((c) => c.id === mem.chat_attiva_id)
+    : undefined;
+  const title = (existing?.titolo || "").trim() || titoloFallback(mem.conversazione, mem.fatti);
+  const updatedAt = (mem.session_updated_at || "").trim() || new Date().toISOString();
+  return {
+    session_id: (mem.session_id || "").trim() || crypto.randomUUID(),
+    chat_id: mem.chat_attiva_id || null,
+    title,
+    updated_at: updatedAt,
+    device_id: getOrCreateDeviceIdNode(),
+    device_kind: prof.device_kind || "desktop",
+    device_label: prof.device_label || "Questo dispositivo",
+    preview: buildSessionPreviewNode(mem.conversazione, mem.fatti),
+    messages_count: mem.conversazione.length,
+    notes_count: mem.fatti.length,
+    conversazione: mem.conversazione,
+    appunti: mem.fatti,
+  };
+}
+
 /** Esporta annotazioni, chat e impostazioni (più chiavi se protette da passphrase) in `.atlasbak`. */
-export function esportaBackupAtlas(passphrase?: string | null, includeKeys = false) {
+export function esportaBackupAtlas(
+  passphrase?: string | null,
+  includeKeys = false,
+  explicitActiveSession?: ActiveSessionSnapshotNode | null,
+) {
   const pass = (passphrase || "").trim();
   if (includeKeys && pass.length < 8) {
     throw new Error("Per includere le chiavi API è obbligatoria una passphrase di almeno 8 caratteri.");
@@ -3888,13 +4133,20 @@ export function esportaBackupAtlas(passphrase?: string | null, includeKeys = fal
 
   const mem = caricaMemoria();
   const cleanImp = sanitizeMemoriaForJson(mem).impostazioni;
+  const activeSession =
+    explicitActiveSession === undefined ? buildLocalActiveSessionNode() : explicitActiveSession;
   const payload: Record<string, unknown> = {
     version: 1,
     exported_at: new Date().toISOString(),
     fatti: mem.fatti,
     chat_salvate: mem.chat_salvate,
     impostazioni: cleanImp,
+    deleted_chats: loadTombstoneMapNode(META_DELETED_CHATS_NODE),
+    deleted_facts: loadTombstoneMapNode(META_DELETED_FACTS_NODE),
   };
+  if (activeSession) {
+    payload.active_session = activeSession;
+  }
 
   if (includeKeys) {
     const vault = loadVaultSecretsNode();
@@ -3947,8 +4199,20 @@ export function esportaBackupAtlas(passphrase?: string | null, includeKeys = fal
   };
 }
 
-/** Ripristina un backup `.atlasbak` in modalità `merge` o `replace`. */
-export function importaBackupAtlas(rawContent: string, passphrase?: string | null, mode = "merge") {
+/** Ripristina un backup `.atlasbak` con supporto tombstones ed estrazione `active_session` remota. */
+export function importaBackupAtlasWithSession(
+  rawContent: string,
+  passphrase?: string | null,
+  mode = "merge",
+  fromCloudSync = false,
+): {
+  ok: boolean;
+  mode: string;
+  facts_imported: number;
+  chats_imported: number;
+  keys_imported: number;
+  active_session: ActiveSessionSnapshotNode | null;
+} {
   const trimmed = (rawContent || "").trim();
   if (!trimmed) {
     throw new Error("Il file di backup è vuoto.");
@@ -3992,6 +4256,42 @@ export function importaBackupAtlas(rawContent: string, passphrase?: string | nul
   const incomingKeys = payload.chiavi && typeof payload.chiavi === "object"
     ? (payload.chiavi as Record<string, unknown>)
     : null;
+  const incomingDeletedChats: Record<string, string> =
+    payload.deleted_chats && typeof payload.deleted_chats === "object" && !Array.isArray(payload.deleted_chats)
+      ? Object.fromEntries(
+          Object.entries(payload.deleted_chats as Record<string, unknown>)
+            .filter(([k, v]) => k.trim() && typeof v === "string")
+            .map(([k, v]) => [k.trim(), String(v).trim()]),
+        )
+      : {};
+  const incomingDeletedFacts: Record<string, string> =
+    payload.deleted_facts && typeof payload.deleted_facts === "object" && !Array.isArray(payload.deleted_facts)
+      ? Object.fromEntries(
+          Object.entries(payload.deleted_facts as Record<string, unknown>)
+            .filter(([k, v]) => k.trim() && typeof v === "string")
+            .map(([k, v]) => [k.trim().toLowerCase(), String(v).trim()]),
+        )
+      : {};
+  const rawSess = payload.active_session && typeof payload.active_session === "object"
+    ? (payload.active_session as ActiveSessionSnapshotNode)
+    : null;
+  const incomingSession: ActiveSessionSnapshotNode | null =
+    rawSess && typeof rawSess.session_id === "string" && rawSess.session_id.trim()
+      ? {
+          session_id: String(rawSess.session_id || "").trim(),
+          chat_id: typeof rawSess.chat_id === "string" ? rawSess.chat_id : null,
+          title: String(rawSess.title || ""),
+          updated_at: String(rawSess.updated_at || ""),
+          device_id: String(rawSess.device_id || ""),
+          device_kind: String(rawSess.device_kind || "desktop"),
+          device_label: String(rawSess.device_label || "Altro dispositivo"),
+          preview: String(rawSess.preview || ""),
+          messages_count: Number(rawSess.messages_count || 0),
+          notes_count: Number(rawSess.notes_count || 0),
+          conversazione: Array.isArray(rawSess.conversazione) ? rawSess.conversazione : [],
+          appunti: Array.isArray(rawSess.appunti) ? rawSess.appunti : [],
+        }
+      : null;
 
   const mem = caricaMemoria();
   let factsImported = 0;
@@ -4006,17 +4306,57 @@ export function importaBackupAtlas(rawContent: string, passphrase?: string | nul
     mem.conversazione = [];
     mem.chat_attiva_id = null;
   } else {
-    const existingTexts = new Set(mem.fatti.map((f) => f.testo.trim().toLowerCase()));
-    let nextId = mem.fatti.reduce((mx, f) => Math.max(mx, f.id), 0);
-    for (const f of incomingFacts) {
-      const clean = String(f.testo || "").trim();
-      if (!clean || existingTexts.has(clean.toLowerCase())) continue;
-      existingTexts.add(clean.toLowerCase());
-      nextId += 1;
-      mem.fatti.push({ id: nextId, data: String(f.data || ""), testo: clean });
-      factsImported += 1;
+    const mergedDeletedChats = loadTombstoneMapNode(META_DELETED_CHATS_NODE);
+    for (const [cid, ts] of Object.entries(incomingDeletedChats)) {
+      if (!mergedDeletedChats[cid] || ts > mergedDeletedChats[cid]) {
+        mergedDeletedChats[cid] = ts;
+      }
     }
+    if (Object.keys(mergedDeletedChats).length > 0) {
+      saveTombstoneMapNode(META_DELETED_CHATS_NODE, mergedDeletedChats);
+      mem.chat_salvate = mem.chat_salvate.filter((c) => !(c.id.trim() in mergedDeletedChats));
+      if (mem.chat_attiva_id && mem.chat_attiva_id.trim() in mergedDeletedChats) {
+        mem.chat_attiva_id = null;
+      }
+    }
+
+    const mergedDeletedFacts = loadTombstoneMapNode(META_DELETED_FACTS_NODE);
+    for (const [ftext, ts] of Object.entries(incomingDeletedFacts)) {
+      if (!mergedDeletedFacts[ftext] || ts > mergedDeletedFacts[ftext]) {
+        mergedDeletedFacts[ftext] = ts;
+      }
+    }
+    if (Object.keys(mergedDeletedFacts).length > 0) {
+      saveTombstoneMapNode(META_DELETED_FACTS_NODE, mergedDeletedFacts);
+    }
+    if (Object.keys(incomingDeletedFacts).length > 0) {
+      mem.fatti = mem.fatti.filter((f) => !(f.testo.trim().toLowerCase() in incomingDeletedFacts));
+    }
+
+    const localDevId = getOrCreateDeviceIdNode();
+    const shouldMergeActiveFacts = !fromCloudSync
+      ? true
+      : !incomingSession
+        ? true
+        : incomingSession.device_id.trim() !== localDevId.trim()
+          && incomingSession.session_id.trim() === String(mem.session_id || "").trim();
+
+    if (shouldMergeActiveFacts) {
+      const existingTexts = new Set(mem.fatti.map((f) => f.testo.trim().toLowerCase()));
+      let nextId = mem.fatti.reduce((mx, f) => Math.max(mx, f.id), 0);
+      for (const f of incomingFacts) {
+        const clean = String(f.testo || "").trim();
+        const low = clean.toLowerCase();
+        if (!clean || low in mergedDeletedFacts || existingTexts.has(low)) continue;
+        existingTexts.add(low);
+        nextId += 1;
+        mem.fatti.push({ id: nextId, data: String(f.data || ""), testo: clean });
+        factsImported += 1;
+      }
+    }
+
     for (const c of incomingChats) {
+      if (c.id.trim() in mergedDeletedChats) continue;
       const idx = mem.chat_salvate.findIndex((x) => x.id === c.id);
       if (idx === -1) {
         mem.chat_salvate.push(c);
@@ -4031,7 +4371,8 @@ export function importaBackupAtlas(rawContent: string, passphrase?: string | nul
   if (incomingKeys) {
     for (const field of ["gemini_api_key", "groq_api_key", "openai_api_key", "anthropic_api_key"] as const) {
       const v = typeof incomingKeys[field] === "string" ? incomingKeys[field].trim() : "";
-      if (v) {
+      const current = String(mem.impostazioni[field] || "").trim();
+      if (v && (normMode === "replace" || current !== v)) {
         mem.impostazioni[field] = v;
         keysImported += 1;
       }
@@ -4049,7 +4390,100 @@ export function importaBackupAtlas(rawContent: string, passphrase?: string | nul
     facts_imported: factsImported,
     chats_imported: chatsImported,
     keys_imported: keysImported,
+    active_session: incomingSession,
   };
+}
+
+/** Ripristina un backup `.atlasbak` in modalità `merge` o `replace`. */
+export function importaBackupAtlas(rawContent: string, passphrase?: string | null, mode = "merge") {
+  const res = importaBackupAtlasWithSession(rawContent, passphrase, mode);
+  return {
+    ok: res.ok,
+    mode: res.mode,
+    facts_imported: res.facts_imported,
+    chats_imported: res.chats_imported,
+    keys_imported: res.keys_imported,
+  };
+}
+
+interface StoredPendingHandoffNode {
+  provider: string;
+  snapshot: ActiveSessionSnapshotNode;
+}
+
+function evaluateAndStoreHandoffNode(remote: ActiveSessionSnapshotNode, provider: string): boolean {
+  if (!remote.session_id.trim() || !remote.device_id.trim()) return false;
+  if (!remote.conversazione.length && !remote.appunti.length) return false;
+  const localDevId = getOrCreateDeviceIdNode();
+  if (remote.device_id.trim() === localDevId.trim()) return false;
+
+  const deletedChats = loadTombstoneMapNode(META_DELETED_CHATS_NODE);
+  if (
+    remote.session_id.trim() in deletedChats
+    || (remote.chat_id && remote.chat_id.trim() in deletedChats)
+  ) {
+    return false;
+  }
+
+  const token = handoffTokenNode(remote.session_id, remote.updated_at);
+  if (getMetaValueNode("handoff_handled_token") === token) return false;
+
+  const mem = caricaMemoria();
+  const hasLocalContent = mem.conversazione.length > 0 || mem.fatti.length > 0;
+  if (
+    hasLocalContent
+    && remote.session_id.trim() === String(mem.session_id || "").trim()
+    && remote.updated_at.trim() <= String(mem.session_updated_at || "").trim()
+  ) {
+    return false;
+  }
+
+  const existingRaw = getMetaValueNode("pending_handoff_json");
+  if (existingRaw) {
+    try {
+      const existing = JSON.parse(existingRaw) as StoredPendingHandoffNode;
+      if (String(existing.snapshot?.updated_at || "").trim() > remote.updated_at.trim()) {
+        return false;
+      }
+    } catch { }
+  }
+
+  setMetaValueNode("pending_handoff_json", JSON.stringify({ provider, snapshot: remote }));
+  return true;
+}
+
+function getPendingHandoffCandidateNode(): SessionHandoffCandidateNode | null {
+  const raw = getMetaValueNode("pending_handoff_json");
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as StoredPendingHandoffNode;
+    const snap = parsed.snapshot;
+    if (!snap || snap.device_id.trim() === getOrCreateDeviceIdNode().trim()) {
+      deleteMetaValueNode("pending_handoff_json");
+      return null;
+    }
+    const token = handoffTokenNode(snap.session_id, snap.updated_at);
+    if (getMetaValueNode("handoff_handled_token") === token) {
+      deleteMetaValueNode("pending_handoff_json");
+      return null;
+    }
+    return {
+      session_id: snap.session_id,
+      chat_id: snap.chat_id || null,
+      title: snap.title || "Conversazione",
+      updated_at: snap.updated_at,
+      device_id: snap.device_id,
+      device_kind: snap.device_kind,
+      device_label: snap.device_label,
+      provider: parsed.provider,
+      preview: snap.preview || buildSessionPreviewNode(snap.conversazione || [], snap.appunti || []),
+      messages_count: Math.max((snap.conversazione || []).length, Number(snap.messages_count || 0)),
+      notes_count: Math.max((snap.appunti || []).length, Number(snap.notes_count || 0)),
+    };
+  } catch {
+    deleteMetaValueNode("pending_handoff_json");
+    return null;
+  }
 }
 
 // ============================================================================
@@ -4212,6 +4646,47 @@ function oauthCallbackHtmlNode(ok: boolean, providerLabel: string, message: stri
   return `<!doctype html><html lang="it"><head><meta charset="utf-8"><title>ATLAS OAuth</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050a14;color:#e6f4ff;font-family:system-ui,sans-serif;padding:24px}.card{max-width:460px;background:#0a1526;border:1px solid ${color};border-radius:14px;padding:24px 28px;text-align:center}h1{margin:0 0 10px;font-size:20px;color:${color}}p{margin:0;line-height:1.5;font-size:14px;color:#b8d4ea}</style></head><body><div class="card"><h1>${title}</h1><p>${message}</p></div></body></html>`;
 }
 
+function normalizeAutoSyncProviderNode(raw: string): "auto" | "google" | "microsoft" | "both" {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (!clean || clean === "auto") return "auto";
+  if (clean === "google" || clean === "google_drive" || clean === "gdrive") return "google";
+  if (clean === "microsoft" || clean === "onedrive" || clean === "ms") return "microsoft";
+  if (clean === "both" || clean === "all" || clean === "entrambi") return "both";
+  throw new Error(`Provider auto-sync non valido: ${raw}. Usa 'auto', 'google', 'microsoft' o 'both'.`);
+}
+
+function readAutoSyncPrefsNode(): { enabled: boolean; provider: "auto" | "google" | "microsoft" | "both" } {
+  const rawEn = getMetaValueNode("cloud_auto_sync_enabled").trim().toLowerCase();
+  const enabled = !["0", "false", "off", "no"].includes(rawEn);
+  let provider: "auto" | "google" | "microsoft" | "both" = "auto";
+  try {
+    provider = normalizeAutoSyncProviderNode(getMetaValueNode("cloud_auto_sync_provider"));
+  } catch { }
+  return { enabled, provider };
+}
+
+function resolveAutoSyncTargetsNode(
+  pref: "auto" | "google" | "microsoft" | "both",
+  activeProvider: string,
+  googleConnected: boolean,
+  msConnected: boolean,
+): Array<"google" | "microsoft"> {
+  if (pref === "both") {
+    const out: Array<"google" | "microsoft"> = [];
+    if (googleConnected) out.push("google");
+    if (msConnected) out.push("microsoft");
+    return out;
+  }
+  if (pref === "google") return googleConnected ? ["google"] : [];
+  if (pref === "microsoft") return msConnected ? ["microsoft"] : [];
+  if (activeProvider === "microsoft" && msConnected) return ["microsoft"];
+  if (googleConnected) return ["google"];
+  if (msConnected) return ["microsoft"];
+  return [];
+}
+
+let autoSyncInFlightNode = false;
+
 /** Restituisce lo stato corrente della sincronizzazione multi-provider Google + Microsoft. */
 export function ottieniStatoCloudSync() {
   const secrets = loadVaultSecretsNode();
@@ -4237,6 +4712,11 @@ export function ottieniStatoCloudSync() {
 
   const hasSavedPassphrase = Boolean(String(secrets.cloud_sync_passphrase || "").trim());
   const savedIncludeKeys = hasSavedPassphrase && Boolean(secrets.cloud_sync_include_keys);
+  const autoPrefs = readAutoSyncPrefsNode();
+  const targets = resolveAutoSyncTargetsNode(autoPrefs.provider, activeProvider, googleConnected, msConnected);
+  const autoSyncReady = autoPrefs.enabled && hasSavedPassphrase && targets.length > 0;
+  const deviceId = getOrCreateDeviceIdNode();
+  const sessionId = String(caricaMemoria().session_id || "");
 
   return {
     provider: activeProvider === "microsoft" ? "onedrive" : "google_drive",
@@ -4267,6 +4747,11 @@ export function ottieniStatoCloudSync() {
     last_sync_summary: meta.last_sync_summary,
     has_saved_passphrase: hasSavedPassphrase,
     saved_include_keys: savedIncludeKeys,
+    auto_sync_enabled: autoPrefs.enabled,
+    auto_sync_provider: autoPrefs.provider,
+    auto_sync_ready: autoSyncReady,
+    device_id: deviceId,
+    session_id: sessionId,
   };
 }
 
@@ -4998,31 +5483,62 @@ export async function sincronizzaCloud(
   }
 
   const hadRemote = remoteRaw !== null;
+  let remoteSession: ActiveSessionSnapshotNode | null = null;
+  let handoffDetected = false;
   if (remoteRaw !== null) {
-    const imp = importaBackupAtlas(remoteRaw, cleanPass, "merge");
+    const imp = importaBackupAtlasWithSession(remoteRaw, cleanPass, "merge", true);
     factsImported = imp.facts_imported;
     chatsImported = imp.chats_imported;
     keysImported = imp.keys_imported;
+    remoteSession = imp.active_session;
+    if (remoteSession && evaluateAndStoreHandoffNode(remoteSession, normProv)) {
+      handoffDetected = true;
+    }
   }
 
   let summary = "";
   if (normAction === "pull") {
-    summary = `Scaricati da ${cloudLabel}: ${factsImported} appunti, ${chatsImported} chat, ${keysImported} chiavi.`;
+    if (factsImported === 0 && chatsImported === 0 && keysImported === 0) {
+      summary = `Scaricato da ${cloudLabel}: nessuna novità (archivio locale già allineato).`;
+    } else {
+      summary = `Scaricato da ${cloudLabel}: +${factsImported} appunti, +${chatsImported} chat, +${keysImported} chiavi.`;
+    }
   } else {
-    const exported = esportaBackupAtlas(cleanPass, includeKeys);
+    const localSession = buildLocalActiveSessionNode();
+    const localDevId = getOrCreateDeviceIdNode();
+    const preserveRemote = Boolean(
+      remoteSession && (
+        (!localSession && remoteSession.device_id.trim() !== localDevId.trim())
+        || (localSession
+          && remoteSession.device_id.trim() !== localSession.device_id.trim()
+          && remoteSession.updated_at.trim() > localSession.updated_at.trim())
+      ),
+    );
+    const sessionToUpload = preserveRemote ? remoteSession : localSession;
+    const exported = esportaBackupAtlas(cleanPass, includeKeys, sessionToUpload);
     if (isMs) {
       await uploadOneDriveBackupNode(accessToken, exported.content);
     } else {
       await uploadDriveFileNode(accessToken, driveRemoteId, exported.content);
     }
+
+    const memAfter = caricaMemoria();
+    const cloudChats = memAfter.chat_salvate.length;
+    const cloudFacts = memAfter.fatti.length;
+    const cloudActiveMsgs = sessionToUpload?.conversazione?.length ?? 0;
+    const cloudKeys = exported.includes_keys ? ottieniStatoStorage().protected_keys_count : 0;
+    const kb = (Buffer.byteLength(exported.content, "utf8") / 1024).toFixed(1);
+    const enc = exported.encrypted ? "E2EE" : "non cifrato";
+    const inventory = `Sul cloud: ${cloudChats} chat, ${cloudFacts} appunti, ${cloudActiveMsgs} msg attivi, ${cloudKeys} chiavi`;
+
     if (normAction === "push") {
-      summary = exported.encrypted
-        ? `Snapshot cifrato E2EE caricato su ${cloudLabel}.`
-        : `Snapshot caricato su ${cloudLabel}.`;
+      summary = `Caricato su ${cloudLabel} (${enc}, ${kb} KB) · ${inventory}.`;
+    } else if (!hadRemote) {
+      summary = `Primo snapshot su ${cloudLabel} (${enc}, ${kb} KB) · ${inventory}.`;
+    } else if (factsImported > 0 || chatsImported > 0 || keysImported > 0) {
+      summary = `Sync ${cloudLabel} (${enc}, ${kb} KB) · Uniti dal cloud: +${factsImported} appunti, +${chatsImported} chat, +${keysImported} chiavi · ${inventory}.`;
     } else {
-      summary = hadRemote
-        ? `Sync ${cloudLabel}: uniti ${factsImported} appunti, ${chatsImported} chat, ${keysImported} chiavi.`
-        : `Primo snapshot caricato su ${cloudLabel}.`;
+      summary = `Sync ${cloudLabel} (${enc}, ${kb} KB) · Già allineato · ${inventory}.`;
     }
   }
 
@@ -5042,7 +5558,256 @@ export async function sincronizzaCloud(
     facts_imported: factsImported,
     chats_imported: chatsImported,
     keys_imported: keysImported,
+    handoff_detected: handoffDetected,
   };
+}
+
+/** Restituisce lo stato attuale della continuità cross-device e dell'eventuale handoff. */
+export function ottieniStatoContinuita(): ContinuityStateNode {
+  const cloud = ottieniStatoCloudSync();
+  const mem = caricaMemoria();
+  const prof = ottieniProfiloDispositivo(false);
+  return {
+    device_id: cloud.device_id,
+    device_kind: prof.device_kind || "desktop",
+    device_label: prof.device_label || "Questo dispositivo",
+    session_id: String(mem.session_id || ""),
+    session_updated_at: String(mem.session_updated_at || ""),
+    auto_sync_enabled: cloud.auto_sync_enabled,
+    auto_sync_provider: cloud.auto_sync_provider,
+    auto_sync_ready: cloud.auto_sync_ready,
+    last_auto_sync_at: getMetaValueNode("cloud_last_auto_sync_at"),
+    last_auto_sync_error: getMetaValueNode("cloud_last_auto_sync_error"),
+    pending_handoff: getPendingHandoffCandidateNode(),
+  };
+}
+
+/** Configura preferenze auto-sync E2EE e restituisce lo stato di continuità aggiornato. */
+export function configuraAutoSync(enabled: boolean, provider?: string | null): ContinuityStateNode {
+  setMetaValueNode("cloud_auto_sync_enabled", enabled ? "1" : "0");
+  if (typeof provider === "string") {
+    const norm = normalizeAutoSyncProviderNode(provider);
+    setMetaValueNode("cloud_auto_sync_provider", norm);
+  }
+  deleteMetaValueNode("cloud_last_auto_sync_error");
+  return ottieniStatoContinuita();
+}
+
+/** Esegue un ciclo sicuro di auto-sync E2EE (`check` o `push`). */
+export async function eseguiAutoSync(reason = "check") {
+  const normReason = reason.trim().toLowerCase() === "push" ? "push" : "check";
+  const status = ottieniStatoCloudSync();
+  if (status.auth_in_progress) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "Autenticazione OAuth in corso",
+      providers_synced: [] as string[],
+      facts_imported: 0,
+      chats_imported: 0,
+      keys_imported: 0,
+      handoff_detected: false,
+      continuity: ottieniStatoContinuita(),
+    };
+  }
+  if (!status.auto_sync_enabled) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "Auto-sync disattivato nelle impostazioni",
+      providers_synced: [] as string[],
+      facts_imported: 0,
+      chats_imported: 0,
+      keys_imported: 0,
+      handoff_detected: false,
+      continuity: ottieniStatoContinuita(),
+    };
+  }
+  if (!status.has_saved_passphrase) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "Passphrase E2EE non salvata nel Vault locale",
+      providers_synced: [] as string[],
+      facts_imported: 0,
+      chats_imported: 0,
+      keys_imported: 0,
+      handoff_detected: false,
+      continuity: ottieniStatoContinuita(),
+    };
+  }
+
+  const targets = resolveAutoSyncTargetsNode(
+    normalizeAutoSyncProviderNode(status.auto_sync_provider),
+    status.active_provider,
+    status.connected,
+    status.microsoft_connected,
+  );
+  if (!targets.length) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "Nessun provider cloud connesso",
+      providers_synced: [] as string[],
+      facts_imported: 0,
+      chats_imported: 0,
+      keys_imported: 0,
+      handoff_detected: false,
+      continuity: ottieniStatoContinuita(),
+    };
+  }
+  if (autoSyncInFlightNode) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "Sincronizzazione già in corso",
+      providers_synced: [] as string[],
+      facts_imported: 0,
+      chats_imported: 0,
+      keys_imported: 0,
+      handoff_detected: false,
+      continuity: ottieniStatoContinuita(),
+    };
+  }
+
+  autoSyncInFlightNode = true;
+  const action = normReason === "push" ? "sync" : "pull";
+  const includeKeys = status.saved_include_keys;
+  const providersSynced: string[] = [];
+  let factsImported = 0;
+  let chatsImported = 0;
+  let keysImported = 0;
+  let handoffDetected = false;
+  const errors: string[] = [];
+
+  try {
+    for (const prov of targets) {
+      try {
+        const res = await sincronizzaCloud(prov, action, null, includeKeys);
+        providersSynced.push(prov);
+        factsImported += res.facts_imported;
+        chatsImported += res.chats_imported;
+        keysImported += res.keys_imported;
+        if (res.handoff_detected) handoffDetected = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (normReason === "check" && msg.includes("Nessun backup trovato su")) {
+          providersSynced.push(prov);
+        } else {
+          errors.push(`${prov}: ${msg}`);
+        }
+      }
+    }
+  } finally {
+    autoSyncInFlightNode = false;
+  }
+
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, "0");
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const hh = String(now.getHours()).padStart(2, "0");
+  const min = String(now.getMinutes()).padStart(2, "0");
+  if (providersSynced.length > 0) {
+    setMetaValueNode("cloud_last_auto_sync_at", `${dd}/${mm}/${now.getFullYear()} ${hh}:${min}`);
+  }
+  if (errors.length === 0) {
+    deleteMetaValueNode("cloud_last_auto_sync_error");
+  } else {
+    setMetaValueNode("cloud_last_auto_sync_error", errors.join(" | "));
+  }
+
+  return {
+    ok: errors.length === 0,
+    skipped: false,
+    reason: errors.length === 0 ? normReason : errors.join(" | "),
+    providers_synced: providersSynced,
+    facts_imported: factsImported,
+    chats_imported: chatsImported,
+    keys_imported: keysImported,
+    handoff_detected: handoffDetected,
+    continuity: ottieniStatoContinuita(),
+  };
+}
+
+/** Accetta l'handoff pendente archiviando l'eventuale sessione locale e caricando quella remota. */
+export async function accettaHandoffSessione() {
+  const raw = getMetaValueNode("pending_handoff_json");
+  if (!raw) {
+    const memNow = caricaMemoria();
+    return {
+      ok: true,
+      applied: false,
+      message: "Nessuna sessione remota in attesa di handoff.",
+      memory: {
+        fatti: memNow.fatti,
+        conversazione: memNow.conversazione,
+        chat_salvate: memNow.chat_salvate.map(riassuntoChat),
+        chat_attiva_id: memNow.chat_attiva_id,
+        session_id: memNow.session_id,
+        session_updated_at: memNow.session_updated_at,
+      },
+      continuity: ottieniStatoContinuita(),
+    };
+  }
+
+  const parsed = JSON.parse(raw) as StoredPendingHandoffNode;
+  const snap = parsed.snapshot;
+  const mem = caricaMemoria();
+
+  if (
+    (mem.conversazione.length > 0 || mem.fatti.length > 0)
+    && String(mem.session_id || "").trim() !== String(snap.session_id || "").trim()
+  ) {
+    await salvaChatCorrenteInMemoria(mem);
+  }
+
+  mem.conversazione = [...(snap.conversazione || [])];
+  mem.fatti = [...(snap.appunti || [])];
+  mem.session_id = String(snap.session_id || "").trim() || crypto.randomUUID();
+  mem.session_updated_at = String(snap.updated_at || "").trim() || new Date().toISOString();
+  const targetChat =
+    (snap.chat_id && mem.chat_salvate.find((c) => c.id === snap.chat_id)?.id)
+    || mem.chat_salvate.find((c) => c.id === mem.session_id)?.id
+    || null;
+  mem.chat_attiva_id = targetChat;
+  syncActiveSavedChatNode(mem);
+  salvaMemoria(mem);
+
+  setMetaValueNode("handoff_handled_token", handoffTokenNode(snap.session_id, snap.updated_at));
+  deleteMetaValueNode("pending_handoff_json");
+
+  const memAfter = caricaMemoria();
+  const label = (snap.device_label || "").trim() || "altro dispositivo";
+  return {
+    ok: true,
+    applied: true,
+    message: `Sessione ripresa da ${label}.`,
+    memory: {
+      fatti: memAfter.fatti,
+      conversazione: memAfter.conversazione,
+      chat_salvate: memAfter.chat_salvate.map(riassuntoChat),
+      chat_attiva_id: memAfter.chat_attiva_id,
+      session_id: memAfter.session_id,
+      session_updated_at: memAfter.session_updated_at,
+    },
+    continuity: ottieniStatoContinuita(),
+  };
+}
+
+/** Ignora l'attuale banner di handoff registrando il token già gestito. */
+export function ignoraHandoffSessione(): ContinuityStateNode {
+  const raw = getMetaValueNode("pending_handoff_json");
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as StoredPendingHandoffNode;
+      setMetaValueNode(
+        "handoff_handled_token",
+        handoffTokenNode(parsed.snapshot.session_id, parsed.snapshot.updated_at),
+      );
+    } catch { }
+    deleteMetaValueNode("pending_handoff_json");
+  }
+  return ottieniStatoContinuita();
 }
 
 /** Compatibilità legacy: esegue `sync`, `push` o `pull` su Google Drive. */

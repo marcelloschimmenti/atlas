@@ -6,17 +6,18 @@
 //! chiavi API nel `SecretVault` cifrato e l'export/import `.atlasbak`.
 
 use crate::types::{
-    AtlasError, AtlasResult, BackupExportResponse, BackupImportResponse, ChatSalvata,
-    ChatSalvataMeta, FattoMemoria, Impostazioni, MemoriaAtlas, MemoriaPayload, MemorySearchHit,
-    MemorySearchResult, MessaggioChat, MeteoSetting, NewChatResponse, OpenSavedChatResponse,
-    SavedChatsResponse, StorageStatus, VoiceItem, DEFAULT_CITTA_METEO, DEFAULT_GEMINI_MODEL,
-    DEFAULT_HOTKEY_COMBO, DEFAULT_VOCE_ATLAS,
+    ActiveSessionSnapshot, AtlasError, AtlasResult, BackupExportResponse, BackupImportResponse,
+    ChatSalvata, ChatSalvataMeta, FattoMemoria, Impostazioni, MemoriaAtlas, MemoriaPayload,
+    MemorySearchHit, MemorySearchResult, MessaggioChat, MeteoSetting, NewChatResponse,
+    OpenSavedChatResponse, SavedChatsResponse, SessionHandoffCandidate, StorageStatus, VoiceItem,
+    DEFAULT_CITTA_METEO, DEFAULT_GEMINI_MODEL, DEFAULT_HOTKEY_COMBO, DEFAULT_VOCE_ATLAS,
 };
 use crate::vault::{open_backup_payload, seal_backup_payload, SecretVault, VaultSecrets};
-use chrono::Local;
+use chrono::{Local, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -28,6 +29,9 @@ use uuid::Uuid;
 // ============================================================================
 
 const SCHEMA_VERSION: u32 = 1;
+const META_DELETED_CHATS: &str = "sync_deleted_chats_json";
+const META_DELETED_FACTS: &str = "sync_deleted_facts_json";
+const MAX_TOMBSTONES: usize = 500;
 type StorageStamp = [(u128, u64); 4];
 
 fn file_stamp(path: &Path) -> (u128, u64) {
@@ -167,6 +171,43 @@ pub fn format_iso_date_time_now() -> String {
 
 pub fn format_time_now() -> String {
     Local::now().format("%H:%M").to_string()
+}
+
+pub fn format_utc_rfc3339_now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredPendingHandoff {
+    provider: String,
+    snapshot: ActiveSessionSnapshot,
+}
+
+fn build_session_preview(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> String {
+    let raw = messaggi
+        .iter()
+        .rev()
+        .find(|m| !m.text.trim().is_empty())
+        .map(|m| m.text.as_str())
+        .or_else(|| {
+            appunti
+                .iter()
+                .rev()
+                .find(|f| !f.testo.trim().is_empty())
+                .map(|f| f.testo.as_str())
+        })
+        .unwrap_or("");
+    let compact: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = compact.chars().collect();
+    if chars.len() <= 120 {
+        return compact;
+    }
+    let slice: String = chars[..120].iter().collect();
+    format!("{}...", slice.trim_end())
+}
+
+fn handoff_token(session_id: &str, updated_at: &str) -> String {
+    format!("{}::{}", session_id.trim(), updated_at.trim())
 }
 
 fn titolo_fallback(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> String {
@@ -441,6 +482,18 @@ impl MemoriaStore {
         if mem.impostazioni.citta_default.trim().is_empty() {
             mem.impostazioni.citta_default = DEFAULT_CITTA_METEO.to_string();
         }
+        if mem.session_id.trim().is_empty() {
+            mem.session_id = mem
+                .chat_attiva_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+        }
+        if mem.session_updated_at.trim().is_empty()
+            && (!mem.conversazione.is_empty() || !mem.fatti.is_empty())
+        {
+            mem.session_updated_at = format_utc_rfc3339_now();
+        }
         mem
     }
 
@@ -508,6 +561,20 @@ impl MemoriaStore {
         } else {
             tx.execute("DELETE FROM kv_meta WHERE key = 'chat_attiva_id'", [])
                 .map_err(|e| AtlasError::Messaggio(format!("Errore pulizia chat_attiva_id: {e}")))?;
+        }
+        if !mem.session_id.trim().is_empty() {
+            set_meta_flag(&tx, "active_session_id", mem.session_id.trim())?;
+        }
+        if !mem.session_updated_at.trim().is_empty() {
+            set_meta_flag(&tx, "active_session_updated_at", mem.session_updated_at.trim())?;
+        } else {
+            tx.execute(
+                "DELETE FROM kv_meta WHERE key = 'active_session_updated_at'",
+                [],
+            )
+            .map_err(|e| {
+                AtlasError::Messaggio(format!("Errore pulizia active_session_updated_at: {e}"))
+            })?;
         }
         set_meta_flag(&tx, "initialized", "1")?;
         set_meta_flag(&tx, "schema_version", &SCHEMA_VERSION.to_string())?;
@@ -590,6 +657,12 @@ impl MemoriaStore {
         }
 
         let chat_attiva_id = read_meta_flag(conn, "chat_attiva_id").filter(|s| !s.is_empty());
+        let session_id = read_meta_flag(conn, "active_session_id")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_default();
+        let session_updated_at = read_meta_flag(conn, "active_session_updated_at")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_default();
         let voce = Some(imp.voce.clone());
 
         Self::normalize(MemoriaAtlas {
@@ -597,6 +670,8 @@ impl MemoriaStore {
             conversazione,
             chat_salvate,
             chat_attiva_id,
+            session_id,
+            session_updated_at,
             voce,
             impostazioni: imp,
         })
@@ -621,8 +696,34 @@ impl MemoriaStore {
         };
         let initialized = read_meta_flag(&conn, "initialized").as_deref() == Some("1");
         if initialized {
+            if read_meta_flag(&conn, "device_id")
+                .filter(|s| !s.trim().is_empty())
+                .is_none()
+            {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('device_id', ?1)",
+                    params![Uuid::new_v4().to_string()],
+                );
+            }
+            if read_meta_flag(&conn, "active_session_id")
+                .filter(|s| !s.trim().is_empty())
+                .is_none()
+            {
+                let seed_sid = read_meta_flag(&conn, "chat_attiva_id")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('active_session_id', ?1)",
+                    params![seed_sid],
+                );
+            }
             return;
         }
+
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO kv_meta (key, value) VALUES ('device_id', ?1)",
+            params![Uuid::new_v4().to_string()],
+        );
 
         if self.legacy_json_path.exists() {
             if let Ok(raw) = fs::read_to_string(&self.legacy_json_path) {
@@ -870,10 +971,13 @@ impl MemoriaStore {
             conversazione: mem.conversazione,
             chat_salvate: chats,
             chat_attiva_id: mem.chat_attiva_id,
+            session_id: mem.session_id,
+            session_updated_at: mem.session_updated_at,
         }
     }
 
     pub fn aggiungi_fatto(&self, testo: &str) -> FattoMemoria {
+        self.clear_deleted_fact(testo);
         let mut mem = self.carica();
         let max_id = mem.fatti.iter().map(|f| f.id).max().unwrap_or(0);
         let voce = FattoMemoria {
@@ -882,6 +986,7 @@ impl MemoriaStore {
             testo: testo.trim().to_string(),
         };
         mem.fatti.push(voce.clone());
+        Self::touch_active_session(&mut mem);
         Self::sync_attiva_se_presente(&mut mem);
         self.salva(mem);
         voce
@@ -889,9 +994,18 @@ impl MemoriaStore {
 
     pub fn elimina_fatto(&self, fatto_id: u64) -> bool {
         let mut mem = self.carica();
+        let deleted_text = mem
+            .fatti
+            .iter()
+            .find(|f| f.id == fatto_id)
+            .map(|f| f.testo.clone());
         let prima = mem.fatti.len();
         mem.fatti.retain(|f| f.id != fatto_id);
         if mem.fatti.len() < prima {
+            if let Some(txt) = deleted_text {
+                self.record_deleted_fact(&txt);
+            }
+            Self::touch_active_session(&mut mem);
             Self::sync_attiva_se_presente(&mut mem);
             self.salva(mem);
             true
@@ -901,6 +1015,13 @@ impl MemoriaStore {
     }
 
     // --- Conversazione & Chat Salvate ---
+
+    fn touch_active_session(mem: &mut MemoriaAtlas) {
+        if mem.session_id.trim().is_empty() {
+            mem.session_id = Uuid::new_v4().to_string();
+        }
+        mem.session_updated_at = format_utc_rfc3339_now();
+    }
 
     fn sync_attiva_se_presente(mem: &mut MemoriaAtlas) {
         let Some(attiva_id) = mem.chat_attiva_id.as_deref() else {
@@ -917,12 +1038,15 @@ impl MemoriaStore {
         let mut mem = self.carica();
         mem.conversazione.clear();
         mem.chat_attiva_id = None;
+        mem.session_id = Uuid::new_v4().to_string();
+        mem.session_updated_at.clear();
         self.salva(mem);
     }
 
     pub fn tronca_conversazione(&self, keep_count: usize) {
         let mut mem = self.carica();
         mem.conversazione.truncate(keep_count);
+        Self::touch_active_session(&mut mem);
         Self::sync_attiva_se_presente(&mut mem);
         self.salva(mem);
     }
@@ -946,8 +1070,15 @@ impl MemoriaStore {
             }
         }
 
+        let sid = mem.session_id.trim();
+        let new_id = if !sid.is_empty() && !mem.chat_salvate.iter().any(|c| c.id == sid) {
+            sid.to_string()
+        } else {
+            Uuid::new_v4().simple().to_string().chars().take(12).collect()
+        };
+
         let nuova = ChatSalvata {
-            id: Uuid::new_v4().simple().to_string().chars().take(12).collect(),
+            id: new_id,
             titolo: titolo_fallback(&copia, &appunti_copia),
             creata_il: ora_str.clone(),
             aggiornata_il: ora_str,
@@ -964,6 +1095,12 @@ impl MemoriaStore {
         Self::salva_chat_corrente(&mut mem);
         mem.conversazione = conv.into_iter().take(keep_count).collect();
         mem.chat_attiva_id = None;
+        mem.session_id = Uuid::new_v4().to_string();
+        mem.session_updated_at = if mem.conversazione.is_empty() && mem.fatti.is_empty() {
+            String::new()
+        } else {
+            format_utc_rfc3339_now()
+        };
         self.salva(mem);
     }
 
@@ -983,6 +1120,8 @@ impl MemoriaStore {
         mem.conversazione.clear();
         mem.fatti.clear();
         mem.chat_attiva_id = None;
+        mem.session_id = Uuid::new_v4().to_string();
+        mem.session_updated_at.clear();
         self.salva(mem);
         NewChatResponse {
             ok: true,
@@ -1015,6 +1154,8 @@ impl MemoriaStore {
             mem.conversazione = chat.messaggi.clone();
             mem.fatti = chat.appunti.clone();
             mem.chat_attiva_id = Some(chat.id.clone());
+            mem.session_id = chat.id.clone();
+            mem.session_updated_at = format_utc_rfc3339_now();
             self.salva(mem);
         }
 
@@ -1029,6 +1170,7 @@ impl MemoriaStore {
         let prima = mem.chat_salvate.len();
         mem.chat_salvate.retain(|c| c.id != chat_id);
         if mem.chat_salvate.len() < prima {
+            self.record_deleted_chat(chat_id);
             if mem.chat_attiva_id.as_deref() == Some(chat_id) {
                 mem.chat_attiva_id = None;
             }
@@ -1063,6 +1205,7 @@ impl MemoriaStore {
             let drain_len = mem.conversazione.len() - 60;
             mem.conversazione.drain(0..drain_len);
         }
+        Self::touch_active_session(&mut mem);
         Self::sync_attiva_se_presente(&mut mem);
         self.salva(mem);
     }
@@ -1251,6 +1394,17 @@ impl MemoriaStore {
         passphrase: Option<&str>,
         include_keys: bool,
     ) -> AtlasResult<BackupExportResponse> {
+        let active_session = self.build_local_active_session("desktop", "");
+        self.export_backup_with_session(passphrase, include_keys, active_session.as_ref())
+    }
+
+    /** Esporta `.atlasbak` includendo uno snapshot `active_session` esplicito (anti-clobbering). */
+    pub fn export_backup_with_session(
+        &self,
+        passphrase: Option<&str>,
+        include_keys: bool,
+        active_session: Option<&ActiveSessionSnapshot>,
+    ) -> AtlasResult<BackupExportResponse> {
         let mem = self.carica();
         let clean_imp = sanitize_impostazioni_for_db(&mem.impostazioni);
         let mut payload = json!({
@@ -1259,7 +1413,13 @@ impl MemoriaStore {
             "fatti": mem.fatti,
             "chat_salvate": mem.chat_salvate,
             "impostazioni": clean_imp,
+            "deleted_chats": self.load_tombstone_map(META_DELETED_CHATS),
+            "deleted_facts": self.load_tombstone_map(META_DELETED_FACTS),
         });
+
+        if let Some(sess) = active_session {
+            payload["active_session"] = serde_json::to_value(sess)?;
+        }
 
         if include_keys {
             let secrets = self.vault.load_secrets();
@@ -1291,6 +1451,18 @@ impl MemoriaStore {
         passphrase: Option<&str>,
         mode: &str,
     ) -> AtlasResult<BackupImportResponse> {
+        let (res, _) = self.import_backup_with_session(raw_content, passphrase, mode, false)?;
+        Ok(res)
+    }
+
+    /** Ripristina `.atlasbak` con supporto tombstones ed estrazione `active_session` per handoff. */
+    pub fn import_backup_with_session(
+        &self,
+        raw_content: &str,
+        passphrase: Option<&str>,
+        mode: &str,
+        from_cloud_sync: bool,
+    ) -> AtlasResult<(BackupImportResponse, Option<ActiveSessionSnapshot>)> {
         let (payload, _envelope_has_keys) = open_backup_payload(raw_content, passphrase)?;
         let norm_mode = if mode.trim().eq_ignore_ascii_case("replace") {
             "replace"
@@ -1310,6 +1482,17 @@ impl MemoriaStore {
             .get("impostazioni")
             .and_then(|v| serde_json::from_value(v.clone()).ok());
         let incoming_keys = payload.get("chiavi").and_then(|v| v.as_object());
+        let incoming_session: Option<ActiveSessionSnapshot> = payload
+            .get("active_session")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let incoming_deleted_chats: HashMap<String, String> = payload
+            .get("deleted_chats")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let incoming_deleted_facts: HashMap<String, String> = payload
+            .get("deleted_facts")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
 
         let mut mem = self.carica();
         let mut facts_imported = 0usize;
@@ -1338,22 +1521,93 @@ impl MemoriaStore {
                 old_keys.apply_to_impostazioni(&mut mem.impostazioni);
             }
         } else {
-            let mut existing_texts: HashSet<String> =
-                mem.fatti.iter().map(|f| f.testo.trim().to_lowercase()).collect();
-            let mut next_id = mem.fatti.iter().map(|f| f.id).max().unwrap_or(0);
-            for mut f in incoming_facts {
-                let clean = f.testo.trim().to_string();
-                if clean.is_empty() || !existing_texts.insert(clean.to_lowercase()) {
+            let mut merged_deleted_chats = self.load_tombstone_map(META_DELETED_CHATS);
+            for (cid, ts) in &incoming_deleted_chats {
+                let clean_cid = cid.trim();
+                if clean_cid.is_empty() {
                     continue;
                 }
-                next_id += 1;
-                f.id = next_id;
-                f.testo = clean;
-                mem.fatti.push(f);
-                facts_imported += 1;
+                let replace_ts = merged_deleted_chats
+                    .get(clean_cid)
+                    .map(|cur| ts.trim() > cur.trim())
+                    .unwrap_or(true);
+                if replace_ts {
+                    merged_deleted_chats.insert(clean_cid.to_string(), ts.trim().to_string());
+                }
+            }
+            if !merged_deleted_chats.is_empty() {
+                self.save_tombstone_map(META_DELETED_CHATS, &merged_deleted_chats);
+                mem.chat_salvate
+                    .retain(|c| !merged_deleted_chats.contains_key(c.id.trim()));
+                if let Some(attiva_id) = mem.chat_attiva_id.as_deref() {
+                    if merged_deleted_chats.contains_key(attiva_id.trim()) {
+                        mem.chat_attiva_id = None;
+                    }
+                }
+            }
+
+            let mut merged_deleted_facts = self.load_tombstone_map(META_DELETED_FACTS);
+            for (ftext, ts) in &incoming_deleted_facts {
+                let norm_ftext = ftext.trim().to_lowercase();
+                if norm_ftext.is_empty() {
+                    continue;
+                }
+                let replace_ts = merged_deleted_facts
+                    .get(&norm_ftext)
+                    .map(|cur| ts.trim() > cur.trim())
+                    .unwrap_or(true);
+                if replace_ts {
+                    merged_deleted_facts.insert(norm_ftext, ts.trim().to_string());
+                }
+            }
+            if !merged_deleted_facts.is_empty() {
+                self.save_tombstone_map(META_DELETED_FACTS, &merged_deleted_facts);
+            }
+            if !incoming_deleted_facts.is_empty() {
+                mem.fatti.retain(|f| {
+                    let norm = f.testo.trim().to_lowercase();
+                    !incoming_deleted_facts.keys().any(|k| k.trim().eq_ignore_ascii_case(&norm))
+                });
+            }
+
+            let local_device_id = self.get_or_create_device_id();
+            let should_merge_active_facts = if !from_cloud_sync {
+                true
+            } else {
+                match &incoming_session {
+                    None => true,
+                    Some(rem) => {
+                        rem.device_id.trim() != local_device_id.trim()
+                            && rem.session_id.trim() == mem.session_id.trim()
+                    }
+                }
+            };
+
+            if should_merge_active_facts {
+                let mut existing_texts: HashSet<String> =
+                    mem.fatti.iter().map(|f| f.testo.trim().to_lowercase()).collect();
+                let mut next_id = mem.fatti.iter().map(|f| f.id).max().unwrap_or(0);
+                for mut f in incoming_facts {
+                    let clean = f.testo.trim().to_string();
+                    let low = clean.to_lowercase();
+                    if clean.is_empty()
+                        || merged_deleted_facts.contains_key(&low)
+                        || !existing_texts.insert(low)
+                    {
+                        continue;
+                    }
+                    next_id += 1;
+                    f.id = next_id;
+                    f.testo = clean;
+                    mem.fatti.push(f);
+                    facts_imported += 1;
+                }
             }
 
             for chat in incoming_chats {
+                if merged_deleted_chats.contains_key(chat.id.trim()) {
+                    continue;
+                }
                 if let Some(pos) = mem.chat_salvate.iter().position(|c| c.id == chat.id) {
                     if chat.aggiornata_il > mem.chat_salvate[pos].aggiornata_il {
                         mem.chat_salvate[pos] = chat;
@@ -1372,7 +1626,7 @@ impl MemoriaStore {
             let apply_key = |field: &str, target: &mut String, count: &mut usize| {
                 if let Some(val) = kobj.get(field).and_then(|v| v.as_str()) {
                     let trimmed = val.trim();
-                    if !trimmed.is_empty() {
+                    if !trimmed.is_empty() && (norm_mode == "replace" || target.trim() != trimmed) {
                         *target = trimmed.to_string();
                         *count += 1;
                     }
@@ -1386,13 +1640,257 @@ impl MemoriaStore {
 
         self.salva(mem);
 
-        Ok(BackupImportResponse {
-            ok: true,
-            mode: norm_mode.to_string(),
-            facts_imported,
-            chats_imported,
-            keys_imported,
+        Ok((
+            BackupImportResponse {
+                ok: true,
+                mode: norm_mode.to_string(),
+                facts_imported,
+                chats_imported,
+                keys_imported,
+            },
+            incoming_session,
+        ))
+    }
+
+    /** Restituisce l'identificativo univoco persistente di questo dispositivo (`device_id`). */
+    pub fn get_or_create_device_id(&self) -> String {
+        if let Some(existing) = self
+            .get_meta_value("device_id")
+            .filter(|s| !s.trim().is_empty())
+        {
+            return existing;
+        }
+        let fresh = Uuid::new_v4().to_string();
+        let _ = self.set_meta_value("device_id", &fresh);
+        fresh
+    }
+
+    /** Costruisce lo snapshot della sessione locale attiva, se contiene messaggi o appunti. */
+    pub fn build_local_active_session(
+        &self,
+        device_kind: &str,
+        device_label: &str,
+    ) -> Option<ActiveSessionSnapshot> {
+        let mem = self.carica();
+        if mem.conversazione.is_empty() && mem.fatti.is_empty() {
+            return None;
+        }
+        let title = mem
+            .chat_attiva_id
+            .as_deref()
+            .and_then(|id| mem.chat_salvate.iter().find(|c| c.id == id))
+            .map(|c| c.titolo.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| titolo_fallback(&mem.conversazione, &mem.fatti));
+        let updated_at = if !mem.session_updated_at.trim().is_empty() {
+            mem.session_updated_at.clone()
+        } else {
+            format_utc_rfc3339_now()
+        };
+        let label = if device_label.trim().is_empty() {
+            "Questo dispositivo".to_string()
+        } else {
+            device_label.trim().to_string()
+        };
+        let kind = if device_kind.trim().is_empty() {
+            "desktop".to_string()
+        } else {
+            device_kind.trim().to_string()
+        };
+        Some(ActiveSessionSnapshot {
+            session_id: mem.session_id.clone(),
+            chat_id: mem.chat_attiva_id.clone(),
+            title,
+            updated_at,
+            device_id: self.get_or_create_device_id(),
+            device_kind: kind,
+            device_label: label,
+            preview: build_session_preview(&mem.conversazione, &mem.fatti),
+            messages_count: mem.conversazione.len(),
+            notes_count: mem.fatti.len(),
+            conversazione: mem.conversazione,
+            appunti: mem.fatti,
         })
+    }
+
+    /** Valuta uno snapshot remoto e lo memorizza come candidato handoff se proveniente da un altro dispositivo. */
+    pub fn evaluate_and_store_handoff(
+        &self,
+        remote: &ActiveSessionSnapshot,
+        provider: &str,
+    ) -> bool {
+        if remote.session_id.trim().is_empty()
+            || remote.device_id.trim().is_empty()
+            || (remote.conversazione.is_empty() && remote.appunti.is_empty())
+        {
+            return false;
+        }
+        let local_device_id = self.get_or_create_device_id();
+        if remote.device_id.trim() == local_device_id.trim() {
+            return false;
+        }
+
+        let deleted_chats = self.load_tombstone_map(META_DELETED_CHATS);
+        if deleted_chats.contains_key(remote.session_id.trim())
+            || remote
+                .chat_id
+                .as_deref()
+                .map(|cid| deleted_chats.contains_key(cid.trim()))
+                .unwrap_or(false)
+        {
+            return false;
+        }
+
+        let token = handoff_token(&remote.session_id, &remote.updated_at);
+        if self
+            .get_meta_value("handoff_handled_token")
+            .as_deref()
+            == Some(token.as_str())
+        {
+            return false;
+        }
+
+        let mem = self.carica();
+        let has_local_content = !mem.conversazione.is_empty() || !mem.fatti.is_empty();
+        if has_local_content
+            && remote.session_id.trim() == mem.session_id.trim()
+            && remote.updated_at.trim() <= mem.session_updated_at.trim()
+        {
+            return false;
+        }
+
+        if let Some(existing_raw) = self.get_meta_value("pending_handoff_json") {
+            if let Ok(existing) = serde_json::from_str::<StoredPendingHandoff>(&existing_raw) {
+                if existing.snapshot.updated_at.trim() > remote.updated_at.trim() {
+                    return false;
+                }
+            }
+        }
+
+        let stored = StoredPendingHandoff {
+            provider: provider.to_string(),
+            snapshot: remote.clone(),
+        };
+        if let Ok(raw) = serde_json::to_string(&stored) {
+            let _ = self.set_meta_value("pending_handoff_json", &raw);
+            return true;
+        }
+        false
+    }
+
+    /** Restituisce l'eventuale candidato handoff pendente (metadati leggeri per il banner UI). */
+    pub fn get_pending_handoff_candidate(&self) -> Option<SessionHandoffCandidate> {
+        let raw = self.get_meta_value("pending_handoff_json")?;
+        let stored = serde_json::from_str::<StoredPendingHandoff>(&raw).ok()?;
+        let snap = stored.snapshot;
+        let local_device_id = self.get_or_create_device_id();
+        if snap.device_id.trim() == local_device_id.trim() {
+            let _ = self.delete_meta_value("pending_handoff_json");
+            return None;
+        }
+        let token = handoff_token(&snap.session_id, &snap.updated_at);
+        if self
+            .get_meta_value("handoff_handled_token")
+            .as_deref()
+            == Some(token.as_str())
+        {
+            let _ = self.delete_meta_value("pending_handoff_json");
+            return None;
+        }
+        Some(SessionHandoffCandidate {
+            session_id: snap.session_id,
+            chat_id: snap.chat_id,
+            title: snap.title,
+            updated_at: snap.updated_at,
+            device_id: snap.device_id,
+            device_kind: snap.device_kind,
+            device_label: snap.device_label,
+            provider: stored.provider,
+            preview: if snap.preview.trim().is_empty() {
+                build_session_preview(&snap.conversazione, &snap.appunti)
+            } else {
+                snap.preview
+            },
+            messages_count: snap.conversazione.len().max(snap.messages_count),
+            notes_count: snap.appunti.len().max(snap.notes_count),
+        })
+    }
+
+    /** Accetta l'handoff pendente caricando conversazione e appunti del dispositivo remoto senza perdere quelli locali. */
+    pub fn accept_pending_handoff(&self) -> AtlasResult<(bool, String, MemoriaPayload)> {
+        let Some(raw) = self.get_meta_value("pending_handoff_json") else {
+            return Ok((
+                false,
+                "Nessuna sessione remota in attesa di handoff.".to_string(),
+                self.get_memory_payload(),
+            ));
+        };
+        let stored = serde_json::from_str::<StoredPendingHandoff>(&raw).map_err(|e| {
+            AtlasError::Messaggio(format!("Dati handoff non validi: {e}"))
+        })?;
+        let snap = stored.snapshot;
+        let mut mem = self.carica();
+
+        if (!mem.conversazione.is_empty() || !mem.fatti.is_empty())
+            && mem.session_id.trim() != snap.session_id.trim()
+        {
+            Self::salva_chat_corrente(&mut mem);
+        }
+
+        mem.conversazione = snap.conversazione.clone();
+        mem.fatti = snap.appunti.clone();
+        mem.session_id = if snap.session_id.trim().is_empty() {
+            Uuid::new_v4().to_string()
+        } else {
+            snap.session_id.clone()
+        };
+        mem.session_updated_at = if snap.updated_at.trim().is_empty() {
+            format_utc_rfc3339_now()
+        } else {
+            snap.updated_at.clone()
+        };
+
+        let target_chat_id = snap
+            .chat_id
+            .clone()
+            .filter(|cid| mem.chat_salvate.iter().any(|c| c.id == *cid))
+            .or_else(|| {
+                mem.chat_salvate
+                    .iter()
+                    .find(|c| c.id == mem.session_id)
+                    .map(|c| c.id.clone())
+            });
+        mem.chat_attiva_id = target_chat_id;
+        Self::sync_attiva_se_presente(&mut mem);
+
+        self.salva(mem);
+        let token = handoff_token(&snap.session_id, &snap.updated_at);
+        let _ = self.set_meta_value("handoff_handled_token", &token);
+        let _ = self.delete_meta_value("pending_handoff_json");
+
+        let label = if snap.device_label.trim().is_empty() {
+            "altro dispositivo"
+        } else {
+            snap.device_label.trim()
+        };
+        Ok((
+            true,
+            format!("Sessione ripresa da {label}."),
+            self.get_memory_payload(),
+        ))
+    }
+
+    /** Ignora l'attuale banner di handoff registrando il token già gestito. */
+    pub fn dismiss_pending_handoff(&self) -> bool {
+        let Some(raw) = self.get_meta_value("pending_handoff_json") else {
+            return false;
+        };
+        if let Ok(stored) = serde_json::from_str::<StoredPendingHandoff>(&raw) {
+            let token = handoff_token(&stored.snapshot.session_id, &stored.snapshot.updated_at);
+            let _ = self.set_meta_value("handoff_handled_token", &token);
+        }
+        let _ = self.delete_meta_value("pending_handoff_json");
+        true
     }
 
     /** Restituisce una copia dei segreti correnti dal Vault cifrato. */
@@ -1446,6 +1944,70 @@ impl MemoriaStore {
         )
         .map_err(|e| AtlasError::Messaggio(format!("Errore salvataggio metadato {key}: {e}")))?;
         Ok(())
+    }
+
+    /** Rimuove una chiave dalla tabella `kv_meta` di SQLite. */
+    pub fn delete_meta_value(&self, key: &str) -> AtlasResult<()> {
+        let _db_guard = match self.db_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let conn = open_connection(&self.db_path)?;
+        conn.execute("DELETE FROM kv_meta WHERE key = ?1", params![key])
+            .map_err(|e| AtlasError::Messaggio(format!("Errore rimozione metadato {key}: {e}")))?;
+        Ok(())
+    }
+
+    fn load_tombstone_map(&self, key: &str) -> HashMap<String, String> {
+        self.get_meta_value(key)
+            .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_tombstone_map(&self, key: &str, map: &HashMap<String, String>) {
+        let mut entries: Vec<(&String, &String)> = map.iter().collect();
+        if entries.len() > MAX_TOMBSTONES {
+            entries.sort_by(|a, b| b.1.cmp(a.1));
+            entries.truncate(MAX_TOMBSTONES);
+        }
+        let capped: HashMap<&str, &str> = entries
+            .into_iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        if let Ok(raw) = serde_json::to_string(&capped) {
+            let _ = self.set_meta_value(key, &raw);
+        }
+    }
+
+    fn record_deleted_chat(&self, chat_id: &str) {
+        let clean = chat_id.trim();
+        if clean.is_empty() {
+            return;
+        }
+        let mut map = self.load_tombstone_map(META_DELETED_CHATS);
+        map.insert(clean.to_string(), format_utc_rfc3339_now());
+        self.save_tombstone_map(META_DELETED_CHATS, &map);
+    }
+
+    fn record_deleted_fact(&self, text: &str) {
+        let clean = text.trim().to_lowercase();
+        if clean.is_empty() {
+            return;
+        }
+        let mut map = self.load_tombstone_map(META_DELETED_FACTS);
+        map.insert(clean, format_utc_rfc3339_now());
+        self.save_tombstone_map(META_DELETED_FACTS, &map);
+    }
+
+    fn clear_deleted_fact(&self, text: &str) {
+        let clean = text.trim().to_lowercase();
+        if clean.is_empty() {
+            return;
+        }
+        let mut map = self.load_tombstone_map(META_DELETED_FACTS);
+        if map.remove(&clean).is_some() {
+            self.save_tombstone_map(META_DELETED_FACTS, &map);
+        }
     }
 }
 
@@ -1735,5 +2297,149 @@ mod tests {
         assert_eq!(view_a.conversazione.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_session_uuid_e_handoff_cross_device() {
+        let dir_phone = temp_test_dir();
+        let dir_pc = temp_test_dir();
+        let phone = MemoriaStore::new(&dir_phone);
+        let pc = MemoriaStore::new(&dir_pc);
+
+        assert_ne!(phone.get_or_create_device_id(), pc.get_or_create_device_id());
+
+        phone.aggiungi_fatto("Appunto creato sullo smartphone");
+        phone.registra_turno_chat("Ciao da mobile", "Eccomi pronto anche sul telefono.");
+        let phone_mem = phone.get_memory_payload();
+        assert!(!phone_mem.session_id.trim().is_empty());
+        assert!(!phone_mem.session_updated_at.trim().is_empty());
+
+        let phone_snap = phone
+            .build_local_active_session("smartphone", "Pixel 9")
+            .expect("snapshot smartphone valido");
+        let backup = phone
+            .export_backup_with_session(Some("PassphraseSync1"), false, Some(&phone_snap))
+            .expect("export con active_session riuscito");
+
+        // Sul PC è già presente un appunto locale che non deve andare perso
+        pc.aggiungi_fatto("Appunto locale PC preesistente");
+        let pc_initial_sid = pc.get_memory_payload().session_id;
+
+        let (_, remote_session) = pc
+            .import_backup_with_session(&backup.content, Some("PassphraseSync1"), "merge", true)
+            .expect("import con sessione remota riuscito");
+        let remote = remote_session.expect("active_session presente nel pacchetto");
+
+        assert!(pc.evaluate_and_store_handoff(&remote, "google"));
+        let candidate = pc
+            .get_pending_handoff_candidate()
+            .expect("candidato handoff disponibile su PC");
+        assert_eq!(candidate.device_label, "Pixel 9");
+        assert_eq!(candidate.messages_count, 2);
+
+        // Accetta l'handoff: la chat locale PC viene archiviata e caricata la sessione mobile
+        let (applied, _msg, loaded) = pc.accept_pending_handoff().expect("accetta handoff");
+        assert!(applied);
+        assert_eq!(loaded.session_id, phone_mem.session_id);
+        assert_eq!(loaded.conversazione.len(), 2);
+        assert_eq!(loaded.fatti[0].testo, "Appunto creato sullo smartphone");
+        assert!(pc.get_pending_handoff_candidate().is_none());
+        assert!(pc
+            .ottieni_chat_salvate()
+            .chats
+            .iter()
+            .any(|c| c.id == pc_initial_sid));
+
+        // Un nuovo turno con stesso session_id e timestamp precedente non riapre il banner
+        assert!(!pc.evaluate_and_store_handoff(&remote, "google"));
+
+        let _ = fs::remove_dir_all(&dir_phone);
+        let _ = fs::remove_dir_all(&dir_pc);
+    }
+
+    #[test]
+    fn test_tombstones_cancellazione_chat_e_appunti() {
+        let dir_a = temp_test_dir();
+        let dir_b = temp_test_dir();
+        let dev_a = MemoriaStore::new(&dir_a);
+        let dev_b = MemoriaStore::new(&dir_b);
+
+        // Dispositivo A crea una chat salvata e un appunto attivo, poi genera snapshot cloud V1
+        let f = dev_a.aggiungi_fatto("Appunto da eliminare");
+        dev_a.registra_turno_chat("Domanda test", "Risposta test");
+        let saved = dev_a.nuova_chat().salvata.expect("chat archiviata");
+        let _ = dev_a.aggiungi_fatto("Appunto attivo post nuova chat");
+        let snap_v1 = dev_a
+            .build_local_active_session("desktop", "PC A")
+            .expect("snapshot a v1");
+        let backup_v1 = dev_a
+            .export_backup_with_session(Some("PassTombstone1"), false, Some(&snap_v1))
+            .expect("export v1");
+
+        // Dispositivo B importa V1: ora possiede la chat archiviata e vede gli stessi dati
+        dev_b
+            .import_backup_with_session(&backup_v1.content, Some("PassTombstone1"), "merge", true)
+            .expect("import v1 su B");
+        assert!(dev_b
+            .ottieni_chat_salvate()
+            .chats
+            .iter()
+            .any(|c| c.id == saved.id));
+
+        // Su A si riapre la chat e si eliminano sia la chat salvata sia un appunto nella nuova sessione
+        assert!(dev_a.elimina_chat_salvata(&saved.id));
+        let f_active = dev_a.aggiungi_fatto("Appunto effimero");
+        assert!(dev_a.elimina_fatto(f_active.id));
+        let _ = f;
+
+        // 1. Anche facendo merge su A dello snapshot V1 vecchio, la chat e l'appunto eliminati NON risorgono
+        //    e i vecchi appunti dello stesso dispositivo non trapelano nella nuova chat.
+        dev_a
+            .import_backup_with_session(&backup_v1.content, Some("PassTombstone1"), "merge", true)
+            .expect("re-merge vecchio snapshot su A");
+        assert!(
+            !dev_a
+                .ottieni_chat_salvate()
+                .chats
+                .iter()
+                .any(|c| c.id == saved.id),
+            "La chat eliminata non deve risorgere"
+        );
+        assert!(
+            !dev_a
+                .get_memory_payload()
+                .fatti
+                .iter()
+                .any(|x| x.testo == "Appunto da eliminare" || x.testo == "Appunto effimero"),
+            "I vecchi appunti o quelli cancellati non devono rientrare nella nuova chat"
+        );
+
+        // 2. Lo snapshot V2 di A propaga il tombstone su B eliminando la chat anche da B
+        let snap_v2 = dev_a.build_local_active_session("desktop", "PC A");
+        let backup_v2 = dev_a
+            .export_backup_with_session(Some("PassTombstone1"), false, snap_v2.as_ref())
+            .expect("export v2");
+        dev_b
+            .import_backup_with_session(&backup_v2.content, Some("PassTombstone1"), "merge", true)
+            .expect("merge v2 su B");
+        assert!(
+            !dev_b
+                .ottieni_chat_salvate()
+                .chats
+                .iter()
+                .any(|c| c.id == saved.id),
+            "Il tombstone deve eliminare la chat anche su B"
+        );
+
+        // 3. Se A reinserisce intenzionalmente lo stesso testo dell'appunto, il tombstone viene pulito
+        let readded = dev_a.aggiungi_fatto("Appunto effimero");
+        assert_eq!(readded.testo, "Appunto effimero");
+        assert!(dev_a
+            .load_tombstone_map(META_DELETED_FACTS)
+            .get("appunto effimero")
+            .is_none());
+
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
     }
 }

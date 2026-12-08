@@ -7,22 +7,25 @@
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { FonteWeb, MessaggioChat } from "../../core/types";
+import type { FonteWeb, MessaggioChat, SessionHandoffCandidate } from "../../core/types";
 import {
   IconBranch,
   IconCheck,
   IconCopy,
   IconDownload,
   IconEdit,
+  IconLaptop,
   IconLink,
   IconMail,
   IconMoreHorizontal,
   IconNotes,
   IconPrinter,
   IconRefresh,
+  IconSmartphone,
   IconSpeaker,
   IconThumbDown,
   IconThumbUp,
+  IconTv,
 } from "../icons";
 
 // ============================================================================
@@ -47,7 +50,36 @@ export interface ChatPanelProps {
   onSpeakText: (text: string) => void;
   onConfirmPendingAction?: (msgIndex: number) => Promise<void> | void;
   onCancelPendingAction?: (msgIndex: number) => void;
+  handoffCandidate?: SessionHandoffCandidate | null;
+  handoffBusy?: boolean;
+  autoSyncActive?: boolean;
+  onAcceptHandoff?: () => Promise<void> | void;
+  onDismissHandoff?: () => Promise<void> | void;
   onVoiceStatus: (state: "idle" | "active", label: string) => void;
+}
+
+function formatHandoffAge(rawIso: string): string {
+  const ts = Date.parse(rawIso || "");
+  if (!Number.isFinite(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "pochi secondi fa";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} min fa`;
+  const diffHrs = Math.floor(diffMin / 60);
+  if (diffHrs < 24) return `${diffHrs} h fa`;
+  return new Date(ts).toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function renderHandoffDeviceIcon(deviceKind: string) {
+  const kind = (deviceKind || "").toLowerCase();
+  if (kind === "smartphone" || kind === "tablet") return <IconSmartphone />;
+  if (kind === "fire_tv" || kind === "smart_tv") return <IconTv />;
+  return <IconLaptop />;
 }
 
 // ============================================================================
@@ -139,6 +171,11 @@ export function ChatPanel({
   onSpeakText,
   onConfirmPendingAction,
   onCancelPendingAction,
+  handoffCandidate,
+  handoffBusy = false,
+  autoSyncActive = false,
+  onAcceptHandoff,
+  onDismissHandoff,
   onVoiceStatus,
 }: ChatPanelProps) {
   const [inputVal, setInputVal] = useState("");
@@ -236,6 +273,14 @@ export function ChatPanel({
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
             CHAT
+            {autoSyncActive && (
+              <span
+                className="chat-autosync-pill"
+                title="Continuità cross-device E2EE attiva"
+              >
+                E2EE
+              </span>
+            )}
           </span>
           <div className="chat-header-actions">
             <button
@@ -292,6 +337,58 @@ export function ChatPanel({
             </button>
           </div>
         </div>
+
+        {handoffCandidate && (
+          <div className="handoff-banner" role="region" aria-label="Continua sessione da altro dispositivo">
+            <div className="handoff-banner-main">
+              <span className="handoff-banner-ico" aria-hidden="true">
+                {renderHandoffDeviceIcon(handoffCandidate.device_kind)}
+              </span>
+              <div className="handoff-banner-copy">
+                <div className="handoff-banner-title">
+                  <span>Continua da {handoffCandidate.device_label || "altro dispositivo"}</span>
+                  <span className="handoff-provider-tag">
+                    {handoffCandidate.provider === "microsoft" ? "OneDrive E2EE" : "Google Drive E2EE"}
+                  </span>
+                </div>
+                <div className="handoff-banner-meta">
+                  <span>{handoffCandidate.title || "Sessione attiva"}</span>
+                  <span>·</span>
+                  <span>
+                    {handoffCandidate.messages_count} msg · {handoffCandidate.notes_count} appunti
+                  </span>
+                  {handoffCandidate.updated_at && (
+                    <>
+                      <span>·</span>
+                      <span>{formatHandoffAge(handoffCandidate.updated_at)}</span>
+                    </>
+                  )}
+                </div>
+                {handoffCandidate.preview && (
+                  <div className="handoff-banner-preview">{handoffCandidate.preview}</div>
+                )}
+              </div>
+            </div>
+            <div className="handoff-banner-actions">
+              <button
+                type="button"
+                className="small-btn primary-mini"
+                disabled={handoffBusy || isStreaming}
+                onClick={() => onAcceptHandoff?.()}
+              >
+                {handoffBusy ? "Ripristino..." : "Continua qui"}
+              </button>
+              <button
+                type="button"
+                className="small-btn"
+                disabled={handoffBusy}
+                onClick={() => onDismissHandoff?.()}
+              >
+                Ignora
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="chat-messages" id="chat-messages" ref={listRef}>
           {messages.map((m, idx) => {

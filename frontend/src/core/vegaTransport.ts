@@ -8,17 +8,20 @@
 
 import type { AtlasTransport } from "./transport";
 import type {
+  AutoSyncResponse,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
   CloudSyncActionResponse,
   CloudSyncStatus,
+  ContinuityState,
   DeviceContextOverride,
   DeviceProfile,
   FattoMemoria,
   FonteWeb,
   GoogleAuthStartResponse,
+  HandoffActionResponse,
   ImpostazioniComplete,
   LaunchAppResponse,
   MemoriaPayload,
@@ -326,6 +329,48 @@ export class VegaTransport implements AtlasTransport {
 
   async saveCloudPassphrase(): Promise<CloudSyncStatus> {
     throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
+  async getContinuityState(): Promise<ContinuityState> {
+    return {
+      device_id: "vega-os",
+      device_kind: "fire_tv",
+      device_label: "Amazon Vega OS / Fire TV",
+      session_id: "",
+      session_updated_at: "",
+      auto_sync_enabled: false,
+      auto_sync_provider: "auto",
+      auto_sync_ready: false,
+      last_auto_sync_at: "",
+      last_auto_sync_error: "",
+      pending_handoff: null,
+    };
+  }
+
+  async configureAutoSync(): Promise<ContinuityState> {
+    return this.getContinuityState();
+  }
+
+  async runAutoSync(): Promise<AutoSyncResponse> {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "Auto-sync non disponibile su Amazon Vega OS.",
+      providers_synced: [],
+      facts_imported: 0,
+      chats_imported: 0,
+      keys_imported: 0,
+      handoff_detected: false,
+      continuity: await this.getContinuityState(),
+    };
+  }
+
+  async acceptSessionHandoff(): Promise<HandoffActionResponse> {
+    throw new Error("Handoff non disponibile su Amazon Vega OS.");
+  }
+
+  async dismissSessionHandoff(): Promise<ContinuityState> {
+    return this.getContinuityState();
   }
 
   async getWorkspaceOverview(): Promise<WorkspaceOverview> {

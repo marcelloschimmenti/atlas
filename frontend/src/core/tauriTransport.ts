@@ -10,16 +10,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AtlasTransport } from "./transport";
 import type {
+  AutoSyncResponse,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
   CloudSyncActionResponse,
   CloudSyncStatus,
+  ContinuityState,
   DeviceContextOverride,
   DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
+  HandoffActionResponse,
   ImpostazioniComplete,
   LaunchAppResponse,
   MemoriaPayload,
@@ -220,6 +223,29 @@ export class TauriTransport implements AtlasTransport {
     includeKeys: boolean,
   ): Promise<CloudSyncStatus> {
     return invoke("save_cloud_passphrase", { passphrase, includeKeys });
+  }
+
+  async getContinuityState(): Promise<ContinuityState> {
+    return invoke("get_continuity_state");
+  }
+
+  async configureAutoSync(
+    enabled: boolean,
+    provider: string | null = null,
+  ): Promise<ContinuityState> {
+    return invoke("configure_auto_sync", { enabled, provider });
+  }
+
+  async runAutoSync(reason: "check" | "push" = "check"): Promise<AutoSyncResponse> {
+    return invoke("run_auto_sync", { reason });
+  }
+
+  async acceptSessionHandoff(): Promise<HandoffActionResponse> {
+    return invoke("accept_session_handoff");
+  }
+
+  async dismissSessionHandoff(): Promise<ContinuityState> {
+    return invoke("dismiss_session_handoff");
   }
 
   async getWorkspaceOverview(): Promise<WorkspaceOverview> {

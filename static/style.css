@@ -4874,4 +4874,181 @@ body.mode-light .workspace-provider-badge.ms {
   .cloud-providers-grid {
     grid-template-columns: 1fr;
   }
+
+  .handoff-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .handoff-banner-actions {
+    justify-content: flex-end;
+  }
+}
+
+/* ========================================================================== */
+/* 12. Continuità Cross-Device & Banner Handoff */
+/* ========================================================================== */
+
+.chat-autosync-pill {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(0, 229, 255, 0.1);
+  color: var(--cyan);
+}
+
+.handoff-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin: 0 12px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border-bright);
+  background: rgba(0, 229, 255, 0.08);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  flex-shrink: 0;
+}
+
+.handoff-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.handoff-banner-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 229, 255, 0.14);
+  color: var(--cyan);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.handoff-banner-ico .ui-ico {
+  width: 16px;
+  height: 16px;
+}
+
+.handoff-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.handoff-banner-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.handoff-provider-tag {
+  font-size: 0.66rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.45);
+  color: var(--text-dim);
+}
+
+.handoff-banner-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+
+.handoff-banner-preview {
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.handoff-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cloud-autosync-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cloud-autosync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-autosync-row .storage-check-label {
+  flex: 1 1 220px;
+}
+
+.cloud-autosync-row .workspace-provider-select {
+  width: auto;
+  min-width: 126px;
+  flex-shrink: 0;
+}
+
+.cloud-sync-summary {
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--cyan);
+  background: rgba(0, 229, 255, 0.06);
+  border: 1px solid rgba(0, 229, 255, 0.18);
+  border-radius: 6px;
+  padding: 5px 7px;
+  word-break: break-word;
+}
+
+body.mode-light .cloud-sync-summary {
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.06);
+  border-color: rgba(2, 132, 199, 0.22);
+}
+
+body.mode-light .handoff-banner {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: rgba(2, 132, 199, 0.35);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+body.mode-light .handoff-provider-tag {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+body.tv-mode .handoff-banner {
+  padding: 14px 18px;
+}
+
+body.tv-mode .handoff-banner-actions .small-btn {
+  min-height: 40px;
+  padding: 0 14px;
 }

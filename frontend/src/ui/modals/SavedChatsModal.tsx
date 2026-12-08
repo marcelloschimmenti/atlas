@@ -18,6 +18,7 @@ export interface SavedChatsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenChat: (chatId: string) => Promise<void>;
+  onChatDeleted?: () => void;
 }
 
 // ============================================================================
@@ -25,7 +26,7 @@ export interface SavedChatsModalProps {
 // ============================================================================
 
 /** Renderizza la modale con l'elenco delle conversazioni salvate. */
-export function SavedChatsModal({ isOpen, onClose, onOpenChat }: SavedChatsModalProps) {
+export function SavedChatsModal({ isOpen, onClose, onOpenChat, onChatDeleted }: SavedChatsModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [chats, setChats] = useState<ChatSalvataMeta[]>([]);
@@ -52,6 +53,7 @@ export function SavedChatsModal({ isOpen, onClose, onOpenChat }: SavedChatsModal
   const handleDelete = async (chatId: string) => {
     await getTransport().deleteSavedChat(chatId);
     await loadList();
+    onChatDeleted?.();
   };
 
   return (

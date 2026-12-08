@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use crate::storage::MemoriaStore;
 use crate::types::{
-    AtlasError, AtlasResult, CloudSyncActionResponse, CloudSyncStatus, GoogleAuthStartResponse,
+    ActiveSessionSnapshot, AtlasError, AtlasResult, AutoSyncResponse, CloudSyncActionResponse,
+    CloudSyncStatus, ContinuityState, GoogleAuthStartResponse,
 };
 use crate::vault::VaultSecrets;
 
@@ -60,6 +61,10 @@ const META_LAST_SYNC_SUMMARY: &str = "cloud_last_sync_summary";
 const META_ACTIVE_PROVIDER: &str = "cloud_active_provider";
 const META_MS_LAST_SYNC_AT: &str = "cloud_ms_last_sync_at";
 const META_MS_LAST_SYNC_SUMMARY: &str = "cloud_ms_last_sync_summary";
+const META_AUTO_SYNC_ENABLED: &str = "cloud_auto_sync_enabled";
+const META_AUTO_SYNC_PROVIDER: &str = "cloud_auto_sync_provider";
+const META_LAST_AUTO_SYNC_AT: &str = "cloud_last_auto_sync_at";
+const META_LAST_AUTO_SYNC_ERROR: &str = "cloud_last_auto_sync_error";
 
 const OAUTH_LOOPBACK_TIMEOUT_SECS: u64 = 180;
 const HTTP_TIMEOUT_SECS: u64 = 30;
@@ -119,6 +124,15 @@ struct GoogleDriveFileItem {
 pub struct CloudSyncService {
     http: reqwest::Client,
     auth_state: Arc<Mutex<AuthProgress>>,
+    sync_in_flight: Arc<AtomicBool>,
+}
+
+struct SyncInFlightGuard<'a>(&'a AtomicBool);
+
+impl Drop for SyncInFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 // ============================================================================
@@ -292,6 +306,79 @@ fn normalize_cloud_provider(provider: &str) -> AtlasResult<&'static str> {
         other => Err(AtlasError::Messaggio(format!(
             "Provider cloud non supportato: {other}. Usa 'google' o 'microsoft'."
         ))),
+    }
+}
+
+fn normalize_auto_sync_provider(raw: &str) -> AtlasResult<&'static str> {
+    match raw.trim().to_lowercase().as_str() {
+        "" | "auto" => Ok("auto"),
+        "google" | "google_drive" | "gdrive" => Ok("google"),
+        "microsoft" | "onedrive" | "ms" => Ok("microsoft"),
+        "both" | "all" | "entrambi" => Ok("both"),
+        other => Err(AtlasError::Messaggio(format!(
+            "Provider auto-sync non valido: {other}. Usa 'auto', 'google', 'microsoft' o 'both'."
+        ))),
+    }
+}
+
+fn read_auto_sync_prefs(store: &MemoriaStore) -> (bool, &'static str) {
+    let enabled = match store
+        .get_meta_value(META_AUTO_SYNC_ENABLED)
+        .map(|s| s.trim().to_lowercase())
+        .as_deref()
+    {
+        Some("0" | "false" | "off" | "no") => false,
+        _ => true,
+    };
+    let pref = store
+        .get_meta_value(META_AUTO_SYNC_PROVIDER)
+        .and_then(|s| normalize_auto_sync_provider(&s).ok())
+        .unwrap_or("auto");
+    (enabled, pref)
+}
+
+fn resolve_auto_sync_targets(
+    pref: &str,
+    active_provider: &str,
+    google_connected: bool,
+    microsoft_connected: bool,
+) -> Vec<&'static str> {
+    match pref {
+        "both" => {
+            let mut out = Vec::new();
+            if google_connected {
+                out.push("google");
+            }
+            if microsoft_connected {
+                out.push("microsoft");
+            }
+            out
+        }
+        "google" => {
+            if google_connected {
+                vec!["google"]
+            } else {
+                Vec::new()
+            }
+        }
+        "microsoft" => {
+            if microsoft_connected {
+                vec!["microsoft"]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => {
+            if active_provider == "microsoft" && microsoft_connected {
+                vec!["microsoft"]
+            } else if google_connected {
+                vec!["google"]
+            } else if microsoft_connected {
+                vec!["microsoft"]
+            } else {
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -470,6 +557,7 @@ impl CloudSyncService {
         Self {
             http,
             auth_state: Arc::new(Mutex::new(AuthProgress::default())),
+            sync_in_flight: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -515,10 +603,16 @@ impl CloudSyncService {
             _ => String::new(),
         };
 
-            let has_saved_passphrase = !secrets.cloud_sync_passphrase.trim().is_empty();
-            let saved_include_keys = has_saved_passphrase && secrets.cloud_sync_include_keys;
+        let has_saved_passphrase = !secrets.cloud_sync_passphrase.trim().is_empty();
+        let saved_include_keys = has_saved_passphrase && secrets.cloud_sync_include_keys;
+        let (auto_sync_enabled, auto_sync_pref) = read_auto_sync_prefs(store);
+        let targets =
+            resolve_auto_sync_targets(auto_sync_pref, &active_provider, connected, microsoft_connected);
+        let auto_sync_ready = auto_sync_enabled && has_saved_passphrase && !targets.is_empty();
+        let device_id = store.get_or_create_device_id();
+        let session_id = store.get_memory_payload().session_id;
 
-            CloudSyncStatus {
+        CloudSyncStatus {
             provider: if active_provider == "microsoft" {
                 "onedrive".to_string()
             } else {
@@ -551,7 +645,64 @@ impl CloudSyncService {
             last_sync_summary,
             has_saved_passphrase,
             saved_include_keys,
+            auto_sync_enabled,
+            auto_sync_provider: auto_sync_pref.to_string(),
+            auto_sync_ready,
+            device_id,
+            session_id,
         }
+    }
+
+    /** Restituisce lo stato completo di continuità cross-device e l'eventuale handoff pendente. */
+    pub fn get_continuity_state(
+        &self,
+        store: &MemoriaStore,
+        device_kind: &str,
+        device_label: &str,
+    ) -> ContinuityState {
+        let status = self.get_status(store);
+        let mem = store.get_memory_payload();
+        ContinuityState {
+            device_id: status.device_id,
+            device_kind: if device_kind.trim().is_empty() {
+                "desktop".to_string()
+            } else {
+                device_kind.trim().to_string()
+            },
+            device_label: if device_label.trim().is_empty() {
+                "Questo dispositivo".to_string()
+            } else {
+                device_label.trim().to_string()
+            },
+            session_id: mem.session_id,
+            session_updated_at: mem.session_updated_at,
+            auto_sync_enabled: status.auto_sync_enabled,
+            auto_sync_provider: status.auto_sync_provider,
+            auto_sync_ready: status.auto_sync_ready,
+            last_auto_sync_at: store.get_meta_value(META_LAST_AUTO_SYNC_AT).unwrap_or_default(),
+            last_auto_sync_error: store
+                .get_meta_value(META_LAST_AUTO_SYNC_ERROR)
+                .unwrap_or_default(),
+            pending_handoff: store.get_pending_handoff_candidate(),
+        }
+    }
+
+    /** Configura preferenze di auto-sync E2EE e provider target (`auto`, `google`, `microsoft`, `both`). */
+    pub fn configure_auto_sync(
+        &self,
+        store: &MemoriaStore,
+        enabled: bool,
+        provider: Option<&str>,
+        device_kind: &str,
+        device_label: &str,
+    ) -> AtlasResult<ContinuityState> {
+        store.set_meta_value(META_AUTO_SYNC_ENABLED, if enabled { "1" } else { "0" })?;
+        if let Some(raw_prov) = provider {
+            let norm = normalize_auto_sync_provider(raw_prov)?;
+            store.set_meta_value(META_AUTO_SYNC_PROVIDER, norm)?;
+        }
+        let _ = store.delete_meta_value(META_LAST_AUTO_SYNC_ERROR);
+        Ok(self.get_continuity_state(store, device_kind, device_label))
     }
 
     /** Salva o dimentica nel Vault cifrato locale la passphrase E2EE per la sync cloud. */
@@ -1753,6 +1904,32 @@ impl CloudSyncService {
         passphrase: Option<&str>,
         include_keys: bool,
     ) -> AtlasResult<CloudSyncActionResponse> {
+        let (res, _) = self
+            .sync_provider_with_context(
+                store,
+                provider,
+                action,
+                passphrase,
+                include_keys,
+                "desktop",
+                "",
+            )
+            .await?;
+        Ok(res)
+    }
+
+    /** Esegue `sync`, `push` o `pull` includendo il profilo dispositivo per l'handoff cross-device. */
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sync_provider_with_context(
+        &self,
+        store: &MemoriaStore,
+        provider: &str,
+        action: &str,
+        passphrase: Option<&str>,
+        include_keys: bool,
+        device_kind: &str,
+        device_label: &str,
+    ) -> AtlasResult<(CloudSyncActionResponse, bool)> {
         let norm_prov = normalize_cloud_provider(provider)?;
         let norm_action = match action.trim().to_lowercase().as_str() {
             "push" => "push",
@@ -1821,38 +1998,52 @@ impl CloudSyncService {
         };
 
         let had_remote = remote_raw.is_some();
+        let mut remote_session: Option<ActiveSessionSnapshot> = None;
+        let mut handoff_detected = false;
         if let Some(raw) = remote_raw {
-            let imp = store.import_backup(&raw, clean_pass, "merge")?;
+            let (imp, maybe_sess) =
+                store.import_backup_with_session(&raw, clean_pass, "merge", true)?;
             facts_imported = imp.facts_imported;
             chats_imported = imp.chats_imported;
             keys_imported = imp.keys_imported;
+            if let Some(ref rem_sess) = maybe_sess {
+                if store.evaluate_and_store_handoff(rem_sess, norm_prov) {
+                    handoff_detected = true;
+                }
+            }
+            remote_session = maybe_sess;
         }
 
         let summary = match norm_action {
-            "pull" => format!(
-                "Scaricati da {cloud_label}: {facts_imported} appunti, {chats_imported} chat, {keys_imported} chiavi."
-            ),
-            "push" => {
-                let exported = store.export_backup(clean_pass, include_keys)?;
-                if is_ms {
-                    self.upload_onedrive_file(&access_token, &exported.content)
-                        .await?;
-                } else {
-                    self.upload_drive_file(
-                        &access_token,
-                        drive_remote_id.as_deref(),
-                        &exported.content,
+            "pull" => {
+                if facts_imported == 0 && chats_imported == 0 && keys_imported == 0 {
+                    format!(
+                        "Scaricato da {cloud_label}: nessuna novità (archivio locale già allineato)."
                     )
-                    .await?;
-                }
-                if exported.encrypted {
-                    format!("Snapshot cifrato E2EE caricato su {cloud_label}.")
                 } else {
-                    format!("Snapshot caricato su {cloud_label}.")
+                    format!(
+                        "Scaricato da {cloud_label}: +{facts_imported} appunti, +{chats_imported} chat, +{keys_imported} chiavi."
+                    )
                 }
             }
-            _ => {
-                let exported = store.export_backup(clean_pass, include_keys)?;
+            "push" | _ => {
+                let local_session = store.build_local_active_session(device_kind, device_label);
+                let local_dev = store.get_or_create_device_id();
+                let preserve_remote = match (&remote_session, &local_session) {
+                    (Some(rem), None) => rem.device_id.trim() != local_dev.trim(),
+                    (Some(rem), Some(loc)) => {
+                        rem.device_id.trim() != loc.device_id.trim()
+                            && rem.updated_at.trim() > loc.updated_at.trim()
+                    }
+                    _ => false,
+                };
+                let session_to_upload = if preserve_remote {
+                    remote_session.as_ref()
+                } else {
+                    local_session.as_ref()
+                };
+                let exported =
+                    store.export_backup_with_session(clean_pass, include_keys, session_to_upload)?;
                 if is_ms {
                     self.upload_onedrive_file(&access_token, &exported.content)
                         .await?;
@@ -1864,12 +2055,34 @@ impl CloudSyncService {
                     )
                     .await?;
                 }
-                if had_remote {
+
+                let mem_after = store.carica();
+                let cloud_chats = mem_after.chat_salvate.len();
+                let cloud_facts = mem_after.fatti.len();
+                let cloud_active_msgs = session_to_upload.map(|s| s.conversazione.len()).unwrap_or(0);
+                let cloud_keys = if exported.includes_keys {
+                    store.storage_status().protected_keys_count
+                } else {
+                    0
+                };
+                let kb = (exported.content.len() as f64) / 1024.0;
+                let enc = if exported.encrypted { "E2EE" } else { "non cifrato" };
+                let inventory = format!(
+                    "Sul cloud: {cloud_chats} chat, {cloud_facts} appunti, {cloud_active_msgs} msg attivi, {cloud_keys} chiavi"
+                );
+
+                if norm_action == "push" {
+                    format!("Caricato su {cloud_label} ({enc}, {kb:.1} KB) · {inventory}.")
+                } else if !had_remote {
+                    format!("Primo snapshot su {cloud_label} ({enc}, {kb:.1} KB) · {inventory}.")
+                } else if facts_imported > 0 || chats_imported > 0 || keys_imported > 0 {
                     format!(
-                        "Sync {cloud_label}: uniti {facts_imported} appunti, {chats_imported} chat, {keys_imported} chiavi."
+                        "Sync {cloud_label} ({enc}, {kb:.1} KB) · Uniti dal cloud: +{facts_imported} appunti, +{chats_imported} chat, +{keys_imported} chiavi · {inventory}."
                     )
                 } else {
-                    format!("Primo snapshot caricato su {cloud_label}.")
+                    format!(
+                        "Sync {cloud_label} ({enc}, {kb:.1} KB) · Già allineato · {inventory}."
+                    )
                 }
             }
         };
@@ -1885,15 +2098,181 @@ impl CloudSyncService {
             store.set_meta_value(META_ACTIVE_PROVIDER, "google")?;
         }
 
-        Ok(CloudSyncActionResponse {
-            ok: true,
-            action: norm_action.to_string(),
-            message: summary,
-            synced_at,
+        Ok((
+            CloudSyncActionResponse {
+                ok: true,
+                action: norm_action.to_string(),
+                message: summary,
+                synced_at,
+                facts_imported,
+                chats_imported,
+                keys_imported,
+            },
+            handoff_detected,
+        ))
+    }
+
+    /** Esegue un ciclo sicuro di auto-sync E2EE (`check` o `push`) se abilitato e con passphrase nel Vault. */
+    pub async fn run_auto_sync(
+        &self,
+        store: &MemoriaStore,
+        reason: &str,
+        device_kind: &str,
+        device_label: &str,
+    ) -> AutoSyncResponse {
+        let norm_reason = if reason.trim().eq_ignore_ascii_case("push") {
+            "push"
+        } else {
+            "check"
+        };
+        let status = self.get_status(store);
+        if status.auth_in_progress {
+            return AutoSyncResponse {
+                ok: true,
+                skipped: true,
+                reason: "Autenticazione OAuth in corso".to_string(),
+                providers_synced: Vec::new(),
+                facts_imported: 0,
+                chats_imported: 0,
+                keys_imported: 0,
+                handoff_detected: false,
+                continuity: self.get_continuity_state(store, device_kind, device_label),
+            };
+        }
+        if !status.auto_sync_enabled {
+            return AutoSyncResponse {
+                ok: true,
+                skipped: true,
+                reason: "Auto-sync disattivato nelle impostazioni".to_string(),
+                providers_synced: Vec::new(),
+                facts_imported: 0,
+                chats_imported: 0,
+                keys_imported: 0,
+                handoff_detected: false,
+                continuity: self.get_continuity_state(store, device_kind, device_label),
+            };
+        }
+        if !status.has_saved_passphrase {
+            return AutoSyncResponse {
+                ok: true,
+                skipped: true,
+                reason: "Passphrase E2EE non salvata nel Vault locale".to_string(),
+                providers_synced: Vec::new(),
+                facts_imported: 0,
+                chats_imported: 0,
+                keys_imported: 0,
+                handoff_detected: false,
+                continuity: self.get_continuity_state(store, device_kind, device_label),
+            };
+        }
+
+        let targets = resolve_auto_sync_targets(
+            &status.auto_sync_provider,
+            &status.active_provider,
+            status.connected,
+            status.microsoft_connected,
+        );
+        if targets.is_empty() {
+            return AutoSyncResponse {
+                ok: true,
+                skipped: true,
+                reason: "Nessun provider cloud connesso".to_string(),
+                providers_synced: Vec::new(),
+                facts_imported: 0,
+                chats_imported: 0,
+                keys_imported: 0,
+                handoff_detected: false,
+                continuity: self.get_continuity_state(store, device_kind, device_label),
+            };
+        }
+
+        if self
+            .sync_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return AutoSyncResponse {
+                ok: true,
+                skipped: true,
+                reason: "Sincronizzazione già in corso".to_string(),
+                providers_synced: Vec::new(),
+                facts_imported: 0,
+                chats_imported: 0,
+                keys_imported: 0,
+                handoff_detected: false,
+                continuity: self.get_continuity_state(store, device_kind, device_label),
+            };
+        }
+        let _guard = SyncInFlightGuard(&self.sync_in_flight);
+
+        let action = if norm_reason == "push" { "sync" } else { "pull" };
+        let include_keys = status.saved_include_keys;
+        let mut providers_synced = Vec::new();
+        let mut facts_imported = 0usize;
+        let mut chats_imported = 0usize;
+        let mut keys_imported = 0usize;
+        let mut handoff_detected = false;
+        let mut errors: Vec<String> = Vec::new();
+
+        for prov in targets {
+            match self
+                .sync_provider_with_context(
+                    store,
+                    prov,
+                    action,
+                    None,
+                    include_keys,
+                    device_kind,
+                    device_label,
+                )
+                .await
+            {
+                Ok((res, handoff)) => {
+                    providers_synced.push(prov.to_string());
+                    facts_imported += res.facts_imported;
+                    chats_imported += res.chats_imported;
+                    keys_imported += res.keys_imported;
+                    if handoff {
+                        handoff_detected = true;
+                    }
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    if norm_reason == "check" && msg.contains("Nessun backup trovato su") {
+                        providers_synced.push(prov.to_string());
+                    } else {
+                        errors.push(format!("{prov}: {msg}"));
+                    }
+                }
+            }
+        }
+
+        let now_str = Local::now().format("%d/%m/%Y %H:%M").to_string();
+        if !providers_synced.is_empty() {
+            let _ = store.set_meta_value(META_LAST_AUTO_SYNC_AT, &now_str);
+        }
+        if errors.is_empty() {
+            let _ = store.delete_meta_value(META_LAST_AUTO_SYNC_ERROR);
+        } else {
+            let _ = store.set_meta_value(META_LAST_AUTO_SYNC_ERROR, &errors.join(" | "));
+        }
+
+        let continuity = self.get_continuity_state(store, device_kind, device_label);
+        AutoSyncResponse {
+            ok: errors.is_empty(),
+            skipped: false,
+            reason: if errors.is_empty() {
+                norm_reason.to_string()
+            } else {
+                errors.join(" | ")
+            },
+            providers_synced,
             facts_imported,
             chats_imported,
             keys_imported,
-        })
+            handoff_detected,
+            continuity,
+        }
     }
 
     /** Compatibilità legacy: esegue `sync`, `push` o `pull` su Google Drive (`appDataFolder`). */
@@ -2188,5 +2567,40 @@ MALFORMED_LINE_WITHOUT_EQUALS
             Some("11111111-2222-3333-4444-555555555555")
         );
         assert!(!map.contains_key("MALFORMED_LINE_WITHOUT_EQUALS"));
+    }
+
+    #[test]
+    fn test_auto_sync_config_e_ready_state() {
+        let dir = temp_cloud_dir();
+        let store = MemoriaStore::new(&dir);
+        let svc = CloudSyncService::new(reqwest::Client::new());
+
+        let initial = svc.get_continuity_state(&store, "desktop", "PC Test");
+        assert!(initial.auto_sync_enabled);
+        assert_eq!(initial.auto_sync_provider, "auto");
+        assert!(!initial.auto_sync_ready);
+        assert!(!initial.device_id.is_empty());
+        assert!(!initial.session_id.is_empty());
+
+        store
+            .update_vault_secrets(|s| {
+                s.google_client_id = "99887766-test.apps.googleusercontent.com".to_string();
+                s.google_refresh_token = "1//rt-test".to_string();
+            })
+            .expect("salva token google");
+        svc.save_sync_passphrase(&store, Some("PassphraseAutoSync1"), true)
+            .expect("salva passphrase");
+
+        let ready = svc.get_continuity_state(&store, "desktop", "PC Test");
+        assert!(ready.auto_sync_ready);
+
+        let updated = svc
+            .configure_auto_sync(&store, false, Some("google"), "desktop", "PC Test")
+            .expect("disattiva auto-sync");
+        assert!(!updated.auto_sync_enabled);
+        assert_eq!(updated.auto_sync_provider, "google");
+        assert!(!updated.auto_sync_ready);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

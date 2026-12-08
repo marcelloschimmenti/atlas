@@ -7,6 +7,7 @@
  */
 
 import type {
+  AutoSyncResponse,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
@@ -14,10 +15,12 @@ import type {
   CloudProviderId,
   CloudSyncActionResponse,
   CloudSyncStatus,
+  ContinuityState,
   DeviceContextOverride,
   DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
+  HandoffActionResponse,
   ImpostazioniComplete,
   LaunchAppResponse,
   MemoriaPayload,
@@ -96,6 +99,11 @@ export interface AtlasTransport {
     passphrase: string | null,
     includeKeys: boolean,
   ): Promise<CloudSyncStatus>;
+  getContinuityState(): Promise<ContinuityState>;
+  configureAutoSync(enabled: boolean, provider?: string | null): Promise<ContinuityState>;
+  runAutoSync(reason?: "check" | "push"): Promise<AutoSyncResponse>;
+  acceptSessionHandoff(): Promise<HandoffActionResponse>;
+  dismissSessionHandoff(): Promise<ContinuityState>;
   getWorkspaceOverview(): Promise<WorkspaceOverview>;
   executeWorkspaceAction(action: PendingAction): Promise<WorkspaceActionResult>;
   openExternalUrl?(url: string): Promise<void>;

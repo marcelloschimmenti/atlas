@@ -8,7 +8,13 @@
 
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { getTransport } from "../../core/transport";
-import type { CloudProviderId, CloudSyncStatus, MemorySearchHit, StorageStatus } from "../../core/types";
+import type {
+  CloudProviderId,
+  CloudSyncStatus,
+  ContinuityState,
+  MemorySearchHit,
+  StorageStatus,
+} from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconDatabase, IconGoogle, IconMicrosoft } from "../icons";
 
@@ -21,6 +27,7 @@ export interface StorageModalProps {
   onClose: () => void;
   onOpenSavedChat: (chatId: string) => Promise<void> | void;
   onRestored: (keysImported: number) => Promise<void> | void;
+  onContinuityChanged?: () => void;
 }
 
 function triggerFileDownload(filename: string, content: string): void {
@@ -50,7 +57,13 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 // ============================================================================
 
 /** Renderizza la modale dedicata a SQLite, ricerca FTS5 e backup `.atlasbak`. */
-export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: StorageModalProps) {
+export function StorageModal({
+  isOpen,
+  onClose,
+  onOpenSavedChat,
+  onRestored,
+  onContinuityChanged,
+}: StorageModalProps) {
   const [status, setStatus] = useState<StorageStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
 
@@ -83,6 +96,8 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
   const [showCloudPass, setShowCloudPass] = useState(false);
   const [cloudIncludeKeys, setCloudIncludeKeys] = useState(false);
   const [savingCloudPass, setSavingCloudPass] = useState(false);
+  const [continuity, setContinuity] = useState<ContinuityState | null>(null);
+  const [savingAutoSync, setSavingAutoSync] = useState(false);
   const [syncingAction, setSyncingAction] = useState<{
     provider: CloudProviderId;
     action: "sync" | "push" | "pull";
@@ -115,13 +130,18 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
 
   const loadCloudStatus = useCallback(async () => {
     try {
-      const cst = await getTransport().getCloudSyncStatus();
+      const [cst, cont] = await Promise.all([
+        getTransport().getCloudSyncStatus(),
+        getTransport().getContinuityState().catch(() => null),
+      ]);
       setCloudStatus(cst);
+      setContinuity(cont);
       if (cst.has_saved_passphrase) {
         setCloudIncludeKeys(Boolean(cst.saved_include_keys));
       }
     } catch {
       setCloudStatus(null);
+      setContinuity(null);
     }
   }, []);
 
@@ -391,6 +411,8 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
       setCloudStatus(next);
       setCloudPass("");
       setShowCloudPass(false);
+      await loadCloudStatus();
+      onContinuityChanged?.();
       setCloudFeedback("ok", "Passphrase E2EE salvata nel Vault cifrato locale.");
     } catch (err) {
       setCloudFeedback("err", extractErrorMessage(err, "Errore salvataggio passphrase."));
@@ -408,11 +430,37 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
       setCloudStatus(next);
       setCloudPass("");
       setCloudIncludeKeys(false);
+      await loadCloudStatus();
+      onContinuityChanged?.();
       setCloudFeedback("ok", "Passphrase E2EE rimossa dal Vault locale.");
     } catch (err) {
       setCloudFeedback("err", extractErrorMessage(err, "Errore rimozione passphrase."));
     } finally {
       setSavingCloudPass(false);
+    }
+  };
+
+  const handleAutoSyncChange = async (enabled: boolean, providerOverride?: string) => {
+    if (savingAutoSync) return;
+    setSavingAutoSync(true);
+    try {
+      const next = await getTransport().configureAutoSync(
+        enabled,
+        providerOverride ?? continuity?.auto_sync_provider ?? cloudStatus?.auto_sync_provider ?? "auto",
+      );
+      setContinuity(next);
+      await loadCloudStatus();
+      onContinuityChanged?.();
+      setCloudFeedback(
+        "ok",
+        enabled
+          ? "Continuità automatica cross-device E2EE attivata."
+          : "Continuità automatica cross-device disattivata.",
+      );
+    } catch (err) {
+      setCloudFeedback("err", extractErrorMessage(err, "Errore configurazione auto-sync."));
+    } finally {
+      setSavingAutoSync(false);
     }
   };
 
@@ -568,6 +616,9 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                     {cloudStatus.google_email || "Account Google collegato"}
                     {cloudStatus.last_sync_at ? ` · Sync ${cloudStatus.last_sync_at}` : ""}
                   </div>
+                  {cloudStatus.last_sync_summary && (
+                    <div className="cloud-sync-summary">{cloudStatus.last_sync_summary}</div>
+                  )}
                   <div className="cloud-sync-actions">
                     <button
                       type="button"
@@ -654,6 +705,9 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                       ? ` · Sync ${cloudStatus.microsoft_last_sync_at}`
                       : ""}
                   </div>
+                  {cloudStatus.microsoft_last_sync_summary && (
+                    <div className="cloud-sync-summary">{cloudStatus.microsoft_last_sync_summary}</div>
+                  )}
                   <div className="cloud-sync-actions">
                     <button
                       type="button"
@@ -821,6 +875,52 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                 />
                 <span>Sincronizza anche chiavi API cifrate (richiede passphrase ≥ 8 caratteri)</span>
               </label>
+
+              <div className="cloud-autosync-box">
+                <div className="cloud-autosync-row">
+                  <label className="storage-check-label">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(
+                        continuity?.auto_sync_enabled ?? cloudStatus?.auto_sync_enabled ?? true,
+                      )}
+                      disabled={savingAutoSync}
+                      onChange={(e) => handleAutoSyncChange(e.target.checked)}
+                    />
+                    <span>Continuità automatica cross-device E2EE (chat + appunti + handoff)</span>
+                  </label>
+                  {cloudStatus?.connected && cloudStatus?.microsoft_connected && (
+                    <select
+                      className="workspace-provider-select"
+                      aria-label="Provider auto-sync E2EE"
+                      disabled={savingAutoSync}
+                      value={continuity?.auto_sync_provider ?? cloudStatus?.auto_sync_provider ?? "auto"}
+                      onChange={(e) =>
+                        handleAutoSyncChange(
+                          Boolean(continuity?.auto_sync_enabled ?? cloudStatus?.auto_sync_enabled ?? true),
+                          e.target.value,
+                        )
+                      }
+                    >
+                      <option value="auto">Automatico</option>
+                      <option value="google">Google Drive</option>
+                      <option value="microsoft">OneDrive</option>
+                      <option value="both">Entrambi</option>
+                    </select>
+                  )}
+                </div>
+                {!cloudStatus?.has_saved_passphrase ? (
+                  <div className="storage-muted">
+                    Salva la passphrase E2EE nel Vault locale con il tasto <strong>Salva</strong> qui sopra per abilitare la sincronizzazione automatica e il banner di handoff PC ↔ Smartphone.
+                  </div>
+                ) : (
+                  <div className="storage-muted">
+                    Sessione: <code>{(continuity?.session_id || cloudStatus?.session_id || "").slice(0, 8)}</code>
+                    {continuity?.last_auto_sync_at ? ` · Auto-sync ${continuity.last_auto_sync_at}` : " · Auto-sync pronto"}
+                    {continuity?.last_auto_sync_error ? ` · Avviso: ${continuity.last_auto_sync_error}` : ""}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

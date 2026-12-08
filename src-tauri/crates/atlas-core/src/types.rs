@@ -182,6 +182,8 @@ pub struct MemoriaAtlas {
     pub conversazione: Vec<MessaggioChat>,
     pub chat_salvate: Vec<ChatSalvata>,
     pub chat_attiva_id: Option<String>,
+    pub session_id: String,
+    pub session_updated_at: String,
     pub voce: Option<String>,
     pub impostazioni: Impostazioni,
 }
@@ -193,6 +195,8 @@ impl Default for MemoriaAtlas {
             conversazione: Vec::new(),
             chat_salvate: Vec::new(),
             chat_attiva_id: None,
+            session_id: String::new(),
+            session_updated_at: String::new(),
             voce: Some(DEFAULT_VOCE_ATLAS.to_string()),
             impostazioni: Impostazioni::default(),
         }
@@ -205,6 +209,10 @@ pub struct MemoriaPayload {
     pub conversazione: Vec<MessaggioChat>,
     pub chat_salvate: Vec<ChatSalvataMeta>,
     pub chat_attiva_id: Option<String>,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub session_updated_at: String,
 }
 
 // ============================================================================
@@ -585,6 +593,91 @@ pub struct CloudSyncStatus {
     pub last_sync_summary: String,
     pub has_saved_passphrase: bool,
     pub saved_include_keys: bool,
+    pub auto_sync_enabled: bool,
+    pub auto_sync_provider: String,
+    pub auto_sync_ready: bool,
+    pub device_id: String,
+    pub session_id: String,
+}
+
+// ============================================================================
+// 7. Tipi Continuità Cross-Device & Handoff
+// ============================================================================
+
+/// Snapshot completo della sessione attiva incluso nei pacchetti `.atlasbak` per il sync.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ActiveSessionSnapshot {
+    pub session_id: String,
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub updated_at: String,
+    pub device_id: String,
+    pub device_kind: String,
+    pub device_label: String,
+    pub preview: String,
+    pub messages_count: usize,
+    pub notes_count: usize,
+    pub conversazione: Vec<MessaggioChat>,
+    pub appunti: Vec<FattoMemoria>,
+}
+
+/// Metadati leggeri di una sessione rilevata su un altro dispositivo pronta per l'handoff.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SessionHandoffCandidate {
+    pub session_id: String,
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub updated_at: String,
+    pub device_id: String,
+    pub device_kind: String,
+    pub device_label: String,
+    pub provider: String,
+    pub preview: String,
+    pub messages_count: usize,
+    pub notes_count: usize,
+}
+
+/// Stato completo della continuità cross-device e dell'auto-sync E2EE.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ContinuityState {
+    pub device_id: String,
+    pub device_kind: String,
+    pub device_label: String,
+    pub session_id: String,
+    pub session_updated_at: String,
+    pub auto_sync_enabled: bool,
+    pub auto_sync_provider: String,
+    pub auto_sync_ready: bool,
+    pub last_auto_sync_at: String,
+    pub last_auto_sync_error: String,
+    pub pending_handoff: Option<SessionHandoffCandidate>,
+}
+
+/// Esito di un ciclo automatico di verifica o sincronizzazione cross-device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoSyncResponse {
+    pub ok: bool,
+    pub skipped: bool,
+    pub reason: String,
+    pub providers_synced: Vec<String>,
+    pub facts_imported: usize,
+    pub chats_imported: usize,
+    pub keys_imported: usize,
+    pub handoff_detected: bool,
+    pub continuity: ContinuityState,
+}
+
+/// Risposta a un'azione di accettazione o rifiuto del banner di handoff cross-device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandoffActionResponse {
+    pub ok: bool,
+    pub applied: bool,
+    pub message: String,
+    pub memory: MemoriaPayload,
+    pub continuity: ContinuityState,
 }
 
 /// Risposta di avvio flusso Google OAuth (PKCE loopback o Device Flow).

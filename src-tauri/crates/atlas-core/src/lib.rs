@@ -23,14 +23,14 @@ use crate::storage::{
 };
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasResult, BackupExportResponse, BackupImportResponse, CarCardItem, CarCardsPayload,
-    CatalogoModelliAi, CloudSyncActionResponse, CloudSyncStatus, DeleteChatResponse,
-    DeviceContextOverride, DeviceProfile, FattoMemoria, GoogleAuthStartResponse,
-    ImpostazioniComplete, ImpostazioniRisolte, LaunchAppResponse, MemoriaPayload,
-    MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, PendingAction,
-    ProvidersFlag, QuickAskResponse, SavedChatsResponse, SelectVoiceResponse, StorageStatus,
-    StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion, WorkspaceActionResult,
-    WorkspaceOverview, DEFAULT_GEMINI_MODEL,
+    AtlasResult, AutoSyncResponse, BackupExportResponse, BackupImportResponse, CarCardItem,
+    CarCardsPayload, CatalogoModelliAi, CloudSyncActionResponse, CloudSyncStatus, ContinuityState,
+    DeleteChatResponse, DeviceContextOverride, DeviceProfile, FattoMemoria,
+    GoogleAuthStartResponse, HandoffActionResponse, ImpostazioniComplete, ImpostazioniRisolte,
+    LaunchAppResponse, MemoriaPayload, MemorySearchResult, NewChatResponse, NotifichePayload,
+    OpenSavedChatResponse, PendingAction, ProvidersFlag, QuickAskResponse, SavedChatsResponse,
+    SelectVoiceResponse, StorageStatus, StreamEvent, SystemStats, VoicesPayload, WeatherData,
+    WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -330,15 +330,88 @@ impl AtlasCore {
         passphrase: Option<&str>,
         include_keys: bool,
     ) -> AtlasResult<CloudSyncActionResponse> {
-        let res = self
+        let profile = self.sistema.ottieni_profilo_dispositivo(false);
+        let (res, _) = self
             .cloud_sync
-            .sync_provider(&self.store, provider, action, passphrase, include_keys)
+            .sync_provider_with_context(
+                &self.store,
+                provider,
+                action,
+                passphrase,
+                include_keys,
+                &profile.device_kind,
+                &profile.device_label,
+            )
             .await?;
         if res.keys_imported > 0 {
             self.modelli.reset_cache().await;
             self.notifiche.reset_stato_ai();
         }
         Ok(res)
+    }
+
+    /** Restituisce lo stato attuale della continuità cross-device e dell'eventuale handoff pendente. */
+    pub fn get_continuity_state(&self) -> ContinuityState {
+        let profile = self.sistema.ottieni_profilo_dispositivo(false);
+        self.cloud_sync.get_continuity_state(
+            &self.store,
+            &profile.device_kind,
+            &profile.device_label,
+        )
+    }
+
+    /** Salva le preferenze di auto-sync E2EE e restituisce lo stato di continuità aggiornato. */
+    pub fn configure_auto_sync(
+        &self,
+        enabled: bool,
+        provider: Option<&str>,
+    ) -> AtlasResult<ContinuityState> {
+        let profile = self.sistema.ottieni_profilo_dispositivo(false);
+        self.cloud_sync.configure_auto_sync(
+            &self.store,
+            enabled,
+            provider,
+            &profile.device_kind,
+            &profile.device_label,
+        )
+    }
+
+    /** Esegue un ciclo automatico di verifica o push E2EE se abilitato e con passphrase nel Vault. */
+    pub async fn run_auto_sync(&self, reason: &str) -> AutoSyncResponse {
+        let profile = self.sistema.ottieni_profilo_dispositivo(false);
+        let res = self
+            .cloud_sync
+            .run_auto_sync(
+                &self.store,
+                reason,
+                &profile.device_kind,
+                &profile.device_label,
+            )
+            .await;
+        if res.keys_imported > 0 {
+            self.modelli.reset_cache().await;
+            self.notifiche.reset_stato_ai();
+        }
+        res
+    }
+
+    /** Accetta l'handoff da un altro dispositivo caricando la sessione remota e salvando quella locale. */
+    pub fn accept_session_handoff(&self) -> AtlasResult<HandoffActionResponse> {
+        let (applied, message, memory) = self.store.accept_pending_handoff()?;
+        let continuity = self.get_continuity_state();
+        Ok(HandoffActionResponse {
+            ok: true,
+            applied,
+            message,
+            memory,
+            continuity,
+        })
+    }
+
+    /** Ignora il banner di handoff corrente e restituisce lo stato aggiornato. */
+    pub fn dismiss_session_handoff(&self) -> ContinuityState {
+        self.store.dismiss_pending_handoff();
+        self.get_continuity_state()
     }
 
     /** Restituisce la panoramica di Google Calendar, Tasks e Gmail per l'account connesso. */
