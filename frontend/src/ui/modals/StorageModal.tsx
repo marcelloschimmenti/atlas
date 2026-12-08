@@ -162,7 +162,7 @@ export function StorageModal({
   useEffect(() => {
     if (!isOpen || !cloudStatus?.auth_in_progress) return;
     const prevAuthProv = cloudStatus.auth_provider === "microsoft" ? "microsoft" : "google";
-    const timer = window.setInterval(async () => {
+    const pollStatus = async () => {
       try {
         const next = await getTransport().getCloudSyncStatus();
         setCloudStatus(next);
@@ -183,8 +183,22 @@ export function StorageModal({
       } catch {
         // Ignora errori transienti durante il polling
       }
+    };
+    const timer = window.setInterval(() => {
+      void pollStatus();
     }, 1500);
-    return () => window.clearInterval(timer);
+    const onResume = () => {
+      if (document.visibilityState === "visible") {
+        void pollStatus();
+      }
+    };
+    window.addEventListener("focus", onResume);
+    document.addEventListener("visibilitychange", onResume);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onResume);
+      document.removeEventListener("visibilitychange", onResume);
+    };
   }, [isOpen, cloudStatus?.auth_in_progress, cloudStatus?.auth_provider, setCloudFeedback]);
 
   const canIncludeKeys = exportPass.trim().length >= 8;

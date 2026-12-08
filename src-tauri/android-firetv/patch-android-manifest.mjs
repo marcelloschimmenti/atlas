@@ -145,14 +145,19 @@ export function patchManifestXml(xmlInput) {
   const queriesSection = xml.match(/<queries>[\s\S]*?<\/queries>/)?.[0] || "";
   const missingActions = ANDROID_QUERY_ACTIONS.filter((act) => !queriesSection.includes(act));
   const launcherQueryBlock = `        <intent>\n            <action android:name="android.intent.action.MAIN" />\n            <category android:name="android.intent.category.LAUNCHER" />\n        </intent>`;
+  const browserQueryBlock = `        <intent>\n            <action android:name="android.intent.action.VIEW" />\n            <category android:name="android.intent.category.BROWSABLE" />\n            <data android:scheme="https" />\n        </intent>`;
   const needsLauncherQuery = !queriesSection.includes("android.intent.category.LAUNCHER");
-  if (missingActions.length > 0 || needsLauncherQuery) {
+  const needsBrowserQuery = !queriesSection.includes("android.intent.category.BROWSABLE");
+  if (missingActions.length > 0 || needsLauncherQuery || needsBrowserQuery) {
     const blocks = missingActions.map(
       (act) =>
         `        <intent>\n            <action android:name="${act}" />\n        </intent>`,
     );
     if (needsLauncherQuery) {
       blocks.push(launcherQueryBlock);
+    }
+    if (needsBrowserQuery) {
+      blocks.push(browserQueryBlock);
     }
     const intentsBlock = blocks.join("\n");
     if (/<\/queries>/.test(xml)) {
@@ -257,6 +262,7 @@ function runSelfCheck() {
     "android.hardware.microphone",
     "android.intent.action.TTS_SERVICE",
     "android.speech.RecognitionService",
+    "android.intent.category.BROWSABLE",
     "android.intent.category.LEANBACK_LAUNCHER",
     "com.google.android.gms.car.application",
     "androidx.car.app.minCarApiLevel",
@@ -295,6 +301,7 @@ function runSelfCheck() {
     "openAssistantSettings",
     "consumePendingTrigger",
     "onNewIntent",
+    "openExternalUrl",
   ]) {
     if (!mainActivitySource.includes(symbol)) {
       throw new Error(`MainActivity.kt deve implementare '${symbol}'.`);

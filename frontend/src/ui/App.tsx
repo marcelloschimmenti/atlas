@@ -66,6 +66,7 @@ interface AtlasAndroidBridge {
   consumePendingTrigger?: () => string;
   openAssistantSettings?: () => boolean;
   getSystemIntegrationInfo?: () => string;
+  openExternalUrl?: (url: string) => boolean;
 }
 
 function getAtlasAndroidBridge(): AtlasAndroidBridge | undefined {

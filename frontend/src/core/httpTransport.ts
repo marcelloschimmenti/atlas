@@ -329,6 +329,16 @@ export class HttpTransport implements AtlasTransport {
 
   async openExternalUrl(url: string): Promise<void> {
     if (typeof window !== "undefined") {
+      const androidBridge = (window as unknown as {
+        AtlasAndroid?: { openExternalUrl?: (target: string) => boolean };
+      }).AtlasAndroid;
+      if (androidBridge?.openExternalUrl) {
+        try {
+          if (androidBridge.openExternalUrl(url)) {
+            return;
+          }
+        } catch { }
+      }
       window.open(url, "_blank", "noopener,noreferrer");
     }
   }

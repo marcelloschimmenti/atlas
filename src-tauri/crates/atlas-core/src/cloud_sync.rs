@@ -528,13 +528,19 @@ fn callback_html_page(ok: bool, provider_label: &str, message: &str) -> String {
     };
     format!(
         "<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>ATLAS OAuth</title>\
          <style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;\
-         background:#050a14;color:#e6f4ff;font-family:system-ui,-apple-system,sans-serif;padding:24px}}\
-         .card{{max-width:460px;background:#0a1526;border:1px solid {color};border-radius:14px;\
-         padding:24px 28px;text-align:center;box-shadow:0 0 28px rgba(0,229,255,.15)}}\
+         background:#050a14;color:#e6f4ff;font-family:system-ui,-apple-system,sans-serif;padding:20px}}\
+         .card{{max-width:460px;width:100%;background:#0a1526;border:1px solid {color};border-radius:14px;\
+         padding:24px 24px;text-align:center;box-shadow:0 0 28px rgba(0,229,255,.15)}}\
          h1{{margin:0 0 10px;font-size:20px;color:{color}}}p{{margin:0;line-height:1.5;font-size:14px;color:#b8d4ea}}\
-         </style></head><body><div class=\"card\"><h1>{title}</h1><p>{message}</p></div></body></html>"
+         .btn{{display:none;margin:18px auto 0;padding:11px 20px;border-radius:10px;background:#00e5ff;color:#02101a;\
+         font-weight:700;font-size:14px;text-decoration:none;max-width:220px}}</style></head>\
+         <body><div class=\"card\"><h1>{title}</h1><p>{message}</p>\
+         <a id=\"back-atlas\" class=\"btn\" href=\"intent://#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.atlas.assistant;end\">Torna su ATLAS</a></div>\
+         <script>if(/Android/i.test(navigator.userAgent)){{document.getElementById('back-atlas').style.display='inline-block';}}</script>\
+         </body></html>"
     )
 }
 

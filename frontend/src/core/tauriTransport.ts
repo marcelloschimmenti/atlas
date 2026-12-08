@@ -261,6 +261,18 @@ export class TauriTransport implements AtlasTransport {
   }
 
   async openExternalUrl(url: string): Promise<void> {
+    if (typeof window !== "undefined") {
+      const androidBridge = (window as unknown as {
+        AtlasAndroid?: { openExternalUrl?: (target: string) => boolean };
+      }).AtlasAndroid;
+      if (androidBridge?.openExternalUrl) {
+        try {
+          if (androidBridge.openExternalUrl(url)) {
+            return;
+          }
+        } catch { }
+      }
+    }
     try {
       const opened = await invoke<boolean>("open_external_url", { url });
       if (!opened && typeof window !== "undefined") {

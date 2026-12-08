@@ -31,6 +31,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.location.Location
 import android.location.LocationManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -607,6 +608,25 @@ class MainActivity : TauriActivity() {
                 .put("supports_assist_role", true)
                 .put("supports_quick_tile", Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
                 .toString()
+        }
+
+        /** Apre un URL esterno HTTP/HTTPS nel browser predefinito di sistema invece che nella WebView. */
+        @JavascriptInterface
+        fun openExternalUrl(url: String): Boolean {
+            val clean = url.trim()
+            if (!clean.startsWith("https://") && !clean.startsWith("http://")) {
+                return false
+            }
+            return try {
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(viewIntent)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 }
