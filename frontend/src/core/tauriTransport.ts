@@ -16,6 +16,8 @@ import type {
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudDocumentReadResult,
+  CloudDocumentSearchResult,
   CloudSyncActionResponse,
   CloudSyncStatus,
   ContinuityState,
@@ -276,6 +278,34 @@ export class TauriTransport implements AtlasTransport {
 
   async executeWorkspaceAction(action: PendingAction): Promise<WorkspaceActionResult> {
     return invoke("execute_workspace_action", { action });
+  }
+
+  async searchCloudDocuments(
+    query = "",
+    provider?: string,
+    limit = 20,
+  ): Promise<CloudDocumentSearchResult> {
+    return invoke("search_cloud_documents", {
+      query,
+      provider: provider && provider !== "all" ? provider : null,
+      limit,
+    });
+  }
+
+  async readCloudDocument(
+    provider: string,
+    fileId: string,
+    name = "",
+    mimeType = "",
+    summarize = false,
+  ): Promise<CloudDocumentReadResult> {
+    return invoke("read_cloud_document", {
+      provider,
+      fileId,
+      name,
+      mimeType,
+      summarize,
+    });
   }
 
   async openExternalUrl(url: string): Promise<void> {

@@ -342,10 +342,12 @@ REGOLE DI RAGIONAMENTO:\n\
   [AZIONE:SISTEMA_SOSPENDI]\n\
   [AZIONE:FILE_RINOMINA:{{\"path\":\"...\",\"new_name\":\"nuovo_nome.ext\"}}]\n\
   [AZIONE:FILE_SPOSTA:{{\"path\":\"...\",\"destination_dir\":\"cartella_autorizzata\"}}]\n\
-- Se l'utente chiede di consultare Calendario, Attività/To Do o Email (Google o Microsoft, sola lettura), aggiungi alla fine:\n\
+- Se l'utente chiede di consultare Calendario, Attività/To Do, Email o Documenti su Google Drive / OneDrive (sola lettura), aggiungi alla fine:\n\
   [AZIONE:CALENDARIO_LISTA]\n\
   [AZIONE:ATTIVITA_LISTA]\n\
   [AZIONE:MAIL_LISTA:query] (accetta anche [AZIONE:GMAIL_LISTA:query], es. unread oppure vuoto dopo i due punti per le ultime email)\n\
+  [AZIONE:CLOUD_CERCA:query] (cerca documenti su Google Drive e OneDrive; usa query vuota per i recenti)\n\
+  [AZIONE:CLOUD_LEGGI:nome_documento_o_provider|id] (legge e riassume al volo un documento su Google Drive o OneDrive)\n\
 - Se l'utente chiede di CREARE/MODIFICARE un evento su Calendario, AGGIUNGERE/COMPLETARE un'attività o SCRIVERE una bozza email (richiede sempre conferma esplicita in chat; puoi includere \"provider\":\"google\"|\"microsoft\" se l'utente lo specifica), descrivi brevemente cosa stai per preparare e aggiungi alla fine uno di questi tag JSON validi:\n\
   [AZIONE:CALENDARIO_CREA:{{\"summary\":\"Titolo\",\"start\":\"YYYY-MM-DDTHH:MM:SS+01:00\",\"end\":\"YYYY-MM-DDTHH:MM:SS+01:00\",\"location\":\"\",\"description\":\"\"}}]\n\
   [AZIONE:CALENDARIO_MODIFICA:{{\"event_id\":\"id\",\"summary\":\"Titolo\",\"start\":\"...\",\"end\":\"...\",\"location\":\"\"}}]\n\
@@ -856,6 +858,92 @@ impl AiService {
                             file_res.content.chars().take(1800).collect::<String>()
                         )),
                     },
+                    Err(e) => Some(e.to_string()),
+                }
+            }
+            "CLOUD_CERCA" => {
+                let st = cloud.get_status(store);
+                if !st.connected && !st.microsoft_connected {
+                    return Some("Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.".to_string());
+                }
+                let res = workspace.search_documents(store, cloud, arg, None, 10).await;
+                if res.documents.is_empty() {
+                    let mut notes = Vec::new();
+                    if let Some(e) = res.google_error {
+                        notes.push(format!("Google: {e}"));
+                    }
+                    if let Some(e) = res.microsoft_error {
+                        notes.push(format!("Microsoft: {e}"));
+                    }
+                    if !notes.is_empty() {
+                        return Some(notes.join(" · "));
+                    }
+                    return Some(if arg.is_empty() {
+                        "Nessun documento recente trovato su Google Drive / OneDrive.".to_string()
+                    } else {
+                        format!("Nessun documento cloud trovato per '{arg}'.")
+                    });
+                }
+                let rows: Vec<String> = res
+                    .documents
+                    .iter()
+                    .take(8)
+                    .map(|d| {
+                        let tag = if d.provider == "microsoft" { "[OneDrive]" } else { "[Drive]" };
+                        let kb = if d.size_bytes > 0 {
+                            format!(" ({:.1} KB)", d.size_bytes as f64 / 1024.0)
+                        } else {
+                            String::new()
+                        };
+                        format!("• {tag} {}{kb} — ID: {}|{}", d.name, d.provider, d.id)
+                    })
+                    .collect();
+                Some(format!("Documenti cloud trovati:\n{}", rows.join("\n")))
+            }
+            "CLOUD_LEGGI" if !arg.is_empty() => {
+                let st = cloud.get_status(store);
+                if !st.connected && !st.microsoft_connected {
+                    return Some("Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.".to_string());
+                }
+                let (prov, fid, fname, fmime) = if let Some((p, id_part)) = arg.split_once('|') {
+                    (p.trim().to_string(), id_part.trim().to_string(), String::new(), String::new())
+                } else {
+                    let found = workspace.search_documents(store, cloud, arg, None, 3).await;
+                    let Some(first) = found.documents.into_iter().next() else {
+                        return Some(format!("Nessun documento cloud trovato corrispondente a '{arg}'."));
+                    };
+                    (first.provider, first.id, first.name, first.mime_type)
+                };
+                match workspace.read_document(store, cloud, &prov, &fid, &fname, &fmime).await {
+                    Ok((doc, bin_for_ai)) => {
+                        let summary_res = if let Some((b64, mime)) = bin_for_ai {
+                            self.analizza_immagine(
+                                store,
+                                modelli,
+                                notifiche,
+                                &b64,
+                                &mime,
+                                &format!("Riassumi in italiano in 4-7 punti chiari il documento '{}'.", doc.name),
+                            )
+                            .await
+                        } else {
+                            self.riassumi_testo_breve(store, modelli, notifiche, &doc.name, &doc.content)
+                                .await
+                        };
+                        match summary_res {
+                            Ok(sum) => Some(format!(
+                                "Documento {} ({}):\n{}",
+                                doc.name,
+                                if doc.provider == "microsoft" { "OneDrive" } else { "Google Drive" },
+                                sum
+                            )),
+                            Err(_) => Some(format!(
+                                "Testo estratto da {}:\n{}",
+                                doc.name,
+                                doc.content.chars().take(1800).collect::<String>()
+                            )),
+                        }
+                    }
                     Err(e) => Some(e.to_string()),
                 }
             }
@@ -1378,7 +1466,7 @@ impl AiService {
         ))
     }
 
-    async fn riassumi_testo_breve(
+    pub async fn riassumi_testo_breve(
         &self,
         store: &MemoriaStore,
         modelli: &ModelliService,

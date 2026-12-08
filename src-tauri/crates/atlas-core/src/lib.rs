@@ -28,7 +28,8 @@ use crate::storage::{
 use crate::system::SistemaService;
 use crate::types::{
     AtlasResult, AutoSyncResponse, BackupExportResponse, BackupImportResponse, CarCardItem,
-    CarCardsPayload, CatalogoModelliAi, CloudSyncActionResponse, CloudSyncStatus, ContinuityState,
+    CarCardsPayload, CatalogoModelliAi, CloudDocumentReadResult, CloudDocumentSearchResult,
+    CloudSyncActionResponse, CloudSyncStatus, ContinuityState,
     DeleteChatResponse, DeviceContextOverride, DeviceControlResult, DeviceControlState,
     DeviceProfile, FattoMemoria, GoogleAuthStartResponse, HandoffActionResponse,
     ImpostazioniComplete, ImpostazioniRisolte, LaunchAppResponse, LocalFileReadResult,
@@ -460,6 +461,73 @@ impl AtlasCore {
         self.workspace
             .execute_action(&self.store, &self.cloud_sync, action)
             .await
+    }
+
+    /** Cerca documenti su Google Drive e Microsoft OneDrive in sola lettura. */
+    pub async fn search_cloud_documents(
+        &self,
+        query: &str,
+        provider: Option<&str>,
+        limit: usize,
+    ) -> CloudDocumentSearchResult {
+        self.workspace
+            .search_documents(&self.store, &self.cloud_sync, query, provider, limit)
+            .await
+    }
+
+    /** Legge ed estrae il testo di un documento Google Drive / OneDrive con riassunto AI opzionale. */
+    pub async fn read_cloud_document(
+        &self,
+        provider: &str,
+        file_id: &str,
+        name: &str,
+        mime_type: &str,
+        summarize: bool,
+    ) -> AtlasResult<CloudDocumentReadResult> {
+        let (mut doc, bin_for_ai) = self
+            .workspace
+            .read_document(&self.store, &self.cloud_sync, provider, file_id, name, mime_type)
+            .await?;
+        if summarize {
+            if let Some((b64, mime)) = bin_for_ai {
+                match self
+                    .ai
+                    .analizza_immagine(
+                        &self.store,
+                        &self.modelli,
+                        &self.notifiche,
+                        &b64,
+                        &mime,
+                        &format!(
+                            "Riassumi in italiano in 4-7 punti chiari i contenuti principali del documento '{}'.",
+                            doc.name
+                        ),
+                    )
+                    .await
+                {
+                    Ok(sum) => {
+                        doc.summary = Some(sum);
+                    }
+                    Err(e) => {
+                        doc.summary = Some(format!("Riassunto AI non disponibile: {e}"));
+                    }
+                }
+            } else if !doc.content.trim().is_empty() {
+                match self
+                    .ai
+                    .riassumi_testo_breve(&self.store, &self.modelli, &self.notifiche, &doc.name, &doc.content)
+                    .await
+                {
+                    Ok(sum) => {
+                        doc.summary = Some(sum);
+                    }
+                    Err(e) => {
+                        doc.summary = Some(format!("Riassunto AI non disponibile: {e}"));
+                    }
+                }
+            }
+        }
+        Ok(doc)
     }
 
     /** Restituisce stato capacità di controllo multimediale, luminosità, screenshot e whitelist file locali. */

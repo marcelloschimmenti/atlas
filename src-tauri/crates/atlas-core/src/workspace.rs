@@ -5,17 +5,21 @@
 //! Outlook Mail + Bozze) utilizzando i token OAuth 2.0 custoditi nel Vault,
 //! con guardrail di conferma esplicita per tutte le operazioni di scrittura.
 
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde_json::{json, Value};
+use std::fs;
+use std::process::Command;
 use std::time::Duration;
 use uuid::Uuid;
 
 use crate::cloud_sync::CloudSyncService;
 use crate::storage::MemoriaStore;
 use crate::types::{
-    AtlasError, AtlasResult, CalendarEvent, GmailSummary, GoogleTaskItem, PendingAction,
-    WorkspaceActionResult, WorkspaceOverview,
+    AtlasError, AtlasResult, CalendarEvent, CloudDocumentItem, CloudDocumentReadResult,
+    CloudDocumentSearchResult, GmailSummary, GoogleTaskItem, PendingAction, WorkspaceActionResult,
+    WorkspaceOverview,
 };
 
 // ============================================================================
@@ -26,8 +30,11 @@ const CALENDAR_EVENTS_URL: &str = "https://www.googleapis.com/calendar/v3/calend
 const TASKS_DEFAULT_LIST_URL: &str = "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks";
 const GMAIL_MESSAGES_URL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const GMAIL_DRAFTS_URL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/drafts";
+const GOOGLE_DRIVE_FILES_URL: &str = "https://www.googleapis.com/drive/v3/files";
 const MS_GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 const HTTP_TIMEOUT_SECS: u64 = 20;
+const MAX_CLOUD_DOC_BYTES: usize = 4_500_000;
+const MAX_CLOUD_DOC_CHARS: usize = 14_000;
 
 // ============================================================================
 // 2. Servizio Workspace Multi-Provider
@@ -1144,6 +1151,319 @@ impl WorkspaceService {
             ))),
         }
     }
+
+    /** Cerca documenti su Google Drive e Microsoft OneDrive in sola lettura. */
+    pub async fn search_documents(
+        &self,
+        store: &MemoriaStore,
+        cloud: &CloudSyncService,
+        query: &str,
+        provider_filter: Option<&str>,
+        limit: usize,
+    ) -> CloudDocumentSearchResult {
+        let status = cloud.get_status(store);
+        let clean_q = query.trim().to_string();
+        let norm_filter = provider_filter.unwrap_or("all").trim().to_lowercase();
+        let max_per_prov = limit.clamp(1, 50);
+
+        let want_google =
+            status.connected && (norm_filter.is_empty() || norm_filter == "all" || norm_filter == "google");
+        let want_ms =
+            status.microsoft_connected && (norm_filter.is_empty() || norm_filter == "all" || norm_filter == "microsoft");
+
+        let mut documents: Vec<CloudDocumentItem> = Vec::new();
+        let mut google_error: Option<String> = None;
+        let mut microsoft_error: Option<String> = None;
+
+        if want_google {
+            match cloud.get_access_token(store).await {
+                Ok(token) => {
+                    let mut q_drive = "trashed = false and mimeType != 'application/vnd.google-apps.folder'".to_string();
+                    if !clean_q.is_empty() {
+                        let escaped = clean_q.replace('\\', "\\\\").replace('\'', "\\'");
+                        q_drive = format!("{q_drive} and name contains '{escaped}'");
+                    }
+                    let url = format!(
+                        "{GOOGLE_DRIVE_FILES_URL}?q={}&pageSize={max_per_prov}&orderBy=modifiedTime%20desc&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)",
+                        urlencoding::encode(&q_drive)
+                    );
+                    match self
+                        .http
+                        .get(&url)
+                        .bearer_auth(&token)
+                        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+                        .send()
+                        .await
+                    {
+                        Ok(resp) => match self.parse_google_json(resp, "Google Drive").await {
+                            Ok(val) => documents.extend(parse_google_drive_documents(&val)),
+                            Err(e) => google_error = Some(e.to_string()),
+                        },
+                        Err(e) => google_error = Some(format!("Errore rete Google Drive: {e}")),
+                    }
+                }
+                Err(e) => google_error = Some(e.to_string()),
+            }
+        }
+
+        if want_ms {
+            match cloud.get_microsoft_access_token(store).await {
+                Ok(ms_token) => {
+                    let url = if clean_q.is_empty() {
+                        format!(
+                            "{MS_GRAPH_BASE}/me/drive/recent?$top={max_per_prov}&$select=id,name,size,lastModifiedDateTime,webUrl,file,folder"
+                        )
+                    } else {
+                        let safe_q = clean_q.replace('\'', "''");
+                        format!(
+                            "{MS_GRAPH_BASE}/me/drive/root/search(q='{}')?$top={max_per_prov}&$select=id,name,size,lastModifiedDateTime,webUrl,file,folder",
+                            urlencoding::encode(&safe_q)
+                        )
+                    };
+                    match self
+                        .http
+                        .get(&url)
+                        .bearer_auth(&ms_token)
+                        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+                        .send()
+                        .await
+                    {
+                        Ok(resp) => match self.parse_ms_json(resp, "Microsoft OneDrive").await {
+                            Ok(val) => documents.extend(parse_onedrive_documents(&val)),
+                            Err(e) => microsoft_error = Some(e.to_string()),
+                        },
+                        Err(e) => microsoft_error = Some(format!("Errore rete OneDrive: {e}")),
+                    }
+                }
+                Err(e) => microsoft_error = Some(e.to_string()),
+            }
+        }
+
+        documents.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+        documents.truncate(limit.clamp(1, 60));
+        let total = documents.len();
+        CloudDocumentSearchResult {
+            query: clean_q,
+            total,
+            documents,
+            google_error,
+            microsoft_error,
+        }
+    }
+
+    /** Scarica ed estrae il testo di un documento da Google Drive o Microsoft OneDrive (ritorna anche base64 PDF se necessario). */
+    pub async fn read_document(
+        &self,
+        store: &MemoriaStore,
+        cloud: &CloudSyncService,
+        provider: &str,
+        file_id: &str,
+        name_hint: &str,
+        mime_hint: &str,
+    ) -> AtlasResult<(CloudDocumentReadResult, Option<(String, String)>)> {
+        let norm_prov = provider.trim().to_lowercase();
+        let clean_id = file_id.trim();
+        if clean_id.is_empty() {
+            return Err(AtlasError::Messaggio("ID documento mancante.".to_string()));
+        }
+
+        let mut doc_name = name_hint.trim().to_string();
+        let mut doc_mime = mime_hint.trim().to_string();
+        let mut web_url = String::new();
+        let bytes: Vec<u8>;
+
+        if norm_prov == "microsoft" {
+            let ms_token = cloud.get_microsoft_access_token(store).await?;
+            let meta_url = format!(
+                "{MS_GRAPH_BASE}/me/drive/items/{}?$select=id,name,size,webUrl,file",
+                urlencoding::encode(clean_id)
+            );
+            let meta_resp = self
+                .http
+                .get(&meta_url)
+                .bearer_auth(&ms_token)
+                .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+                .send()
+                .await?;
+            if meta_resp.status().is_success() {
+                if let Ok(meta) = meta_resp.json::<Value>().await {
+                    if let Some(n) = meta.get("name").and_then(|v| v.as_str()) {
+                        if !n.is_empty() {
+                            doc_name = n.to_string();
+                        }
+                    }
+                    if let Some(m) = meta
+                        .get("file")
+                        .and_then(|f| f.get("mimeType"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !m.is_empty() {
+                            doc_mime = m.to_string();
+                        }
+                    }
+                    if let Some(u) = meta.get("webUrl").and_then(|v| v.as_str()) {
+                        web_url = u.to_string();
+                    }
+                    if meta.get("size").and_then(|v| v.as_u64()).unwrap_or(0) > MAX_CLOUD_DOC_BYTES as u64 {
+                        return Err(AtlasError::Messaggio(
+                            "Documento troppo grande per la lettura rapida al volo (limite 4,5 MB).".to_string(),
+                        ));
+                    }
+                }
+            }
+
+            let content_url = format!(
+                "{MS_GRAPH_BASE}/me/drive/items/{}/content",
+                urlencoding::encode(clean_id)
+            );
+            let resp = self
+                .http
+                .get(&content_url)
+                .bearer_auth(&ms_token)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                let _ = self.parse_ms_json(resp, "Microsoft OneDrive").await?;
+                return Err(AtlasError::Messaggio("Impossibile scaricare il documento OneDrive.".to_string()));
+            }
+            bytes = resp.bytes().await?.to_vec();
+        } else {
+            let token = cloud.get_access_token(store).await?;
+            let meta_url = format!(
+                "{GOOGLE_DRIVE_FILES_URL}/{}?fields=id,name,mimeType,size,webViewLink",
+                urlencoding::encode(clean_id)
+            );
+            let meta_resp = self
+                .http
+                .get(&meta_url)
+                .bearer_auth(&token)
+                .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+                .send()
+                .await?;
+            let meta_val = self.parse_google_json(meta_resp, "Google Drive").await?;
+            if let Some(n) = meta_val.get("name").and_then(|v| v.as_str()) {
+                if !n.is_empty() {
+                    doc_name = n.to_string();
+                }
+            }
+            if let Some(m) = meta_val.get("mimeType").and_then(|v| v.as_str()) {
+                if !m.is_empty() {
+                    doc_mime = m.to_string();
+                }
+            }
+            if let Some(u) = meta_val.get("webViewLink").and_then(|v| v.as_str()) {
+                web_url = u.to_string();
+            }
+            let reported_size = meta_val
+                .get("size")
+                .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+                .unwrap_or(0);
+            if reported_size > MAX_CLOUD_DOC_BYTES as u64 {
+                return Err(AtlasError::Messaggio(
+                    "Documento Google Drive troppo grande (limite 4,5 MB).".to_string(),
+                ));
+            }
+
+            let export_mime = match doc_mime.as_str() {
+                "application/vnd.google-apps.document"
+                | "application/vnd.google-apps.presentation" => Some("text/plain"),
+                "application/vnd.google-apps.spreadsheet" => Some("text/csv"),
+                _ => None,
+            };
+            let dl_url = if let Some(exp) = export_mime {
+                format!(
+                    "{GOOGLE_DRIVE_FILES_URL}/{}/export?mimeType={}",
+                    urlencoding::encode(clean_id),
+                    urlencoding::encode(exp)
+                )
+            } else {
+                format!(
+                    "{GOOGLE_DRIVE_FILES_URL}/{}?alt=media",
+                    urlencoding::encode(clean_id)
+                )
+            };
+            let dl_resp = self
+                .http
+                .get(&dl_url)
+                .bearer_auth(&token)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await?;
+            if !dl_resp.status().is_success() {
+                let _ = self.parse_google_json(dl_resp, "Google Drive").await?;
+                return Err(AtlasError::Messaggio("Impossibile scaricare il file Google Drive.".to_string()));
+            }
+            bytes = dl_resp.bytes().await?.to_vec();
+        }
+
+        if bytes.len() > MAX_CLOUD_DOC_BYTES {
+            return Err(AtlasError::Messaggio(
+                "Documento scaricato superiore al limite di 4,5 MB.".to_string(),
+            ));
+        }
+
+        let name_low = doc_name.to_lowercase();
+        let mime_low = doc_mime.to_lowercase();
+        let is_docx = name_low.ends_with(".docx")
+            || mime_low.contains("wordprocessingml");
+        let is_pdf = name_low.ends_with(".pdf") || mime_low == "application/pdf";
+
+        let mut binary_for_ai: Option<(String, String)> = None;
+        let extracted_raw: String;
+
+        if is_docx {
+            extracted_raw = extract_docx_text_from_bytes(&bytes).unwrap_or_else(|| {
+                "Impossibile estrarre il testo da questo file .docx (archivio XML non leggibile).".to_string()
+            });
+        } else if is_pdf {
+            let lossy = extract_pdf_text_lossy(&bytes);
+            if lossy.chars().count() >= 40 {
+                extracted_raw = lossy;
+            } else {
+                binary_for_ai = Some((BASE64_STD.encode(&bytes), "application/pdf".to_string()));
+                extracted_raw = "[Documento PDF: testo compresso o basato su immagini. Premi 'Riassumi AI' per analizzarlo direttamente con il modello Vision.]".to_string();
+            }
+        } else if bytes.iter().take(512).any(|&b| b == 0) {
+            return Err(AtlasError::Messaggio(format!(
+                "Formato binario non testuale ({doc_name}, {doc_mime}). Apri il file nel cloud tramite il link."
+            )));
+        } else {
+            extracted_raw = String::from_utf8_lossy(&bytes).into_owned();
+        }
+
+        let total_chars = extracted_raw.chars().count();
+        let truncated = total_chars > MAX_CLOUD_DOC_CHARS;
+        let content: String = if truncated {
+            extracted_raw.chars().take(MAX_CLOUD_DOC_CHARS).collect()
+        } else {
+            extracted_raw
+        };
+
+        Ok((
+            CloudDocumentReadResult {
+                ok: true,
+                provider: if norm_prov == "microsoft" {
+                    "microsoft".to_string()
+                } else {
+                    "google".to_string()
+                },
+                id: clean_id.to_string(),
+                name: doc_name,
+                mime_type: doc_mime,
+                web_url,
+                truncated,
+                content,
+                summary: None,
+                message: if truncated {
+                    format!("Estratti i primi {MAX_CLOUD_DOC_CHARS} caratteri dal documento cloud.")
+                } else {
+                    "Documento cloud letto correttamente.".to_string()
+                },
+            },
+            binary_for_ai,
+        ))
+    }
 }
 
 // ============================================================================
@@ -1591,6 +1911,232 @@ pub fn parse_pending_workspace_action(tipo: &str, arg: &str) -> Option<PendingAc
     }
 }
 
+/** Estrae i metadati dei file dalla risposta JSON di Google Drive v3 (`files`). */
+pub fn parse_google_drive_documents(val: &Value) -> Vec<CloudDocumentItem> {
+    let mut out = Vec::new();
+    let Some(items) = val.get("files").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for f in items {
+        let id = f.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if id.is_empty() || name.is_empty() {
+            continue;
+        }
+        let mime_type = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let size_bytes = f
+            .get("size")
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+            .unwrap_or(0);
+        let modified_at = f
+            .get("modifiedTime")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let web_url = f
+            .get("webViewLink")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        out.push(CloudDocumentItem {
+            id,
+            provider: "google".to_string(),
+            name,
+            mime_type: mime_type.clone(),
+            size_bytes,
+            modified_at,
+            web_url,
+            is_google_workspace: mime_type.starts_with("application/vnd.google-apps."),
+        });
+    }
+    out
+}
+
+/** Estrae i metadati dei file (escluse cartelle) dalla risposta JSON di Microsoft Graph OneDrive. */
+pub fn parse_onedrive_documents(val: &Value) -> Vec<CloudDocumentItem> {
+    let mut out = Vec::new();
+    let Some(items) = val.get("value").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for f in items {
+        if f.get("folder").is_some() {
+            continue;
+        }
+        let id = f.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if id.is_empty() || name.is_empty() {
+            continue;
+        }
+        let mime_type = f
+            .get("file")
+            .and_then(|fi| fi.get("mimeType"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let size_bytes = f.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+        let modified_at = f
+            .get("lastModifiedDateTime")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let web_url = f.get("webUrl").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        out.push(CloudDocumentItem {
+            id,
+            provider: "microsoft".to_string(),
+            name,
+            mime_type,
+            size_bytes,
+            modified_at,
+            web_url,
+            is_google_workspace: false,
+        });
+    }
+    out
+}
+
+/** Estrae testo pulito dal markup `word/document.xml` di un file `.docx`. */
+pub fn extract_text_from_word_xml(xml: &str) -> String {
+    let with_breaks = xml
+        .replace("</w:p>", "\n")
+        .replace("<w:br/>", "\n")
+        .replace("<w:br />", "\n")
+        .replace("<w:tab/>", "\t")
+        .replace("<w:tab />", "\t");
+    let mut out = String::with_capacity(with_breaks.len() / 3);
+    let mut in_tag = false;
+    for ch in with_breaks.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'");
+    decoded
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn extract_docx_text_from_bytes(bytes: &[u8]) -> Option<String> {
+    let tmp_path = std::env::temp_dir().join(format!("atlas-docx-{}.docx", Uuid::new_v4()));
+    if fs::write(&tmp_path, bytes).is_err() {
+        return None;
+    }
+
+    let xml_opt: Option<String>;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped = tmp_path.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+             $z = [System.IO.Compression.ZipFile]::OpenRead('{escaped}'); \
+             $e = $z.GetEntry('word/document.xml'); \
+             if ($null -ne $e) {{ \
+               $r = New-Object System.IO.StreamReader($e.Open(), [System.Text.Encoding]::UTF8); \
+               $r.ReadToEnd(); \
+               $r.Close() \
+             }}; \
+             $z.Dispose()"
+        );
+        xml_opt = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        xml_opt = Command::new("unzip")
+            .args(["-p", &tmp_path.to_string_lossy(), "word/document.xml"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    let _ = fs::remove_file(&tmp_path);
+
+    let xml = xml_opt?;
+    let text = extract_text_from_word_xml(&xml);
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/** Estrattore testuale leggero per PDF non compressi (`(testo) Tj`); restituisce stringa vuota per PDF binari/compressi. */
+pub fn extract_pdf_text_lossy(bytes: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(bytes);
+    let mut chunks: Vec<String> = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '(' {
+            let mut buf = String::new();
+            let mut escaped = false;
+            for inner in chars.by_ref() {
+                if escaped {
+                    match inner {
+                        'n' => buf.push('\n'),
+                        'r' => {}
+                        't' => buf.push(' '),
+                        other => buf.push(other),
+                    }
+                    escaped = false;
+                    continue;
+                }
+                if inner == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if inner == ')' {
+                    break;
+                }
+                buf.push(inner);
+                if buf.len() > 300 {
+                    break;
+                }
+            }
+            let trimmed = buf.trim();
+            if trimmed.len() >= 3
+                && trimmed
+                    .chars()
+                    .all(|ch| ch.is_ascii_graphic() || ch.is_whitespace() || ch.is_alphabetic())
+            {
+                chunks.push(trimmed.to_string());
+            }
+            if chunks.len() >= 800 {
+                break;
+            }
+        }
+    }
+    let joined = chunks.join(" ");
+    if joined.chars().filter(|c| c.is_alphabetic()).count() < 20 {
+        String::new()
+    } else {
+        joined
+    }
+}
+
 // ============================================================================
 // 4. Unit Test Modulo Workspace (Google & Microsoft Graph)
 // ============================================================================
@@ -1686,5 +2232,70 @@ mod tests {
         assert_eq!(mail.provider, "microsoft");
         assert_eq!(mail.from, "Studio <info@studio.it>");
         assert!(mail.unread);
+    }
+
+    #[test]
+    fn test_parse_cloud_documents_google_e_onedrive() {
+        let g_val = json!({
+            "files": [
+                {
+                    "id": "gd-1",
+                    "name": "Contratto 2026",
+                    "mimeType": "application/vnd.google-apps.document",
+                    "modifiedTime": "2026-12-08T19:00:00Z",
+                    "webViewLink": "https://docs.google.com/document/d/gd-1"
+                },
+                {
+                    "id": "gd-2",
+                    "name": "Budget.pdf",
+                    "mimeType": "application/pdf",
+                    "size": "20480",
+                    "modifiedTime": "2026-12-08T18:00:00Z"
+                }
+            ]
+        });
+        let g_docs = parse_google_drive_documents(&g_val);
+        assert_eq!(g_docs.len(), 2);
+        assert!(g_docs[0].is_google_workspace);
+        assert_eq!(g_docs[1].size_bytes, 20480);
+        assert!(!g_docs[1].is_google_workspace);
+
+        let ms_val = json!({
+            "value": [
+                {
+                    "id": "folder-1",
+                    "name": "Documenti",
+                    "folder": { "childCount": 4 }
+                },
+                {
+                    "id": "od-1",
+                    "name": "Relazione_Q4.docx",
+                    "size": 14500,
+                    "lastModifiedDateTime": "2026-12-08T21:10:00Z",
+                    "webUrl": "https://onedrive.live.com/od-1",
+                    "file": { "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }
+                }
+            ]
+        });
+        let od_docs = parse_onedrive_documents(&ms_val);
+        assert_eq!(od_docs.len(), 1);
+        assert_eq!(od_docs[0].provider, "microsoft");
+        assert_eq!(od_docs[0].name, "Relazione_Q4.docx");
+        assert_eq!(od_docs[0].size_bytes, 14500);
+    }
+
+    #[test]
+    fn test_extract_docx_xml_text_and_pdf_fallback() {
+        let xml = r#"<w:document><w:body><w:p><w:r><w:t>Titolo &amp; Note</w:t></w:r></w:p><w:p><w:r><w:t>Voce 1</w:t><w:tab/><w:t>Ok &lt;100&gt;</w:t></w:r></w:p></w:body></w:document>"#;
+        let text = extract_text_from_word_xml(xml);
+        assert!(text.contains("Titolo & Note"));
+        assert!(text.contains("Voce 1\tOk <100>"));
+
+        let simple_pdf = b"%PDF-1.4 (Documento di riepilogo vendite annuali ATLAS) Tj";
+        let pdf_text = extract_pdf_text_lossy(simple_pdf);
+        assert!(pdf_text.contains("Documento di riepilogo vendite"));
+
+        let compressed_pdf = b"%PDF-1.5 \x00\x01\x02 stream binary only endstream";
+        assert!(extract_pdf_text_lossy(compressed_pdf).is_empty());
     }
 }

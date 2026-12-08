@@ -13,6 +13,8 @@ import type {
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudDocumentReadResult,
+  CloudDocumentSearchResult,
   CloudProviderId,
   CloudSyncActionResponse,
   CloudSyncStatus,
@@ -126,6 +128,18 @@ export interface AtlasTransport {
   dismissSessionHandoff(): Promise<ContinuityState>;
   getWorkspaceOverview(): Promise<WorkspaceOverview>;
   executeWorkspaceAction(action: PendingAction): Promise<WorkspaceActionResult>;
+  searchCloudDocuments(
+    query?: string,
+    provider?: string,
+    limit?: number,
+  ): Promise<CloudDocumentSearchResult>;
+  readCloudDocument(
+    provider: string,
+    fileId: string,
+    name?: string,
+    mimeType?: string,
+    summarize?: boolean,
+  ): Promise<CloudDocumentReadResult>;
   openExternalUrl?(url: string): Promise<void>;
   getStats(): Promise<SystemStats>;
   getDeviceProfile(forceRefresh?: boolean): Promise<DeviceProfile>;

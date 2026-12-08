@@ -36,12 +36,12 @@ const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo
 const GOOGLE_DRIVE_FILES_URL: &str = "https://www.googleapis.com/drive/v3/files";
 const GOOGLE_DRIVE_UPLOAD_URL: &str = "https://www.googleapis.com/upload/drive/v3/files";
 
-/// Scope Google Strada A (gratuiti senza CASA audit): Drive AppData, Email, Calendar, Tasks.
+/// Scope Google Strada A (gratuiti senza CASA audit): Drive AppData, Drive File, Email, Calendar, Tasks.
 const GOOGLE_SCOPES_PKCE_STANDARD: &str =
-    "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks";
-/// Scope Google completi per Client ID BYO personale (include Gmail readonly/compose).
+    "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks";
+/// Scope Google completi per Client ID BYO personale (include Gmail readonly/compose e Drive readonly).
 const GOOGLE_SCOPES_PKCE_BYO: &str =
-    "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose";
+    "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose";
 const GOOGLE_SCOPES_DEVICE: &str =
     "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
 
@@ -52,7 +52,7 @@ const MS_ME_URL: &str = "https://graph.microsoft.com/v1.0/me";
 const MS_ONEDRIVE_SYNC_URL: &str =
     "https://graph.microsoft.com/v1.0/me/drive/special/approot:/atlas-sync-v1.atlasbak:/content";
 const MS_SCOPES: &str =
-    "openid profile email offline_access User.Read Files.ReadWrite.AppFolder Calendars.ReadWrite Tasks.ReadWrite Mail.Read Mail.ReadWrite";
+    "openid profile email offline_access User.Read Files.Read Files.ReadWrite.AppFolder Calendars.ReadWrite Tasks.ReadWrite Mail.Read Mail.ReadWrite";
 
 const DRIVE_SYNC_FILENAME: &str = "atlas-sync-v1.atlasbak";
 
@@ -2592,11 +2592,13 @@ mod tests {
     fn test_google_strada_a_vs_byo_scopes_e_microsoft_pkce_url() {
         let std_scopes = google_pkce_scopes(false);
         assert!(std_scopes.contains("drive.appdata"));
+        assert!(std_scopes.contains("drive.file"));
         assert!(std_scopes.contains("calendar.events"));
         assert!(std_scopes.contains("tasks"));
         assert!(!std_scopes.contains("gmail."));
 
         let byo_scopes = google_pkce_scopes(true);
+        assert!(byo_scopes.contains("drive.readonly"));
         assert!(byo_scopes.contains("gmail.readonly"));
         assert!(byo_scopes.contains("gmail.compose"));
 
@@ -2607,6 +2609,7 @@ mod tests {
             "MS_STATE",
         );
         assert!(ms_url.starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"));
+        assert!(ms_url.contains("Files.Read"));
         assert!(ms_url.contains("Files.ReadWrite.AppFolder"));
         assert!(ms_url.contains("Calendars.ReadWrite"));
         assert!(ms_url.contains("Tasks.ReadWrite"));

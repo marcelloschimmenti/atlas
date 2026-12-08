@@ -7,9 +7,17 @@
  */
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useAtlasPluginData } from "../../core/atlasContext";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
-import type { CloudProviderId, GoogleTaskItem, PendingAction, WorkspaceOverview } from "../../core/types";
+import type {
+  CloudDocumentItem,
+  CloudDocumentReadResult,
+  CloudProviderId,
+  GoogleTaskItem,
+  PendingAction,
+  WorkspaceOverview,
+} from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconCalendar, IconCheck } from "../icons";
 
@@ -42,12 +50,22 @@ function defaultEventDateTimeLocal(): string {
 // ============================================================================
 
 function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
-  const [tab, setTab] = useState<"calendar" | "tasks" | "gmail">("calendar");
+  const { addFact, askAtlasPrompt } = useAtlasPluginData();
+  const [tab, setTab] = useState<"calendar" | "tasks" | "gmail" | "docs">("calendar");
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [feedbackKind, setFeedbackKind] = useState<"ok" | "err" | "info">("info");
+
+  // Ricerca e lettura documenti cloud (Fase 8)
+  const [docQuery, setDocQuery] = useState("");
+  const [docProviderFilter, setDocProviderFilter] = useState<"all" | "google" | "microsoft">("all");
+  const [docs, setDocs] = useState<CloudDocumentItem[]>([]);
+  const [docsLoading, setDocsLoading] = useState(false);
+  const [docsError, setDocsError] = useState("");
+  const [openedDoc, setOpenedDoc] = useState<CloudDocumentReadResult | null>(null);
+  const [readingDocId, setReadingDocId] = useState("");
 
   // Form nuovo evento Calendar
   const [evSummary, setEvSummary] = useState("");
@@ -94,6 +112,68 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       void loadOverview();
     }
   }, [isOpen, loadOverview]);
+
+  const loadDocuments = useCallback(
+    async (q = docQuery, prov = docProviderFilter) => {
+      setDocsLoading(true);
+      setDocsError("");
+      try {
+        const res = await getTransport().searchCloudDocuments(q, prov, 25);
+        setDocs(res.documents);
+        const errs = [
+          res.google_error ? `Google: ${res.google_error}` : "",
+          res.microsoft_error ? `Microsoft: ${res.microsoft_error}` : "",
+        ].filter(Boolean);
+        if (errs.length > 0) setDocsError(errs.join(" · "));
+      } catch (err) {
+        setDocsError(err instanceof Error ? err.message : "Errore ricerca documenti cloud.");
+      } finally {
+        setDocsLoading(false);
+      }
+    },
+    [docQuery, docProviderFilter],
+  );
+
+  useEffect(() => {
+    if (isOpen && tab === "docs" && docs.length === 0 && !docsLoading) {
+      void loadDocuments("", docProviderFilter);
+    }
+  }, [isOpen, tab, docs.length, docsLoading, loadDocuments, docProviderFilter]);
+
+  const handleOpenCloudDoc = async (item: CloudDocumentItem, summarize: boolean) => {
+    if (readingDocId) return;
+    setReadingDocId(item.id);
+    setDocsError("");
+    setFeedbackKind("info");
+    setFeedback(
+      summarize
+        ? `Scaricamento e riassunto AI di "${item.name}"...`
+        : `Lettura di "${item.name}"...`,
+    );
+    try {
+      const res = await getTransport().readCloudDocument(
+        item.provider,
+        item.id,
+        item.name,
+        item.mime_type,
+        summarize,
+      );
+      setOpenedDoc(res);
+      setFeedbackKind("ok");
+      setFeedback(res.message);
+    } catch (err) {
+      setFeedbackKind("err");
+      setFeedback(
+        typeof err === "string" && err.trim()
+          ? err.trim()
+          : err instanceof Error
+            ? err.message
+            : "Impossibile leggere il documento cloud.",
+      );
+    } finally {
+      setReadingDocId("");
+    }
+  };
 
   const runConfirmedAction = async (action: PendingAction, resetCb?: () => void) => {
     if (busy) return;
@@ -307,6 +387,15 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 >
                   Email ({overview?.recent_emails.length ?? 0})
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "docs"}
+                  className={`small-btn workspace-tab-btn${tab === "docs" ? " active" : ""}`}
+                  onClick={() => setTab("docs")}
+                >
+                  Documenti ({docs.length})
+                </button>
               </div>
             </div>
 
@@ -519,6 +608,146 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 </div>
               </div>
             )}
+
+            {tab === "docs" && (
+              <div className="workspace-tab-pane">
+                <form
+                  className="workspace-docs-bar"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void loadDocuments(docQuery, docProviderFilter);
+                  }}
+                >
+                  <input
+                    type="text"
+                    placeholder="Cerca file su Google Drive o OneDrive..."
+                    value={docQuery}
+                    onChange={(e) => setDocQuery(e.target.value)}
+                  />
+                  {bothConnected && (
+                    <select
+                      className="workspace-provider-select"
+                      aria-label="Filtra provider documenti"
+                      value={docProviderFilter}
+                      onChange={(e) => {
+                        const v = e.target.value as "all" | "google" | "microsoft";
+                        setDocProviderFilter(v);
+                        void loadDocuments(docQuery, v);
+                      }}
+                    >
+                      <option value="all">Tutti i cloud</option>
+                      <option value="google">Google Drive</option>
+                      <option value="microsoft">OneDrive</option>
+                    </select>
+                  )}
+                  <button type="submit" className="small-btn primary-mini" disabled={docsLoading}>
+                    {docsLoading ? "..." : "Cerca"}
+                  </button>
+                </form>
+
+                {docsError && <div className="workspace-inline-err">{docsError}</div>}
+
+                <div className="workspace-items-list">
+                  {docsLoading && docs.length === 0 ? (
+                    <div className="storage-muted">Ricerca documenti su cloud in corso...</div>
+                  ) : docs.length === 0 ? (
+                    <div className="storage-muted">
+                      Nessun documento trovato (nota: su Google Drive senza Client ID personalizzato sono visibili i file gestiti dall&apos;app, mentre su OneDrive sono visibili i file recenti e cercabili con il filtro).
+                    </div>
+                  ) : (
+                    docs.map((d) => (
+                      <div key={`${d.provider}-${d.id}`} className="workspace-item-card">
+                        <div className="workspace-item-head">
+                          <div className="workspace-item-title-wrap">
+                            <span className={`workspace-provider-badge ${d.provider === "microsoft" ? "ms" : "google"}`}>
+                              {d.provider === "microsoft" ? "OneDrive" : "Drive"}
+                            </span>
+                            <strong>{d.name}</strong>
+                          </div>
+                          <div className="proactive-actions-inline">
+                            <button
+                              type="button"
+                              className="small-btn"
+                              disabled={readingDocId !== ""}
+                              onClick={() => void handleOpenCloudDoc(d, false)}
+                            >
+                              {readingDocId === d.id ? "..." : "Leggi"}
+                            </button>
+                            <button
+                              type="button"
+                              className="small-btn primary-mini"
+                              disabled={readingDocId !== ""}
+                              onClick={() => void handleOpenCloudDoc(d, true)}
+                            >
+                              {readingDocId === d.id ? "..." : "Riassumi AI"}
+                            </button>
+                            {d.web_url && (
+                              <button
+                                type="button"
+                                className="small-btn"
+                                onClick={() => void getTransport().openExternalUrl?.(d.web_url)}
+                              >
+                                Apri
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="workspace-item-meta">
+                          <span>{d.size_bytes > 0 ? `${(d.size_bytes / 1024).toFixed(1)} KB` : "Google Workspace"}</span>
+                          {d.modified_at && <span>· {formatEventTime(d.modified_at, false)}</span>}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {openedDoc && (
+                  <div className="workspace-doc-viewer">
+                    <div className="storage-row-between">
+                      <strong>{openedDoc.name}</strong>
+                      <div className="proactive-actions-inline">
+                        <button
+                          type="button"
+                          className="small-btn"
+                          onClick={() => {
+                            const noteBody = openedDoc.summary
+                              ? `[Doc ${openedDoc.name}] ${openedDoc.summary.slice(0, 260)}`
+                              : `[Doc ${openedDoc.name}] ${openedDoc.content.slice(0, 260)}`;
+                            void addFact(noteBody);
+                            setFeedbackKind("ok");
+                            setFeedback("Estratto salvato negli Appunti della chat attiva.");
+                          }}
+                        >
+                          Salva negli Appunti
+                        </button>
+                        <button
+                          type="button"
+                          className="small-btn primary-mini"
+                          onClick={() => {
+                            askAtlasPrompt(
+                              `Analizza e riassumi questo documento (${openedDoc.name}, ID ${openedDoc.provider}|${openedDoc.id}): usa [AZIONE:CLOUD_LEGGI:${openedDoc.provider}|${openedDoc.id}].`,
+                            );
+                            onClose();
+                          }}
+                        >
+                          Approfondisci in Chat
+                        </button>
+                        <button type="button" className="small-btn" onClick={() => setOpenedDoc(null)}>
+                          Chiudi
+                        </button>
+                      </div>
+                    </div>
+                    {openedDoc.summary && (
+                      <div className="proactive-advice-box">
+                        <strong>Riassunto AI:</strong>
+                        <div>{openedDoc.summary}</div>
+                      </div>
+                    )}
+                    <pre className="workspace-doc-pre">{openedDoc.content}</pre>
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>
@@ -526,14 +755,10 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   );
 }
 
-// ============================================================================
-// 3. Definizione Plugin
-// ============================================================================
-
 export const workspacePlugin: AtlasPluginDefinition = {
   id: "workspace",
   title: "Workspace",
-  description: "Calendario, Attività ed Email (Google & Microsoft)",
+  description: "Calendario, Attività, Email e Documenti Cloud (Google & Microsoft)",
   slot: "modal",
   order: 25,
   showInWidgetsMenu: true,

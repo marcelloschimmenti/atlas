@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 // ============================================================================
@@ -3191,6 +3192,66 @@ async function eseguiAzione(tagAzione: string): Promise<string | null> {
         .join("\n")
     );
   }
+  if (tipo === "CLOUD_CERCA") {
+    const cloud = ottieniStatoCloudSync();
+    if (!cloud.connected && !cloud.microsoft_connected) {
+      return "Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.";
+    }
+    const found = await cercaDocumentiCloud(argomento, undefined, 10);
+    if (found.documents.length === 0) {
+      const errs = [
+        found.google_error ? `Google: ${found.google_error}` : "",
+        found.microsoft_error ? `Microsoft: ${found.microsoft_error}` : "",
+      ].filter(Boolean);
+      if (errs.length > 0) return errs.join(" · ");
+      return argomento
+        ? `Nessun documento cloud trovato per '${argomento}'.`
+        : "Nessun documento recente trovato su Google Drive / OneDrive.";
+    }
+    return (
+      "Documenti cloud trovati:\n" +
+      found.documents
+        .slice(0, 8)
+        .map((d) => {
+          const tag = d.provider === "microsoft" ? "[OneDrive]" : "[Drive]";
+          const kb = d.size_bytes > 0 ? ` (${(d.size_bytes / 1024).toFixed(1)} KB)` : "";
+          return `• ${tag} ${d.name}${kb} — ID: ${d.provider}|${d.id}`;
+        })
+        .join("\n")
+    );
+  }
+  if (tipo === "CLOUD_LEGGI" && argomento) {
+    const cloud = ottieniStatoCloudSync();
+    if (!cloud.connected && !cloud.microsoft_connected) {
+      return "Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.";
+    }
+    let prov = "";
+    let fileId = "";
+    let nameHint = "";
+    let mimeHint = "";
+    const sepIdx = argomento.indexOf("|");
+    if (sepIdx !== -1) {
+      prov = argomento.slice(0, sepIdx).trim();
+      fileId = argomento.slice(sepIdx + 1).trim();
+    } else {
+      const found = await cercaDocumentiCloud(argomento, undefined, 3);
+      const first = found.documents[0];
+      if (!first) return `Nessun documento cloud trovato corrispondente a '${argomento}'.`;
+      prov = first.provider;
+      fileId = first.id;
+      nameHint = first.name;
+      mimeHint = first.mime_type;
+    }
+    try {
+      const res = await leggiDocumentoCloud(prov, fileId, nameHint, mimeHint, true);
+      const provLabel = res.provider === "microsoft" ? "OneDrive" : "Google Drive";
+      return res.summary
+        ? `Documento ${res.name} (${provLabel}):\n${res.summary}`
+        : `Testo estratto da ${res.name}:\n${res.content.slice(0, 1800)}`;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
   return null;
 }
 
@@ -3690,10 +3751,12 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     `  [AZIONE:SISTEMA_SOSPENDI]\n` +
     `  [AZIONE:FILE_RINOMINA:{"path":"...","new_name":"nuovo_nome.ext"}]\n` +
     `  [AZIONE:FILE_SPOSTA:{"path":"...","destination_dir":"cartella_autorizzata"}]\n` +
-    `- Se l'utente chiede di consultare Calendario, Attività/To Do o Email (Google o Microsoft, sola lettura), aggiungi alla fine:\n` +
+    `- Se l'utente chiede di consultare Calendario, Attività/To Do, Email o Documenti su Google Drive / OneDrive (sola lettura), aggiungi alla fine:\n` +
     `  [AZIONE:CALENDARIO_LISTA]\n` +
     `  [AZIONE:ATTIVITA_LISTA]\n` +
     `  [AZIONE:MAIL_LISTA:query] (accetta anche [AZIONE:GMAIL_LISTA:query])\n` +
+    `  [AZIONE:CLOUD_CERCA:query] (cerca documenti su Google Drive e OneDrive; query vuota per i recenti)\n` +
+    `  [AZIONE:CLOUD_LEGGI:nome_documento_o_provider|id] (legge e riassume al volo un documento su Google Drive o OneDrive)\n` +
     `- Se l'utente chiede di CREARE/MODIFICARE un evento su Calendario, AGGIUNGERE/COMPLETARE un'attività o SCRIVERE una bozza email (richiede sempre conferma esplicita in chat; puoi includere "provider":"google"|"microsoft" se specificato), descrivi brevemente cosa stai per preparare e aggiungi alla fine uno di questi tag JSON validi:\n` +
     `  [AZIONE:CALENDARIO_CREA:{"summary":"Titolo","start":"YYYY-MM-DDTHH:MM:SS+01:00","end":"YYYY-MM-DDTHH:MM:SS+01:00","location":"","description":""}]\n` +
     `  [AZIONE:CALENDARIO_MODIFICA:{"event_id":"id","summary":"Titolo","start":"...","end":"...","location":""}]\n` +
@@ -4616,9 +4679,9 @@ const GOOGLE_DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files";
 const GOOGLE_DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files";
 
 const GOOGLE_SCOPES_PKCE_STANDARD =
-  "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks";
+  "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks";
 const GOOGLE_SCOPES_PKCE_BYO =
-  "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose";
+  "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose";
 const GOOGLE_SCOPES_DEVICE =
   "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
 
@@ -4629,7 +4692,7 @@ const MS_ME_URL = "https://graph.microsoft.com/v1.0/me";
 const MS_ONEDRIVE_SYNC_URL =
   "https://graph.microsoft.com/v1.0/me/drive/special/approot:/atlas-sync-v1.atlasbak:/content";
 const MS_SCOPES =
-  "openid profile email offline_access User.Read Files.ReadWrite.AppFolder Calendars.ReadWrite Tasks.ReadWrite Mail.Read Mail.ReadWrite";
+  "openid profile email offline_access User.Read Files.Read Files.ReadWrite.AppFolder Calendars.ReadWrite Tasks.ReadWrite Mail.Read Mail.ReadWrite";
 
 const DRIVE_SYNC_FILENAME = "atlas-sync-v1.atlasbak";
 
@@ -8312,4 +8375,320 @@ export function eseguiAzioneDispositivoConfermata(action: PendingActionNode): Wo
     return { ok: true, kind: action.kind, message: `File spostato in '${dest}'.`, item_id: dest };
   }
   throw new Error(`Azione dispositivo non supportata: ${action.kind}`);
+}
+
+// ============================================================================
+// 17. Documenti Cloud al Volo (Google Drive & OneDrive — Fase 8)
+// ============================================================================
+
+export interface CloudDocumentItemNode {
+  id: string;
+  provider: "google" | "microsoft";
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  modified_at: string;
+  web_url: string;
+  is_google_workspace: boolean;
+}
+
+function extractTextFromWordXmlNode(xml: string): string {
+  const withBreaks = xml
+    .replace(/<\/w:p>/g, "\n")
+    .replace(/<w:br\s*\/?>/g, "\n")
+    .replace(/<w:tab\s*\/?>/g, "\t")
+    .replace(/<[^>]+>/g, "");
+  return withBreaks
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&apos;/g, "'")
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0)
+    .join("\n");
+}
+
+function extractDocxTextFromBufferNode(buf: Buffer): string | null {
+  try {
+    let eocdOffset = -1;
+    const minOff = Math.max(0, buf.length - 65_557);
+    for (let i = buf.length - 22; i >= minOff; i -= 1) {
+      if (buf.readUInt32LE(i) === 0x06054b50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset < 0) return null;
+    const cdSize = buf.readUInt32LE(eocdOffset + 12);
+    const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+    let ptr = cdOffset;
+    const cdEnd = Math.min(buf.length, cdOffset + cdSize);
+
+    while (ptr + 46 <= cdEnd) {
+      if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
+      const compression = buf.readUInt16LE(ptr + 10);
+      const compSize = buf.readUInt32LE(ptr + 20);
+      const nameLen = buf.readUInt16LE(ptr + 28);
+      const extraLen = buf.readUInt16LE(ptr + 30);
+      const commentLen = buf.readUInt16LE(ptr + 32);
+      const localHeaderOffset = buf.readUInt32LE(ptr + 42);
+      const entryName = buf.toString("utf-8", ptr + 46, ptr + 46 + nameLen);
+      ptr += 46 + nameLen + extraLen + commentLen;
+
+      if (entryName !== "word/document.xml") continue;
+      if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+        return null;
+      }
+      const lNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+      const lExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+      const compressed = buf.subarray(dataStart, Math.min(buf.length, dataStart + compSize));
+      const xmlBuf = compression === 0 ? compressed : compression === 8 ? zlib.inflateRawSync(compressed) : null;
+      if (!xmlBuf) return null;
+      const txt = extractTextFromWordXmlNode(xmlBuf.toString("utf-8"));
+      return txt.trim() ? txt : null;
+    }
+  } catch { }
+  return null;
+}
+
+function extractPdfTextLossyNode(buf: Buffer): string {
+  const raw = buf.toString("latin1");
+  const chunks: string[] = [];
+  for (let i = 0; i < raw.length && chunks.length < 800; i += 1) {
+    if (raw[i] !== "(") continue;
+    let cur = "";
+    let esc = false;
+    let j = i + 1;
+    for (; j < raw.length && cur.length < 300; j += 1) {
+      const ch = raw[j];
+      if (esc) {
+        if (ch === "n") cur += "\n";
+        else if (ch === "t") cur += " ";
+        else if (ch !== "r") cur += ch;
+        esc = false;
+        continue;
+      }
+      if (ch === "\\") {
+        esc = true;
+        continue;
+      }
+      if (ch === ")") break;
+      cur += ch;
+    }
+    i = j;
+    const trimmed = cur.trim();
+    if (trimmed.length >= 3 && /^[\x20-\x7E\u00C0-\u017F\s]+$/.test(trimmed)) {
+      chunks.push(trimmed);
+    }
+  }
+  const joined = chunks.join(" ");
+  const alphaCount = (joined.match(/[A-Za-z\u00C0-\u017F]/g) || []).length;
+  return alphaCount < 20 ? "" : joined;
+}
+
+export async function cercaDocumentiCloud(query = "", providerFilter?: string, limit = 20) {
+  const status = ottieniStatoCloudSync();
+  const cleanQ = String(query || "").trim();
+  const filter = String(providerFilter || "all").trim().toLowerCase();
+  const maxPerProv = Math.max(1, Math.min(50, Math.round(Number(limit) || 20)));
+  const wantGoogle = status.connected && (!filter || filter === "all" || filter === "google");
+  const wantMs = status.microsoft_connected && (!filter || filter === "all" || filter === "microsoft");
+
+  const documents: CloudDocumentItemNode[] = [];
+  let googleError: string | null = null;
+  let msError: string | null = null;
+
+  if (wantGoogle) {
+    try {
+      const token = await exchangeGoogleRefreshTokenNode(loadVaultSecretsNode());
+      let qDrive = "trashed = false and mimeType != 'application/vnd.google-apps.folder'";
+      if (cleanQ) {
+        const esc = cleanQ.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+        qDrive += ` and name contains '${esc}'`;
+      }
+      const url = `${GOOGLE_DRIVE_FILES_URL}?q=${encodeURIComponent(qDrive)}&pageSize=${maxPerProv}&orderBy=modifiedTime%20desc&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)`;
+      const resp = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      const data = (await resp.json()) as {
+        files?: Array<{ id?: string; name?: string; mimeType?: string; size?: string | number; modifiedTime?: string; webViewLink?: string }>;
+        error?: { message?: string };
+      };
+      if (!resp.ok) throw new Error(data?.error?.message || `HTTP ${resp.status}`);
+      for (const f of data.files || []) {
+        if (!f.id || !f.name) continue;
+        const mime = String(f.mimeType || "");
+        documents.push({
+          id: String(f.id),
+          provider: "google",
+          name: String(f.name),
+          mime_type: mime,
+          size_bytes: Number(f.size || 0) || 0,
+          modified_at: String(f.modifiedTime || ""),
+          web_url: String(f.webViewLink || ""),
+          is_google_workspace: mime.startsWith("application/vnd.google-apps."),
+        });
+      }
+    } catch (err) {
+      googleError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  if (wantMs) {
+    try {
+      const msToken = await getMicrosoftAccessTokenNode();
+      const url = cleanQ
+        ? `${MS_GRAPH_BASE}/me/drive/root/search(q='${encodeURIComponent(cleanQ.replace(/'/g, "''"))}')?$top=${maxPerProv}&$select=id,name,size,lastModifiedDateTime,webUrl,file,folder`
+        : `${MS_GRAPH_BASE}/me/drive/recent?$top=${maxPerProv}&$select=id,name,size,lastModifiedDateTime,webUrl,file,folder`;
+      const resp = await fetch(url, { headers: { Authorization: `Bearer ${msToken}` } });
+      const data = (await resp.json()) as {
+        value?: Array<{ id?: string; name?: string; size?: number; lastModifiedDateTime?: string; webUrl?: string; file?: { mimeType?: string }; folder?: unknown }>;
+        error?: { message?: string };
+      };
+      if (!resp.ok) throw new Error(data?.error?.message || `HTTP ${resp.status}`);
+      for (const f of data.value || []) {
+        if (f.folder || !f.id || !f.name) continue;
+        documents.push({
+          id: String(f.id),
+          provider: "microsoft",
+          name: String(f.name),
+          mime_type: String(f.file?.mimeType || "application/octet-stream"),
+          size_bytes: Number(f.size || 0) || 0,
+          modified_at: String(f.lastModifiedDateTime || ""),
+          web_url: String(f.webUrl || ""),
+          is_google_workspace: false,
+        });
+      }
+    } catch (err) {
+      msError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  documents.sort((a, b) => b.modified_at.localeCompare(a.modified_at));
+  const finalDocs = documents.slice(0, Math.max(1, Math.min(60, maxPerProv)));
+  return {
+    query: cleanQ,
+    total: finalDocs.length,
+    documents: finalDocs,
+    google_error: googleError,
+    microsoft_error: msError,
+  };
+}
+
+export async function leggiDocumentoCloud(
+  provider: string,
+  fileId: string,
+  nameHint = "",
+  mimeHint = "",
+  summarize = false,
+) {
+  const normProv = String(provider || "").trim().toLowerCase() === "microsoft" ? "microsoft" : "google";
+  const cleanId = String(fileId || "").trim();
+  if (!cleanId) throw new Error("ID documento mancante.");
+
+  let docName = String(nameHint || "").trim();
+  let docMime = String(mimeHint || "").trim();
+  let webUrl = "";
+  let buf: Buffer;
+  const maxBytes = 4_500_000;
+  const maxChars = 14_000;
+
+  if (normProv === "microsoft") {
+    const msToken = await getMicrosoftAccessTokenNode();
+    const metaResp = await fetch(
+      `${MS_GRAPH_BASE}/me/drive/items/${encodeURIComponent(cleanId)}?$select=id,name,size,webUrl,file`,
+      { headers: { Authorization: `Bearer ${msToken}` } },
+    );
+    if (metaResp.ok) {
+      const m = (await metaResp.json()) as { name?: string; size?: number; webUrl?: string; file?: { mimeType?: string } };
+      if (m.name) docName = m.name;
+      if (m.file?.mimeType) docMime = m.file.mimeType;
+      if (m.webUrl) webUrl = m.webUrl;
+      if (Number(m.size || 0) > maxBytes) throw new Error("Documento troppo grande (limite 4,5 MB).");
+    }
+    const dlResp = await fetch(`${MS_GRAPH_BASE}/me/drive/items/${encodeURIComponent(cleanId)}/content`, {
+      headers: { Authorization: `Bearer ${msToken}` },
+    });
+    if (!dlResp.ok) throw new Error(`Impossibile scaricare il documento OneDrive (HTTP ${dlResp.status}).`);
+    buf = Buffer.from(await dlResp.arrayBuffer());
+  } else {
+    const token = await exchangeGoogleRefreshTokenNode(loadVaultSecretsNode());
+    const metaResp = await fetch(
+      `${GOOGLE_DRIVE_FILES_URL}/${encodeURIComponent(cleanId)}?fields=id,name,mimeType,size,webViewLink`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (metaResp.ok) {
+      const m = (await metaResp.json()) as { name?: string; mimeType?: string; size?: string | number; webViewLink?: string };
+      if (m.name) docName = m.name;
+      if (m.mimeType) docMime = m.mimeType;
+      if (m.webViewLink) webUrl = m.webViewLink;
+      if (Number(m.size || 0) > maxBytes) throw new Error("Documento Google Drive troppo grande (limite 4,5 MB).");
+    }
+    let dlUrl = `${GOOGLE_DRIVE_FILES_URL}/${encodeURIComponent(cleanId)}?alt=media`;
+    if (docMime === "application/vnd.google-apps.document" || docMime === "application/vnd.google-apps.presentation") {
+      dlUrl = `${GOOGLE_DRIVE_FILES_URL}/${encodeURIComponent(cleanId)}/export?mimeType=text%2Fplain`;
+    } else if (docMime === "application/vnd.google-apps.spreadsheet") {
+      dlUrl = `${GOOGLE_DRIVE_FILES_URL}/${encodeURIComponent(cleanId)}/export?mimeType=text%2Fcsv`;
+    }
+    const dlResp = await fetch(dlUrl, { headers: { Authorization: `Bearer ${token}` } });
+    if (!dlResp.ok) throw new Error(`Impossibile scaricare il file Google Drive (HTTP ${dlResp.status}).`);
+    buf = Buffer.from(await dlResp.arrayBuffer());
+  }
+
+  if (buf.length > maxBytes) throw new Error("Documento superiore al limite di 4,5 MB.");
+  const lowName = docName.toLowerCase();
+  const lowMime = docMime.toLowerCase();
+  const isDocx = lowName.endsWith(".docx") || lowMime.includes("wordprocessingml");
+  const isPdf = lowName.endsWith(".pdf") || lowMime === "application/pdf";
+
+  let extracted = "";
+  let binaryPdfB64: string | null = null;
+  if (isDocx) {
+    extracted = extractDocxTextFromBufferNode(buf) || "Impossibile estrarre il testo da questo file .docx.";
+  } else if (isPdf) {
+    const lossy = extractPdfTextLossyNode(buf);
+    if (lossy.length >= 40) extracted = lossy;
+    else {
+      binaryPdfB64 = buf.toString("base64");
+      extracted = "[Documento PDF: testo compresso o basato su immagini. Premi 'Riassumi AI' per analizzarlo.]";
+    }
+  } else if (buf.subarray(0, 512).includes(0)) {
+    throw new Error(`Formato binario non testuale (${docName}, ${docMime}). Apri il file nel cloud.`);
+  } else {
+    extracted = buf.toString("utf-8");
+  }
+
+  const truncated = extracted.length > maxChars;
+  const content = truncated ? extracted.slice(0, maxChars) : extracted;
+  let summary: string | null = null;
+
+  if (summarize) {
+    try {
+      if (binaryPdfB64) {
+        summary = await analizzaImmagineAiNode(
+          binaryPdfB64,
+          "application/pdf",
+          `Riassumi in italiano in 4-7 punti chiari i contenuti principali del documento '${docName}'.`,
+        );
+      } else if (content.trim()) {
+        summary = await riassumiTestoBreveNode(docName, content);
+      }
+    } catch (err) {
+      summary = `Riassunto AI non disponibile: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  return {
+    ok: true,
+    provider: normProv,
+    id: cleanId,
+    name: docName,
+    mime_type: docMime,
+    web_url: webUrl,
+    truncated,
+    content,
+    summary,
+    message: truncated ? `Estratti i primi ${maxChars} caratteri dal documento cloud.` : "Documento cloud letto correttamente.",
+  };
 }

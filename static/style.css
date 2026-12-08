@@ -5729,3 +5729,63 @@ body.mode-light .sys-power-confirm {
   background: rgba(225, 29, 72, 0.08);
   border-color: rgba(225, 29, 72, 0.3);
 }
+
+/* ========================================================================== */
+/* 23. Fase 8: Documenti Cloud (OneDrive & Google Drive)                      */
+/* ========================================================================== */
+
+.workspace-docs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.workspace-docs-bar input[type="text"] {
+  flex: 1 1 200px;
+  min-width: 0;
+  background: rgba(6, 15, 29, 0.8);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 7px 10px;
+  font-size: 0.82rem;
+}
+
+.workspace-doc-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-bright);
+  background: rgba(4, 10, 20, 0.72);
+}
+
+.workspace-doc-pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--text);
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(2, 6, 15, 0.65);
+}
+
+body.mode-light .workspace-docs-bar input[type="text"] {
+  background: #ffffff;
+  color: var(--text);
+}
+
+body.mode-light .workspace-doc-viewer {
+  background: #ffffff;
+}
+
+body.mode-light .workspace-doc-pre {
+  background: #f8fafc;
+}

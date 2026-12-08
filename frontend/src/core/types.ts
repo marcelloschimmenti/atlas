@@ -647,3 +647,39 @@ export interface LocalFileReadResult {
   content: string;
   message: string;
 }
+
+// ============================================================================
+// 9. Tipi Documenti Cloud (Google Drive & Microsoft OneDrive — Fase 8)
+// ============================================================================
+
+export interface CloudDocumentItem {
+  id: string;
+  provider: "google" | "microsoft" | string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  modified_at: string;
+  web_url: string;
+  is_google_workspace: boolean;
+}
+
+export interface CloudDocumentSearchResult {
+  query: string;
+  total: number;
+  documents: CloudDocumentItem[];
+  google_error: string | null;
+  microsoft_error: string | null;
+}
+
+export interface CloudDocumentReadResult {
+  ok: boolean;
+  provider: string;
+  id: string;
+  name: string;
+  mime_type: string;
+  web_url: string;
+  truncated: boolean;
+  content: string;
+  summary?: string | null;
+  message: string;
+}

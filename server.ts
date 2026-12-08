@@ -415,6 +415,32 @@ app.post("/api/workspace/action", async (req: Request, res: Response) => {
   }
 });
 
+app.get("/api/workspace/documents", async (req: Request, res: Response) => {
+  try {
+    const query = typeof req.query.q === "string" ? req.query.q : "";
+    const provider = typeof req.query.provider === "string" ? req.query.provider : undefined;
+    const limit = Number(req.query.limit ?? 20) || 20;
+    res.json(await brain.cercaDocumentiCloud(query, provider, limit));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/workspace/documents/read", async (req: Request, res: Response) => {
+  try {
+    const provider = String(req.body?.provider ?? "google");
+    const fileId = String(req.body?.file_id ?? "").trim();
+    const name = String(req.body?.name ?? "");
+    const mimeType = String(req.body?.mime_type ?? "");
+    const summarize = Boolean(req.body?.summarize);
+    res.json(await brain.leggiDocumentoCloud(provider, fileId, name, mimeType, summarize));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
 app.post("/api/chat", async (req: Request, res: Response) => {
   const messaggio = String(req.body?.message ?? "").trim();
   if (!messaggio) {

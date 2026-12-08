@@ -13,6 +13,8 @@ import type {
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudDocumentReadResult,
+  CloudDocumentSearchResult,
   CloudSyncActionResponse,
   CloudSyncStatus,
   ContinuityState,
@@ -403,6 +405,20 @@ export class VegaTransport implements AtlasTransport {
 
   async executeWorkspaceAction(_action: PendingAction): Promise<WorkspaceActionResult> {
     throw new Error("Google Workspace non disponibile su Amazon Vega OS.");
+  }
+
+  async searchCloudDocuments(query = ""): Promise<CloudDocumentSearchResult> {
+    return {
+      query,
+      total: 0,
+      documents: [],
+      google_error: null,
+      microsoft_error: null,
+    };
+  }
+
+  async readCloudDocument(_provider: string, fileId: string): Promise<CloudDocumentReadResult> {
+    throw new Error(`Documenti cloud non supportati su Amazon Vega OS (${fileId}).`);
   }
 
   async getStats(): Promise<SystemStats> {

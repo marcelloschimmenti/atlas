@@ -6,7 +6,8 @@
 
 use atlas_core::types::{
     AutoSyncResponse, BackupExportResponse, BackupImportResponse, CatalogoModelliAi,
-    CloudSyncActionResponse, CloudSyncStatus, ContinuityState, DeleteChatResponse,
+    CloudDocumentReadResult, CloudDocumentSearchResult, CloudSyncActionResponse, CloudSyncStatus,
+    ContinuityState, DeleteChatResponse,
     DeviceContextOverride, DeviceProfile, FattoMemoria, GoogleAuthStartResponse,
     HandoffActionResponse, ImpostazioniComplete, LaunchAppResponse, MemoriaPayload,
     MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, PendingAction,
@@ -991,6 +992,45 @@ fn read_local_file(
 }
 
 #[tauri::command]
+async fn search_cloud_documents(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    provider: Option<String>,
+    limit: Option<usize>,
+) -> Result<CloudDocumentSearchResult, String> {
+    Ok(state
+        .core
+        .search_cloud_documents(
+            query.as_deref().unwrap_or(""),
+            provider.as_deref(),
+            limit.unwrap_or(20),
+        )
+        .await)
+}
+
+#[tauri::command]
+async fn read_cloud_document(
+    state: State<'_, AppState>,
+    provider: String,
+    file_id: String,
+    name: Option<String>,
+    mime_type: Option<String>,
+    summarize: Option<bool>,
+) -> Result<CloudDocumentReadResult, String> {
+    state
+        .core
+        .read_cloud_document(
+            &provider,
+            &file_id,
+            name.as_deref().unwrap_or(""),
+            mime_type.as_deref().unwrap_or(""),
+            summarize.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn clear_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
     Ok(state.core.clear_notifications())
 }
@@ -1318,6 +1358,8 @@ pub fn run() {
             read_local_file,
             get_workspace_overview,
             execute_workspace_action,
+            search_cloud_documents,
+            read_cloud_document,
             get_weather,
             suggest_cities,
             get_voices,

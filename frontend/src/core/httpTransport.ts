@@ -12,6 +12,8 @@ import type {
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudDocumentReadResult,
+  CloudDocumentSearchResult,
   CloudSyncActionResponse,
   CloudSyncStatus,
   ContinuityState,
@@ -342,6 +344,37 @@ export class HttpTransport implements AtlasTransport {
     return requestJson("/api/workspace/action", {
       method: "POST",
       body: JSON.stringify(action),
+    });
+  }
+
+  async searchCloudDocuments(
+    query = "",
+    provider?: string,
+    limit = 20,
+  ): Promise<CloudDocumentSearchResult> {
+    const qs = new URLSearchParams();
+    if (query.trim()) qs.set("q", query.trim());
+    if (provider && provider !== "all") qs.set("provider", provider);
+    qs.set("limit", String(limit));
+    return requestJson(`/api/workspace/documents?${qs.toString()}`);
+  }
+
+  async readCloudDocument(
+    provider: string,
+    fileId: string,
+    name = "",
+    mimeType = "",
+    summarize = false,
+  ): Promise<CloudDocumentReadResult> {
+    return requestJson("/api/workspace/documents/read", {
+      method: "POST",
+      body: JSON.stringify({
+        provider,
+        file_id: fileId,
+        name,
+        mime_type: mimeType,
+        summarize,
+      }),
     });
   }
 

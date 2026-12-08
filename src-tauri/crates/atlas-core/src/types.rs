@@ -1014,3 +1014,49 @@ pub struct LocalFileReadResult {
     pub content: String,
     pub message: String,
 }
+
+// ============================================================================
+// 11. Tipi Documenti Cloud (Google Drive & Microsoft OneDrive — Fase 8)
+// ============================================================================
+
+/// Documento o file rilevato su Google Drive o Microsoft OneDrive.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CloudDocumentItem {
+    pub id: String,
+    pub provider: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub web_url: String,
+    pub is_google_workspace: bool,
+}
+
+/// Risultato della ricerca documenti tra Google Drive e Microsoft OneDrive.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CloudDocumentSearchResult {
+    pub query: String,
+    pub total: usize,
+    pub documents: Vec<CloudDocumentItem>,
+    pub google_error: Option<String>,
+    pub microsoft_error: Option<String>,
+}
+
+/// Risultato lettura / estrazione testo (ed eventuale riassunto AI) di un documento cloud.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CloudDocumentReadResult {
+    pub ok: bool,
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub web_url: String,
+    pub truncated: bool,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub message: String,
+}
