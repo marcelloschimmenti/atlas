@@ -20,12 +20,16 @@ import type {
   CloudSyncStatus,
   ContinuityState,
   DeviceContextOverride,
+  DeviceControlResult,
+  DeviceControlState,
   DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
   HandoffActionResponse,
   ImpostazioniComplete,
   LaunchAppResponse,
+  LocalFileReadResult,
+  LocalFileSearchResult,
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
@@ -33,6 +37,7 @@ import type {
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  ScreenshotResult,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -312,6 +317,38 @@ export class TauriTransport implements AtlasTransport {
 
   async launchApp(query: string): Promise<LaunchAppResponse> {
     return invoke("launch_app", { query });
+  }
+
+  async getDeviceControlState(): Promise<DeviceControlState> {
+    return invoke("get_device_control_state");
+  }
+
+  async runMediaControl(action: string, value?: number): Promise<DeviceControlResult> {
+    return invoke("run_media_control", { action, value: value ?? null });
+  }
+
+  async setScreenBrightness(level: number): Promise<DeviceControlResult> {
+    return invoke("set_screen_brightness", { level });
+  }
+
+  async runPowerAction(action: "lock" | "sleep"): Promise<DeviceControlResult> {
+    return invoke("run_power_action", { action });
+  }
+
+  async captureScreenshot(analyze = false, prompt?: string): Promise<ScreenshotResult> {
+    return invoke("capture_screenshot", { analyze, prompt: prompt ?? null });
+  }
+
+  async saveAllowedFileDirs(dirs: string[]): Promise<string[]> {
+    return invoke("save_allowed_file_dirs", { dirs });
+  }
+
+  async searchLocalFiles(query = "", limit = 40): Promise<LocalFileSearchResult> {
+    return invoke("search_local_files", { query, limit });
+  }
+
+  async readLocalFile(path: string, maxChars?: number): Promise<LocalFileReadResult> {
+    return invoke("read_local_file", { path, maxChars: maxChars ?? null });
   }
 
   async getWeather(params = ""): Promise<WeatherData> {

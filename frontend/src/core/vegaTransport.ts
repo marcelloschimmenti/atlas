@@ -17,6 +17,8 @@ import type {
   CloudSyncStatus,
   ContinuityState,
   DeviceContextOverride,
+  DeviceControlResult,
+  DeviceControlState,
   DeviceProfile,
   FattoMemoria,
   FonteWeb,
@@ -24,6 +26,8 @@ import type {
   HandoffActionResponse,
   ImpostazioniComplete,
   LaunchAppResponse,
+  LocalFileReadResult,
+  LocalFileSearchResult,
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
@@ -31,6 +35,7 @@ import type {
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  ScreenshotResult,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -443,6 +448,50 @@ export class VegaTransport implements AtlasTransport {
       message: "Avvio diretto applicazioni non ancora esposto dal runtime Vega OS.",
       delegated_to_client: false,
     };
+  }
+
+  async getDeviceControlState(): Promise<DeviceControlState> {
+    return {
+      capabilities: {
+        media: false,
+        brightness: false,
+        power: false,
+        screenshot: false,
+        files: false,
+      },
+      brightness_percent: null,
+      allowed_dirs: [],
+      screenshots_dir: "",
+      platform: "vega-os",
+    };
+  }
+
+  async runMediaControl(action: string): Promise<DeviceControlResult> {
+    return { ok: false, action, message: "Controllo multimediale non disponibile su Vega OS." };
+  }
+
+  async setScreenBrightness(): Promise<DeviceControlResult> {
+    return { ok: false, action: "brightness", message: "Luminosità non regolabile su Vega OS." };
+  }
+
+  async runPowerAction(action: "lock" | "sleep"): Promise<DeviceControlResult> {
+    return { ok: false, action, message: "Alimentazione non controllabile da Vega OS." };
+  }
+
+  async captureScreenshot(): Promise<ScreenshotResult> {
+    throw new Error("Screenshot non supportato su Amazon Vega OS.");
+  }
+
+  async saveAllowedFileDirs(): Promise<string[]> {
+    return [];
+  }
+
+  async searchLocalFiles(query = ""): Promise<LocalFileSearchResult> {
+    return { query, total: 0, files: [], allowed_dirs: [] };
+  }
+
+  async readLocalFile(path: string): Promise<LocalFileReadResult> {
+    throw new Error(`Lettura file non supportata su Amazon Vega OS (${path}).`);
   }
 
   async getWeather(params = ""): Promise<WeatherData> {

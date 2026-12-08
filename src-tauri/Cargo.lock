@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-core"
-version = "3.8.0"
+version = "3.9.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-ffi"
-version = "3.8.0"
+version = "3.9.0"
 dependencies = [
  "atlas-core",
  "base64 0.22.1",
@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-tauri"
-version = "3.8.0"
+version = "3.9.0"
 dependencies = [
  "atlas-core",
  "jni",

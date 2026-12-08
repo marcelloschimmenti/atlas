@@ -16,12 +16,16 @@ import type {
   CloudSyncStatus,
   ContinuityState,
   DeviceContextOverride,
+  DeviceControlResult,
+  DeviceControlState,
   DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
   HandoffActionResponse,
   ImpostazioniComplete,
   LaunchAppResponse,
+  LocalFileReadResult,
+  LocalFileSearchResult,
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
@@ -29,6 +33,7 @@ import type {
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  ScreenshotResult,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -375,6 +380,56 @@ export class HttpTransport implements AtlasTransport {
     return requestJson("/api/apps/launch", {
       method: "POST",
       body: JSON.stringify({ query }),
+    });
+  }
+
+  async getDeviceControlState(): Promise<DeviceControlState> {
+    return requestJson("/api/device/controls");
+  }
+
+  async runMediaControl(action: string, value?: number): Promise<DeviceControlResult> {
+    return requestJson("/api/device/media", {
+      method: "POST",
+      body: JSON.stringify({ action, value }),
+    });
+  }
+
+  async setScreenBrightness(level: number): Promise<DeviceControlResult> {
+    return requestJson("/api/device/brightness", {
+      method: "POST",
+      body: JSON.stringify({ level }),
+    });
+  }
+
+  async runPowerAction(action: "lock" | "sleep"): Promise<DeviceControlResult> {
+    return requestJson("/api/device/power", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+  }
+
+  async captureScreenshot(analyze = false, prompt?: string): Promise<ScreenshotResult> {
+    return requestJson("/api/device/screenshot", {
+      method: "POST",
+      body: JSON.stringify({ analyze, prompt }),
+    });
+  }
+
+  async saveAllowedFileDirs(dirs: string[]): Promise<string[]> {
+    return requestJson("/api/files/dirs", {
+      method: "POST",
+      body: JSON.stringify({ dirs }),
+    });
+  }
+
+  async searchLocalFiles(query = "", limit = 40): Promise<LocalFileSearchResult> {
+    return requestJson(`/api/files/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+  }
+
+  async readLocalFile(path: string, maxChars?: number): Promise<LocalFileReadResult> {
+    return requestJson("/api/files/read", {
+      method: "POST",
+      body: JSON.stringify({ path, max_chars: maxChars }),
     });
   }
 

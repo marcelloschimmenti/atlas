@@ -18,12 +18,16 @@ import type {
   CloudSyncStatus,
   ContinuityState,
   DeviceContextOverride,
+  DeviceControlResult,
+  DeviceControlState,
   DeviceProfile,
   FattoMemoria,
   GoogleAuthStartResponse,
   HandoffActionResponse,
   ImpostazioniComplete,
   LaunchAppResponse,
+  LocalFileReadResult,
+  LocalFileSearchResult,
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
@@ -31,6 +35,7 @@ import type {
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  ScreenshotResult,
   StorageStatus,
   StreamEvent,
   SystemStats,
@@ -126,6 +131,14 @@ export interface AtlasTransport {
   getDeviceProfile(forceRefresh?: boolean): Promise<DeviceProfile>;
   syncDeviceContext(override: DeviceContextOverride): Promise<DeviceProfile>;
   launchApp(query: string): Promise<LaunchAppResponse>;
+  getDeviceControlState(): Promise<DeviceControlState>;
+  runMediaControl(action: string, value?: number): Promise<DeviceControlResult>;
+  setScreenBrightness(level: number): Promise<DeviceControlResult>;
+  runPowerAction(action: "lock" | "sleep"): Promise<DeviceControlResult>;
+  captureScreenshot(analyze?: boolean, prompt?: string): Promise<ScreenshotResult>;
+  saveAllowedFileDirs(dirs: string[]): Promise<string[]>;
+  searchLocalFiles(query?: string, limit?: number): Promise<LocalFileSearchResult>;
+  readLocalFile(path: string, maxChars?: number): Promise<LocalFileReadResult>;
   getWeather(params?: string): Promise<WeatherData>;
   suggestCities(query: string): Promise<WeatherSuggestion[]>;
   getVoices(): Promise<VoicesPayload>;

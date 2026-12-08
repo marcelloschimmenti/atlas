@@ -583,3 +583,67 @@ export interface AutostartStatus {
   supported: boolean;
   error?: string;
 }
+
+// ============================================================================
+// 8. Tipi Controllo Multimediale, Screenshot & File Locali (Fase 7)
+// ============================================================================
+
+export interface DeviceControlCapabilities {
+  media: boolean;
+  brightness: boolean;
+  power: boolean;
+  screenshot: boolean;
+  files: boolean;
+}
+
+export interface DeviceControlState {
+  capabilities: DeviceControlCapabilities;
+  brightness_percent: number | null;
+  allowed_dirs: string[];
+  screenshots_dir: string;
+  platform: string;
+}
+
+export interface DeviceControlResult {
+  ok: boolean;
+  action: string;
+  message: string;
+  brightness_percent?: number | null;
+}
+
+export interface ScreenshotResult {
+  ok: boolean;
+  path: string;
+  filename: string;
+  size_kb: number;
+  data_url_preview?: string | null;
+  analysis?: string | null;
+  message: string;
+}
+
+export interface LocalFileEntry {
+  path: string;
+  name: string;
+  ext: string;
+  size_bytes: number;
+  modified_at: string;
+  parent_dir: string;
+  readable_text: boolean;
+}
+
+export interface LocalFileSearchResult {
+  query: string;
+  total: number;
+  files: LocalFileEntry[];
+  allowed_dirs: string[];
+}
+
+export interface LocalFileReadResult {
+  ok: boolean;
+  path: string;
+  name: string;
+  size_bytes: number;
+  truncated: boolean;
+  content: string;
+  message: string;
+}

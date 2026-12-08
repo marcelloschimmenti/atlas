@@ -636,7 +636,7 @@ fn build_morning_briefing_snapshot(
 
     MorningBriefingSnapshot {
         date: today_iso,
-        generated_at: format_utc_rfc3339_now(),
+        generated_at: now.with_timezone(&chrono::Utc).to_rfc3339(),
         greeting,
         weather_summary,
         events_count: events_summary.len(),

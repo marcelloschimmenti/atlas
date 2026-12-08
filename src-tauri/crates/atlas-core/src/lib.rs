@@ -5,6 +5,7 @@
 
 pub mod ai;
 pub mod cloud_sync;
+pub mod device_control;
 pub mod models;
 pub mod notifications;
 pub mod proactive;
@@ -17,6 +18,7 @@ pub mod workspace;
 
 use crate::ai::AiService;
 use crate::cloud_sync::CloudSyncService;
+use crate::device_control::DeviceControlService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
@@ -27,13 +29,14 @@ use crate::system::SistemaService;
 use crate::types::{
     AtlasResult, AutoSyncResponse, BackupExportResponse, BackupImportResponse, CarCardItem,
     CarCardsPayload, CatalogoModelliAi, CloudSyncActionResponse, CloudSyncStatus, ContinuityState,
-    DeleteChatResponse, DeviceContextOverride, DeviceProfile, FattoMemoria,
-    GoogleAuthStartResponse, HandoffActionResponse, ImpostazioniComplete, ImpostazioniRisolte,
-    LaunchAppResponse, MemoriaPayload, MemorySearchResult, NewChatResponse, NotifichePayload,
+    DeleteChatResponse, DeviceContextOverride, DeviceControlResult, DeviceControlState,
+    DeviceProfile, FattoMemoria, GoogleAuthStartResponse, HandoffActionResponse,
+    ImpostazioniComplete, ImpostazioniRisolte, LaunchAppResponse, LocalFileReadResult,
+    LocalFileSearchResult, MemoriaPayload, MemorySearchResult, NewChatResponse, NotifichePayload,
     OpenSavedChatResponse, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
-    ProactiveState, ProvidersFlag, QuickAskResponse, SavedChatsResponse, SelectVoiceResponse,
-    StorageStatus, StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion,
-    WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
+    ProactiveState, ProvidersFlag, QuickAskResponse, SavedChatsResponse, ScreenshotResult,
+    SelectVoiceResponse, StorageStatus, StreamEvent, SystemStats, VoicesPayload, WeatherData,
+    WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -51,6 +54,7 @@ pub struct AtlasCore {
     modelli: ModelliService,
     meteo: MeteoService,
     sistema: SistemaService,
+    device_control: DeviceControlService,
     ai: AiService,
     cloud_sync: CloudSyncService,
     workspace: WorkspaceService,
@@ -70,6 +74,7 @@ impl AtlasCore {
             modelli: ModelliService::new(client.clone()),
             meteo: MeteoService::new(client.clone()),
             sistema: SistemaService::new(),
+            device_control: DeviceControlService::new(),
             ai: AiService::new(client.clone()),
             cloud_sync: CloudSyncService::new(client.clone()),
             workspace: WorkspaceService::new(client),
@@ -161,6 +166,7 @@ impl AtlasCore {
                 &self.store,
                 &self.modelli,
                 &self.sistema,
+                &self.device_control,
                 &self.meteo,
                 &self.cloud_sync,
                 &self.workspace,
@@ -441,14 +447,93 @@ impl AtlasCore {
             .await
     }
 
-    /** Esegue una scrittura Google Workspace solo dopo conferma esplicita dell'utente. */
+    /** Esegue una scrittura Workspace o un'azione dispositivo locale solo dopo conferma esplicita dell'utente. */
     pub async fn execute_workspace_action(
         &self,
         action: &PendingAction,
     ) -> AtlasResult<WorkspaceActionResult> {
+        if action.kind.starts_with("system_") || action.kind.starts_with("file_") {
+            return self
+                .device_control
+                .execute_confirmed_action(&self.store, action);
+        }
         self.workspace
             .execute_action(&self.store, &self.cloud_sync, action)
             .await
+    }
+
+    /** Restituisce stato capacità di controllo multimediale, luminosità, screenshot e whitelist file locali. */
+    pub fn get_device_control_state(&self) -> DeviceControlState {
+        self.device_control.get_state(&self.store)
+    }
+
+    /** Esegue un controllo multimediale o volume (`volume_up`, `volume_down`, `volume_mute`, `volume_set`, `play_pause`, `next_track`, `prev_track`, `stop`). */
+    pub fn run_media_control(
+        &self,
+        action: &str,
+        value: Option<u8>,
+    ) -> AtlasResult<DeviceControlResult> {
+        self.device_control.execute_media_control(action, value)
+    }
+
+    /** Imposta la luminosità dello schermo (10..=100). */
+    pub fn set_screen_brightness(&self, level: u8) -> AtlasResult<DeviceControlResult> {
+        self.device_control.set_brightness(level)
+    }
+
+    /** Esegue un comando di alimentazione (`lock` o `sleep`). */
+    pub fn run_power_action(&self, action: &str) -> AtlasResult<DeviceControlResult> {
+        self.device_control.execute_power_action(action)
+    }
+
+    /** Cattura uno screenshot locale e opzionalmente lo analizza con il provider Vision AI attivo. */
+    pub async fn capture_screenshot(
+        &self,
+        analyze: bool,
+        prompt: Option<&str>,
+    ) -> AtlasResult<ScreenshotResult> {
+        let (mut shot, b64_opt) = self.device_control.capture_screenshot(&self.store)?;
+        if analyze {
+            if let Some(b64) = b64_opt {
+                let p = prompt.unwrap_or(
+                    "Analizza questo screenshot e descrivi sinteticamente cosa mostra o segnala eventuali dettagli utili.",
+                );
+                match self
+                    .ai
+                    .analizza_immagine(&self.store, &self.modelli, &self.notifiche, &b64, "image/png", p)
+                    .await
+                {
+                    Ok(txt) => {
+                        shot.analysis = Some(txt);
+                    }
+                    Err(e) => {
+                        shot.analysis = Some(format!("Analisi visiva non disponibile: {e}"));
+                    }
+                }
+            }
+        }
+        Ok(shot)
+    }
+
+    /** Salva e valida la lista di cartelle locali autorizzate per la ricerca e lettura file. */
+    pub fn save_allowed_file_dirs(&self, dirs: &[String]) -> AtlasResult<Vec<String>> {
+        self.device_control.set_allowed_dirs(&self.store, dirs)
+    }
+
+    /** Cerca file nelle cartelle locali autorizzate. */
+    pub fn search_local_files(&self, query: &str, limit: usize) -> LocalFileSearchResult {
+        self.device_control
+            .search_local_files(&self.store, query, limit)
+    }
+
+    /** Legge in modo sicuro il contenuto testuale di un file nelle cartelle autorizzate. */
+    pub fn read_local_file(
+        &self,
+        path: &str,
+        max_chars: Option<usize>,
+    ) -> AtlasResult<LocalFileReadResult> {
+        self.device_control
+            .read_local_file(&self.store, path, max_chars)
     }
 
     pub fn get_stats(&self) -> SystemStats {

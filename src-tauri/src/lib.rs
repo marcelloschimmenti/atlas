@@ -13,6 +13,8 @@ use atlas_core::types::{
     ProactiveEvaluateResponse, ProactivePreferences, ProactiveState, SavedChatsResponse,
     SelectVoiceResponse, StorageStatus, SystemStats, VoicesPayload, WeatherData,
     WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_HOTKEY_COMBO,
+    DeviceControlResult, DeviceControlState, LocalFileReadResult, LocalFileSearchResult,
+    ScreenshotResult,
 };
 use atlas_core::AtlasCore;
 use serde::Serialize;
@@ -903,6 +905,92 @@ fn launch_app(state: State<'_, AppState>, query: String) -> Result<LaunchAppResp
 }
 
 #[tauri::command]
+fn get_device_control_state(state: State<'_, AppState>) -> Result<DeviceControlState, String> {
+    Ok(state.core.get_device_control_state())
+}
+
+#[tauri::command]
+fn run_media_control(
+    state: State<'_, AppState>,
+    action: String,
+    value: Option<u8>,
+) -> Result<DeviceControlResult, String> {
+    state
+        .core
+        .run_media_control(&action, value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_screen_brightness(
+    state: State<'_, AppState>,
+    level: u8,
+) -> Result<DeviceControlResult, String> {
+    state
+        .core
+        .set_screen_brightness(level)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn run_power_action(
+    state: State<'_, AppState>,
+    action: String,
+) -> Result<DeviceControlResult, String> {
+    state
+        .core
+        .run_power_action(&action)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn capture_screenshot(
+    state: State<'_, AppState>,
+    analyze: Option<bool>,
+    prompt: Option<String>,
+) -> Result<ScreenshotResult, String> {
+    state
+        .core
+        .capture_screenshot(analyze.unwrap_or(false), prompt.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_allowed_file_dirs(
+    state: State<'_, AppState>,
+    dirs: Vec<String>,
+) -> Result<Vec<String>, String> {
+    state
+        .core
+        .save_allowed_file_dirs(&dirs)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn search_local_files(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<LocalFileSearchResult, String> {
+    Ok(state
+        .core
+        .search_local_files(query.as_deref().unwrap_or(""), limit.unwrap_or(40)))
+}
+
+#[tauri::command]
+fn read_local_file(
+    state: State<'_, AppState>,
+    path: String,
+    max_chars: Option<usize>,
+) -> Result<LocalFileReadResult, String> {
+    state
+        .core
+        .read_local_file(&path, max_chars)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn clear_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
     Ok(state.core.clear_notifications())
 }
@@ -1220,6 +1308,14 @@ pub fn run() {
             get_device_profile,
             sync_device_context,
             launch_app,
+            get_device_control_state,
+            run_media_control,
+            set_screen_brightness,
+            run_power_action,
+            capture_screenshot,
+            save_allowed_file_dirs,
+            search_local_files,
+            read_local_file,
             get_workspace_overview,
             execute_workspace_action,
             get_weather,

@@ -5,6 +5,7 @@
 //! alle azioni contestuali e alla sintesi vocale WAV tramite Gemini TTS.
 
 use crate::cloud_sync::CloudSyncService;
+use crate::device_control::{parse_pending_device_action, DeviceControlService};
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
@@ -231,6 +232,7 @@ fn build_system_instruction(
     stats: &SystemStats,
     cloud_status: &CloudSyncStatus,
     habits_block: &str,
+    allowed_dirs: &[String],
 ) -> String {
     let nome_utente = mem.impostazioni.nome_utente.trim();
     let ora_attuale = format_date_time_now();
@@ -297,12 +299,23 @@ fn build_system_instruction(
             habits_block.trim()
         )
     };
+    let cartelle_autorizzate = if allowed_dirs.is_empty() {
+        "Nessuna cartella locale autorizzata.".to_string()
+    } else {
+        allowed_dirs
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
 
     format!(
         "Sei ATLAS, un assistente personale AI elegante, brillante e preciso. \
 Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre utile. \
 {istruzione_nome} Data e ora attuali: {ora_attuale}.\n\n\
-DISPOSITIVO E SISTEMA ATTUALE:\n{contesto_dispositivo}\n\n\
+DISPOSITIVO E SISTEMA ATTUALE:\n{contesto_dispositivo}\n\
+Cartelle locali autorizzate per file/documenti: {cartelle_autorizzate}\n\n\
 POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n\
 INTEGRAZIONI WORKSPACE:\n{stato_workspace}\n\n\
 {sezione_abitudini}\
@@ -319,6 +332,16 @@ REGOLE DI RAGIONAMENTO:\n\
   [AZIONE:STATO_PC]\n\
   [AZIONE:INFO_SISTEMA]\n\
   [AZIONE:METEO:citta]\n\
+  [AZIONE:MEDIA:play_pause|next|prev|stop|mute] oppure [AZIONE:VOLUME:up|down|mute|0-100]\n\
+  [AZIONE:LUMINOSITA:10-100]\n\
+  [AZIONE:SCREENSHOT] (oppure [AZIONE:SCREENSHOT:analizza ...] se l'utente chiede di descrivere o analizzare lo schermo)\n\
+  [AZIONE:FILE_CERCA:testo_o_nome] (cerca solo nelle cartelle locali autorizzate)\n\
+  [AZIONE:FILE_LEGGI:percorso_completo_file] (legge e riassume un file di testo autorizzato)\n\
+- Azioni locali con CONFERMA ESPLICITA obbligatoria in chat (usare SOLO se richieste dall'utente):\n\
+  [AZIONE:SISTEMA_BLOCCA]\n\
+  [AZIONE:SISTEMA_SOSPENDI]\n\
+  [AZIONE:FILE_RINOMINA:{{\"path\":\"...\",\"new_name\":\"nuovo_nome.ext\"}}]\n\
+  [AZIONE:FILE_SPOSTA:{{\"path\":\"...\",\"destination_dir\":\"cartella_autorizzata\"}}]\n\
 - Se l'utente chiede di consultare Calendario, Attività/To Do o Email (Google o Microsoft, sola lettura), aggiungi alla fine:\n\
   [AZIONE:CALENDARIO_LISTA]\n\
   [AZIONE:ATTIVITA_LISTA]\n\
@@ -539,7 +562,9 @@ impl AiService {
         &self,
         tag_azione: &str,
         store: &MemoriaStore,
+        modelli: &ModelliService,
         sistema: &SistemaService,
+        device_control: &DeviceControlService,
         meteo: &MeteoService,
         cloud: &CloudSyncService,
         workspace: &WorkspaceService,
@@ -716,6 +741,123 @@ impl AiService {
             }
             "APRI_URL" if arg.starts_with("http://") || arg.starts_with("https://") => {
                 Some(format!("Puoi aprire il collegamento direttamente: {arg}"))
+            }
+            "MEDIA" => {
+                let low = arg.to_lowercase();
+                let cmd = match low.as_str() {
+                    "play" | "pausa" | "pause" | "play_pause" | "play/pausa" | "" => "play_pause",
+                    "next" | "avanti" | "successiva" | "next_track" => "next_track",
+                    "prev" | "indietro" | "precedente" | "prev_track" => "prev_track",
+                    "stop" => "stop",
+                    "mute" | "muto" | "silenzia" | "volume_mute" => "volume_mute",
+                    "up" | "alza" | "volume_up" => "volume_up",
+                    "down" | "abbassa" | "volume_down" => "volume_down",
+                    _ => low.as_str(),
+                };
+                match device_control.execute_media_control(cmd, None) {
+                    Ok(r) => Some(r.message),
+                    Err(e) => Some(e.to_string()),
+                }
+            }
+            "VOLUME" => {
+                let low = arg.to_lowercase();
+                if let Ok(num) = low.trim_end_matches('%').trim().parse::<u8>() {
+                    match device_control.execute_media_control("volume_set", Some(num.min(100))) {
+                        Ok(r) => Some(r.message),
+                        Err(e) => Some(e.to_string()),
+                    }
+                } else {
+                    let cmd = if low.contains("mute") || low.contains("muto") || low.contains("silenz") {
+                        "volume_mute"
+                    } else if low.contains("down") || low.contains("abbass") || low.contains("giu") || low.contains("meno") {
+                        "volume_down"
+                    } else {
+                        "volume_up"
+                    };
+                    match device_control.execute_media_control(cmd, None) {
+                        Ok(r) => Some(r.message),
+                        Err(e) => Some(e.to_string()),
+                    }
+                }
+            }
+            "LUMINOSITA" | "LUMINOSITÀ" => {
+                let num = arg.trim_end_matches('%').trim().parse::<u8>().unwrap_or(70);
+                match device_control.set_brightness(num) {
+                    Ok(r) => Some(r.message),
+                    Err(e) => Some(e.to_string()),
+                }
+            }
+            "SCREENSHOT" => match device_control.capture_screenshot(store) {
+                Ok((shot, b64_opt)) => {
+                    let ask_vision = !arg.is_empty();
+                    if ask_vision {
+                        if let Some(b64) = b64_opt {
+                            let prompt = if arg.eq_ignore_ascii_case("analizza") {
+                                "Descrivi e analizza brevemente in italiano cosa è visibile in questo screenshot dello schermo."
+                            } else {
+                                arg
+                            };
+                            match self
+                                .analizza_immagine(store, modelli, notifiche, &b64, "image/png", prompt)
+                                .await
+                            {
+                                Ok(ans) => {
+                                    return Some(format!(
+                                        "{} ({})\n\nAnalisi visiva:\n{}",
+                                        shot.message, shot.path, ans
+                                    ));
+                                }
+                                Err(err) => {
+                                    return Some(format!(
+                                        "{} ({})\nNota analisi visiva: {}",
+                                        shot.message, shot.path, err
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Some(format!("{} Percorso: {}", shot.message, shot.path))
+                }
+                Err(e) => Some(e.to_string()),
+            },
+            "FILE_CERCA" => {
+                let res = device_control.search_local_files(store, arg, 8);
+                if res.files.is_empty() {
+                    Some(format!(
+                        "Nessun file trovato per '{}' nelle cartelle autorizzate ({}).",
+                        arg,
+                        res.allowed_dirs.join(", ")
+                    ))
+                } else {
+                    let rows: Vec<String> = res
+                        .files
+                        .iter()
+                        .map(|f| format!("• {} ({:.1} KB) — {}", f.name, f.size_bytes as f64 / 1024.0, f.path))
+                        .collect();
+                    Some(format!(
+                        "File trovati nelle cartelle autorizzate:\n{}",
+                        rows.join("\n")
+                    ))
+                }
+            }
+            "FILE_LEGGI" if !arg.is_empty() => {
+                match device_control.read_local_file(store, arg, Some(8000)) {
+                    Ok(file_res) => match self
+                        .riassumi_testo_breve(store, modelli, notifiche, &file_res.name, &file_res.content)
+                        .await
+                    {
+                        Ok(summary) => Some(format!(
+                            "File: {} ({})\n{}",
+                            file_res.name, file_res.path, summary
+                        )),
+                        Err(_) => Some(format!(
+                            "Contenuto di {}:\n{}",
+                            file_res.name,
+                            file_res.content.chars().take(1800).collect::<String>()
+                        )),
+                    },
+                    Err(e) => Some(e.to_string()),
+                }
             }
             _ => None,
         }
@@ -1077,6 +1219,198 @@ impl AiService {
         Err(AtlasError::Messaggio(ultimo_errore))
     }
 
+    /** Analizza un'immagine base64 tramite il provider AI vision disponibile (Gemini / OpenAI / Anthropic). */
+    pub async fn analizza_immagine(
+        &self,
+        store: &MemoriaStore,
+        modelli: &ModelliService,
+        notifiche: &Arc<RegistroNotifiche>,
+        base64_data: &str,
+        mime_type: &str,
+        prompt: &str,
+    ) -> AtlasResult<String> {
+        let imp = store.impostazioni();
+        let (active_prov, active_model) = modelli.modello_attivo(store, notifiche, None).await;
+        let prompt_text = if prompt.trim().is_empty() {
+            "Descrivi in italiano in modo chiaro e sintetico cosa mostra questa immagine."
+        } else {
+            prompt.trim()
+        };
+
+        if chiave_valida(&imp.gemini_api_key) {
+            let model = if active_prov == "gemini" && !active_model.is_empty() {
+                active_model.as_str()
+            } else {
+                "gemini-flash-latest"
+            };
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+                urlencoding::encode(model),
+                urlencoding::encode(imp.gemini_api_key.trim())
+            );
+            let body = json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [
+                        { "text": prompt_text },
+                        { "inlineData": { "mimeType": mime_type, "data": base64_data } }
+                    ]
+                }]
+            });
+            if let Ok(resp) = self.client.post(&url).header("User-Agent", "aistudio-build").json(&body).timeout(Duration::from_secs(35)).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if let Some(parts) = val
+                            .get("candidates")
+                            .and_then(|c| c.get(0))
+                            .and_then(|c| c.get("content"))
+                            .and_then(|c| c.get("parts"))
+                            .and_then(|p| p.as_array())
+                        {
+                            let out: String = parts
+                                .iter()
+                                .filter(|p| !p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false))
+                                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                                .collect::<Vec<_>>()
+                                .join("");
+                            if !out.trim().is_empty() {
+                                return Ok(out.trim().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if chiave_valida(&imp.openai_api_key) {
+            let model = if active_prov == "openai" && !active_model.is_empty() {
+                active_model.as_str()
+            } else {
+                "gpt-4o-mini"
+            };
+            let data_uri = format!("data:{mime_type};base64,{base64_data}");
+            let body = json!({
+                "model": model,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": prompt_text },
+                        { "type": "image_url", "image_url": { "url": data_uri } }
+                    ]
+                }]
+            });
+            if let Ok(resp) = self
+                .client
+                .post("https://api.openai.com/v1/chat/completions")
+                .bearer_auth(imp.openai_api_key.trim())
+                .json(&body)
+                .timeout(Duration::from_secs(35))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if let Some(txt) = val
+                            .get("choices")
+                            .and_then(|c| c.get(0))
+                            .and_then(|c| c.get("message"))
+                            .and_then(|m| m.get("content"))
+                            .and_then(|t| t.as_str())
+                        {
+                            if !txt.trim().is_empty() {
+                                return Ok(txt.trim().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if chiave_valida(&imp.anthropic_api_key) {
+            let model = if active_prov == "anthropic" && !active_model.is_empty() {
+                active_model.as_str()
+            } else {
+                "claude-3-5-sonnet-latest"
+            };
+            let body = json!({
+                "model": model,
+                "max_tokens": 1024,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": { "type": "base64", "media_type": mime_type, "data": base64_data }
+                        },
+                        { "type": "text", "text": prompt_text }
+                    ]
+                }]
+            });
+            if let Ok(resp) = self
+                .client
+                .post("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", imp.anthropic_api_key.trim())
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+                .timeout(Duration::from_secs(35))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if let Some(txt) = val
+                            .get("content")
+                            .and_then(|c| c.get(0))
+                            .and_then(|b| b.get("text"))
+                            .and_then(|t| t.as_str())
+                        {
+                            if !txt.trim().is_empty() {
+                                return Ok(txt.trim().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Err(AtlasError::Messaggio(
+            "Nessun provider AI con supporto Vision disponibile (configura Gemini, OpenAI o Anthropic).".to_string(),
+        ))
+    }
+
+    async fn riassumi_testo_breve(
+        &self,
+        store: &MemoriaStore,
+        modelli: &ModelliService,
+        notifiche: &Arc<RegistroNotifiche>,
+        nome_file: &str,
+        contenuto: &str,
+    ) -> AtlasResult<String> {
+        let mut acc = String::new();
+        let prompt = format!(
+            "Riassumi in italiano in 3-6 punti sintetici e chiari il contenuto del file locali '{nome_file}':\n\n{}",
+            contenuto.chars().take(6000).collect::<String>()
+        );
+        self.stream_with_fallback(
+            store,
+            modelli,
+            notifiche,
+            "Sei ATLAS: riassumi file locali in italiano in modo preciso, diretto e leggibile senza inventare dati.",
+            &[TurnoAi {
+                role: "user".to_string(),
+                text: prompt,
+            }],
+            |delta| acc.push_str(delta),
+        )
+        .await?;
+        let trimmed = acc.trim().to_string();
+        if trimmed.is_empty() {
+            Err(AtlasError::Messaggio("Riassunto vuoto".to_string()))
+        } else {
+            Ok(trimmed)
+        }
+    }
+
     /** Esegue la conversazione AI in streaming emettendo eventi `meta`, `delta` e `done`. */
     #[allow(clippy::too_many_arguments)]
     pub async fn ragiona_e_rispondi_stream(
@@ -1084,6 +1418,7 @@ impl AiService {
         store: &MemoriaStore,
         modelli: &ModelliService,
         sistema: &SistemaService,
+        device_control: &DeviceControlService,
         meteo: &MeteoService,
         cloud: &CloudSyncService,
         workspace: &WorkspaceService,
@@ -1111,6 +1446,7 @@ impl AiService {
         let sys_stats = sistema.ottieni_stato();
         let cloud_status = cloud.get_status(store);
         let habits_block = ProactiveService::new().build_habits_prompt_block(store);
+        let allowed_dirs = device_control.get_allowed_dirs(store);
         let system_instruction = build_system_instruction(
             &mem,
             weather_context.as_ref(),
@@ -1118,6 +1454,7 @@ impl AiService {
             &sys_stats,
             &cloud_status,
             &habits_block,
+            &allowed_dirs,
         );
         let mut turns: Vec<TurnoAi> = mem
             .conversazione
@@ -1314,10 +1651,22 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
             let mut parts = act.splitn(2, ':');
             let tipo = parts.next().unwrap_or("").trim().to_uppercase();
             let arg = parts.next().unwrap_or("").trim();
-            if let Some(pending) = parse_pending_workspace_action(&tipo, arg) {
+            if let Some(pending) = parse_pending_workspace_action(&tipo, arg)
+                .or_else(|| parse_pending_device_action(&tipo, arg))
+            {
                 pending_action = Some(pending);
             } else if let Some(esito) = self
-                .esegui_azione(act, store, sistema, meteo, cloud, workspace, notifiche)
+                .esegui_azione(
+                    act,
+                    store,
+                    modelli,
+                    sistema,
+                    device_control,
+                    meteo,
+                    cloud,
+                    workspace,
+                    notifiche,
+                )
                 .await
             {
                 if testo_pulito.is_empty() {
@@ -1529,6 +1878,7 @@ mod tests {
             &stats,
             &cloud_status,
             "- Temi ricorrenti dell'utente: Programmazione & Tech.",
+            &[],
         );
         assert!(prompt.contains("Giulia"));
         assert!(prompt.contains("Preferisce risposte concise"));
@@ -1581,7 +1931,7 @@ mod tests {
             ..Default::default()
         };
 
-        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "");
+        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "", &[]);
         assert!(prompt.contains("Pixel 9"));
         assert!(prompt.contains("WhatsApp"));
         assert!(prompt.contains("dispositivo mobile"));

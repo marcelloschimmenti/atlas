@@ -124,6 +124,69 @@ app.post("/api/apps/launch", (req: Request, res: Response) => {
   res.json(brain.avviaApp(query));
 });
 
+app.get("/api/device/controls", (_req: Request, res: Response) => {
+  res.json(brain.ottieniStatoControlliDispositivo());
+});
+
+app.post("/api/device/media", (req: Request, res: Response) => {
+  try {
+    const action = String(req.body?.action ?? "").trim();
+    const value = typeof req.body?.value === "number" ? req.body.value : undefined;
+    res.json(brain.eseguiControlloMedia(action, value));
+  } catch (err) {
+    res.status(400).json({ errore: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post("/api/device/brightness", (req: Request, res: Response) => {
+  try {
+    const level = Number(req.body?.level ?? 70);
+    res.json(brain.impostaLuminositaSchermo(level));
+  } catch (err) {
+    res.status(400).json({ errore: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post("/api/device/power", (req: Request, res: Response) => {
+  try {
+    const action = String(req.body?.action ?? "").trim();
+    res.json(brain.eseguiAzioneAlimentazione(action));
+  } catch (err) {
+    res.status(400).json({ errore: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post("/api/device/screenshot", async (req: Request, res: Response) => {
+  try {
+    const analyze = Boolean(req.body?.analyze);
+    const prompt = typeof req.body?.prompt === "string" ? req.body.prompt : undefined;
+    res.json(await brain.catturaScreenshot(analyze, prompt));
+  } catch (err) {
+    res.status(500).json({ errore: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post("/api/files/dirs", (req: Request, res: Response) => {
+  const dirs = Array.isArray(req.body?.dirs) ? req.body.dirs.map(String) : [];
+  res.json(brain.salvaCartelleFileAutorizzate(dirs));
+});
+
+app.get("/api/files/search", (req: Request, res: Response) => {
+  const query = typeof req.query.q === "string" ? req.query.q : "";
+  const limit = Number(req.query.limit ?? 40) || 40;
+  res.json(brain.cercaFileLocali(query, limit));
+});
+
+app.post("/api/files/read", (req: Request, res: Response) => {
+  try {
+    const filePath = String(req.body?.path ?? "").trim();
+    const maxChars = typeof req.body?.max_chars === "number" ? req.body.max_chars : undefined;
+    res.json(brain.leggiFileLocale(filePath, maxChars));
+  } catch (err) {
+    res.status(400).json({ errore: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 app.get("/api/weather", async (req: Request, res: Response) => {
   const citta = typeof req.query.citta === "string" ? req.query.citta : null;
   const lat = typeof req.query.lat === "string" ? req.query.lat : null;

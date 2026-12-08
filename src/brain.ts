@@ -7,7 +7,7 @@
  * vocale server-side con Gemini TTS.
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -3030,6 +3030,84 @@ async function eseguiAzione(tagAzione: string): Promise<string | null> {
   if (tipo === "APRI_URL" && (argomento.startsWith("http://") || argomento.startsWith("https://"))) {
     return `Puoi aprire il collegamento direttamente: ${argomento}`;
   }
+  if (tipo === "MEDIA") {
+    const low = argomento.toLowerCase();
+    const cmd =
+      ["play", "pausa", "pause", "play_pause", "play/pausa", ""].includes(low)
+        ? "play_pause"
+        : ["next", "avanti", "successiva", "next_track"].includes(low)
+          ? "next_track"
+          : ["prev", "indietro", "precedente", "prev_track"].includes(low)
+            ? "prev_track"
+            : low === "stop"
+              ? "stop"
+              : ["mute", "muto", "silenzia", "volume_mute"].includes(low)
+                ? "volume_mute"
+                : ["up", "alza", "volume_up"].includes(low)
+                  ? "volume_up"
+                  : ["down", "abbassa", "volume_down"].includes(low)
+                    ? "volume_down"
+                    : low;
+    return eseguiControlloMedia(cmd).message;
+  }
+  if (tipo === "VOLUME") {
+    const low = argomento.toLowerCase();
+    const numeric = Number(low.replace("%", "").trim());
+    if (Number.isFinite(numeric) && low.replace("%", "").trim() !== "") {
+      return eseguiControlloMedia("volume_set", Math.max(0, Math.min(100, Math.round(numeric)))).message;
+    }
+    const cmd =
+      low.includes("mute") || low.includes("muto") || low.includes("silenz")
+        ? "volume_mute"
+        : low.includes("down") || low.includes("abbass") || low.includes("giu") || low.includes("meno")
+          ? "volume_down"
+          : "volume_up";
+    return eseguiControlloMedia(cmd).message;
+  }
+  if (tipo === "LUMINOSITA" || tipo === "LUMINOSITÀ") {
+    const parsed = Number(argomento.replace("%", "").trim());
+    const level = Number.isFinite(parsed) ? parsed : 70;
+    return impostaLuminositaSchermo(level).message;
+  }
+  if (tipo === "SCREENSHOT") {
+    try {
+      const analyze = argomento.length > 0;
+      const prompt =
+        argomento.toLowerCase() === "analizza"
+          ? "Descrivi e analizza brevemente in italiano cosa è visibile in questo screenshot dello schermo."
+          : argomento || undefined;
+      const shot = await catturaScreenshot(analyze, prompt);
+      if (shot.analysis) {
+        return `${shot.message} (${shot.path})\n\nAnalisi visiva:\n${shot.analysis}`;
+      }
+      return `${shot.message} Percorso: ${shot.path}`;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+  if (tipo === "FILE_CERCA") {
+    const found = cercaFileLocali(argomento, 8);
+    if (found.files.length === 0) {
+      return `Nessun file trovato per '${argomento}' nelle cartelle autorizzate (${found.allowed_dirs.join(", ")}).`;
+    }
+    return (
+      "File trovati nelle cartelle autorizzate:\n" +
+      found.files.map((f) => `• ${f.name} (${(f.size_bytes / 1024).toFixed(1)} KB) — ${f.path}`).join("\n")
+    );
+  }
+  if (tipo === "FILE_LEGGI" && argomento) {
+    try {
+      const fileRes = leggiFileLocale(argomento, 8000);
+      try {
+        const sum = await riassumiTestoBreveNode(fileRes.name, fileRes.content);
+        return `File: ${fileRes.name} (${fileRes.path})\n${sum}`;
+      } catch {
+        return `Contenuto di ${fileRes.name}:\n${fileRes.content.slice(0, 1800)}`;
+      }
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
   if (tipo === "CALENDARIO_LISTA") {
     const cloud = ottieniStatoCloudSync();
     if (!cloud.connected && !cloud.microsoft_connected) {
@@ -3575,12 +3653,17 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
   const sezioneAbitudini = bloccoAbitudini
     ? `ABITUDINI E CONTESTO PROATTIVO UTENTE (appresi localmente sul dispositivo):\n${bloccoAbitudini}\n\n`
     : "";
+  const allowedDirs = ottieniCartelleFileAutorizzateNode();
+  const cartelleAutorizzate = allowedDirs.length
+    ? allowedDirs.slice(0, 5).join(", ")
+    : "Nessuna cartella locale autorizzata.";
 
   return (
     `Sei ATLAS, un assistente personale AI elegante, brillante e preciso. ` +
     `Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre utile. ` +
     `${istruzioneNome} Data e ora attuali: ${oraAttuale}.\n\n` +
-    `DISPOSITIVO E SISTEMA ATTUALE:\n${contestoDispositivo}\n\n` +
+    `DISPOSITIVO E SISTEMA ATTUALE:\n${contestoDispositivo}\n` +
+    `Cartelle locali autorizzate per file/documenti: ${cartelleAutorizzate}\n\n` +
     `POSIZIONE E METEO LOCALE:\n${contestoMeteo}\n\n` +
     `INTEGRAZIONI WORKSPACE:\n${statoWorkspace}\n\n` +
     `${sezioneAbitudini}` +
@@ -3597,6 +3680,16 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     `  [AZIONE:STATO_PC]\n` +
     `  [AZIONE:INFO_SISTEMA]\n` +
     `  [AZIONE:METEO:citta]\n` +
+    `  [AZIONE:MEDIA:play_pause|next|prev|stop|mute] oppure [AZIONE:VOLUME:up|down|mute|0-100]\n` +
+    `  [AZIONE:LUMINOSITA:10-100]\n` +
+    `  [AZIONE:SCREENSHOT] (oppure [AZIONE:SCREENSHOT:analizza ...] se l'utente chiede di descrivere o analizzare lo schermo)\n` +
+    `  [AZIONE:FILE_CERCA:testo_o_nome] (cerca solo nelle cartelle locali autorizzate)\n` +
+    `  [AZIONE:FILE_LEGGI:percorso_completo_file] (legge e riassume un file di testo autorizzato)\n` +
+    `- Azioni locali con CONFERMA ESPLICITA obbligatoria in chat (usare SOLO se richieste dall'utente):\n` +
+    `  [AZIONE:SISTEMA_BLOCCA]\n` +
+    `  [AZIONE:SISTEMA_SOSPENDI]\n` +
+    `  [AZIONE:FILE_RINOMINA:{"path":"...","new_name":"nuovo_nome.ext"}]\n` +
+    `  [AZIONE:FILE_SPOSTA:{"path":"...","destination_dir":"cartella_autorizzata"}]\n` +
     `- Se l'utente chiede di consultare Calendario, Attività/To Do o Email (Google o Microsoft, sola lettura), aggiungi alla fine:\n` +
     `  [AZIONE:CALENDARIO_LISTA]\n` +
     `  [AZIONE:ATTIVITA_LISTA]\n` +
@@ -3682,7 +3775,8 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
       const colon = azioneEseguita.indexOf(":");
       const actType = (colon === -1 ? azioneEseguita : azioneEseguita.slice(0, colon)).trim().toUpperCase();
       const actArg = colon === -1 ? "" : azioneEseguita.slice(colon + 1).trim();
-      const maybePending = parsePendingWorkspaceActionNode(actType, actArg);
+      const maybePending =
+        parsePendingWorkspaceActionNode(actType, actArg) || parsePendingDeviceActionNode(actType, actArg);
       if (maybePending) {
         pendingAction = maybePending;
       } else {
@@ -3838,7 +3932,8 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
       const colon = azioneEseguita.indexOf(":");
       const actType = (colon === -1 ? azioneEseguita : azioneEseguita.slice(0, colon)).trim().toUpperCase();
       const actArg = colon === -1 ? "" : azioneEseguita.slice(colon + 1).trim();
-      const maybePending = parsePendingWorkspaceActionNode(actType, actArg);
+      const maybePending =
+        parsePendingWorkspaceActionNode(actType, actArg) || parsePendingDeviceActionNode(actType, actArg);
       if (maybePending) {
         pendingAction = maybePending;
       } else {
@@ -6509,6 +6604,9 @@ export async function ottieniPanoramicaWorkspace(): Promise<WorkspaceOverviewNod
 
 /** Esegue una scrittura Workspace (Google o Microsoft) previa conferma dell'utente. */
 export async function eseguiAzioneWorkspace(action: PendingActionNode): Promise<WorkspaceActionResultNode> {
+  if (action?.kind?.startsWith("system_") || action?.kind?.startsWith("file_")) {
+    return eseguiAzioneDispositivoConfermata(action);
+  }
   const status = ottieniStatoCloudSync();
   const p = action?.payload || {};
   const requestedProv = String(p.provider || "").trim().toLowerCase();
@@ -7551,4 +7649,667 @@ export async function valutaMotoreProattivo(
     state: ottieniStatoProattivo(),
     new_alerts: newAlerts,
   };
+}
+
+// ============================================================================
+// 16. Controllo Multimediale, Sistema Avanzato, Screenshot & File Locali (Fase 7)
+// ============================================================================
+
+const META_ALLOWED_FILE_DIRS = "local_files_allowed_dirs_json";
+const MAX_SCREENSHOTS_KEPT_NODE = 20;
+const MAX_PREVIEW_BYTES_NODE = 2_600_000;
+
+function isSensitiveLocalFileNode(name: string): boolean {
+  const low = String(name || "").trim().toLowerCase();
+  if (!low) return true;
+  if (
+    [
+      ".env",
+      "vault.enc",
+      "atlas.db",
+      "atlas.db-wal",
+      "atlas.db-shm",
+      ".atlas_device.key",
+      "id_rsa",
+      "id_ed25519",
+      "keystore.properties",
+    ].includes(low)
+  ) {
+    return true;
+  }
+  return (
+    low.endsWith(".jks") ||
+    low.endsWith(".keystore") ||
+    low.endsWith(".pfx") ||
+    low.endsWith(".p12") ||
+    low.startsWith(".env.")
+  );
+}
+
+function isReadableTextExtNode(ext: string): boolean {
+  return [
+    "txt", "md", "markdown", "json", "csv", "tsv", "log", "xml", "yaml", "yml",
+    "ini", "toml", "cfg", "conf", "html", "htm", "css", "js", "mjs", "ts",
+    "tsx", "jsx", "py", "rs", "java", "kt", "kts", "sql", "sh", "bat", "ps1",
+    "c", "cpp", "h", "hpp", "go",
+  ].includes(ext.trim().toLowerCase());
+}
+
+function sanitizeDirsListNode(dirs: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of dirs) {
+    const clean = String(raw || "").trim();
+    if (!clean) continue;
+    try {
+      const real = fs.realpathSync(clean);
+      if (!fs.statSync(real).isDirectory()) continue;
+      const key = process.platform === "win32" ? real.toLowerCase() : real;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(real);
+      }
+    } catch { }
+  }
+  return out;
+}
+
+function defaultAllowedDirsNode(): string[] {
+  const home = os.homedir();
+  const candidates = ["Desktop", "Documents", "Documenti", "Downloads", "Scaricati"].map((d) =>
+    path.join(home, d),
+  );
+  const dirs = sanitizeDirsListNode(candidates);
+  return dirs.length > 0 ? dirs : sanitizeDirsListNode([home]);
+}
+
+function ottieniCartelleFileAutorizzateNode(): string[] {
+  const raw = getMetaValueNode(META_ALLOWED_FILE_DIRS);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const clean = sanitizeDirsListNode(parsed.map(String));
+        if (clean.length > 0 || parsed.length === 0) return clean;
+      }
+    } catch { }
+  }
+  return defaultAllowedDirsNode();
+}
+
+export function salvaCartelleFileAutorizzate(dirs: string[]): string[] {
+  const clean = sanitizeDirsListNode(Array.isArray(dirs) ? dirs : []);
+  setMetaValueNode(META_ALLOWED_FILE_DIRS, JSON.stringify(clean));
+  return clean;
+}
+
+function validatePathInAllowedDirsNode(rawPath: string, allowedDirs: string[]): string {
+  if (allowedDirs.length === 0) {
+    throw new Error("Nessuna cartella locale autorizzata configurata.");
+  }
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(rawPath.trim());
+  } catch {
+    throw new Error(`Percorso non trovato o inaccessibile: ${rawPath}`);
+  }
+  const parts = realTarget.split(path.sep).map((p) => p.toLowerCase());
+  if (parts.includes(".ssh") || parts.includes(".gnupg") || isSensitiveLocalFileNode(path.basename(realTarget))) {
+    throw new Error("Accesso negato: questo file è protetto per sicurezza.");
+  }
+  for (const dir of allowedDirs) {
+    try {
+      const realDir = fs.realpathSync(dir);
+      const cmpTarget = process.platform === "win32" ? realTarget.toLowerCase() : realTarget;
+      const cmpDir = process.platform === "win32" ? realDir.toLowerCase() : realDir;
+      if (cmpTarget === cmpDir || cmpTarget.startsWith(cmpDir + path.sep)) {
+        return realTarget;
+      }
+    } catch { }
+  }
+  throw new Error(`Accesso negato: '${rawPath}' non è contenuto nelle cartelle autorizzate.`);
+}
+
+function runHiddenPowerShellNode(script: string): { ok: boolean; stdout: string; stderr: string } {
+  const res = spawnSync(
+    "powershell",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+    { encoding: "utf-8", windowsHide: true, timeout: 15_000 },
+  );
+  return {
+    ok: res.status === 0,
+    stdout: String(res.stdout || ""),
+    stderr: String(res.stderr || ""),
+  };
+}
+
+function getBrightnessNode(): number | null {
+  if (process.platform === "win32") {
+    const r = runHiddenPowerShellNode(
+      "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty CurrentBrightness)",
+    );
+    if (!r.ok) return null;
+    const n = Number(r.stdout.trim());
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null;
+  }
+  if (process.platform === "linux") {
+    const res = spawnSync("brightnessctl", ["-m"], { encoding: "utf-8", timeout: 3000 });
+    if (res.status !== 0) return null;
+    for (const part of String(res.stdout || "").split(",")) {
+      if (part.trim().endsWith("%")) {
+        const n = Number(part.trim().slice(0, -1));
+        if (Number.isFinite(n)) return Math.max(0, Math.min(100, Math.round(n)));
+      }
+    }
+  }
+  return null;
+}
+
+export function ottieniStatoControlliDispositivo() {
+  const isDesktop = ["win32", "linux", "darwin"].includes(process.platform);
+  return {
+    capabilities: {
+      media: isDesktop,
+      brightness: isDesktop,
+      power: isDesktop,
+      screenshot: isDesktop,
+      files: true,
+    },
+    brightness_percent: getBrightnessNode(),
+    allowed_dirs: ottieniCartelleFileAutorizzateNode(),
+    screenshots_dir: path.join(DATA_DIR, "screenshots"),
+    platform: process.platform === "win32" ? "windows" : process.platform,
+  };
+}
+
+export function eseguiControlloMedia(action: string, value?: number | null) {
+  const norm = String(action || "").trim().toLowerCase();
+  if (process.platform === "win32") {
+    const vkHeader =
+      "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class AtlasMediaKey { [DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); public static void Tap(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); } }'; ";
+    let script = "";
+    let msg = "";
+    const valNum = Math.max(0, Math.min(100, Math.round(Number(value ?? 4))));
+    if (norm === "volume_up") {
+      const taps = Math.max(1, Math.floor(Math.max(1, Math.min(50, valNum)) / 2));
+      script = `${vkHeader} for ($i=0; $i -lt ${taps}; $i++) { [AtlasMediaKey]::Tap(0xAF) }`;
+      msg = "Volume aumentato.";
+    } else if (norm === "volume_down") {
+      const taps = Math.max(1, Math.floor(Math.max(1, Math.min(50, valNum)) / 2));
+      script = `${vkHeader} for ($i=0; $i -lt ${taps}; $i++) { [AtlasMediaKey]::Tap(0xAE) }`;
+      msg = "Volume ridotto.";
+    } else if (norm === "volume_mute") {
+      script = `${vkHeader} [AtlasMediaKey]::Tap(0xAD)`;
+      msg = "Audio silenziato / ripristinato.";
+    } else if (norm === "volume_set") {
+      const target = Math.max(0, Math.min(100, Math.round(Number(value ?? 40))));
+      const upTaps = Math.floor(target / 2);
+      script = `${vkHeader} for ($i=0; $i -lt 52; $i++) { [AtlasMediaKey]::Tap(0xAE) }; for ($j=0; $j -lt ${upTaps}; $j++) { [AtlasMediaKey]::Tap(0xAF) }`;
+      msg = `Volume impostato a circa ${target}%.`;
+    } else if (norm === "play_pause") {
+      script = `${vkHeader} [AtlasMediaKey]::Tap(0xB3)`;
+      msg = "Comando Play / Pausa inviato.";
+    } else if (norm === "next_track") {
+      script = `${vkHeader} [AtlasMediaKey]::Tap(0xB0)`;
+      msg = "Passato alla traccia successiva.";
+    } else if (norm === "prev_track") {
+      script = `${vkHeader} [AtlasMediaKey]::Tap(0xB1)`;
+      msg = "Tornato alla traccia precedente.";
+    } else if (norm === "stop") {
+      script = `${vkHeader} [AtlasMediaKey]::Tap(0xB2)`;
+      msg = "Riproduzione multimediale arrestata.";
+    } else {
+      throw new Error(`Azione multimediale non riconosciuta: ${action}`);
+    }
+    const r = runHiddenPowerShellNode(script);
+    if (!r.ok) throw new Error(`Errore comando multimediale: ${r.stderr}`);
+    return { ok: true, action: norm, message: msg };
+  }
+  if (process.platform === "linux") {
+    const map: Record<string, [string, string[], string]> = {
+      volume_up: ["pactl", ["set-sink-volume", "@DEFAULT_SINK@", "+5%"], "Volume aumentato."],
+      volume_down: ["pactl", ["set-sink-volume", "@DEFAULT_SINK@", "-5%"], "Volume ridotto."],
+      volume_mute: ["pactl", ["set-sink-mute", "@DEFAULT_SINK@", "toggle"], "Audio silenziato / ripristinato."],
+      volume_set: [
+        "pactl",
+        ["set-sink-volume", "@DEFAULT_SINK@", `${Math.max(0, Math.min(100, Math.round(Number(value ?? 40))))}%`],
+        `Volume impostato al ${Math.max(0, Math.min(100, Math.round(Number(value ?? 40))))}%.`,
+      ],
+      play_pause: ["playerctl", ["play-pause"], "Play / Pausa inviato."],
+      next_track: ["playerctl", ["next"], "Traccia successiva."],
+      prev_track: ["playerctl", ["previous"], "Traccia precedente."],
+      stop: ["playerctl", ["stop"], "Riproduzione arrestata."],
+    };
+    const item = map[norm];
+    if (!item) throw new Error(`Azione multimediale non riconosciuta: ${action}`);
+    execFileSync(item[0], item[1], { timeout: 3000 });
+    return { ok: true, action: norm, message: item[2] };
+  }
+  return { ok: false, action: norm, message: "Controllo multimediale OS disponibile su PC Desktop." };
+}
+
+export function impostaLuminositaSchermo(percent: number) {
+  const level = Math.max(10, Math.min(100, Math.round(Number(percent) || 70)));
+  if (process.platform === "win32") {
+    const r = runHiddenPowerShellNode(
+      `$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($null -eq $m) { exit 2 }; $m.WmiSetBrightness(1, ${level}) | Out-Null`,
+    );
+    if (!r.ok) {
+      return {
+        ok: false,
+        action: "brightness",
+        message: "Luminosità OS non regolabile su questo monitor (WMI/DDC non esposto).",
+        brightness_percent: getBrightnessNode(),
+      };
+    }
+    return {
+      ok: true,
+      action: "brightness",
+      message: `Luminosità schermo impostata al ${level}%.`,
+      brightness_percent: level,
+    };
+  }
+  if (process.platform === "linux") {
+    execFileSync("brightnessctl", ["set", `${level}%`], { timeout: 3000 });
+    return {
+      ok: true,
+      action: "brightness",
+      message: `Luminosità schermo impostata al ${level}%.`,
+      brightness_percent: level,
+    };
+  }
+  return { ok: false, action: "brightness", message: "Regolazione luminosità disponibile su PC Desktop." };
+}
+
+export function eseguiAzioneAlimentazione(action: string) {
+  const norm = String(action || "").trim().toLowerCase();
+  if (process.platform === "win32") {
+    if (norm === "lock") {
+      execFileSync("rundll32.exe", ["user32.dll,LockWorkStation"], { timeout: 4000 });
+      return { ok: true, action: norm, message: "Schermo Windows bloccato." };
+    }
+    if (norm === "sleep") {
+      execFileSync("rundll32.exe", ["powrprof.dll,SetSuspendState", "0,1,0"], { timeout: 4000 });
+      return { ok: true, action: norm, message: "Sospensione del PC avviata." };
+    }
+    throw new Error(`Azione alimentazione non supportata: ${action}`);
+  }
+  if (process.platform === "linux") {
+    if (norm === "lock") {
+      execFileSync("loginctl", ["lock-session"], { timeout: 4000 });
+      return { ok: true, action: norm, message: "Sessione bloccata." };
+    }
+    if (norm === "sleep") {
+      execFileSync("systemctl", ["suspend"], { timeout: 4000 });
+      return { ok: true, action: norm, message: "Sospensione avviata." };
+    }
+  }
+  return { ok: false, action: norm, message: "Blocco e sospensione OS disponibili solo su Desktop." };
+}
+
+async function analizzaImmagineAiNode(base64Data: string, mimeType: string, prompt: string): Promise<string> {
+  const promptText = prompt.trim() || "Descrivi in italiano in modo chiaro e sintetico cosa mostra questa immagine.";
+  const gKey = ottieniGeminiApiKey();
+  const oaKey = ottieniOpenAiApiKey();
+  const anKey = ottieniAnthropicApiKey();
+
+  if (chiaveValida(gKey)) {
+    const [prov, mod] = await ottieniModelloAiAttivo();
+    const model = prov === "gemini" && mod ? mod : "gemini-flash-latest";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(gKey)}`;
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": "aistudio-build" },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: promptText }, { inlineData: { mimeType, data: base64Data } }],
+          },
+        ],
+      }),
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+      };
+      const out = (data.candidates?.[0]?.content?.parts || [])
+        .filter((p) => !p.thought && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("")
+        .trim();
+      if (out) return out;
+    }
+  }
+
+  if (chiaveValida(oaKey)) {
+    const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${oaKey}` },
+      body: JSON.stringify({
+        model: "gpt-4o-mini",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: promptText },
+              { type: "image_url", image_url: { url: `data:${mimeType};base64,${base64Data}` } },
+            ],
+          },
+        ],
+      }),
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const out = String(data.choices?.[0]?.message?.content || "").trim();
+      if (out) return out;
+    }
+  }
+
+  if (chiaveValida(anKey)) {
+    const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": anKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: "claude-3-5-sonnet-latest",
+        max_tokens: 1024,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "image", source: { type: "base64", media_type: mimeType, data: base64Data } },
+              { type: "text", text: promptText },
+            ],
+          },
+        ],
+      }),
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { content?: Array<{ text?: string }> };
+      const out = String(data.content?.[0]?.text || "").trim();
+      if (out) return out;
+    }
+  }
+
+  throw new Error("Nessun provider AI con supporto Vision disponibile.");
+}
+
+async function riassumiTestoBreveNode(name: string, content: string): Promise<string> {
+  const prompt = `Riassumi in italiano in 3-6 punti sintetici il contenuto del file locale '${name}':\n\n${content.slice(0, 6000)}`;
+  const out = await chiamaAi(
+    "Sei ATLAS: riassumi file locali in italiano in modo preciso, diretto e senza inventare dati.",
+    [{ role: "user", parts: [{ text: prompt }] }],
+  );
+  if (!out.trim()) throw new Error("Riassunto vuoto");
+  return out.trim();
+}
+
+export async function catturaScreenshot(analyze = false, prompt?: string) {
+  const shotsDir = path.join(DATA_DIR, "screenshots");
+  fs.mkdirSync(shotsDir, { recursive: true });
+  const now = new Date();
+  const stamp =
+    `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-` +
+    `${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
+  const filename = `atlas-shot-${stamp}.png`;
+  const targetPath = path.join(shotsDir, filename);
+
+  if (process.platform === "win32") {
+    const escaped = targetPath.replace(/'/g, "''");
+    const r = runHiddenPowerShellNode(
+      `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; ` +
+        `$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; ` +
+        `if ($b.Width -le 0 -or $b.Height -le 0) { $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }; ` +
+        `$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; ` +
+        `$g = [System.Drawing.Graphics]::FromImage($bmp); ` +
+        `$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $bmp.Size); ` +
+        `$bmp.Save('${escaped}', [System.Drawing.Imaging.ImageFormat]::Png); ` +
+        `$g.Dispose(); $bmp.Dispose()`,
+    );
+    if (!r.ok || !fs.existsSync(targetPath)) {
+      throw new Error(`Cattura screenshot Windows fallita: ${r.stderr}`);
+    }
+  } else if (process.platform === "linux") {
+    let captured = false;
+    for (const [bin, args] of [
+      ["grim", [targetPath]],
+      ["gnome-screenshot", ["-f", targetPath]],
+      ["scrot", [targetPath]],
+      ["import", ["-window", "root", targetPath]],
+    ] as Array<[string, string[]]>) {
+      const r = spawnSync(bin, args, { timeout: 6000 });
+      if (r.status === 0 && fs.existsSync(targetPath)) {
+        captured = true;
+        break;
+      }
+    }
+    if (!captured) throw new Error("Nessun tool screenshot disponibile (grim, gnome-screenshot, scrot, import).");
+  } else if (process.platform === "darwin") {
+    execFileSync("screencapture", ["-x", targetPath], { timeout: 6000 });
+  } else {
+    throw new Error("Cattura screenshot diretta supportata su PC Desktop.");
+  }
+
+  try {
+    const allPng = fs.readdirSync(shotsDir).filter((f) => f.endsWith(".png")).sort().reverse();
+    for (const old of allPng.slice(MAX_SCREENSHOTS_KEPT_NODE)) {
+      try { fs.unlinkSync(path.join(shotsDir, old)); } catch { }
+    }
+  } catch { }
+
+  const buf = fs.readFileSync(targetPath);
+  const sizeKb = Math.round((buf.length / 1024) * 10) / 10;
+  const b64 = buf.length <= MAX_PREVIEW_BYTES_NODE ? buf.toString("base64") : null;
+  let analysis: string | null = null;
+  if (analyze && b64) {
+    try {
+      analysis = await analizzaImmagineAiNode(
+        b64,
+        "image/png",
+        prompt || "Analizza questo screenshot e descrivi sinteticamente cosa mostra.",
+      );
+    } catch (err) {
+      analysis = `Analisi visiva non disponibile: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  return {
+    ok: true,
+    path: targetPath,
+    filename,
+    size_kb: sizeKb,
+    data_url_preview: b64 ? `data:image/png;base64,${b64}` : null,
+    analysis,
+    message: `Screenshot salvato (${sizeKb.toFixed(1)} KB).`,
+  };
+}
+
+export function cercaFileLocali(query: string, limit = 40) {
+  const allowedDirs = ottieniCartelleFileAutorizzateNode();
+  const qLow = String(query || "").trim().toLowerCase();
+  const maxItems = Math.max(1, Math.min(100, Math.round(Number(limit) || 40)));
+  const out: Array<{
+    path: string;
+    name: string;
+    ext: string;
+    size_bytes: number;
+    modified_at: string;
+    parent_dir: string;
+    readable_text: boolean;
+  }> = [];
+
+  const scan = (dir: string, parentLabel: string, depth: number) => {
+    if (depth > 4 || out.length >= maxItems) return;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (out.length >= maxItems) break;
+      const full = path.join(dir, ent.name);
+      const low = ent.name.toLowerCase();
+      if (ent.isDirectory()) {
+        if (
+          !low.startsWith(".") &&
+          !["node_modules", "target", "dist", "dists", "build", "venv", ".git", "__pycache__"].includes(low)
+        ) {
+          scan(full, parentLabel, depth + 1);
+        }
+        continue;
+      }
+      if (!ent.isFile() || isSensitiveLocalFileNode(ent.name)) continue;
+      if (qLow && !low.includes(qLow)) continue;
+      try {
+        const st = fs.statSync(full);
+        const ext = path.extname(ent.name).replace(/^\./, "").toLowerCase();
+        const mod = st.mtime;
+        const modStr = `${mod.getFullYear()}-${String(mod.getMonth() + 1).padStart(2, "0")}-${String(mod.getDate()).padStart(2, "0")} ${String(mod.getHours()).padStart(2, "0")}:${String(mod.getMinutes()).padStart(2, "0")}`;
+        out.push({
+          path: full,
+          name: ent.name,
+          ext,
+          size_bytes: st.size,
+          modified_at: modStr,
+          parent_dir: parentLabel,
+          readable_text: isReadableTextExtNode(ext),
+        });
+      } catch { }
+    }
+  };
+
+  for (const dir of allowedDirs) {
+    scan(dir, dir, 0);
+    if (out.length >= maxItems) break;
+  }
+
+  out.sort((a, b) => b.modified_at.localeCompare(a.modified_at) || a.name.localeCompare(b.name));
+  return {
+    query: String(query || "").trim(),
+    total: out.length,
+    files: out.slice(0, maxItems),
+    allowed_dirs: allowedDirs,
+  };
+}
+
+export function leggiFileLocale(rawPath: string, maxChars = 12_000) {
+  const allowed = ottieniCartelleFileAutorizzateNode();
+  const realTarget = validatePathInAllowedDirsNode(rawPath, allowed);
+  const st = fs.statSync(realTarget);
+  if (!st.isFile()) throw new Error("Il percorso indicato non è un file regolare.");
+  if (st.size > 2_000_000) throw new Error("File troppo grande per la lettura rapida (limite 2 MB).");
+
+  const name = path.basename(realTarget);
+  const ext = path.extname(name).replace(/^\./, "").toLowerCase();
+  const rawBuf = fs.readFileSync(realTarget);
+  if (!isReadableTextExtNode(ext) && rawBuf.subarray(0, 512).includes(0)) {
+    throw new Error(`Formato binario non leggibile direttamente come testo (${name}).`);
+  }
+  const limit = Math.max(500, Math.min(40_000, Math.round(Number(maxChars) || 12_000)));
+  const fullText = rawBuf.toString("utf-8");
+  const truncated = fullText.length > limit;
+  return {
+    ok: true,
+    path: realTarget,
+    name,
+    size_bytes: st.size,
+    truncated,
+    content: truncated ? fullText.slice(0, limit) : fullText,
+    message: truncated ? `Letti i primi ${limit} caratteri.` : "File letto completamente.",
+  };
+}
+
+function parsePendingDeviceActionNode(tipo: string, arg: string): PendingActionNode | null {
+  const norm = tipo.trim().toUpperCase();
+  const id = crypto.randomUUID();
+  if (norm === "SISTEMA_BLOCCA") {
+    return {
+      id,
+      kind: "system_lock",
+      title: "Conferma blocco schermo",
+      summary: "Bloccare la sessione corrente del computer.",
+      payload: { action: "lock" },
+    };
+  }
+  if (norm === "SISTEMA_SOSPENDI") {
+    return {
+      id,
+      kind: "system_sleep",
+      title: "Conferma sospensione PC",
+      summary: "Mettere il computer in stato di sospensione.",
+      payload: { action: "sleep" },
+    };
+  }
+  if (norm === "FILE_RINOMINA") {
+    try {
+      const p = JSON.parse(arg);
+      if (p?.path && p?.new_name) {
+        return {
+          id,
+          kind: "file_rename",
+          title: "Conferma rinomina file locale",
+          summary: `Rinominare '${String(p.path)}' in '${String(p.new_name)}'.`,
+          payload: { path: String(p.path).trim(), new_name: String(p.new_name).trim() },
+        };
+      }
+    } catch { }
+  }
+  if (norm === "FILE_SPOSTA") {
+    try {
+      const p = JSON.parse(arg);
+      if (p?.path && p?.destination_dir) {
+        return {
+          id,
+          kind: "file_move",
+          title: "Conferma spostamento file locale",
+          summary: `Spostare '${String(p.path)}' in '${String(p.destination_dir)}'.`,
+          payload: { path: String(p.path).trim(), destination_dir: String(p.destination_dir).trim() },
+        };
+      }
+    } catch { }
+  }
+  return null;
+}
+
+export function eseguiAzioneDispositivoConfermata(action: PendingActionNode): WorkspaceActionResultNode {
+  const p = action?.payload || {};
+  if (action.kind === "system_lock") {
+    const r = eseguiAzioneAlimentazione("lock");
+    return { ok: r.ok, kind: action.kind, message: r.message };
+  }
+  if (action.kind === "system_sleep") {
+    const r = eseguiAzioneAlimentazione("sleep");
+    return { ok: r.ok, kind: action.kind, message: r.message };
+  }
+  if (action.kind === "file_rename") {
+    const srcRaw = String(p.path || "").trim();
+    const newName = String(p.new_name || "").trim();
+    if (!srcRaw || !newName || newName.includes("/") || newName.includes("\\") || newName.includes("..") || isSensitiveLocalFileNode(newName)) {
+      throw new Error("Nome file di destinazione non valido per la rinomina.");
+    }
+    const allowed = ottieniCartelleFileAutorizzateNode();
+    const realSrc = validatePathInAllowedDirsNode(srcRaw, allowed);
+    const dest = path.join(path.dirname(realSrc), newName);
+    if (fs.existsSync(dest)) throw new Error(`Esiste già un file chiamato '${newName}'.`);
+    fs.renameSync(realSrc, dest);
+    return { ok: true, kind: action.kind, message: `File rinominato in '${newName}'.`, item_id: dest };
+  }
+  if (action.kind === "file_move") {
+    const srcRaw = String(p.path || "").trim();
+    const destDirRaw = String(p.destination_dir || "").trim();
+    const allowed = ottieniCartelleFileAutorizzateNode();
+    const realSrc = validatePathInAllowedDirsNode(srcRaw, allowed);
+    const realDestDir = validatePathInAllowedDirsNode(destDirRaw, allowed);
+    if (!fs.statSync(realDestDir).isDirectory()) throw new Error("La destinazione indicata non è una cartella.");
+    const dest = path.join(realDestDir, path.basename(realSrc));
+    if (fs.existsSync(dest)) throw new Error("Nella cartella di destinazione esiste già un file con lo stesso nome.");
+    fs.renameSync(realSrc, dest);
+    return { ok: true, kind: action.kind, message: `File spostato in '${dest}'.`, item_id: dest };
+  }
+  throw new Error(`Azione dispositivo non supportata: ${action.kind}`);
 }

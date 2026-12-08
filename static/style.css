@@ -5601,3 +5601,131 @@ body.mode-light .proactive-urgent-box {
     grid-template-columns: 1fr;
   }
 }
+
+/* ========================================================================== */
+/* 22. Fase 7: Controllo Multimediale, Screenshot & File Locali               */
+/* ========================================================================== */
+
+.sys-controls-card,
+.sys-files-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sys-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.sys-brightness-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.sys-brightness-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--cyan);
+}
+
+.sys-power-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.38);
+  font-size: 0.78rem;
+}
+
+.sys-shot-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sys-shot-thumb {
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(2, 6, 15, 0.7);
+}
+
+.sys-dirs-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sys-dir-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sys-dir-remove {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.sys-dir-add-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sys-dir-add-row .storage-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sys-file-meta {
+  font-size: 0.69rem;
+}
+
+.sys-file-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(4, 10, 20, 0.65);
+  border: 1px solid var(--border);
+}
+
+.sys-file-preview-pre {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+body.mode-light .sys-file-preview-box {
+  background: #f8fafc;
+}
+
+body.mode-light .sys-power-confirm {
+  background: rgba(225, 29, 72, 0.08);
+  border-color: rgba(225, 29, 72, 0.3);
+}

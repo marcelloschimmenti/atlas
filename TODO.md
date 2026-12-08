@@ -1,7 +1,7 @@
 # ATLAS — Spunti e idee per espandere/migliorare 
 
 # 1. Nuove funzionalità
- - Controllo multimediale e di sistema avanzato, come regolare volume, luminosità o gestire file e screenshot locali su comando
+ - [x] (Completato in `v3.9.0` — Fase 7) Controllo multimediale e di sistema avanzato, come regolare volume, luminosità o gestire file e screenshot locali su comando *(controlli media/volume/luminosità, blocco/sospensione con conferma, cattura screenshot + analisi Vision AI e ricerca/lettura/riassunto/rinomina/spostamento file locali in whitelist protetta)*
  - [x] (Completato in `v3.8.0` — Fase 6) Briefing mattutino proattivo che incroci meteo, impegni del giorno ed email urgenti *(con classificazione locale email urgenti, mittenti prioritari, incrocio meteo × agenda, "Ascolta Briefing" e refresh periodico configurabile)*
  - Integrazione con la domotica per controllare luci e dispositivi di casa
  - Accesso diretto a Google Drive e OneDrive per cercare, leggere e riassumere documenti al volo

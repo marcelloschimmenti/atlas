@@ -925,3 +925,92 @@ pub struct ProactiveEvaluateResponse {
     pub state: ProactiveState,
     pub new_alerts: Vec<ProactiveAlert>,
 }
+
+// ============================================================================
+// 10. Tipi Controllo Multimediale, Sistema Avanzato, Screenshot & File Locali (Fase 7)
+// ============================================================================
+
+/// Capacità di controllo locale disponibili sulla piattaforma corrente.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DeviceControlCapabilities {
+    pub media: bool,
+    pub brightness: bool,
+    pub power: bool,
+    pub screenshot: bool,
+    pub files: bool,
+}
+
+/// Stato completo dei controlli avanzati, luminosità e cartelle locali autorizzate.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DeviceControlState {
+    pub capabilities: DeviceControlCapabilities,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brightness_percent: Option<u8>,
+    pub allowed_dirs: Vec<String>,
+    pub screenshots_dir: String,
+    pub platform: String,
+}
+
+/// Esito di un comando multimediale, luminosità o alimentazione.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DeviceControlResult {
+    pub ok: bool,
+    pub action: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brightness_percent: Option<u8>,
+}
+
+/// Esito cattura screenshot con eventuale anteprima e analisi AI Vision.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ScreenshotResult {
+    pub ok: bool,
+    pub path: String,
+    pub filename: String,
+    pub size_kb: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_url_preview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<String>,
+    pub message: String,
+}
+
+/// Metadati di un file trovato nella whitelist locale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalFileEntry {
+    pub path: String,
+    pub name: String,
+    pub ext: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub parent_dir: String,
+    pub readable_text: bool,
+}
+
+/// Risultato della ricerca nelle cartelle locali autorizzate.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalFileSearchResult {
+    pub query: String,
+    pub total: usize,
+    pub files: Vec<LocalFileEntry>,
+    pub allowed_dirs: Vec<String>,
+}
+
+/// Risultato lettura sicura di un file testuale locale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalFileReadResult {
+    pub ok: bool,
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub truncated: bool,
+    pub content: String,
+    pub message: String,
+}
