@@ -25,6 +25,38 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const BASE_DIR = path.resolve(__dirname, "..");
 
+/** Carica variabili locali da `.env` (senza sovrascrivere variabili già esportate in shell). */
+function loadLocalDotEnvOnce(): void {
+  const candidates = [path.join(process.cwd(), ".env"), path.join(BASE_DIR, ".env")];
+  for (const envPath of candidates) {
+    try {
+      if (!fs.existsSync(envPath)) continue;
+      const lines = fs.readFileSync(envPath, "utf-8").split(/\r?\n/);
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const eq = line.indexOf("=");
+        if (eq <= 0) continue;
+        const key = line.slice(0, eq).trim().replace(/^export\s+/, "");
+        let val = line.slice(eq + 1).trim();
+        if (
+          (val.startsWith("\"") && val.endsWith("\"")) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (key && process.env[key] === undefined) {
+          process.env[key] = val;
+        }
+      }
+    } catch {
+      // Ignora errori di lettura .env opzionale
+    }
+  }
+}
+
+loadLocalDotEnvOnce();
+
 function resolveSharedDataDir(): string {
   const fromEnv = (process.env.ATLAS_DATA_DIR || "").trim();
   if (fromEnv) return path.resolve(fromEnv);
@@ -469,6 +501,12 @@ interface VaultSecretsNode {
   google_client_id?: string;
   google_client_secret?: string;
   google_email?: string;
+  google_token_flow?: string;
+  microsoft_client_id?: string;
+  microsoft_refresh_token?: string;
+  microsoft_email?: string;
+  cloud_sync_passphrase?: string;
+  cloud_sync_include_keys?: boolean;
 }
 
 function getOrCreateDeviceKeyNode(): Buffer {
@@ -2777,6 +2815,89 @@ async function eseguiAzione(tagAzione: string): Promise<string | null> {
   if (tipo === "APRI_URL" && (argomento.startsWith("http://") || argomento.startsWith("https://"))) {
     return `Puoi aprire il collegamento direttamente: ${argomento}`;
   }
+  if (tipo === "CALENDARIO_LISTA") {
+    const cloud = ottieniStatoCloudSync();
+    if (!cloud.connected && !cloud.microsoft_connected) {
+      return "Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.";
+    }
+    const ov = await ottieniPanoramicaWorkspace();
+    if (ov.calendar_events.length === 0) {
+      return ov.calendar_error || "Non hai eventi in programma nei prossimi 7 giorni.";
+    }
+    const both = cloud.connected && cloud.microsoft_connected;
+    return (
+      "Prossimi impegni in calendario:\n" +
+      ov.calendar_events
+        .slice(0, 8)
+        .map((e) => {
+          const tag = both ? (e.provider === "microsoft" ? "[Microsoft] " : "[Google] ") : "";
+          return `• ${tag}${e.summary} (${e.start})`;
+        })
+        .join("\n")
+    );
+  }
+  if (tipo === "ATTIVITA_LISTA") {
+    const cloud = ottieniStatoCloudSync();
+    if (!cloud.connected && !cloud.microsoft_connected) {
+      return "Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.";
+    }
+    const ov = await ottieniPanoramicaWorkspace();
+    if (ov.tasks.length === 0) {
+      return ov.tasks_error || "Non ci sono attività aperte al momento.";
+    }
+    const both = cloud.connected && cloud.microsoft_connected;
+    return (
+      "Attività aperte:\n" +
+      ov.tasks
+        .slice(0, 10)
+        .map((t) => {
+          const tag = both ? (t.provider === "microsoft" ? "[Microsoft] " : "[Google] ") : "";
+          return t.due ? `• ${tag}${t.title} (scadenza ${t.due.slice(0, 10)})` : `• ${tag}${t.title}`;
+        })
+        .join("\n")
+    );
+  }
+  if (tipo === "GMAIL_LISTA" || tipo === "MAIL_LISTA") {
+    const cloud = ottieniStatoCloudSync();
+    if (!cloud.connected && !cloud.microsoft_connected) {
+      return "Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.";
+    }
+    if (!cloud.google_gmail_enabled && !cloud.microsoft_connected) {
+      return "La lettura Gmail OAuth richiede un Client ID personale in Avanzate (Strada A). Collega Microsoft in ☰ → Memoria & Backup per leggere Outlook Email con 1 clic.";
+    }
+    const emails: GmailSummaryNode[] = [];
+    const errs: string[] = [];
+    if (cloud.google_gmail_enabled) {
+      try {
+        const token = await exchangeGoogleRefreshTokenNode(loadVaultSecretsNode());
+        emails.push(...(await listGmailMessagesNode(token, argomento, 6)));
+      } catch (err) {
+        errs.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (cloud.microsoft_connected) {
+      try {
+        const msToken = await getMicrosoftAccessTokenNode();
+        emails.push(...(await listMsEmailsNode(msToken, argomento, 6)));
+      } catch (err) {
+        errs.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (emails.length === 0) {
+      return errs.length > 0 ? errs.join(" · ") : "Nessuna email trovata per questa richiesta.";
+    }
+    const both = cloud.google_gmail_enabled && cloud.microsoft_connected;
+    return (
+      "Ultime email:\n" +
+      emails
+        .slice(0, 6)
+        .map((m) => {
+          const prov = both ? (m.provider === "microsoft" ? "[Outlook] " : "[Gmail] ") : "";
+          return `• ${prov}${m.unread ? "[Non letta] " : ""}${m.subject} — ${m.from}`;
+        })
+        .join("\n")
+    );
+  }
   return null;
 }
 
@@ -3218,6 +3339,23 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
   const device = ottieniProfiloDispositivo(false);
   const stats = ottieniStatoPc();
   const contestoDispositivo = formattaContestoDispositivoNode(device, stats);
+  const cloud = ottieniStatoCloudSync();
+  const wsParts: string[] = [];
+  if (cloud.connected) {
+    const gmailNote = cloud.google_gmail_enabled
+      ? "Calendar, Tasks, Gmail e Drive"
+      : "Calendar, Tasks e Drive (Gmail disattivato su Client ID pubblico Strada A)";
+    wsParts.push(`Google CONNESSO (${cloud.google_email || "account collegato"}): ${gmailNote}`);
+  }
+  if (cloud.microsoft_connected) {
+    wsParts.push(
+      `Microsoft CONNESSO (${cloud.microsoft_email || "account collegato"}): Calendario Outlook, Microsoft To Do, Outlook Mail e OneDrive`,
+    );
+  }
+  const statoWorkspace =
+    wsParts.length > 0
+      ? wsParts.join("\n")
+      : "Workspace Cloud: NON CONNESSO (se l'utente chiede calendario, attività o email, invitalo ad aprire ☰ → Memoria & Backup e premere Accedi con Google o Accedi con Microsoft).";
 
   return (
     `Sei ATLAS, un assistente personale AI elegante, brillante e preciso. ` +
@@ -3225,6 +3363,7 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     `${istruzioneNome} Data e ora attuali: ${oraAttuale}.\n\n` +
     `DISPOSITIVO E SISTEMA ATTUALE:\n${contestoDispositivo}\n\n` +
     `POSIZIONE E METEO LOCALE:\n${contestoMeteo}\n\n` +
+    `INTEGRAZIONI WORKSPACE:\n${statoWorkspace}\n\n` +
     `MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n${fattiTesto}\n\n` +
     `REGOLE DI RAGIONAMENTO:\n` +
     `- Rispondi in modo chiaro e naturale (2-4 frasi per risposte vocali, senza markdown pesante come ** o #).\n` +
@@ -3237,7 +3376,17 @@ function buildSystemInstruction(memoria: MemoriaAtlas, weatherContext: WeatherDa
     `  [AZIONE:APRI_URL:https://...]\n` +
     `  [AZIONE:STATO_PC]\n` +
     `  [AZIONE:INFO_SISTEMA]\n` +
-    `  [AZIONE:METEO:citta]\n`
+    `  [AZIONE:METEO:citta]\n` +
+    `- Se l'utente chiede di consultare Calendario, Attività/To Do o Email (Google o Microsoft, sola lettura), aggiungi alla fine:\n` +
+    `  [AZIONE:CALENDARIO_LISTA]\n` +
+    `  [AZIONE:ATTIVITA_LISTA]\n` +
+    `  [AZIONE:MAIL_LISTA:query] (accetta anche [AZIONE:GMAIL_LISTA:query])\n` +
+    `- Se l'utente chiede di CREARE/MODIFICARE un evento su Calendario, AGGIUNGERE/COMPLETARE un'attività o SCRIVERE una bozza email (richiede sempre conferma esplicita in chat; puoi includere "provider":"google"|"microsoft" se specificato), descrivi brevemente cosa stai per preparare e aggiungi alla fine uno di questi tag JSON validi:\n` +
+    `  [AZIONE:CALENDARIO_CREA:{"summary":"Titolo","start":"YYYY-MM-DDTHH:MM:SS+01:00","end":"YYYY-MM-DDTHH:MM:SS+01:00","location":"","description":""}]\n` +
+    `  [AZIONE:CALENDARIO_MODIFICA:{"event_id":"id","summary":"Titolo","start":"...","end":"...","location":""}]\n` +
+    `  [AZIONE:ATTIVITA_CREA:{"title":"Titolo","notes":"","due":"YYYY-MM-DD"}]\n` +
+    `  [AZIONE:ATTIVITA_COMPLETA:{"task_id":"id","title":"Titolo"}]\n` +
+    `  [AZIONE:MAIL_BOZZA:{"to":"email@esempio.com","subject":"Oggetto","body":"Testo bozza"}]\n`
   );
 }
 
@@ -3306,11 +3455,20 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
       .replace(/\[RICERCA:[^\]]+\]/gi, "")
       .trim();
 
+    let pendingAction: PendingActionNode | null = null;
     if (matchAzione) {
       azioneEseguita = matchAzione[1];
-      const esito = await eseguiAzione(azioneEseguita);
-      if (esito) {
-        testoPulito = `${testoPulito} ${esito}`.trim();
+      const colon = azioneEseguita.indexOf(":");
+      const actType = (colon === -1 ? azioneEseguita : azioneEseguita.slice(0, colon)).trim().toUpperCase();
+      const actArg = colon === -1 ? "" : azioneEseguita.slice(colon + 1).trim();
+      const maybePending = parsePendingWorkspaceActionNode(actType, actArg);
+      if (maybePending) {
+        pendingAction = maybePending;
+      } else {
+        const esito = await eseguiAzione(azioneEseguita);
+        if (esito) {
+          testoPulito = `${testoPulito}\n${esito}`.trim();
+        }
       }
     }
 
@@ -3326,6 +3484,7 @@ export async function ragionaERispondi(messaggioUtente: string, weatherContext?:
       risposta: testoPulito,
       fonti,
       azione: azioneEseguita,
+      pending_action: pendingAction,
       nome_utente: ottieniNomeUtente(),
     };
   } catch (err) {
@@ -3450,11 +3609,20 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
       .replace(/\[RICERCA:[^\]]+\]/gi, "")
       .trim();
 
+    let pendingAction: PendingActionNode | null = null;
     if (matchAzione) {
       azioneEseguita = matchAzione[1];
-      const esito = await eseguiAzione(azioneEseguita);
-      if (esito) {
-        testoPulito = `${testoPulito} ${esito}`.trim();
+      const colon = azioneEseguita.indexOf(":");
+      const actType = (colon === -1 ? azioneEseguita : azioneEseguita.slice(0, colon)).trim().toUpperCase();
+      const actArg = colon === -1 ? "" : azioneEseguita.slice(colon + 1).trim();
+      const maybePending = parsePendingWorkspaceActionNode(actType, actArg);
+      if (maybePending) {
+        pendingAction = maybePending;
+      } else {
+        const esito = await eseguiAzione(azioneEseguita);
+        if (esito) {
+          testoPulito = `${testoPulito}\n${esito}`.trim();
+        }
       }
     }
 
@@ -3471,6 +3639,7 @@ export async function* ragionaERispondiStream(messaggioUtente: string, weatherCo
       risposta: testoPulito,
       fonti,
       azione: azioneEseguita,
+      pending_action: pendingAction,
       nome_utente: ottieniNomeUtente(),
     };
   } catch (err) {
@@ -3884,7 +4053,7 @@ export function importaBackupAtlas(rawContent: string, passphrase?: string | nul
 }
 
 // ============================================================================
-// 13. Google OAuth 2.0 & Sincronizzazione Cloud (Drive appDataFolder)
+// 13. OAuth 2.0 Multi-Provider (Google Strada A + Microsoft) & Sync Cloud E2EE
 // ============================================================================
 
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -3893,12 +4062,28 @@ const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo";
 const GOOGLE_DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files";
 const GOOGLE_DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files";
-const GOOGLE_SCOPES =
+
+const GOOGLE_SCOPES_PKCE_STANDARD =
+  "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks";
+const GOOGLE_SCOPES_PKCE_BYO =
+  "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose";
+const GOOGLE_SCOPES_DEVICE =
   "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
+
+const MS_AUTH_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
+const MS_DEVICE_CODE_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode";
+const MS_TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+const MS_ME_URL = "https://graph.microsoft.com/v1.0/me";
+const MS_ONEDRIVE_SYNC_URL =
+  "https://graph.microsoft.com/v1.0/me/drive/special/approot:/atlas-sync-v1.atlasbak:/content";
+const MS_SCOPES =
+  "openid profile email offline_access User.Read Files.ReadWrite.AppFolder Calendars.ReadWrite Tasks.ReadWrite Mail.Read Mail.ReadWrite";
+
 const DRIVE_SYNC_FILENAME = "atlas-sync-v1.atlasbak";
 
 const cloudAuthState: {
   in_progress: boolean;
+  provider: string;
   flow: string;
   verification_url: string;
   user_code: string;
@@ -3906,6 +4091,7 @@ const cloudAuthState: {
   cancelFn: (() => void) | null;
 } = {
   in_progress: false,
+  provider: "",
   flow: "",
   verification_url: "",
   user_code: "",
@@ -3913,24 +4099,102 @@ const cloudAuthState: {
   cancelFn: null,
 };
 
-function readCloudMetaNode(): { last_sync_at: string; last_sync_summary: string } {
+function envStrNode(name: string): string {
+  return String(process.env[name] || "").trim();
+}
+
+function resolveGoogleCredsNode(
+  secrets: VaultSecretsNode,
+  flow: string,
+): { clientId: string; clientSecret: string; isCustom: boolean } {
+  const customId = String(secrets.google_client_id || "").trim();
+  if (customId) {
+    return {
+      clientId: customId,
+      clientSecret: String(secrets.google_client_secret || "").trim(),
+      isCustom: true,
+    };
+  }
+  if (flow.trim().toLowerCase() === "device") {
+    const tvId = envStrNode("ATLAS_GOOGLE_TV_CLIENT_ID");
+    if (tvId) {
+      return {
+        clientId: tvId,
+        clientSecret: envStrNode("ATLAS_GOOGLE_TV_CLIENT_SECRET"),
+        isCustom: false,
+      };
+    }
+  }
+  return {
+    clientId: envStrNode("ATLAS_GOOGLE_CLIENT_ID"),
+    clientSecret: envStrNode("ATLAS_GOOGLE_CLIENT_SECRET"),
+    isCustom: false,
+  };
+}
+
+function resolveMicrosoftClientIdNode(secrets: VaultSecretsNode): { clientId: string; isCustom: boolean } {
+  const customId = String(secrets.microsoft_client_id || "").trim();
+  if (customId) {
+    return { clientId: customId, isCustom: true };
+  }
+  return { clientId: envStrNode("ATLAS_MICROSOFT_CLIENT_ID"), isCustom: false };
+}
+
+function normalizeCloudProviderNode(provider: string): "google" | "microsoft" {
+  const clean = String(provider || "").trim().toLowerCase();
+  if (!clean || clean === "google" || clean === "google_drive" || clean === "gdrive") return "google";
+  if (clean === "microsoft" || clean === "onedrive" || clean === "ms" || clean === "outlook") return "microsoft";
+  throw new Error(`Provider cloud non supportato: ${provider}`);
+}
+
+function readCloudMetaNode(): {
+  last_sync_at: string;
+  last_sync_summary: string;
+  ms_last_sync_at: string;
+  ms_last_sync_summary: string;
+  active_provider: string;
+} {
   ensureSqliteInitializedNode();
   try {
     return withSqliteDbNode((db) => ({
       last_sync_at: readMetaFlagNode(db, "cloud_last_sync_at") || "",
       last_sync_summary: readMetaFlagNode(db, "cloud_last_sync_summary") || "",
+      ms_last_sync_at: readMetaFlagNode(db, "cloud_ms_last_sync_at") || "",
+      ms_last_sync_summary: readMetaFlagNode(db, "cloud_ms_last_sync_summary") || "",
+      active_provider: readMetaFlagNode(db, "cloud_active_provider") || "",
     }));
   } catch {
-    return { last_sync_at: "", last_sync_summary: "" };
+    return {
+      last_sync_at: "",
+      last_sync_summary: "",
+      ms_last_sync_at: "",
+      ms_last_sync_summary: "",
+      active_provider: "",
+    };
   }
 }
 
-function writeCloudMetaNode(lastSyncAt: string, lastSyncSummary: string): void {
+function writeCloudMetaNode(provider: "google" | "microsoft", lastSyncAt: string, lastSyncSummary: string): void {
   ensureSqliteInitializedNode();
   try {
     withSqliteDbNode((db) => {
-      setMetaFlagNode(db, "cloud_last_sync_at", lastSyncAt);
-      setMetaFlagNode(db, "cloud_last_sync_summary", lastSyncSummary);
+      if (provider === "microsoft") {
+        setMetaFlagNode(db, "cloud_ms_last_sync_at", lastSyncAt);
+        setMetaFlagNode(db, "cloud_ms_last_sync_summary", lastSyncSummary);
+      } else {
+        setMetaFlagNode(db, "cloud_last_sync_at", lastSyncAt);
+        setMetaFlagNode(db, "cloud_last_sync_summary", lastSyncSummary);
+      }
+      setMetaFlagNode(db, "cloud_active_provider", provider);
+    });
+  } catch { }
+}
+
+function setActiveCloudProviderMetaNode(provider: string): void {
+  ensureSqliteInitializedNode();
+  try {
+    withSqliteDbNode((db) => {
+      setMetaFlagNode(db, "cloud_active_provider", provider);
     });
   } catch { }
 }
@@ -3942,65 +4206,148 @@ function maskClientIdNode(clientId: string): string {
   return `${clean.slice(0, 8)}...${clean.slice(-10)}`;
 }
 
-function oauthCallbackHtmlNode(ok: boolean, message: string): string {
+function oauthCallbackHtmlNode(ok: boolean, providerLabel: string, message: string): string {
   const color = ok ? "#00e5ff" : "#ff5252";
-  const title = ok ? "Accesso Google completato" : "Autenticazione non riuscita";
+  const title = ok ? `Accesso ${providerLabel} completato` : "Autenticazione non riuscita";
   return `<!doctype html><html lang="it"><head><meta charset="utf-8"><title>ATLAS OAuth</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#050a14;color:#e6f4ff;font-family:system-ui,sans-serif;padding:24px}.card{max-width:460px;background:#0a1526;border:1px solid ${color};border-radius:14px;padding:24px 28px;text-align:center}h1{margin:0 0 10px;font-size:20px;color:${color}}p{margin:0;line-height:1.5;font-size:14px;color:#b8d4ea}</style></head><body><div class="card"><h1>${title}</h1><p>${message}</p></div></body></html>`;
 }
 
-/** Restituisce lo stato corrente della sincronizzazione Google Drive. */
+/** Restituisce lo stato corrente della sincronizzazione multi-provider Google + Microsoft. */
 export function ottieniStatoCloudSync() {
   const secrets = loadVaultSecretsNode();
   const meta = readCloudMetaNode();
-  const clientId = String(secrets.google_client_id || "").trim();
-  const refreshToken = String(secrets.google_refresh_token || "").trim();
+
+  const googleBuiltinAvailable = Boolean(envStrNode("ATLAS_GOOGLE_CLIENT_ID") || envStrNode("ATLAS_GOOGLE_TV_CLIENT_ID"));
+  const googleUsingCustom = Boolean(String(secrets.google_client_id || "").trim());
+  const gCreds = resolveGoogleCredsNode(secrets, String(secrets.google_token_flow || ""));
+  const gRefresh = String(secrets.google_refresh_token || "").trim();
+  const googleConnected = Boolean(gCreds.clientId && gRefresh);
+  const googleGmailEnabled = googleConnected && googleUsingCustom;
+
+  const msBuiltinAvailable = Boolean(envStrNode("ATLAS_MICROSOFT_CLIENT_ID"));
+  const msResolved = resolveMicrosoftClientIdNode(secrets);
+  const msRefresh = String(secrets.microsoft_refresh_token || "").trim();
+  const msConnected = Boolean(msResolved.clientId && msRefresh);
+
+  let activeProvider = "";
+  if (meta.active_provider === "microsoft" && msConnected) activeProvider = "microsoft";
+  else if (meta.active_provider === "google" && googleConnected) activeProvider = "google";
+  else if (googleConnected) activeProvider = "google";
+  else if (msConnected) activeProvider = "microsoft";
+
+  const hasSavedPassphrase = Boolean(String(secrets.cloud_sync_passphrase || "").trim());
+  const savedIncludeKeys = hasSavedPassphrase && Boolean(secrets.cloud_sync_include_keys);
+
   return {
-    provider: "google_drive",
-    configured: Boolean(clientId),
-    has_client_secret: Boolean(String(secrets.google_client_secret || "").trim()),
-    client_id_preview: maskClientIdNode(clientId),
-    connected: Boolean(clientId && refreshToken),
+    provider: activeProvider === "microsoft" ? "onedrive" : "google_drive",
+    active_provider: activeProvider,
+    configured: Boolean(gCreds.clientId),
+    has_client_secret: Boolean(gCreds.clientSecret || envStrNode("ATLAS_GOOGLE_CLIENT_SECRET")),
+    client_id_preview: maskClientIdNode(gCreds.clientId),
+    connected: googleConnected,
     google_email: String(secrets.google_email || ""),
+    google_builtin_available: googleBuiltinAvailable,
+    google_using_custom_client: googleUsingCustom,
+    google_gmail_enabled: googleGmailEnabled,
+    microsoft_builtin_available: msBuiltinAvailable,
+    microsoft_using_custom_client: msResolved.isCustom,
+    microsoft_configured: Boolean(msResolved.clientId),
+    microsoft_client_id_preview: maskClientIdNode(msResolved.clientId),
+    microsoft_connected: msConnected,
+    microsoft_email: String(secrets.microsoft_email || ""),
+    microsoft_last_sync_at: meta.ms_last_sync_at,
+    microsoft_last_sync_summary: meta.ms_last_sync_summary,
     auth_in_progress: cloudAuthState.in_progress,
+    auth_provider: cloudAuthState.provider,
     auth_flow: cloudAuthState.flow,
     verification_url: cloudAuthState.verification_url,
     user_code: cloudAuthState.user_code,
     auth_error: cloudAuthState.error,
     last_sync_at: meta.last_sync_at,
     last_sync_summary: meta.last_sync_summary,
+    has_saved_passphrase: hasSavedPassphrase,
+    saved_include_keys: savedIncludeKeys,
   };
 }
 
-/** Configura Client ID ed eventuale Client Secret Google OAuth nel Vault cifrato. */
-export function configuraGoogleOAuth(clientId: string, clientSecret?: string | null) {
-  const trimmedId = (clientId || "").trim();
-  if (!trimmedId) {
-    throw new Error("Inserisci un Google OAuth Client ID valido.");
+/** Salva o dimentica nel Vault cifrato locale la passphrase E2EE per la sync cloud. */
+export function salvaPassphraseCloud(passphrase?: string | null, includeKeys = false) {
+  const clean = (passphrase || "").trim();
+  if (!clean) {
+    updateVaultSecretsNode((v) => {
+      v.cloud_sync_passphrase = "";
+      v.cloud_sync_include_keys = false;
+    });
+    return ottieniStatoCloudSync();
   }
-  annullaGoogleOAuth();
+  if (clean.length < 8) {
+    throw new Error("La passphrase E2EE da salvare deve avere almeno 8 caratteri.");
+  }
   updateVaultSecretsNode((v) => {
-    const changed = String(v.google_client_id || "").trim() !== trimmedId;
-    v.google_client_id = trimmedId;
-    if (typeof clientSecret === "string") {
-      const sec = clientSecret.trim();
-      if (sec) v.google_client_secret = sec;
-      else if (changed) v.google_client_secret = "";
-    }
-    if (changed) {
-      v.google_refresh_token = "";
-      v.google_email = "";
-    }
+    v.cloud_sync_passphrase = clean;
+    v.cloud_sync_include_keys = Boolean(includeKeys);
   });
+  return ottieniStatoCloudSync();
+}
+
+/** Configura (o ripristina se vuoto) le credenziali OAuth BYO per Google o Microsoft. */
+export function configuraCloudOAuth(provider: string, clientId: string, clientSecret?: string | null) {
+  const normProv = normalizeCloudProviderNode(provider);
+  const trimmedId = (clientId || "").trim();
+  annullaGoogleOAuth();
+
+  if (normProv === "microsoft") {
+    if (!trimmedId && !envStrNode("ATLAS_MICROSOFT_CLIENT_ID")) {
+      throw new Error("Inserisci un Microsoft Application (Client) ID valido.");
+    }
+    updateVaultSecretsNode((v) => {
+      const changed = String(v.microsoft_client_id || "").trim() !== trimmedId;
+      v.microsoft_client_id = trimmedId;
+      if (changed) {
+        v.microsoft_refresh_token = "";
+        v.microsoft_email = "";
+      }
+    });
+  } else {
+    if (!trimmedId && !envStrNode("ATLAS_GOOGLE_CLIENT_ID") && !envStrNode("ATLAS_GOOGLE_TV_CLIENT_ID")) {
+      throw new Error("Inserisci un Google OAuth Client ID valido.");
+    }
+    updateVaultSecretsNode((v) => {
+      const changed = String(v.google_client_id || "").trim() !== trimmedId;
+      v.google_client_id = trimmedId;
+      if (!trimmedId) {
+        v.google_client_secret = "";
+      } else if (typeof clientSecret === "string") {
+        const sec = clientSecret.trim();
+        if (sec) v.google_client_secret = sec;
+        else if (changed) v.google_client_secret = "";
+      }
+      if (changed) {
+        v.google_refresh_token = "";
+        v.google_email = "";
+        v.google_token_flow = "";
+      }
+    });
+  }
   cloudAuthState.error = "";
   return ottieniStatoCloudSync();
 }
 
-/** Annulla l'autenticazione Google OAuth eventualmente in corso. */
+/** Compatibilità legacy: configura credenziali BYO Google OAuth nel Vault cifrato. */
+export function configuraGoogleOAuth(clientId: string, clientSecret?: string | null) {
+  if (!(clientId || "").trim()) {
+    throw new Error("Inserisci un Google OAuth Client ID valido.");
+  }
+  return configuraCloudOAuth("google", clientId, clientSecret);
+}
+
+/** Annulla l'autenticazione OAuth eventualmente in corso. */
 export function annullaGoogleOAuth(): boolean {
   const wasActive = cloudAuthState.in_progress;
   const cancel = cloudAuthState.cancelFn;
   cloudAuthState.cancelFn = null;
   cloudAuthState.in_progress = false;
+  cloudAuthState.provider = "";
   cloudAuthState.flow = "";
   cloudAuthState.verification_url = "";
   cloudAuthState.user_code = "";
@@ -4011,15 +4358,38 @@ export function annullaGoogleOAuth(): boolean {
   return wasActive;
 }
 
-/** Disconnette l'account Google rimuovendo refresh token ed email dal Vault. */
-export function disconnettiGoogle() {
+/** Disconnette Google o Microsoft rimuovendo refresh token ed email dal Vault. */
+export function disconnettiCloud(provider: string) {
+  const normProv = normalizeCloudProviderNode(provider);
   annullaGoogleOAuth();
   updateVaultSecretsNode((v) => {
-    v.google_refresh_token = "";
-    v.google_email = "";
+    if (normProv === "microsoft") {
+      v.microsoft_refresh_token = "";
+      v.microsoft_email = "";
+    } else {
+      v.google_refresh_token = "";
+      v.google_email = "";
+      v.google_token_flow = "";
+    }
   });
+  const meta = readCloudMetaNode();
+  if (meta.active_provider === normProv) {
+    const secrets = loadVaultSecretsNode();
+    if (normProv === "google" && String(secrets.microsoft_refresh_token || "").trim()) {
+      setActiveCloudProviderMetaNode("microsoft");
+    } else if (normProv === "microsoft" && String(secrets.google_refresh_token || "").trim()) {
+      setActiveCloudProviderMetaNode("google");
+    } else {
+      setActiveCloudProviderMetaNode("");
+    }
+  }
   cloudAuthState.error = "";
   return ottieniStatoCloudSync();
+}
+
+/** Compatibilità legacy: disconnette l'account Google. */
+export function disconnettiGoogle() {
+  return disconnettiCloud("google");
 }
 
 async function fetchGoogleEmailNode(accessToken: string): Promise<string> {
@@ -4036,21 +4406,55 @@ async function fetchGoogleEmailNode(accessToken: string): Promise<string> {
   }
 }
 
-/** Avvia il login Google OAuth (`pkce` loopback o `device` per TV/mobile). */
-export async function avviaGoogleOAuth(flow = "pkce") {
+async function fetchMicrosoftEmailNode(accessToken: string): Promise<string> {
+  try {
+    const res = await fetch(MS_ME_URL, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return "";
+    const json = (await res.json()) as { mail?: string; userPrincipalName?: string };
+    return String(json.mail || json.userPrincipalName || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Avvia il login OAuth per `provider` (`google` | `microsoft`) con `flow` (`pkce` | `device`). */
+export async function avviaCloudOAuth(provider: string, flow = "pkce") {
+  const normProv = normalizeCloudProviderNode(provider);
+  const normFlow = flow.trim().toLowerCase() === "device" ? "device" : "pkce";
   const secrets = loadVaultSecretsNode();
-  const clientId = String(secrets.google_client_id || "").trim();
-  const clientSecret = String(secrets.google_client_secret || "").trim();
-  if (!clientId) {
-    throw new Error("Configura prima il Google OAuth Client ID nella sezione Cloud.");
+  annullaGoogleOAuth();
+
+  const isMs = normProv === "microsoft";
+  const provLabel = isMs ? "Microsoft" : "Google";
+  let clientId = "";
+  let clientSecret = "";
+  let isCustom = false;
+  if (isMs) {
+    const r = resolveMicrosoftClientIdNode(secrets);
+    clientId = r.clientId;
+    isCustom = r.isCustom;
+    if (!clientId) {
+      throw new Error("Client ID Microsoft non configurato. Inseriscilo in Avanzate nella sezione Cloud.");
+    }
+  } else {
+    const r = resolveGoogleCredsNode(secrets, normFlow);
+    clientId = r.clientId;
+    clientSecret = r.clientSecret;
+    isCustom = r.isCustom;
+    if (!clientId) {
+      throw new Error("Client ID Google non configurato. Inseriscilo in Avanzate nella sezione Cloud.");
+    }
   }
 
-  annullaGoogleOAuth();
-  const normFlow = flow.trim().toLowerCase() === "device" ? "device" : "pkce";
-
   if (normFlow === "device") {
-    const body = new URLSearchParams({ client_id: clientId, scope: GOOGLE_SCOPES });
-    const res = await fetch(GOOGLE_DEVICE_CODE_URL, {
+    const deviceUrl = isMs ? MS_DEVICE_CODE_URL : GOOGLE_DEVICE_CODE_URL;
+    const tokenUrl = isMs ? MS_TOKEN_URL : GOOGLE_TOKEN_URL;
+    const scopes = isMs ? MS_SCOPES : GOOGLE_SCOPES_DEVICE;
+    const body = new URLSearchParams({ client_id: clientId, scope: scopes });
+    const res = await fetch(deviceUrl, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body,
@@ -4060,21 +4464,24 @@ export async function avviaGoogleOAuth(flow = "pkce") {
       device_code?: string;
       user_code?: string;
       verification_url?: string;
+      verification_uri?: string;
       expires_in?: number;
       interval?: number;
       error?: string;
       error_description?: string;
     };
-    if (data.error || !data.device_code || !data.user_code || !data.verification_url) {
+    const verUrl = data.verification_url || data.verification_uri || "";
+    if (data.error || !data.device_code || !data.user_code || !verUrl) {
       throw new Error(
-        `Avvio Device Flow Google rifiutato: ${data.error_description || data.error || "risposta incompleta"}`,
+        `Avvio Device Flow ${provLabel} rifiutato: ${data.error_description || data.error || "risposta incompleta"}`,
       );
     }
 
     let aborted = false;
     cloudAuthState.in_progress = true;
+    cloudAuthState.provider = normProv;
     cloudAuthState.flow = "device";
-    cloudAuthState.verification_url = data.verification_url;
+    cloudAuthState.verification_url = verUrl;
     cloudAuthState.user_code = data.user_code;
     cloudAuthState.error = "";
     cloudAuthState.cancelFn = () => {
@@ -4099,7 +4506,7 @@ export async function avviaGoogleOAuth(flow = "pkce") {
           });
           if (clientSecret) params.set("client_secret", clientSecret);
 
-          const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
+          const tokenRes = await fetch(tokenUrl, {
             method: "POST",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
             body: params,
@@ -4113,12 +4520,25 @@ export async function avviaGoogleOAuth(flow = "pkce") {
           };
 
           if (!tok.error && tok.access_token && tok.refresh_token) {
-            const email = await fetchGoogleEmailNode(tok.access_token);
-            updateVaultSecretsNode((v) => {
-              v.google_refresh_token = tok.refresh_token || "";
-              v.google_email = email;
-            });
+            if (isMs) {
+              const email = await fetchMicrosoftEmailNode(tok.access_token);
+              updateVaultSecretsNode((v) => {
+                v.microsoft_refresh_token = tok.refresh_token || "";
+                v.microsoft_email = email;
+              });
+            } else {
+              const email = await fetchGoogleEmailNode(tok.access_token);
+              updateVaultSecretsNode((v) => {
+                v.google_refresh_token = tok.refresh_token || "";
+                v.google_email = email;
+                v.google_token_flow = "device";
+              });
+            }
+            if (!readCloudMetaNode().active_provider) {
+              setActiveCloudProviderMetaNode(normProv);
+            }
             cloudAuthState.in_progress = false;
+            cloudAuthState.provider = "";
             cloudAuthState.flow = "";
             cloudAuthState.verification_url = "";
             cloudAuthState.user_code = "";
@@ -4132,13 +4552,14 @@ export async function avviaGoogleOAuth(flow = "pkce") {
             intervalMs = Math.min(30_000, intervalMs + 5000);
             continue;
           }
-          throw new Error(tok.error_description || tok.error || "Errore Google OAuth.");
+          throw new Error(tok.error_description || tok.error || `Errore ${provLabel} OAuth.`);
         }
         if (!aborted) {
-          throw new Error("Tempo scaduto per completare il codice dispositivo Google.");
+          throw new Error(`Tempo scaduto per completare il codice dispositivo ${provLabel}.`);
         }
       } catch (err) {
         cloudAuthState.in_progress = false;
+        cloudAuthState.provider = "";
         cloudAuthState.cancelFn = null;
         if (!aborted) {
           cloudAuthState.error = err instanceof Error ? err.message : String(err);
@@ -4149,14 +4570,14 @@ export async function avviaGoogleOAuth(flow = "pkce") {
     return {
       ok: true,
       flow: "device",
-      auth_url: data.verification_url,
-      verification_url: data.verification_url,
+      auth_url: verUrl,
+      verification_url: verUrl,
       user_code: data.user_code,
       expires_in: expiresIn,
     };
   }
 
-  // Flusso PKCE con loopback locale 127.0.0.1
+  // Flusso PKCE loopback locale (127.0.0.1 per Google, localhost per Microsoft)
   const verifier = crypto.randomBytes(32).toString("base64url");
   const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
   const expectedState = crypto.randomBytes(16).toString("base64url");
@@ -4174,18 +4595,30 @@ export async function avviaGoogleOAuth(flow = "pkce") {
     });
   });
 
-  const redirectUri = `http://127.0.0.1:${port}/callback`;
-  const authUrl = `${GOOGLE_AUTH_URL}?${new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: redirectUri,
-    response_type: "code",
-    scope: GOOGLE_SCOPES,
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-    access_type: "offline",
-    prompt: "consent",
-    state: expectedState,
-  }).toString()}`;
+  const redirectUri = isMs ? `http://localhost:${port}` : `http://127.0.0.1:${port}/callback`;
+  const authUrl = isMs
+    ? `${MS_AUTH_URL}?${new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        response_mode: "query",
+        scope: MS_SCOPES,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        prompt: "select_account",
+        state: expectedState,
+      }).toString()}`
+    : `${GOOGLE_AUTH_URL}?${new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: isCustom ? GOOGLE_SCOPES_PKCE_BYO : GOOGLE_SCOPES_PKCE_STANDARD,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        access_type: "offline",
+        prompt: "consent",
+        state: expectedState,
+      }).toString()}`;
 
   const cleanupServer = () => {
     if (timer) {
@@ -4198,6 +4631,7 @@ export async function avviaGoogleOAuth(flow = "pkce") {
   };
 
   cloudAuthState.in_progress = true;
+  cloudAuthState.provider = normProv;
   cloudAuthState.flow = "pkce";
   cloudAuthState.verification_url = authUrl;
   cloudAuthState.user_code = "";
@@ -4210,15 +4644,16 @@ export async function avviaGoogleOAuth(flow = "pkce") {
   timer = setTimeout(() => {
     cleanupServer();
     cloudAuthState.in_progress = false;
+    cloudAuthState.provider = "";
     cloudAuthState.cancelFn = null;
     if (!aborted) {
-      cloudAuthState.error = "Tempo scaduto in attesa del login Google dal browser.";
+      cloudAuthState.error = `Tempo scaduto in attesa del login ${provLabel} dal browser.`;
     }
   }, 180_000);
 
   srv.on("request", async (req, res) => {
     try {
-      const parsed = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+      const parsed = new URL(req.url || "/", redirectUri);
       if (parsed.pathname === "/favicon.ico") {
         res.statusCode = 404;
         res.end();
@@ -4227,20 +4662,22 @@ export async function avviaGoogleOAuth(flow = "pkce") {
       const errParam = parsed.searchParams.get("error");
       if (errParam) {
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(oauthCallbackHtmlNode(false, `Accesso Google negato (${errParam}).`));
+        res.end(oauthCallbackHtmlNode(false, provLabel, `Accesso ${provLabel} negato (${errParam}).`));
         cleanupServer();
         cloudAuthState.in_progress = false;
+        cloudAuthState.provider = "";
         cloudAuthState.cancelFn = null;
-        cloudAuthState.error = `Google OAuth negato: ${errParam}`;
+        cloudAuthState.error = `${provLabel} OAuth negato: ${errParam}`;
         return;
       }
       const code = parsed.searchParams.get("code") || "";
       const state = parsed.searchParams.get("state") || "";
       if (!code || state !== expectedState) {
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(oauthCallbackHtmlNode(false, "Parametri OAuth mancanti o state non valido."));
+        res.end(oauthCallbackHtmlNode(false, provLabel, "Parametri OAuth mancanti o state non valido."));
         cleanupServer();
         cloudAuthState.in_progress = false;
+        cloudAuthState.provider = "";
         cloudAuthState.cancelFn = null;
         cloudAuthState.error = "Parametri OAuth mancanti o state non valido.";
         return;
@@ -4250,7 +4687,8 @@ export async function avviaGoogleOAuth(flow = "pkce") {
       res.end(
         oauthCallbackHtmlNode(
           true,
-          "Collegamento completato! Puoi chiudere questa finestra e tornare su ATLAS.",
+          provLabel,
+          `Collegamento con ${provLabel} completato! Puoi chiudere questa finestra e tornare su ATLAS.`,
         ),
       );
       cleanupServer();
@@ -4262,9 +4700,10 @@ export async function avviaGoogleOAuth(flow = "pkce") {
         grant_type: "authorization_code",
         redirect_uri: redirectUri,
       });
-      if (clientSecret) params.set("client_secret", clientSecret);
+      if (isMs) params.set("scope", MS_SCOPES);
+      else if (clientSecret) params.set("client_secret", clientSecret);
 
-      const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
+      const tokenRes = await fetch(isMs ? MS_TOKEN_URL : GOOGLE_TOKEN_URL, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: params,
@@ -4280,15 +4719,29 @@ export async function avviaGoogleOAuth(flow = "pkce") {
         throw new Error(
           tok.error_description ||
             tok.error ||
-            "Google non ha restituito refresh_token. Riprova concedendo i permessi.",
+            `${provLabel} non ha restituito refresh_token. Riprova concedendo i permessi.`,
         );
       }
-      const email = await fetchGoogleEmailNode(tok.access_token);
-      updateVaultSecretsNode((v) => {
-        v.google_refresh_token = tok.refresh_token || "";
-        v.google_email = email;
-      });
+
+      if (isMs) {
+        const email = await fetchMicrosoftEmailNode(tok.access_token);
+        updateVaultSecretsNode((v) => {
+          v.microsoft_refresh_token = tok.refresh_token || "";
+          v.microsoft_email = email;
+        });
+      } else {
+        const email = await fetchGoogleEmailNode(tok.access_token);
+        updateVaultSecretsNode((v) => {
+          v.google_refresh_token = tok.refresh_token || "";
+          v.google_email = email;
+          v.google_token_flow = "pkce";
+        });
+      }
+      if (!readCloudMetaNode().active_provider) {
+        setActiveCloudProviderMetaNode(normProv);
+      }
       cloudAuthState.in_progress = false;
+      cloudAuthState.provider = "";
       cloudAuthState.flow = "";
       cloudAuthState.verification_url = "";
       cloudAuthState.user_code = "";
@@ -4296,6 +4749,7 @@ export async function avviaGoogleOAuth(flow = "pkce") {
       cloudAuthState.cancelFn = null;
     } catch (err) {
       cloudAuthState.in_progress = false;
+      cloudAuthState.provider = "";
       cloudAuthState.cancelFn = null;
       if (!aborted) {
         cloudAuthState.error = err instanceof Error ? err.message : String(err);
@@ -4313,19 +4767,23 @@ export async function avviaGoogleOAuth(flow = "pkce") {
   };
 }
 
+/** Compatibilità legacy: avvia il login Google OAuth (`pkce` o `device`). */
+export async function avviaGoogleOAuth(flow = "pkce") {
+  return avviaCloudOAuth("google", flow);
+}
+
 async function exchangeGoogleRefreshTokenNode(secrets: VaultSecretsNode): Promise<string> {
-  const clientId = String(secrets.google_client_id || "").trim();
+  const creds = resolveGoogleCredsNode(secrets, String(secrets.google_token_flow || ""));
   const refreshToken = String(secrets.google_refresh_token || "").trim();
-  if (!clientId || !refreshToken) {
-    throw new Error("Account Google non collegato. Esegui prima l'accesso OAuth.");
+  if (!creds.clientId || !refreshToken) {
+    throw new Error("Account Google non collegato. Esegui prima Accedi con Google.");
   }
   const params = new URLSearchParams({
-    client_id: clientId,
+    client_id: creds.clientId,
     refresh_token: refreshToken,
     grant_type: "refresh_token",
   });
-  const secret = String(secrets.google_client_secret || "").trim();
-  if (secret) params.set("client_secret", secret);
+  if (creds.clientSecret) params.set("client_secret", creds.clientSecret);
 
   const res = await fetch(GOOGLE_TOKEN_URL, {
     method: "POST",
@@ -4347,6 +4805,93 @@ async function exchangeGoogleRefreshTokenNode(secrets: VaultSecretsNode): Promis
   return data.access_token;
 }
 
+async function getMicrosoftAccessTokenNode(): Promise<string> {
+  const secrets = loadVaultSecretsNode();
+  const { clientId } = resolveMicrosoftClientIdNode(secrets);
+  const refreshToken = String(secrets.microsoft_refresh_token || "").trim();
+  if (!clientId || !refreshToken) {
+    throw new Error("Account Microsoft non collegato. Esegui prima Accedi con Microsoft.");
+  }
+  const params = new URLSearchParams({
+    client_id: clientId,
+    refresh_token: refreshToken,
+    grant_type: "refresh_token",
+    scope: MS_SCOPES,
+  });
+  const res = await fetch(MS_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: params,
+    signal: AbortSignal.timeout(20_000),
+  });
+  const data = (await res.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    error?: string;
+    error_description?: string;
+  };
+  if (data.error || !data.access_token) {
+    if (data.error === "invalid_grant") {
+      throw new Error("Sessione Microsoft revocata o scaduta: disconnetti e ricollega Microsoft.");
+    }
+    throw new Error(data.error_description || data.error || "Rinnovo token Microsoft fallito.");
+  }
+  if (data.refresh_token && data.refresh_token.trim() && data.refresh_token !== refreshToken) {
+    updateVaultSecretsNode((v) => {
+      v.microsoft_refresh_token = data.refresh_token!.trim();
+    });
+  }
+  return data.access_token;
+}
+
+async function downloadOneDriveBackupNode(accessToken: string): Promise<string | null> {
+  const res = await fetch(MS_ONEDRIVE_SYNC_URL, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`Errore lettura OneDrive AppFolder (${res.status}).`);
+  }
+  return await res.text();
+}
+
+async function uploadOneDriveBackupNode(accessToken: string, content: string): Promise<void> {
+  const res = await fetch(MS_ONEDRIVE_SYNC_URL, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json; charset=UTF-8",
+    },
+    body: content,
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Errore caricamento snapshot su OneDrive (${res.status}).`);
+  }
+}
+
+function formatGoogleDriveErrorNode(status: number, body: string, operazione: string): string {
+  const low = body.toLowerCase();
+  let apiMsg = "";
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: string } };
+    apiMsg = String(parsed?.error?.message || "").trim();
+  } catch { }
+  if (status === 401 || low.includes("invalid_grant")) {
+    return `Sessione Google scaduta (${operazione}): disconnetti e ricollega Google.`;
+  }
+  if (status === 403 && (low.includes("accessnotconfigured") || low.includes("has not been used in project"))) {
+    return "Google Drive API non abilitata sul progetto Google Cloud Console.";
+  }
+  if (status === 403 && (low.includes("insufficient") || low.includes("scope") || low.includes("permission"))) {
+    return "Permesso Google Drive appDataFolder mancante: disconnetti e ricollega Google spuntando tutte le caselle nella schermata di consenso.";
+  }
+  return apiMsg
+    ? `Errore Google Drive (${operazione}, HTTP ${status}): ${apiMsg}`
+    : `Errore Google Drive (${operazione}, HTTP ${status}).`;
+}
+
 async function findDriveBackupNode(accessToken: string): Promise<string | null> {
   const q = encodeURIComponent(`name='${DRIVE_SYNC_FILENAME}' and trashed=false`);
   const url = `${GOOGLE_DRIVE_FILES_URL}?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)&pageSize=1`;
@@ -4355,7 +4900,8 @@ async function findDriveBackupNode(accessToken: string): Promise<string | null> 
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) {
-    throw new Error(`Errore lettura Google Drive appDataFolder (${res.status}).`);
+    const text = await res.text().catch(() => "");
+    throw new Error(formatGoogleDriveErrorNode(res.status, text, "lettura appDataFolder"));
   }
   const data = (await res.json()) as { files?: Array<{ id: string }> };
   return data.files?.[0]?.id || null;
@@ -4367,7 +4913,8 @@ async function downloadDriveFileNode(accessToken: string, fileId: string): Promi
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) {
-    throw new Error(`Errore download snapshot da Google Drive (${res.status}).`);
+    const text = await res.text().catch(() => "");
+    throw new Error(formatGoogleDriveErrorNode(res.status, text, "download snapshot"));
   }
   return await res.text();
 }
@@ -4400,67 +4947,83 @@ async function uploadDriveFileNode(
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) {
-    throw new Error(`Errore caricamento snapshot su Google Drive (${res.status}).`);
+    const text = await res.text().catch(() => "");
+    throw new Error(formatGoogleDriveErrorNode(res.status, text, "caricamento snapshot"));
   }
 }
 
-/** Esegue `sync` (merge + upload), `push` o `pull` con Google Drive (`appDataFolder`). */
-export async function sincronizzaGoogleDrive(
+/** Esegue `sync`, `push` o `pull` sul provider scelto (`google` o `microsoft`). */
+export async function sincronizzaCloud(
+  provider = "google",
   action = "sync",
   passphrase?: string | null,
   includeKeys = false,
 ) {
+  const normProv = normalizeCloudProviderNode(provider);
+  const isMs = normProv === "microsoft";
+  const cloudLabel = isMs ? "OneDrive" : "Google Drive";
   const normAction =
     action.trim().toLowerCase() === "push"
       ? "push"
       : action.trim().toLowerCase() === "pull"
         ? "pull"
         : "sync";
-  const cleanPass = (passphrase || "").trim() || null;
+  const secrets = loadVaultSecretsNode();
+  const savedPass = String(secrets.cloud_sync_passphrase || "").trim();
+  const cleanPass = (passphrase || "").trim() || savedPass || null;
   if (includeKeys && (!cleanPass || cleanPass.length < 8)) {
     throw new Error(
-      "Per sincronizzare le chiavi API su Drive inserisci una passphrase E2EE di almeno 8 caratteri.",
+      `Per sincronizzare le chiavi API su ${cloudLabel} inserisci una passphrase E2EE di almeno 8 caratteri.`,
     );
   }
-
-  const secrets = loadVaultSecretsNode();
-  const accessToken = await exchangeGoogleRefreshTokenNode(secrets);
-  const remoteId = await findDriveBackupNode(accessToken);
+  const accessToken = isMs
+    ? await getMicrosoftAccessTokenNode()
+    : await exchangeGoogleRefreshTokenNode(secrets);
+  const driveRemoteId = isMs ? null : await findDriveBackupNode(accessToken);
 
   let factsImported = 0;
   let chatsImported = 0;
   let keysImported = 0;
-  let summary = "";
+  let remoteRaw: string | null = null;
 
-  if (normAction === "pull") {
-    if (!remoteId) {
-      throw new Error("Nessun backup trovato su Google Drive (appDataFolder).");
+  if (normAction === "pull" || normAction === "sync") {
+    if (isMs) {
+      remoteRaw = await downloadOneDriveBackupNode(accessToken);
+    } else if (driveRemoteId) {
+      remoteRaw = await downloadDriveFileNode(accessToken, driveRemoteId);
     }
-    const remoteRaw = await downloadDriveFileNode(accessToken, remoteId);
+    if (normAction === "pull" && remoteRaw === null) {
+      throw new Error(`Nessun backup trovato su ${cloudLabel} (AppFolder).`);
+    }
+  }
+
+  const hadRemote = remoteRaw !== null;
+  if (remoteRaw !== null) {
     const imp = importaBackupAtlas(remoteRaw, cleanPass, "merge");
     factsImported = imp.facts_imported;
     chatsImported = imp.chats_imported;
     keysImported = imp.keys_imported;
-    summary = `Scaricati da Drive: ${factsImported} appunti, ${chatsImported} chat, ${keysImported} chiavi.`;
-  } else if (normAction === "push") {
-    const exported = esportaBackupAtlas(cleanPass, includeKeys);
-    await uploadDriveFileNode(accessToken, remoteId, exported.content);
-    summary = exported.encrypted
-      ? "Snapshot cifrato E2EE caricato su Google Drive."
-      : "Snapshot caricato su Google Drive.";
+  }
+
+  let summary = "";
+  if (normAction === "pull") {
+    summary = `Scaricati da ${cloudLabel}: ${factsImported} appunti, ${chatsImported} chat, ${keysImported} chiavi.`;
   } else {
-    if (remoteId) {
-      const remoteRaw = await downloadDriveFileNode(accessToken, remoteId);
-      const imp = importaBackupAtlas(remoteRaw, cleanPass, "merge");
-      factsImported = imp.facts_imported;
-      chatsImported = imp.chats_imported;
-      keysImported = imp.keys_imported;
-    }
     const exported = esportaBackupAtlas(cleanPass, includeKeys);
-    await uploadDriveFileNode(accessToken, remoteId, exported.content);
-    summary = remoteId
-      ? `Sync completata: uniti ${factsImported} appunti, ${chatsImported} chat, ${keysImported} chiavi.`
-      : "Primo snapshot caricato su Google Drive.";
+    if (isMs) {
+      await uploadOneDriveBackupNode(accessToken, exported.content);
+    } else {
+      await uploadDriveFileNode(accessToken, driveRemoteId, exported.content);
+    }
+    if (normAction === "push") {
+      summary = exported.encrypted
+        ? `Snapshot cifrato E2EE caricato su ${cloudLabel}.`
+        : `Snapshot caricato su ${cloudLabel}.`;
+    } else {
+      summary = hadRemote
+        ? `Sync ${cloudLabel}: uniti ${factsImported} appunti, ${chatsImported} chat, ${keysImported} chiavi.`
+        : `Primo snapshot caricato su ${cloudLabel}.`;
+    }
   }
 
   const now = new Date();
@@ -4469,7 +5032,7 @@ export async function sincronizzaGoogleDrive(
   const hh = String(now.getHours()).padStart(2, "0");
   const min = String(now.getMinutes()).padStart(2, "0");
   const syncedAt = `${dd}/${mm}/${now.getFullYear()} ${hh}:${min}`;
-  writeCloudMetaNode(syncedAt, summary);
+  writeCloudMetaNode(normProv, syncedAt, summary);
 
   return {
     ok: true,
@@ -4480,4 +5043,855 @@ export async function sincronizzaGoogleDrive(
     chats_imported: chatsImported,
     keys_imported: keysImported,
   };
+}
+
+/** Compatibilità legacy: esegue `sync`, `push` o `pull` su Google Drive. */
+export async function sincronizzaGoogleDrive(
+  action = "sync",
+  passphrase?: string | null,
+  includeKeys = false,
+) {
+  return sincronizzaCloud("google", action, passphrase, includeKeys);
+}
+
+// ============================================================================
+// 14. Workspace Multi-Provider (Google & Microsoft Graph) & Guardrail Azioni
+// ============================================================================
+
+export interface CalendarEventNode {
+  id: string;
+  provider: string;
+  summary: string;
+  start: string;
+  end: string;
+  location: string;
+  description: string;
+  html_link: string;
+  all_day: boolean;
+}
+
+export interface GoogleTaskItemNode {
+  id: string;
+  provider: string;
+  list_id: string;
+  title: string;
+  notes: string;
+  due: string;
+  completed: boolean;
+}
+
+export interface GmailSummaryNode {
+  id: string;
+  provider: string;
+  thread_id: string;
+  from: string;
+  subject: string;
+  date: string;
+  snippet: string;
+  unread: boolean;
+}
+
+export interface WorkspaceOverviewNode {
+  connected: boolean;
+  google_email: string;
+  microsoft_connected: boolean;
+  microsoft_email: string;
+  gmail_available: boolean;
+  calendar_events: CalendarEventNode[];
+  tasks: GoogleTaskItemNode[];
+  recent_emails: GmailSummaryNode[];
+  calendar_error: string | null;
+  tasks_error: string | null;
+  gmail_error: string | null;
+}
+
+export interface PendingActionNode {
+  id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface WorkspaceActionResultNode {
+  ok: boolean;
+  kind: string;
+  message: string;
+  item_id?: string;
+  html_link?: string;
+}
+
+const CALENDAR_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+const TASKS_DEFAULT_URL = "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks";
+const GMAIL_MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+const GMAIL_DRAFTS_URL = "https://gmail.googleapis.com/gmail/v1/users/me/drafts";
+const MS_GRAPH_BASE = "https://graph.microsoft.com/v1.0";
+
+async function parseGoogleWorkspaceResponseNode(res: Response, servizio: string): Promise<any> {
+  const text = await res.text().catch(() => "");
+  if (res.ok) {
+    return text.trim() ? JSON.parse(text) : {};
+  }
+  const low = text.toLowerCase();
+  if (res.status === 401 || low.includes("invalid_grant")) {
+    throw new Error(`Sessione Google scaduta per ${servizio}: ricollega Google da ☰ → Memoria & Backup.`);
+  }
+  if (res.status === 403 && (low.includes("insufficient") || low.includes("scope") || low.includes("permission"))) {
+    throw new Error(`Permessi mancanti per ${servizio}. Ricollega Google da ☰ → Memoria & Backup.`);
+  }
+  if (res.status === 403 && low.includes("accessnotconfigured")) {
+    throw new Error(`API ${servizio} non ancora abilitata su Google Cloud Console.`);
+  }
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: string } };
+    if (parsed.error?.message) throw new Error(`Errore ${servizio}: ${parsed.error.message}`);
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith("Errore ")) throw e;
+  }
+  throw new Error(`Errore ${servizio} (HTTP ${res.status}).`);
+}
+
+async function parseMsGraphResponseNode(res: Response, servizio: string): Promise<any> {
+  const text = await res.text().catch(() => "");
+  if (res.ok) {
+    return text.trim() ? JSON.parse(text) : {};
+  }
+  if (res.status === 401) {
+    throw new Error(`Sessione Microsoft scaduta per ${servizio}: ricollega Microsoft da ☰ → Memoria & Backup.`);
+  }
+  if (res.status === 403) {
+    throw new Error(`Permessi Microsoft Graph mancanti per ${servizio}. Ricollega Microsoft.`);
+  }
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: string } };
+    if (parsed.error?.message) throw new Error(`Errore ${servizio}: ${parsed.error.message}`);
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith("Errore ")) throw e;
+  }
+  throw new Error(`Errore ${servizio} (HTTP ${res.status}).`);
+}
+
+function formatMsGraphIsoUtcNode(raw: string, allDay: boolean): string {
+  const clean = String(raw || "").trim();
+  if (!clean) return "";
+  if (allDay) return clean.slice(0, 10);
+  const noFrac = clean.split(".")[0] || clean;
+  return noFrac.endsWith("Z") || noFrac.includes("+") ? noFrac : `${noFrac}Z`;
+}
+
+function buildCalendarStartEndNode(startRaw: string, endRaw: string) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(startRaw)) {
+    const d = new Date(`${startRaw}T00:00:00Z`);
+    if (Number.isNaN(d.getTime())) throw new Error(`Data non valida ('${startRaw}').`);
+    const nextDay = new Date(d.getTime() + 86_400_000).toISOString().slice(0, 10);
+    return {
+      start: { date: startRaw },
+      end: { date: endRaw || nextDay },
+    };
+  }
+  const sd = new Date(startRaw);
+  if (Number.isNaN(sd.getTime())) {
+    throw new Error(`Formato data/ora non valido ('${startRaw}'): usa ISO 8601.`);
+  }
+  const ed = endRaw ? new Date(endRaw) : new Date(sd.getTime() + 3_600_000);
+  if (Number.isNaN(ed.getTime())) {
+    throw new Error(`Formato fine evento non valido ('${endRaw}').`);
+  }
+  return {
+    start: { dateTime: sd.toISOString() },
+    end: { dateTime: ed.toISOString() },
+  };
+}
+
+function buildMsCalendarStartEndNode(startRaw: string, endRaw: string) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(startRaw)) {
+    const d = new Date(`${startRaw}T00:00:00Z`);
+    if (Number.isNaN(d.getTime())) throw new Error(`Data non valida ('${startRaw}').`);
+    const nextDay = new Date(d.getTime() + 86_400_000).toISOString().slice(0, 10);
+    return {
+      start: { dateTime: `${startRaw}T00:00:00`, timeZone: "UTC" },
+      end: { dateTime: `${endRaw || nextDay}T00:00:00`, timeZone: "UTC" },
+      isAllDay: true,
+    };
+  }
+  const sd = new Date(startRaw);
+  if (Number.isNaN(sd.getTime())) {
+    throw new Error(`Formato data/ora non valido ('${startRaw}'): usa ISO 8601.`);
+  }
+  const ed = endRaw ? new Date(endRaw) : new Date(sd.getTime() + 3_600_000);
+  if (Number.isNaN(ed.getTime())) {
+    throw new Error(`Formato fine evento non valido ('${endRaw}').`);
+  }
+  return {
+    start: { dateTime: sd.toISOString().slice(0, 19), timeZone: "UTC" },
+    end: { dateTime: ed.toISOString().slice(0, 19), timeZone: "UTC" },
+    isAllDay: false,
+  };
+}
+
+function mapCalendarEventNode(item: any): CalendarEventNode {
+  const startDt = String(item?.start?.dateTime || "");
+  const startDate = String(item?.start?.date || "");
+  const endDt = String(item?.end?.dateTime || "");
+  const endDate = String(item?.end?.date || "");
+  return {
+    id: String(item?.id || ""),
+    provider: "google",
+    summary: String(item?.summary || "(Senza titolo)"),
+    start: startDt || startDate,
+    end: endDt || endDate,
+    location: String(item?.location || ""),
+    description: String(item?.description || ""),
+    html_link: String(item?.htmlLink || ""),
+    all_day: !startDt && Boolean(startDate),
+  };
+}
+
+function mapMsCalendarEventNode(item: any): CalendarEventNode {
+  const allDay = Boolean(item?.isAllDay);
+  return {
+    id: String(item?.id || ""),
+    provider: "microsoft",
+    summary: String(item?.subject || "(Senza titolo)").trim() || "(Senza titolo)",
+    start: formatMsGraphIsoUtcNode(String(item?.start?.dateTime || ""), allDay),
+    end: formatMsGraphIsoUtcNode(String(item?.end?.dateTime || ""), allDay),
+    location: String(item?.location?.displayName || ""),
+    description: String(item?.bodyPreview || ""),
+    html_link: String(item?.webLink || ""),
+    all_day: allDay,
+  };
+}
+
+async function listCalendarEventsNode(token: string, daysAhead = 7, maxResults = 15): Promise<CalendarEventNode[]> {
+  const now = new Date();
+  const max = new Date(now.getTime() + daysAhead * 86_400_000);
+  const qs = new URLSearchParams({
+    singleEvents: "true",
+    orderBy: "startTime",
+    timeMin: now.toISOString(),
+    timeMax: max.toISOString(),
+    maxResults: String(maxResults),
+  });
+  const res = await fetch(`${CALENDAR_EVENTS_URL}?${qs.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const val = await parseGoogleWorkspaceResponseNode(res, "Google Calendar");
+  return Array.isArray(val.items) ? val.items.map(mapCalendarEventNode) : [];
+}
+
+async function listMsCalendarEventsNode(token: string, daysAhead = 7, maxResults = 15): Promise<CalendarEventNode[]> {
+  const now = new Date();
+  const max = new Date(now.getTime() + daysAhead * 86_400_000);
+  const url = `${MS_GRAPH_BASE}/me/calendarView?startDateTime=${encodeURIComponent(now.toISOString())}&endDateTime=${encodeURIComponent(max.toISOString())}&$top=${maxResults}&$orderby=start/dateTime`;
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Prefer: 'outlook.timezone="UTC"',
+    },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const val = await parseMsGraphResponseNode(res, "Calendario Microsoft");
+  return Array.isArray(val.value) ? val.value.map(mapMsCalendarEventNode) : [];
+}
+
+async function listGoogleTasksNode(token: string, showCompleted = false): Promise<GoogleTaskItemNode[]> {
+  const qs = new URLSearchParams({
+    showCompleted: String(showCompleted),
+    showHidden: String(showCompleted),
+    maxResults: "30",
+  });
+  const res = await fetch(`${TASKS_DEFAULT_URL}?${qs.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const val = await parseGoogleWorkspaceResponseNode(res, "Google Tasks");
+  const items = Array.isArray(val.items) ? val.items : [];
+  return items.map((t: any) => ({
+    id: String(t?.id || ""),
+    provider: "google",
+    list_id: "@default",
+    title: String(t?.title || "(Senza titolo)"),
+    notes: String(t?.notes || ""),
+    due: String(t?.due || ""),
+    completed: String(t?.status || "").toLowerCase() === "completed",
+  }));
+}
+
+async function getMsDefaultTodoListIdNode(token: string): Promise<string> {
+  const res = await fetch(`${MS_GRAPH_BASE}/me/todo/lists`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const val = await parseMsGraphResponseNode(res, "Microsoft To Do");
+  const lists: any[] = Array.isArray(val.value) ? val.value : [];
+  const chosen =
+    lists.find((l) => String(l?.wellknownListName || "").toLowerCase() === "defaultlist") || lists[0];
+  const id = String(chosen?.id || "").trim();
+  if (!id) throw new Error("Nessun elenco Microsoft To Do trovato.");
+  return id;
+}
+
+async function listMsTasksNode(token: string, showCompleted = false): Promise<GoogleTaskItemNode[]> {
+  const listId = await getMsDefaultTodoListIdNode(token);
+  let url = `${MS_GRAPH_BASE}/me/todo/lists/${encodeURIComponent(listId)}/tasks?$top=30`;
+  if (!showCompleted) {
+    url += "&$filter=status%20ne%20%27completed%27";
+  }
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const val = await parseMsGraphResponseNode(res, "Microsoft To Do");
+  const items = Array.isArray(val.value) ? val.value : [];
+  return items.map((t: any) => ({
+    id: String(t?.id || ""),
+    provider: "microsoft",
+    list_id: listId,
+    title: String(t?.title || "(Senza titolo)"),
+    notes: String(t?.body?.content || ""),
+    due: formatMsGraphIsoUtcNode(String(t?.dueDateTime?.dateTime || ""), false),
+    completed: String(t?.status || "").toLowerCase() === "completed",
+  }));
+}
+
+async function listGmailMessagesNode(token: string, query = "", maxResults = 8): Promise<GmailSummaryNode[]> {
+  const qs = new URLSearchParams({ maxResults: String(maxResults) });
+  if (query.trim()) qs.set("q", query.trim());
+  const res = await fetch(`${GMAIL_MESSAGES_URL}?${qs.toString()}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const listVal = await parseGoogleWorkspaceResponseNode(res, "Gmail");
+  const ids: string[] = Array.isArray(listVal.messages)
+    ? listVal.messages.map((m: any) => String(m?.id || "")).filter(Boolean)
+    : [];
+  const results: GmailSummaryNode[] = [];
+  for (const id of ids) {
+    const msgRes = await fetch(
+      `${GMAIL_MESSAGES_URL}/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(20_000),
+      },
+    );
+    const m = await parseGoogleWorkspaceResponseNode(msgRes, "Gmail");
+    const hdrs: Array<{ name?: string; value?: string }> = Array.isArray(m?.payload?.headers) ? m.payload.headers : [];
+    const findHdr = (n: string) =>
+      String(hdrs.find((h) => String(h?.name || "").toLowerCase() === n.toLowerCase())?.value || "").trim();
+    const labels: string[] = Array.isArray(m?.labelIds) ? m.labelIds : [];
+    results.push({
+      id: String(m?.id || id),
+      provider: "google",
+      thread_id: String(m?.threadId || ""),
+      from: findHdr("From"),
+      subject: findHdr("Subject") || "(Senza oggetto)",
+      date: findHdr("Date"),
+      snippet: String(m?.snippet || ""),
+      unread: labels.includes("UNREAD"),
+    });
+  }
+  return results;
+}
+
+async function listMsEmailsNode(token: string, query = "", maxResults = 8): Promise<GmailSummaryNode[]> {
+  const fetchLimit = query.trim() ? 20 : maxResults;
+  const url = `${MS_GRAPH_BASE}/me/mailFolders/inbox/messages?$top=${fetchLimit}&$select=id,subject,from,receivedDateTime,bodyPreview,isRead&$orderby=receivedDateTime%20desc`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const val = await parseMsGraphResponseNode(res, "Outlook Mail");
+  const items: any[] = Array.isArray(val.value) ? val.value : [];
+  const cleanQ = query.trim().toLowerCase();
+  const mapped: GmailSummaryNode[] = items.map((m) => {
+    const name = String(m?.from?.emailAddress?.name || "").trim();
+    const address = String(m?.from?.emailAddress?.address || "").trim();
+    const from = name && address && name !== address ? `${name} <${address}>` : name || address;
+    return {
+      id: String(m?.id || ""),
+      provider: "microsoft",
+      thread_id: String(m?.conversationId || ""),
+      from,
+      subject: String(m?.subject || "").trim() || "(Senza oggetto)",
+      date: String(m?.receivedDateTime || ""),
+      snippet: String(m?.bodyPreview || ""),
+      unread: !Boolean(m?.isRead ?? true),
+    };
+  });
+  return mapped
+    .filter((m) => {
+      if (!cleanQ) return true;
+      if (cleanQ.includes("unread")) return m.unread;
+      return (
+        m.subject.toLowerCase().includes(cleanQ) ||
+        m.from.toLowerCase().includes(cleanQ) ||
+        m.snippet.toLowerCase().includes(cleanQ)
+      );
+    })
+    .slice(0, maxResults);
+}
+
+function parsePendingWorkspaceActionNode(tipo: string, arg: string): PendingActionNode | null {
+  if (!arg.trim()) return null;
+  let payload: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(arg);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const id = `act-${crypto.randomUUID()}`;
+  if (tipo === "CALENDARIO_CREA") {
+    const summary = String(payload.summary || "").trim();
+    const start = String(payload.start || "").trim();
+    if (!summary || !start) return null;
+    const loc = String(payload.location || "").trim();
+    return {
+      id,
+      kind: "calendar_create",
+      title: "Creare evento su Calendario?",
+      summary: `Evento: "${summary}" · Inizio: ${start}${loc ? ` · Luogo: ${loc}` : ""}`,
+      payload,
+    };
+  }
+  if (tipo === "CALENDARIO_MODIFICA") {
+    const eventId = String(payload.event_id || payload.id || "").trim();
+    if (!eventId) return null;
+    const label = String(payload.summary || eventId);
+    const start = String(payload.start || "").trim();
+    return {
+      id,
+      kind: "calendar_update",
+      title: "Modificare evento su Calendario?",
+      summary: start ? `Aggiornare "${label}" · Nuovo orario: ${start}` : `Aggiornare evento "${label}"`,
+      payload,
+    };
+  }
+  if (tipo === "ATTIVITA_CREA") {
+    const title = String(payload.title || "").trim();
+    if (!title) return null;
+    const due = String(payload.due || "").trim();
+    return {
+      id,
+      kind: "task_create",
+      title: "Aggiungere attività?",
+      summary: due ? `Nuova attività: "${title}" · Scadenza: ${due}` : `Nuova attività: "${title}"`,
+      payload,
+    };
+  }
+  if (tipo === "ATTIVITA_COMPLETA") {
+    const taskId = String(payload.task_id || payload.id || "").trim();
+    if (!taskId) return null;
+    const title = String(payload.title || taskId);
+    return {
+      id,
+      kind: "task_complete",
+      title: "Segnare completata l'attività?",
+      summary: `Attività: "${title}"`,
+      payload,
+    };
+  }
+  if (tipo === "GMAIL_BOZZA" || tipo === "MAIL_BOZZA") {
+    const to = String(payload.to || "").trim();
+    const subject = String(payload.subject || "").trim();
+    if (!to || !subject) return null;
+    return {
+      id,
+      kind: "gmail_draft",
+      title: "Salvare bozza email?",
+      summary: `A: ${to} · Oggetto: "${subject}"`,
+      payload,
+    };
+  }
+  return null;
+}
+
+/** Restituisce eventi calendario, attività e ultime email da Google e/o Microsoft. */
+export async function ottieniPanoramicaWorkspace(): Promise<WorkspaceOverviewNode> {
+  const status = ottieniStatoCloudSync();
+  if (!status.connected && !status.microsoft_connected) {
+    return {
+      connected: false,
+      google_email: status.google_email,
+      microsoft_connected: false,
+      microsoft_email: status.microsoft_email,
+      gmail_available: false,
+      calendar_events: [],
+      tasks: [],
+      recent_emails: [],
+      calendar_error: null,
+      tasks_error: null,
+      gmail_error: null,
+    };
+  }
+
+  const calendarEvents: CalendarEventNode[] = [];
+  const tasks: GoogleTaskItemNode[] = [];
+  const recentEmails: GmailSummaryNode[] = [];
+  const calErrs: string[] = [];
+  const taskErrs: string[] = [];
+  const mailErrs: string[] = [];
+
+  if (status.connected) {
+    try {
+      const token = await exchangeGoogleRefreshTokenNode(loadVaultSecretsNode());
+      const jobs: Array<Promise<unknown>> = [
+        listCalendarEventsNode(token, 7, 15),
+        listGoogleTasksNode(token, false),
+      ];
+      if (status.google_gmail_enabled) {
+        jobs.push(listGmailMessagesNode(token, "", 8));
+      }
+      const res = await Promise.allSettled(jobs);
+      if (res[0].status === "fulfilled") calendarEvents.push(...(res[0].value as CalendarEventNode[]));
+      else calErrs.push(String((res[0].reason as Error)?.message || res[0].reason));
+      if (res[1].status === "fulfilled") tasks.push(...(res[1].value as GoogleTaskItemNode[]));
+      else taskErrs.push(String((res[1].reason as Error)?.message || res[1].reason));
+      if (res[2]) {
+        if (res[2].status === "fulfilled") recentEmails.push(...(res[2].value as GmailSummaryNode[]));
+        else mailErrs.push(String((res[2].reason as Error)?.message || res[2].reason));
+      }
+    } catch (err) {
+      calErrs.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (status.microsoft_connected) {
+    try {
+      const msToken = await getMicrosoftAccessTokenNode();
+      const [msCal, msTask, msMail] = await Promise.allSettled([
+        listMsCalendarEventsNode(msToken, 7, 15),
+        listMsTasksNode(msToken, false),
+        listMsEmailsNode(msToken, "", 8),
+      ]);
+      if (msCal.status === "fulfilled") calendarEvents.push(...msCal.value);
+      else calErrs.push(String((msCal.reason as Error)?.message || msCal.reason));
+      if (msTask.status === "fulfilled") tasks.push(...msTask.value);
+      else taskErrs.push(String((msTask.reason as Error)?.message || msTask.reason));
+      if (msMail.status === "fulfilled") recentEmails.push(...msMail.value);
+      else mailErrs.push(String((msMail.reason as Error)?.message || msMail.reason));
+    } catch (err) {
+      calErrs.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  calendarEvents.sort((a, b) => a.start.localeCompare(b.start));
+
+  const gmailAvailable = Boolean(status.google_gmail_enabled || status.microsoft_connected);
+  if (status.connected && !gmailAvailable && mailErrs.length === 0) {
+    mailErrs.push(
+      "Gmail richiede Client ID personale in Avanzate (Strada A). Collega Microsoft per usare Outlook Email con 1 clic.",
+    );
+  }
+
+  return {
+    connected: status.connected,
+    google_email: status.google_email,
+    microsoft_connected: status.microsoft_connected,
+    microsoft_email: status.microsoft_email,
+    gmail_available: gmailAvailable,
+    calendar_events: calendarEvents,
+    tasks,
+    recent_emails: recentEmails,
+    calendar_error: calErrs.length > 0 ? calErrs.join(" · ") : null,
+    tasks_error: taskErrs.length > 0 ? taskErrs.join(" · ") : null,
+    gmail_error: mailErrs.length > 0 ? mailErrs.join(" · ") : null,
+  };
+}
+
+/** Esegue una scrittura Workspace (Google o Microsoft) previa conferma dell'utente. */
+export async function eseguiAzioneWorkspace(action: PendingActionNode): Promise<WorkspaceActionResultNode> {
+  const status = ottieniStatoCloudSync();
+  const p = action?.payload || {};
+  const requestedProv = String(p.provider || "").trim().toLowerCase();
+
+  let targetProv: "google" | "microsoft";
+  if (requestedProv === "microsoft") {
+    if (!status.microsoft_connected) throw new Error("Account Microsoft non collegato in ☰ → Memoria & Backup.");
+    targetProv = "microsoft";
+  } else if (requestedProv === "google") {
+    if (!status.connected) throw new Error("Account Google non collegato in ☰ → Memoria & Backup.");
+    targetProv = "google";
+  } else if (action.kind === "gmail_draft") {
+    if (status.microsoft_connected && !status.google_gmail_enabled) targetProv = "microsoft";
+    else if (status.google_gmail_enabled) targetProv = "google";
+    else if (status.microsoft_connected) targetProv = "microsoft";
+    else {
+      throw new Error(
+        "Per salvare bozze email collega Microsoft (1 clic) oppure configura Gmail BYO in Avanzate.",
+      );
+    }
+  } else if (status.connected) {
+    targetProv = "google";
+  } else if (status.microsoft_connected) {
+    targetProv = "microsoft";
+  } else {
+    throw new Error("Nessun account Google o Microsoft collegato in ☰ → Memoria & Backup.");
+  }
+
+  if (targetProv === "microsoft") {
+    const msToken = await getMicrosoftAccessTokenNode();
+    if (action.kind === "calendar_create") {
+      const summary = String(p.summary || "").trim();
+      const startRaw = String(p.start || "").trim();
+      const endRaw = String(p.end || "").trim();
+      if (!summary || !startRaw) throw new Error("Titolo e inizio evento obbligatori.");
+      const { start, end, isAllDay } = buildMsCalendarStartEndNode(startRaw, endRaw);
+      const body: Record<string, unknown> = { subject: summary, start, end, isAllDay };
+      if (String(p.location || "").trim()) body.location = { displayName: String(p.location).trim() };
+      if (String(p.description || "").trim()) body.body = { contentType: "Text", content: String(p.description).trim() };
+      const res = await fetch(`${MS_GRAPH_BASE}/me/events`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${msToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const ev = mapMsCalendarEventNode(await parseMsGraphResponseNode(res, "Calendario Microsoft"));
+      return {
+        ok: true,
+        kind: action.kind,
+        message: `Evento '${ev.summary}' creato su Calendario Microsoft.`,
+        item_id: ev.id,
+        html_link: ev.html_link || undefined,
+      };
+    }
+    if (action.kind === "calendar_update") {
+      const eventId = String(p.event_id || p.id || "").trim();
+      if (!eventId) throw new Error("ID evento mancante.");
+      const body: Record<string, unknown> = {};
+      if (String(p.summary || "").trim()) body.subject = String(p.summary).trim();
+      if (String(p.location || "").trim()) body.location = { displayName: String(p.location).trim() };
+      if (String(p.description || "").trim()) body.body = { contentType: "Text", content: String(p.description).trim() };
+      if (String(p.start || "").trim()) {
+        const { start, end, isAllDay } = buildMsCalendarStartEndNode(String(p.start).trim(), String(p.end || "").trim());
+        body.start = start;
+        body.isAllDay = isAllDay;
+        if (String(p.end || "").trim()) body.end = end;
+      }
+      const res = await fetch(`${MS_GRAPH_BASE}/me/events/${encodeURIComponent(eventId)}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${msToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const ev = mapMsCalendarEventNode(await parseMsGraphResponseNode(res, "Calendario Microsoft"));
+      return {
+        ok: true,
+        kind: action.kind,
+        message: `Evento '${ev.summary}' aggiornato su Calendario Microsoft.`,
+        item_id: ev.id,
+        html_link: ev.html_link || undefined,
+      };
+    }
+    if (action.kind === "task_create") {
+      const title = String(p.title || "").trim();
+      if (!title) throw new Error("Titolo attività obbligatorio.");
+      const listId = await getMsDefaultTodoListIdNode(msToken);
+      const body: Record<string, unknown> = { title };
+      if (String(p.notes || "").trim()) body.body = { content: String(p.notes).trim(), contentType: "text" };
+      const dueRaw = String(p.due || "").trim();
+      if (dueRaw) {
+        const isoDue = /^\d{4}-\d{2}-\d{2}$/.test(dueRaw) ? `${dueRaw}T00:00:00.000Z` : dueRaw;
+        body.dueDateTime = { dateTime: isoDue, timeZone: "UTC" };
+      }
+      const res = await fetch(`${MS_GRAPH_BASE}/me/todo/lists/${encodeURIComponent(listId)}/tasks`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${msToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const val = await parseMsGraphResponseNode(res, "Microsoft To Do");
+      return {
+        ok: true,
+        kind: action.kind,
+        message: `Attività '${String(val.title || title)}' aggiunta a Microsoft To Do.`,
+        item_id: String(val.id || ""),
+      };
+    }
+    if (action.kind === "task_complete") {
+      const taskId = String(p.task_id || p.id || "").trim();
+      if (!taskId) throw new Error("ID attività mancante.");
+      const rawList = String(p.list_id || "").trim();
+      const listId = rawList && rawList !== "@default" ? rawList : await getMsDefaultTodoListIdNode(msToken);
+      const completed = p.completed === undefined ? true : Boolean(p.completed);
+      const res = await fetch(
+        `${MS_GRAPH_BASE}/me/todo/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(taskId)}`,
+        {
+          method: "PATCH",
+          headers: { Authorization: `Bearer ${msToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ status: completed ? "completed" : "notStarted" }),
+          signal: AbortSignal.timeout(20_000),
+        },
+      );
+      const val = await parseMsGraphResponseNode(res, "Microsoft To Do");
+      return {
+        ok: true,
+        kind: action.kind,
+        message: completed
+          ? `Attività '${String(val.title || taskId)}' completata su Microsoft To Do.`
+          : `Attività '${String(val.title || taskId)}' riaperta su Microsoft To Do.`,
+        item_id: String(val.id || taskId),
+      };
+    }
+    if (action.kind === "gmail_draft") {
+      const to = String(p.to || "").trim();
+      const subject = String(p.subject || "").trim();
+      const bodyText = String(p.body || "").trim();
+      if (!to || !subject) throw new Error("Destinatario e oggetto obbligatori per la bozza Outlook.");
+      const res = await fetch(`${MS_GRAPH_BASE}/me/messages`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${msToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject,
+          body: { contentType: "Text", content: bodyText },
+          toRecipients: [{ emailAddress: { address: to } }],
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const val = await parseMsGraphResponseNode(res, "Outlook Mail");
+      return {
+        ok: true,
+        kind: action.kind,
+        message: `Bozza Outlook '${subject}' salvata nelle Bozze (nessun invio automatico).`,
+        item_id: String(val.id || ""),
+      };
+    }
+    throw new Error(`Tipo di azione Workspace non supportato: ${action.kind}`);
+  }
+
+  if (action.kind === "gmail_draft" && !status.google_gmail_enabled) {
+    throw new Error("Gmail OAuth richiede un Client ID personale nella sezione Avanzate.");
+  }
+
+  const token = await exchangeGoogleRefreshTokenNode(loadVaultSecretsNode());
+  if (action.kind === "calendar_create") {
+    const summary = String(p.summary || "").trim();
+    const startRaw = String(p.start || "").trim();
+    const endRaw = String(p.end || "").trim();
+    if (!summary || !startRaw) throw new Error("Titolo e inizio evento obbligatori.");
+    const { start, end } = buildCalendarStartEndNode(startRaw, endRaw);
+    const body: Record<string, unknown> = { summary, start, end };
+    if (String(p.location || "").trim()) body.location = String(p.location).trim();
+    if (String(p.description || "").trim()) body.description = String(p.description).trim();
+    const res = await fetch(CALENDAR_EVENTS_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const ev = mapCalendarEventNode(await parseGoogleWorkspaceResponseNode(res, "Google Calendar"));
+    return {
+      ok: true,
+      kind: action.kind,
+      message: `Evento '${ev.summary}' creato su Google Calendar.`,
+      item_id: ev.id,
+      html_link: ev.html_link || undefined,
+    };
+  }
+
+  if (action.kind === "calendar_update") {
+    const eventId = String(p.event_id || p.id || "").trim();
+    if (!eventId) throw new Error("ID evento mancante.");
+    const body: Record<string, unknown> = {};
+    if (String(p.summary || "").trim()) body.summary = String(p.summary).trim();
+    if (String(p.location || "").trim()) body.location = String(p.location).trim();
+    if (String(p.description || "").trim()) body.description = String(p.description).trim();
+    if (String(p.start || "").trim()) {
+      const { start, end } = buildCalendarStartEndNode(String(p.start).trim(), String(p.end || "").trim());
+      body.start = start;
+      if (String(p.end || "").trim()) body.end = end;
+    }
+    const res = await fetch(`${CALENDAR_EVENTS_URL}/${encodeURIComponent(eventId)}`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const ev = mapCalendarEventNode(await parseGoogleWorkspaceResponseNode(res, "Google Calendar"));
+    return {
+      ok: true,
+      kind: action.kind,
+      message: `Evento '${ev.summary}' aggiornato su Google Calendar.`,
+      item_id: ev.id,
+      html_link: ev.html_link || undefined,
+    };
+  }
+
+  if (action.kind === "task_create") {
+    const title = String(p.title || "").trim();
+    if (!title) throw new Error("Titolo attività obbligatorio.");
+    const body: Record<string, unknown> = { title };
+    if (String(p.notes || "").trim()) body.notes = String(p.notes).trim();
+    const dueRaw = String(p.due || "").trim();
+    if (dueRaw) {
+      body.due = /^\d{4}-\d{2}-\d{2}$/.test(dueRaw) ? `${dueRaw}T00:00:00.000Z` : dueRaw;
+    }
+    const res = await fetch(TASKS_DEFAULT_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const val = await parseGoogleWorkspaceResponseNode(res, "Google Tasks");
+    return {
+      ok: true,
+      kind: action.kind,
+      message: `Attività '${String(val.title || title)}' aggiunta a Google Tasks.`,
+      item_id: String(val.id || ""),
+    };
+  }
+
+  if (action.kind === "task_complete") {
+    const taskId = String(p.task_id || p.id || "").trim();
+    const listId = String(p.list_id || "@default").trim() || "@default";
+    const completed = p.completed === undefined ? true : Boolean(p.completed);
+    if (!taskId) throw new Error("ID attività mancante.");
+    const res = await fetch(
+      `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(taskId)}`,
+      {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(completed ? { status: "completed" } : { status: "needsAction", completed: null }),
+        signal: AbortSignal.timeout(20_000),
+      },
+    );
+    const val = await parseGoogleWorkspaceResponseNode(res, "Google Tasks");
+    return {
+      ok: true,
+      kind: action.kind,
+      message: completed
+        ? `Attività '${String(val.title || taskId)}' completata su Google Tasks.`
+        : `Attività '${String(val.title || taskId)}' riaperta su Google Tasks.`,
+      item_id: String(val.id || taskId),
+    };
+  }
+
+  if (action.kind === "gmail_draft") {
+    const to = String(p.to || "").trim();
+    const subject = String(p.subject || "").trim();
+    const bodyText = String(p.body || "").trim();
+    if (!to || !subject) throw new Error("Destinatario e oggetto obbligatori per la bozza Gmail.");
+    const encodedSubj = `=?UTF-8?B?${Buffer.from(subject, "utf8").toString("base64")}?=`;
+    const mime =
+      `To: ${to}\r\nSubject: ${encodedSubj}\r\nMIME-Version: 1.0\r\n` +
+      `Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${bodyText}`;
+    const raw = Buffer.from(mime, "utf8").toString("base64url");
+    const res = await fetch(GMAIL_DRAFTS_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: { raw } }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const val = await parseGoogleWorkspaceResponseNode(res, "Gmail");
+    return {
+      ok: true,
+      kind: action.kind,
+      message: `Bozza Gmail '${subject}' salvata nelle Bozze (nessun invio automatico).`,
+      item_id: String(val.id || ""),
+    };
+  }
+
+  throw new Error(`Tipo di azione Workspace non supportato: ${action.kind}`);
 }

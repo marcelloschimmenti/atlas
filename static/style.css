@@ -4342,3 +4342,536 @@ body.mode-light .device-app-cat.sys {
     grid-template-columns: 1fr;
   }
 }
+
+/* ========================================================================== */
+/* 18. Scheda Conferma Azioni Chat & Modale Google Workspace                  */
+/* ========================================================================== */
+
+.msg-action-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cyan);
+  background: rgba(0, 229, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msg-action-confirm.status-confirmed {
+  border-color: var(--green);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.msg-action-confirm.status-cancelled {
+  border-color: var(--border);
+  opacity: 0.78;
+}
+
+.msg-action-confirm.status-error {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.msg-action-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.msg-action-confirm-head strong {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  color: var(--cyan);
+  letter-spacing: 0.5px;
+}
+
+.msg-action-confirm.status-confirmed .msg-action-confirm-head strong {
+  color: var(--green);
+}
+
+.msg-action-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.msg-action-badge.ok {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.msg-action-badge.cancelled {
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--text-dim);
+}
+
+.msg-action-badge.err {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.msg-action-confirm-summary,
+.msg-action-confirm-result {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.msg-action-confirm-result {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+
+.msg-action-confirm-btns {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+
+.workspace-modal-card {
+  max-width: 660px;
+  max-height: 86vh;
+  overflow: hidden;
+}
+
+.workspace-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.workspace-disconnected-box {
+  background: rgba(6, 16, 30, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workspace-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.workspace-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workspace-tab-btn.active {
+  background: rgba(0, 229, 255, 0.16);
+  border-color: var(--cyan);
+  color: var(--cyan);
+  font-weight: 700;
+}
+
+.workspace-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workspace-form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workspace-form-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.workspace-tab-pane input {
+  flex: 1 1 150px;
+  min-width: 0;
+  background: rgba(4, 11, 19, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.workspace-tab-pane input:focus {
+  border-color: var(--cyan);
+}
+
+.workspace-inline-err {
+  font-size: 0.8rem;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
+
+.workspace-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.workspace-item-card {
+  background: rgba(4, 10, 20, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workspace-item-card.unread {
+  border-color: var(--cyan);
+}
+
+.workspace-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.workspace-item-head strong {
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.workspace-item-time {
+  font-size: 0.74rem;
+  color: var(--cyan);
+}
+
+.workspace-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--text-dim);
+  flex-wrap: wrap;
+}
+
+.workspace-unread-pill {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(0, 229, 255, 0.16);
+  color: var(--cyan);
+}
+
+.workspace-mail-snippet {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.workspace-task-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.workspace-task-row.done .workspace-task-info strong {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.workspace-task-check {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.workspace-task-check.checked {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.workspace-task-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.workspace-task-info small {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+
+body.mode-light .msg-action-confirm {
+  background: rgba(2, 132, 199, 0.06);
+}
+
+body.mode-light .msg-action-badge.ok {
+  color: #059669;
+}
+
+body.mode-light .msg-action-badge.err,
+body.mode-light .workspace-inline-err {
+  color: #b91c1c;
+}
+
+body.mode-light .workspace-disconnected-box {
+  background: rgba(248, 250, 252, 0.92);
+}
+
+body.mode-light .workspace-tab-pane input,
+body.mode-light .workspace-item-card {
+  background: #ffffff;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body.mode-light .workspace-tab-btn.active {
+  background: rgba(2, 132, 199, 0.12);
+}
+
+/* ========================================================================== */
+/* 19. Card SSO Cloud Multi-Provider (Google / Microsoft) & Avanzate          */
+/* ========================================================================== */
+
+.cloud-providers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cloud-provider-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(6, 16, 30, 0.62);
+}
+
+.cloud-provider-card.is-connected {
+  border-color: var(--cyan);
+  background: rgba(0, 229, 255, 0.06);
+}
+
+.cloud-provider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cloud-provider-id {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.cloud-provider-id strong {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.cloud-provider-caps {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.cloud-provider-ico,
+.cloud-sso-ico {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.cloud-provider-body,
+.cloud-provider-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cloud-provider-actions {
+  flex-direction: row;
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+
+.cloud-sso-btn {
+  flex: 1 1 150px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  font-family: var(--font-body);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.12s, box-shadow 0.15s, opacity 0.15s;
+}
+
+.cloud-sso-btn--microsoft {
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.cloud-sso-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(0, 229, 255, 0.18);
+}
+
+.cloud-sso-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cloud-tv-btn {
+  flex-shrink: 0;
+}
+
+.cloud-advanced-details {
+  margin-top: 2px;
+}
+
+.cloud-pass-saved-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-advanced-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workspace-account-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workspace-provider-select {
+  background: rgba(4, 11, 19, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-family: var(--font-body);
+  font-size: 0.74rem;
+  outline: none;
+}
+
+.workspace-item-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.workspace-provider-badge {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.workspace-provider-badge.google {
+  background: rgba(66, 133, 244, 0.16);
+  border-color: rgba(66, 133, 244, 0.45);
+  color: #93c5fd;
+}
+
+.workspace-provider-badge.ms {
+  background: rgba(0, 164, 239, 0.16);
+  border-color: rgba(0, 164, 239, 0.45);
+  color: #7dd3fc;
+}
+
+body.mode-light .cloud-provider-card {
+  background: rgba(248, 250, 252, 0.94);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body.mode-light .cloud-provider-card.is-connected {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: var(--cyan);
+}
+
+body.mode-light .cloud-sso-btn--google {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.22);
+}
+
+body.mode-light .cloud-sso-btn--microsoft {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+body.mode-light .workspace-provider-select {
+  background: #ffffff;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .workspace-provider-badge.google {
+  color: #1d4ed8;
+}
+
+body.mode-light .workspace-provider-badge.ms {
+  color: #0369a1;
+}
+
+@media (max-width: 640px) {
+  .cloud-providers-grid {
+    grid-template-columns: 1fr;
+  }
+}

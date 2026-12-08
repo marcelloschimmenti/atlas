@@ -25,12 +25,15 @@ import type {
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
+  PendingAction,
   StorageStatus,
   StreamEvent,
   SystemStats,
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WorkspaceActionResult,
+  WorkspaceOverview,
 } from "./types";
 
 // ============================================================================
@@ -160,16 +163,39 @@ export class TauriTransport implements AtlasTransport {
     return invoke("configure_google_oauth", { clientId, clientSecret });
   }
 
+  async configureCloudOAuth(
+    provider: "google" | "microsoft",
+    clientId: string,
+    clientSecret: string | null = null,
+  ): Promise<CloudSyncStatus> {
+    return invoke("configure_cloud_oauth", { provider, clientId, clientSecret });
+  }
+
   async startGoogleAuth(flow: "pkce" | "device"): Promise<GoogleAuthStartResponse> {
     return invoke("start_google_auth", { flow });
+  }
+
+  async startCloudAuth(
+    provider: "google" | "microsoft",
+    flow: "pkce" | "device",
+  ): Promise<GoogleAuthStartResponse> {
+    return invoke("start_cloud_auth", { provider, flow });
   }
 
   async cancelGoogleAuth(): Promise<boolean> {
     return invoke("cancel_google_auth");
   }
 
+  async cancelCloudAuth(): Promise<boolean> {
+    return invoke("cancel_cloud_auth");
+  }
+
   async disconnectGoogle(): Promise<CloudSyncStatus> {
     return invoke("disconnect_google");
+  }
+
+  async disconnectCloud(provider: "google" | "microsoft"): Promise<CloudSyncStatus> {
+    return invoke("disconnect_cloud", { provider });
   }
 
   async syncGoogleDrive(
@@ -178,6 +204,30 @@ export class TauriTransport implements AtlasTransport {
     includeKeys: boolean,
   ): Promise<CloudSyncActionResponse> {
     return invoke("sync_google_drive", { action, passphrase, includeKeys });
+  }
+
+  async syncCloud(
+    provider: "google" | "microsoft",
+    action: "sync" | "push" | "pull",
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncActionResponse> {
+    return invoke("sync_cloud", { provider, action, passphrase, includeKeys });
+  }
+
+  async saveCloudPassphrase(
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncStatus> {
+    return invoke("save_cloud_passphrase", { passphrase, includeKeys });
+  }
+
+  async getWorkspaceOverview(): Promise<WorkspaceOverview> {
+    return invoke("get_workspace_overview");
+  }
+
+  async executeWorkspaceAction(action: PendingAction): Promise<WorkspaceActionResult> {
+    return invoke("execute_workspace_action", { action });
   }
 
   async openExternalUrl(url: string): Promise<void> {

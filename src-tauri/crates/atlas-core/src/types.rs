@@ -250,6 +250,8 @@ pub struct StreamEvent {
     pub fonti: Option<Vec<FonteWeb>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub azione: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_action: Option<PendingAction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nome_utente: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -551,22 +553,38 @@ pub struct BackupImportResponse {
     pub keys_imported: usize,
 }
 
-/// Stato della sincronizzazione cloud con Google Drive (`appDataFolder`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Stato della sincronizzazione cloud multi-provider (Google Drive / Microsoft OneDrive).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct CloudSyncStatus {
     pub provider: String,
+    pub active_provider: String,
     pub configured: bool,
     pub has_client_secret: bool,
     pub client_id_preview: String,
     pub connected: bool,
     pub google_email: String,
+    pub google_builtin_available: bool,
+    pub google_using_custom_client: bool,
+    pub google_gmail_enabled: bool,
+    pub microsoft_builtin_available: bool,
+    pub microsoft_using_custom_client: bool,
+    pub microsoft_configured: bool,
+    pub microsoft_client_id_preview: String,
+    pub microsoft_connected: bool,
+    pub microsoft_email: String,
+    pub microsoft_last_sync_at: String,
+    pub microsoft_last_sync_summary: String,
     pub auth_in_progress: bool,
+    pub auth_provider: String,
     pub auth_flow: String,
     pub verification_url: String,
     pub user_code: String,
     pub auth_error: String,
     pub last_sync_at: String,
     pub last_sync_summary: String,
+    pub has_saved_passphrase: bool,
+    pub saved_include_keys: bool,
 }
 
 /// Risposta di avvio flusso Google OAuth (PKCE loopback o Device Flow).
@@ -590,4 +608,83 @@ pub struct CloudSyncActionResponse {
     pub facts_imported: usize,
     pub chats_imported: usize,
     pub keys_imported: usize,
+}
+
+// ============================================================================
+// 8. Tipi Workspace (Google + Microsoft Graph) & Guardrail Azioni
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CalendarEvent {
+    pub id: String,
+    pub provider: String,
+    pub summary: String,
+    pub start: String,
+    pub end: String,
+    pub location: String,
+    pub description: String,
+    pub html_link: String,
+    pub all_day: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GoogleTaskItem {
+    pub id: String,
+    pub provider: String,
+    pub list_id: String,
+    pub title: String,
+    pub notes: String,
+    pub due: String,
+    pub completed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GmailSummary {
+    pub id: String,
+    pub provider: String,
+    pub thread_id: String,
+    pub from: String,
+    pub subject: String,
+    pub date: String,
+    pub snippet: String,
+    pub unread: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WorkspaceOverview {
+    pub connected: bool,
+    pub google_email: String,
+    pub microsoft_connected: bool,
+    pub microsoft_email: String,
+    pub gmail_available: bool,
+    pub calendar_events: Vec<CalendarEvent>,
+    pub tasks: Vec<GoogleTaskItem>,
+    pub recent_emails: Vec<GmailSummary>,
+    pub calendar_error: Option<String>,
+    pub tasks_error: Option<String>,
+    pub gmail_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingAction {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceActionResult {
+    pub ok: bool,
+    pub kind: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html_link: Option<String>,
 }

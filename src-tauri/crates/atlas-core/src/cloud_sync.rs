@@ -1,9 +1,9 @@
-//! ATLAS Core - Google OAuth 2.0 & Sincronizzazione End-to-End su Google Drive
+//! ATLAS Core - OAuth 2.0 Multi-Provider (Google + Microsoft) & Sync Cloud E2EE
 //!
-//! Gestisce configurazione OAuth (Client ID + eventuale Client Secret), flussi
-//! `pkce` (loopback desktop) e `device` (OAuth 2.0 for TV/Limited Input Devices),
-//! e sincronizzazione cifrata `.atlasbak` nella cartella privata `appDataFolder`
-//! di Google Drive (`atlas-sync-v1.atlasbak`).
+//! Gestisce configurazione OAuth (Client ID predefiniti da variabili di build/ambiente
+//! oppure override BYO nel Vault cifrato), flussi `pkce` (loopback desktop/browser) e
+//! `device` (TV / dispositivi a input limitato), nonché la sincronizzazione cifrata
+//! `.atlasbak` su Google Drive (`appDataFolder`) e Microsoft OneDrive (`AppFolder`).
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Local;
@@ -11,10 +11,11 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::storage::MemoriaStore;
@@ -24,7 +25,7 @@ use crate::types::{
 use crate::vault::VaultSecrets;
 
 // ============================================================================
-// 1. Costanti Endpoint Google OAuth / Drive & Metadati
+// 1. Costanti Endpoint OAuth / Drive / OneDrive & Risoluzione Built-in
 // ============================================================================
 
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -34,12 +35,31 @@ const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo
 const GOOGLE_DRIVE_FILES_URL: &str = "https://www.googleapis.com/drive/v3/files";
 const GOOGLE_DRIVE_UPLOAD_URL: &str = "https://www.googleapis.com/upload/drive/v3/files";
 
-const GOOGLE_SCOPES: &str =
+/// Scope Google Strada A (gratuiti senza CASA audit): Drive AppData, Email, Calendar, Tasks.
+const GOOGLE_SCOPES_PKCE_STANDARD: &str =
+    "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks";
+/// Scope Google completi per Client ID BYO personale (include Gmail readonly/compose).
+const GOOGLE_SCOPES_PKCE_BYO: &str =
+    "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose";
+const GOOGLE_SCOPES_DEVICE: &str =
     "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
+
+const MS_AUTH_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
+const MS_DEVICE_CODE_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode";
+const MS_TOKEN_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+const MS_ME_URL: &str = "https://graph.microsoft.com/v1.0/me";
+const MS_ONEDRIVE_SYNC_URL: &str =
+    "https://graph.microsoft.com/v1.0/me/drive/special/approot:/atlas-sync-v1.atlasbak:/content";
+const MS_SCOPES: &str =
+    "openid profile email offline_access User.Read Files.ReadWrite.AppFolder Calendars.ReadWrite Tasks.ReadWrite Mail.Read Mail.ReadWrite";
+
 const DRIVE_SYNC_FILENAME: &str = "atlas-sync-v1.atlasbak";
 
 const META_LAST_SYNC_AT: &str = "cloud_last_sync_at";
 const META_LAST_SYNC_SUMMARY: &str = "cloud_last_sync_summary";
+const META_ACTIVE_PROVIDER: &str = "cloud_active_provider";
+const META_MS_LAST_SYNC_AT: &str = "cloud_ms_last_sync_at";
+const META_MS_LAST_SYNC_SUMMARY: &str = "cloud_ms_last_sync_summary";
 
 const OAUTH_LOOPBACK_TIMEOUT_SECS: u64 = 180;
 const HTTP_TIMEOUT_SECS: u64 = 30;
@@ -51,6 +71,7 @@ const HTTP_TIMEOUT_SECS: u64 = 30;
 #[derive(Debug, Default, Clone)]
 struct AuthProgress {
     in_progress: bool,
+    provider: String,
     flow: String,
     verification_url: String,
     user_code: String,
@@ -59,7 +80,7 @@ struct AuthProgress {
 }
 
 #[derive(Debug, Deserialize)]
-struct GoogleTokenResponse {
+struct OAuthTokenResponse {
     access_token: Option<String>,
     refresh_token: Option<String>,
     error: Option<String>,
@@ -67,9 +88,10 @@ struct GoogleTokenResponse {
 }
 
 #[derive(Debug, Deserialize)]
-struct GoogleDeviceCodeResponse {
+struct DeviceCodeResponse {
     device_code: String,
     user_code: String,
+    #[serde(alias = "verification_uri")]
     verification_url: String,
     expires_in: Option<u64>,
     interval: Option<u64>,
@@ -92,7 +114,7 @@ struct GoogleDriveFileItem {
     modified_time: Option<String>,
 }
 
-/// Servizio asincrono per autenticazione Google OAuth 2.0 e sync cifrata su Drive.
+/// Servizio asincrono per autenticazione OAuth 2.0 (Google / Microsoft) e sync cifrata.
 #[derive(Clone)]
 pub struct CloudSyncService {
     http: reqwest::Client,
@@ -100,8 +122,178 @@ pub struct CloudSyncService {
 }
 
 // ============================================================================
-// 3. Helper Puri PKCE, URL OAuth & Costruzione Multipart
+// 3. Helper Puri PKCE, Credenziali Built-in, URL OAuth & Costruzione Multipart
 // ============================================================================
+
+fn parse_dotenv_content(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = raw_key
+            .trim()
+            .strip_prefix("export ")
+            .unwrap_or(raw_key.trim())
+            .trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut val = raw_val.trim();
+        if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            val = &val[1..val.len() - 1];
+        }
+        map.entry(key.to_string())
+            .or_insert_with(|| val.to_string());
+    }
+    map
+}
+
+fn local_dotenv_map() -> &'static HashMap<String, String> {
+    static DOTENV_CACHE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    DOTENV_CACHE.get_or_init(|| {
+        #[cfg(test)]
+        {
+            HashMap::new()
+        }
+        #[cfg(not(test))]
+        {
+            let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+            if let Ok(cwd) = std::env::current_dir() {
+                candidates.push(cwd.join(".env"));
+                if let Some(parent) = cwd.parent() {
+                    candidates.push(parent.join(".env"));
+                }
+            }
+            #[cfg(debug_assertions)]
+            {
+                candidates.push(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("..")
+                        .join("..")
+                        .join("..")
+                        .join(".env"),
+                );
+            }
+
+            let mut combined = HashMap::new();
+            for path in candidates {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    for (k, v) in parse_dotenv_content(&content) {
+                        combined.entry(k).or_insert(v);
+                    }
+                }
+            }
+            combined
+        }
+    })
+}
+
+fn resolve_env_or_compile(key: &str, compile_val: Option<&'static str>) -> String {
+    if let Ok(v) = std::env::var(key) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(compiled) = compile_val.map(str::trim).filter(|s| !s.is_empty()) {
+        return compiled.to_string();
+    }
+    local_dotenv_map()
+        .get(key)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/** Credenziali Google Desktop predefinite (runtime env, compile-time CI o `.env` locale). */
+pub fn builtin_google_desktop_creds() -> (String, String) {
+    (
+        resolve_env_or_compile("ATLAS_GOOGLE_CLIENT_ID", option_env!("ATLAS_GOOGLE_CLIENT_ID")),
+        resolve_env_or_compile(
+            "ATLAS_GOOGLE_CLIENT_SECRET",
+            option_env!("ATLAS_GOOGLE_CLIENT_SECRET"),
+        ),
+    )
+}
+
+/** Credenziali opzionali Google TV / Limited Input predefinite per Smart TV / Fire TV. */
+pub fn builtin_google_tv_creds() -> (String, String) {
+    (
+        resolve_env_or_compile(
+            "ATLAS_GOOGLE_TV_CLIENT_ID",
+            option_env!("ATLAS_GOOGLE_TV_CLIENT_ID"),
+        ),
+        resolve_env_or_compile(
+            "ATLAS_GOOGLE_TV_CLIENT_SECRET",
+            option_env!("ATLAS_GOOGLE_TV_CLIENT_SECRET"),
+        ),
+    )
+}
+
+/** Application (client) ID Microsoft Entra predefinito (PKCE public client, senza secret). */
+pub fn builtin_microsoft_client_id() -> String {
+    resolve_env_or_compile(
+        "ATLAS_MICROSOFT_CLIENT_ID",
+        option_env!("ATLAS_MICROSOFT_CLIENT_ID"),
+    )
+}
+
+/** Risolve Client ID/Secret Google attivi (`BYO` nel Vault oppure built-in per flow). */
+pub fn resolve_google_creds(secrets: &VaultSecrets, flow: &str) -> (String, String, bool) {
+    let custom_id = secrets.google_client_id.trim();
+    if !custom_id.is_empty() {
+        return (
+            custom_id.to_string(),
+            secrets.google_client_secret.trim().to_string(),
+            true,
+        );
+    }
+    if flow.trim().eq_ignore_ascii_case("device") {
+        let (tv_id, tv_sec) = builtin_google_tv_creds();
+        if !tv_id.is_empty() {
+            return (tv_id, tv_sec, false);
+        }
+    }
+    let (desk_id, desk_sec) = builtin_google_desktop_creds();
+    (desk_id, desk_sec, false)
+}
+
+/** Risolve Client ID Microsoft attivo (`BYO` nel Vault oppure built-in). */
+pub fn resolve_microsoft_client_id(secrets: &VaultSecrets) -> (String, bool) {
+    let custom_id = secrets.microsoft_client_id.trim();
+    if !custom_id.is_empty() {
+        return (custom_id.to_string(), true);
+    }
+    (builtin_microsoft_client_id(), false)
+}
+
+/** Restituisce gli scope Google PKCE in base a modalità Strada A (built-in) o BYO. */
+pub fn google_pkce_scopes(is_custom_client: bool) -> &'static str {
+    if is_custom_client {
+        GOOGLE_SCOPES_PKCE_BYO
+    } else {
+        GOOGLE_SCOPES_PKCE_STANDARD
+    }
+}
+
+fn normalize_cloud_provider(provider: &str) -> AtlasResult<&'static str> {
+    match provider.trim().to_lowercase().as_str() {
+        "google" | "google_drive" | "gdrive" | "" => Ok("google"),
+        "microsoft" | "onedrive" | "ms" | "outlook" => Ok("microsoft"),
+        other => Err(AtlasError::Messaggio(format!(
+            "Provider cloud non supportato: {other}. Usa 'google' o 'microsoft'."
+        ))),
+    }
+}
 
 /** Genera coppia `(code_verifier, code_challenge)` conforme a RFC 7636 (S256). */
 pub fn generate_pkce_pair() -> (String, String) {
@@ -146,8 +338,46 @@ fn encode_form(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/** Costruisce l'URL di autorizzazione Google OAuth 2.0 con PKCE e accesso offline. */
+/** Costruisce l'URL di autorizzazione Google OAuth 2.0 con scope specifici (Strada A o BYO). */
+pub fn build_google_pkce_auth_url_with_scopes(
+    client_id: &str,
+    redirect_uri: &str,
+    code_challenge: &str,
+    state: &str,
+    scopes: &str,
+) -> String {
+    let qs = encode_form(&[
+        ("client_id", client_id.trim()),
+        ("redirect_uri", redirect_uri),
+        ("response_type", "code"),
+        ("scope", scopes),
+        ("code_challenge", code_challenge),
+        ("code_challenge_method", "S256"),
+        ("access_type", "offline"),
+        ("prompt", "consent"),
+        ("state", state),
+    ]);
+    format!("{GOOGLE_AUTH_URL}?{qs}")
+}
+
+/** Costruisce l'URL di autorizzazione Google OAuth 2.0 con PKCE e scope Strada A predefiniti. */
 pub fn build_pkce_auth_url(
+    client_id: &str,
+    redirect_uri: &str,
+    code_challenge: &str,
+    state: &str,
+) -> String {
+    build_google_pkce_auth_url_with_scopes(
+        client_id,
+        redirect_uri,
+        code_challenge,
+        state,
+        GOOGLE_SCOPES_PKCE_STANDARD,
+    )
+}
+
+/** Costruisce l'URL di autorizzazione Microsoft Entra ID (Graph + OneDrive) con PKCE. */
+pub fn build_microsoft_pkce_auth_url(
     client_id: &str,
     redirect_uri: &str,
     code_challenge: &str,
@@ -157,14 +387,14 @@ pub fn build_pkce_auth_url(
         ("client_id", client_id.trim()),
         ("redirect_uri", redirect_uri),
         ("response_type", "code"),
-        ("scope", GOOGLE_SCOPES),
+        ("response_mode", "query"),
+        ("scope", MS_SCOPES),
         ("code_challenge", code_challenge),
         ("code_challenge_method", "S256"),
-        ("access_type", "offline"),
-        ("prompt", "consent"),
+        ("prompt", "select_account"),
         ("state", state),
     ]);
-    format!("{GOOGLE_AUTH_URL}?{qs}")
+    format!("{MS_AUTH_URL}?{qs}")
 }
 
 fn extract_query_param(query: &str, target_key: &str) -> Option<String> {
@@ -202,12 +432,12 @@ pub fn build_drive_multipart_body(boundary: &str, metadata_json: &str, content: 
     out
 }
 
-fn callback_html_page(ok: bool, message: &str) -> String {
+fn callback_html_page(ok: bool, provider_label: &str, message: &str) -> String {
     let color = if ok { "#00e5ff" } else { "#ff5252" };
     let title = if ok {
-        "Accesso Google completato"
+        format!("Accesso {provider_label} completato")
     } else {
-        "Autenticazione non riuscita"
+        "Autenticazione non riuscita".to_string()
     };
     format!(
         "<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\">\
@@ -243,77 +473,210 @@ impl CloudSyncService {
         }
     }
 
-    /** Restituisce lo stato attuale della configurazione e sincronizzazione Google Drive. */
+    /** Restituisce lo stato attuale della configurazione e sincronizzazione multi-provider. */
     pub fn get_status(&self, store: &MemoriaStore) -> CloudSyncStatus {
         let secrets = store.get_vault_secrets();
         let last_sync_at = store.get_meta_value(META_LAST_SYNC_AT).unwrap_or_default();
         let last_sync_summary = store
             .get_meta_value(META_LAST_SYNC_SUMMARY)
             .unwrap_or_default();
+        let ms_last_sync_at = store.get_meta_value(META_MS_LAST_SYNC_AT).unwrap_or_default();
+        let ms_last_sync_summary = store
+            .get_meta_value(META_MS_LAST_SYNC_SUMMARY)
+            .unwrap_or_default();
+        let stored_active = store.get_meta_value(META_ACTIVE_PROVIDER).unwrap_or_default();
 
         let progress = match self.auth_state.lock() {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
         };
 
-        let configured = !secrets.google_client_id.trim().is_empty();
+        let (builtin_g_id, builtin_g_sec) = builtin_google_desktop_creds();
+        let (builtin_tv_id, _) = builtin_google_tv_creds();
+        let google_builtin_available = !builtin_g_id.is_empty() || !builtin_tv_id.is_empty();
+        let google_using_custom_client = !secrets.google_client_id.trim().is_empty();
+        let (eff_g_id, eff_g_sec, _) = resolve_google_creds(&secrets, &secrets.google_token_flow);
+        let configured = !eff_g_id.is_empty();
         let connected = configured && !secrets.google_refresh_token.trim().is_empty();
+        let google_gmail_enabled = connected && google_using_custom_client;
 
-        CloudSyncStatus {
-            provider: "google_drive".to_string(),
+        let builtin_ms_id = builtin_microsoft_client_id();
+        let microsoft_builtin_available = !builtin_ms_id.is_empty();
+        let (eff_ms_id, microsoft_using_custom_client) = resolve_microsoft_client_id(&secrets);
+        let microsoft_configured = !eff_ms_id.is_empty();
+        let microsoft_connected =
+            microsoft_configured && !secrets.microsoft_refresh_token.trim().is_empty();
+
+        let active_provider = match stored_active.trim() {
+            "microsoft" if microsoft_connected => "microsoft".to_string(),
+            "google" if connected => "google".to_string(),
+            _ if connected => "google".to_string(),
+            _ if microsoft_connected => "microsoft".to_string(),
+            _ => String::new(),
+        };
+
+            let has_saved_passphrase = !secrets.cloud_sync_passphrase.trim().is_empty();
+            let saved_include_keys = has_saved_passphrase && secrets.cloud_sync_include_keys;
+
+            CloudSyncStatus {
+            provider: if active_provider == "microsoft" {
+                "onedrive".to_string()
+            } else {
+                "google_drive".to_string()
+            },
+            active_provider,
             configured,
-            has_client_secret: !secrets.google_client_secret.trim().is_empty(),
-            client_id_preview: mask_client_id(&secrets.google_client_id),
+            has_client_secret: !eff_g_sec.is_empty() || !builtin_g_sec.is_empty(),
+            client_id_preview: mask_client_id(&eff_g_id),
             connected,
             google_email: secrets.google_email,
+            google_builtin_available,
+            google_using_custom_client,
+            google_gmail_enabled,
+            microsoft_builtin_available,
+            microsoft_using_custom_client,
+            microsoft_configured,
+            microsoft_client_id_preview: mask_client_id(&eff_ms_id),
+            microsoft_connected,
+            microsoft_email: secrets.microsoft_email,
+            microsoft_last_sync_at: ms_last_sync_at,
+            microsoft_last_sync_summary: ms_last_sync_summary,
             auth_in_progress: progress.in_progress,
+            auth_provider: progress.provider,
             auth_flow: progress.flow,
             verification_url: progress.verification_url,
             user_code: progress.user_code,
             auth_error: progress.error,
             last_sync_at,
             last_sync_summary,
+            has_saved_passphrase,
+            saved_include_keys,
         }
     }
 
-    /** Salva nel Vault cifrato il Client ID e l'eventuale Client Secret Google OAuth. */
-    pub fn configure_oauth(
+    /** Salva o dimentica nel Vault cifrato locale la passphrase E2EE per la sync cloud. */
+    pub fn save_sync_passphrase(
         &self,
         store: &MemoriaStore,
-        client_id: &str,
-        client_secret: Option<&str>,
+        passphrase: Option<&str>,
+        include_keys: bool,
     ) -> AtlasResult<CloudSyncStatus> {
-        let trimmed_id = client_id.trim().to_string();
-        if trimmed_id.is_empty() {
+        let trimmed = passphrase.map(str::trim).unwrap_or("");
+        if trimmed.is_empty() {
+            store.update_vault_secrets(|s| {
+                s.cloud_sync_passphrase.clear();
+                s.cloud_sync_include_keys = false;
+            })?;
+            return Ok(self.get_status(store));
+        }
+
+        if trimmed.chars().count() < 8 {
             return Err(AtlasError::Messaggio(
-                "Inserisci un Google OAuth Client ID valido.".to_string(),
+                "La passphrase E2EE da salvare deve avere almeno 8 caratteri.".to_string(),
             ));
         }
 
+        let clean = trimmed.to_string();
+        store.update_vault_secrets(|s| {
+            s.cloud_sync_passphrase = clean;
+            s.cloud_sync_include_keys = include_keys;
+        })?;
+        Ok(self.get_status(store))
+    }
+
+    /** Restituisce un access token Google valido rinnovando il refresh token dal Vault. */
+    pub async fn get_access_token(&self, store: &MemoriaStore) -> AtlasResult<String> {
+        let secrets = store.get_vault_secrets();
+        self.exchange_refresh_token(&secrets).await
+    }
+
+    /** Restituisce un access token Microsoft Graph valido rinnovando il refresh token. */
+    pub async fn get_microsoft_access_token(&self, store: &MemoriaStore) -> AtlasResult<String> {
+        let secrets = store.get_vault_secrets();
+        let (access_token, rotated_refresh) = self.exchange_microsoft_refresh_token(&secrets).await?;
+        if let Some(next_rt) = rotated_refresh {
+            let _ = store.update_vault_secrets(|s| {
+                s.microsoft_refresh_token = next_rt;
+            });
+        }
+        Ok(access_token)
+    }
+
+    /** Configura (o ripristina se vuoto) le credenziali OAuth BYO per Google o Microsoft. */
+    pub fn configure_provider_oauth(
+        &self,
+        store: &MemoriaStore,
+        provider: &str,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> AtlasResult<CloudSyncStatus> {
+        let norm_prov = normalize_cloud_provider(provider)?;
+        let trimmed_id = client_id.trim().to_string();
         let _ = self.cancel_auth();
 
-        store.update_vault_secrets(|s| {
-            let client_changed = s.google_client_id.trim() != trimmed_id;
-            s.google_client_id = trimmed_id;
-            if let Some(secret) = client_secret {
-                let trimmed_sec = secret.trim();
-                if !trimmed_sec.is_empty() {
-                    s.google_client_secret = trimmed_sec.to_string();
-                } else if client_changed {
-                    s.google_client_secret.clear();
+        if norm_prov == "microsoft" {
+            if trimmed_id.is_empty() && builtin_microsoft_client_id().is_empty() {
+                return Err(AtlasError::Messaggio(
+                    "Inserisci un Microsoft Application (Client) ID valido.".to_string(),
+                ));
+            }
+            store.update_vault_secrets(|s| {
+                let changed = s.microsoft_client_id.trim() != trimmed_id;
+                s.microsoft_client_id = trimmed_id;
+                if changed {
+                    s.microsoft_refresh_token.clear();
+                    s.microsoft_email.clear();
                 }
+            })?;
+        } else {
+            let (desk_id, _) = builtin_google_desktop_creds();
+            let (tv_id, _) = builtin_google_tv_creds();
+            if trimmed_id.is_empty() && desk_id.is_empty() && tv_id.is_empty() {
+                return Err(AtlasError::Messaggio(
+                    "Inserisci un Google OAuth Client ID valido.".to_string(),
+                ));
             }
-            if client_changed {
-                s.google_refresh_token.clear();
-                s.google_email.clear();
-            }
-        })?;
+            store.update_vault_secrets(|s| {
+                let client_changed = s.google_client_id.trim() != trimmed_id;
+                s.google_client_id = trimmed_id.clone();
+                if trimmed_id.is_empty() {
+                    s.google_client_secret.clear();
+                } else if let Some(secret) = client_secret {
+                    let trimmed_sec = secret.trim();
+                    if !trimmed_sec.is_empty() {
+                        s.google_client_secret = trimmed_sec.to_string();
+                    } else if client_changed {
+                        s.google_client_secret.clear();
+                    }
+                }
+                if client_changed {
+                    s.google_refresh_token.clear();
+                    s.google_email.clear();
+                    s.google_token_flow.clear();
+                }
+            })?;
+        }
 
         if let Ok(mut guard) = self.auth_state.lock() {
             guard.error.clear();
         }
 
         Ok(self.get_status(store))
+    }
+
+    /** Compatibilità legacy: salva nel Vault cifrato Client ID/Secret Google BYO. */
+    pub fn configure_oauth(
+        &self,
+        store: &MemoriaStore,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> AtlasResult<CloudSyncStatus> {
+        if client_id.trim().is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Inserisci un Google OAuth Client ID valido.".to_string(),
+            ));
+        }
+        self.configure_provider_oauth(store, "google", client_id, client_secret)
     }
 
     /** Annulla l'eventuale flusso OAuth in corso. */
@@ -327,6 +690,7 @@ impl CloudSyncService {
             flag.store(true, Ordering::Relaxed);
         }
         guard.in_progress = false;
+        guard.provider.clear();
         guard.flow.clear();
         guard.verification_url.clear();
         guard.user_code.clear();
@@ -336,41 +700,91 @@ impl CloudSyncService {
         was_active
     }
 
-    /** Disconnette l'account Google rimuovendo refresh token ed email dal Vault. */
-    pub fn disconnect(&self, store: &MemoriaStore) -> AtlasResult<CloudSyncStatus> {
+    /** Disconnette Google o Microsoft rimuovendo refresh token ed email dal Vault. */
+    pub fn disconnect_provider(
+        &self,
+        store: &MemoriaStore,
+        provider: &str,
+    ) -> AtlasResult<CloudSyncStatus> {
+        let norm_prov = normalize_cloud_provider(provider)?;
         let _ = self.cancel_auth();
         store.update_vault_secrets(|s| {
-            s.google_refresh_token.clear();
-            s.google_email.clear();
+            if norm_prov == "microsoft" {
+                s.microsoft_refresh_token.clear();
+                s.microsoft_email.clear();
+            } else {
+                s.google_refresh_token.clear();
+                s.google_email.clear();
+                s.google_token_flow.clear();
+            }
         })?;
+
+        let current_active = store.get_meta_value(META_ACTIVE_PROVIDER).unwrap_or_default();
+        if current_active.trim() == norm_prov {
+            let secrets = store.get_vault_secrets();
+            let next_active = if norm_prov == "google"
+                && !secrets.microsoft_refresh_token.trim().is_empty()
+            {
+                "microsoft"
+            } else if norm_prov == "microsoft" && !secrets.google_refresh_token.trim().is_empty() {
+                "google"
+            } else {
+                ""
+            };
+            let _ = store.set_meta_value(META_ACTIVE_PROVIDER, next_active);
+        }
+
         if let Ok(mut guard) = self.auth_state.lock() {
             guard.error.clear();
         }
         Ok(self.get_status(store))
     }
 
-    /** Avvia il login Google OAuth (`"pkce"` su loopback locale oppure `"device"` per TV/mobile). */
-    pub async fn start_auth(
+    /** Compatibilità legacy: disconnette l'account Google. */
+    pub fn disconnect(&self, store: &MemoriaStore) -> AtlasResult<CloudSyncStatus> {
+        self.disconnect_provider(store, "google")
+    }
+
+    /** Avvia il login OAuth per `provider` (`"google"` | `"microsoft"`) con `flow` (`"pkce"` | `"device"`). */
+    pub async fn start_provider_auth(
         &self,
         store: Arc<MemoriaStore>,
+        provider: &str,
         flow: &str,
     ) -> AtlasResult<GoogleAuthStartResponse> {
-        let secrets = store.get_vault_secrets();
-        let client_id = secrets.google_client_id.trim().to_string();
-        let client_secret = secrets.google_client_secret.trim().to_string();
-        if client_id.is_empty() {
-            return Err(AtlasError::Messaggio(
-                "Configura prima il Google OAuth Client ID nella sezione Cloud.".to_string(),
-            ));
-        }
-
-        let _ = self.cancel_auth();
-        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let norm_prov = normalize_cloud_provider(provider)?;
         let norm_flow = if flow.trim().eq_ignore_ascii_case("device") {
             "device"
         } else {
             "pkce"
         };
+        let secrets = store.get_vault_secrets();
+        let _ = self.cancel_auth();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+
+        if norm_prov == "microsoft" {
+            let (client_id, _) = resolve_microsoft_client_id(&secrets);
+            if client_id.is_empty() {
+                return Err(AtlasError::Messaggio(
+                    "Client ID Microsoft non configurato. Inseriscilo in Avanzate nella sezione Cloud."
+                        .to_string(),
+                ));
+            }
+            if norm_flow == "device" {
+                return self
+                    .start_microsoft_device_flow(store, client_id, cancel_flag)
+                    .await;
+            }
+            return self.start_microsoft_pkce_flow(store, client_id, cancel_flag);
+        }
+
+        let (client_id, client_secret, is_custom) = resolve_google_creds(&secrets, norm_flow);
+        if client_id.is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Client ID Google non configurato. Inseriscilo in Avanzate nella sezione Cloud."
+                    .to_string(),
+            ));
+        }
 
         if norm_flow == "device" {
             return self
@@ -378,7 +792,22 @@ impl CloudSyncService {
                 .await;
         }
 
-        self.start_pkce_flow(store, client_id, client_secret, cancel_flag)
+        self.start_pkce_flow(
+            store,
+            client_id,
+            client_secret,
+            google_pkce_scopes(is_custom).to_string(),
+            cancel_flag,
+        )
+    }
+
+    /** Compatibilità legacy: avvia il login Google OAuth (`"pkce"` o `"device"`). */
+    pub async fn start_auth(
+        &self,
+        store: Arc<MemoriaStore>,
+        flow: &str,
+    ) -> AtlasResult<GoogleAuthStartResponse> {
+        self.start_provider_auth(store, "google", flow).await
     }
 
     fn start_pkce_flow(
@@ -386,6 +815,7 @@ impl CloudSyncService {
         store: Arc<MemoriaStore>,
         client_id: String,
         client_secret: String,
+        scopes: String,
         cancel_flag: Arc<AtomicBool>,
     ) -> AtlasResult<GoogleAuthStartResponse> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
@@ -402,7 +832,13 @@ impl CloudSyncService {
         let redirect_uri = format!("http://127.0.0.1:{port}/callback");
         let (verifier, challenge) = generate_pkce_pair();
         let expected_state = generate_random_token(16);
-        let auth_url = build_pkce_auth_url(&client_id, &redirect_uri, &challenge, &expected_state);
+        let auth_url = build_google_pkce_auth_url_with_scopes(
+            &client_id,
+            &redirect_uri,
+            &challenge,
+            &expected_state,
+            &scopes,
+        );
 
         {
             let mut guard = match self.auth_state.lock() {
@@ -410,6 +846,7 @@ impl CloudSyncService {
                 Err(p) => p.into_inner(),
             };
             guard.in_progress = true;
+            guard.provider = "google".to_string();
             guard.flow = "pkce".to_string();
             guard.verification_url = auth_url.clone();
             guard.user_code.clear();
@@ -443,6 +880,7 @@ impl CloudSyncService {
                     guard.error = err.to_string();
                 }
             } else {
+                guard.provider.clear();
                 guard.flow.clear();
                 guard.verification_url.clear();
                 guard.user_code.clear();
@@ -474,6 +912,7 @@ impl CloudSyncService {
     ) -> AtlasResult<()> {
         let code = wait_for_oauth_callback(
             listener,
+            "Google",
             &expected_state,
             &cancel_flag,
             Duration::from_secs(OAUTH_LOOPBACK_TIMEOUT_SECS),
@@ -500,7 +939,7 @@ impl CloudSyncService {
             .send()
             .await?;
 
-        let token_data: GoogleTokenResponse = token_res.json().await?;
+        let token_data: OAuthTokenResponse = token_res.json().await?;
         if let Some(err) = token_data.error {
             let desc = token_data.error_description.unwrap_or(err);
             return Err(AtlasError::Messaggio(format!(
@@ -528,7 +967,178 @@ impl CloudSyncService {
         store.update_vault_secrets(|s| {
             s.google_refresh_token = refresh_token;
             s.google_email = email;
+            s.google_token_flow = "pkce".to_string();
         })?;
+        if store
+            .get_meta_value(META_ACTIVE_PROVIDER)
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+        {
+            let _ = store.set_meta_value(META_ACTIVE_PROVIDER, "google");
+        }
+
+        Ok(())
+    }
+
+    fn start_microsoft_pkce_flow(
+        &self,
+        store: Arc<MemoriaStore>,
+        client_id: String,
+        cancel_flag: Arc<AtomicBool>,
+    ) -> AtlasResult<GoogleAuthStartResponse> {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
+            AtlasError::Messaggio(format!("Impossibile aprire porta loopback OAuth: {e}"))
+        })?;
+        listener.set_nonblocking(true).map_err(|e| {
+            AtlasError::Messaggio(format!("Errore configurazione listener OAuth: {e}"))
+        })?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| AtlasError::Messaggio(format!("Errore lettura porta OAuth: {e}")))?
+            .port();
+
+        let redirect_uri = format!("http://localhost:{port}");
+        let (verifier, challenge) = generate_pkce_pair();
+        let expected_state = generate_random_token(16);
+        let auth_url =
+            build_microsoft_pkce_auth_url(&client_id, &redirect_uri, &challenge, &expected_state);
+
+        {
+            let mut guard = match self.auth_state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.in_progress = true;
+            guard.provider = "microsoft".to_string();
+            guard.flow = "pkce".to_string();
+            guard.verification_url = auth_url.clone();
+            guard.user_code.clear();
+            guard.error.clear();
+            guard.cancel_flag = Some(Arc::clone(&cancel_flag));
+        }
+
+        let svc = self.clone();
+        tokio::spawn(async move {
+            let outcome = svc
+                .complete_microsoft_pkce_flow(
+                    listener,
+                    store,
+                    client_id,
+                    redirect_uri,
+                    verifier,
+                    expected_state,
+                    cancel_flag.clone(),
+                )
+                .await;
+
+            let mut guard = match svc.auth_state.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.in_progress = false;
+            guard.cancel_flag = None;
+            if let Err(err) = outcome {
+                if !cancel_flag.load(Ordering::Relaxed) {
+                    guard.error = err.to_string();
+                }
+            } else {
+                guard.provider.clear();
+                guard.flow.clear();
+                guard.verification_url.clear();
+                guard.user_code.clear();
+                guard.error.clear();
+            }
+        });
+
+        Ok(GoogleAuthStartResponse {
+            ok: true,
+            flow: "pkce".to_string(),
+            auth_url,
+            verification_url: String::new(),
+            user_code: String::new(),
+            expires_in: OAUTH_LOOPBACK_TIMEOUT_SECS,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_microsoft_pkce_flow(
+        &self,
+        listener: TcpListener,
+        store: Arc<MemoriaStore>,
+        client_id: String,
+        redirect_uri: String,
+        verifier: String,
+        expected_state: String,
+        cancel_flag: Arc<AtomicBool>,
+    ) -> AtlasResult<()> {
+        let code = wait_for_oauth_callback(
+            listener,
+            "Microsoft",
+            &expected_state,
+            &cancel_flag,
+            Duration::from_secs(OAUTH_LOOPBACK_TIMEOUT_SECS),
+        )
+        .await?;
+
+        let form: Vec<(&str, &str)> = vec![
+            ("client_id", &client_id),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", &redirect_uri),
+            ("scope", MS_SCOPES),
+        ];
+
+        let token_res = self
+            .http
+            .post(MS_TOKEN_URL)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(encode_form(&form))
+            .send()
+            .await?;
+
+        let token_data: OAuthTokenResponse = token_res.json().await?;
+        if let Some(err) = token_data.error {
+            let desc = token_data.error_description.unwrap_or(err);
+            return Err(AtlasError::Messaggio(format!(
+                "Scambio token Microsoft fallito: {desc}"
+            )));
+        }
+
+        let access_token = token_data
+            .access_token
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                AtlasError::Messaggio("Microsoft non ha restituito access_token.".to_string())
+            })?;
+        let refresh_token = token_data
+            .refresh_token
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                AtlasError::Messaggio(
+                    "Microsoft non ha restituito refresh_token (verifica permesso offline_access)."
+                        .to_string(),
+                )
+            })?;
+
+        let email = self
+            .fetch_microsoft_email(&access_token)
+            .await
+            .unwrap_or_default();
+        store.update_vault_secrets(|s| {
+            s.microsoft_refresh_token = refresh_token;
+            s.microsoft_email = email;
+        })?;
+        if store
+            .get_meta_value(META_ACTIVE_PROVIDER)
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+        {
+            let _ = store.set_meta_value(META_ACTIVE_PROVIDER, "microsoft");
+        }
 
         Ok(())
     }
@@ -540,7 +1150,7 @@ impl CloudSyncService {
         client_secret: String,
         cancel_flag: Arc<AtomicBool>,
     ) -> AtlasResult<GoogleAuthStartResponse> {
-        let body = encode_form(&[("client_id", &client_id), ("scope", GOOGLE_SCOPES)]);
+        let body = encode_form(&[("client_id", &client_id), ("scope", GOOGLE_SCOPES_DEVICE)]);
         let res = self
             .http
             .post(GOOGLE_DEVICE_CODE_URL)
@@ -551,7 +1161,7 @@ impl CloudSyncService {
             .await?;
 
         let status_code = res.status();
-        let data: GoogleDeviceCodeResponse = res.json().await.map_err(|e| {
+        let data: DeviceCodeResponse = res.json().await.map_err(|e| {
             AtlasError::Messaggio(format!(
                 "Risposta non valida dal servizio Google Device Flow ({status_code}): {e}"
             ))
@@ -564,6 +1174,69 @@ impl CloudSyncService {
             )));
         }
 
+        self.spawn_device_flow_polling(
+            store,
+            "google",
+            GOOGLE_TOKEN_URL,
+            client_id,
+            client_secret,
+            data,
+            cancel_flag,
+        )
+    }
+
+    async fn start_microsoft_device_flow(
+        &self,
+        store: Arc<MemoriaStore>,
+        client_id: String,
+        cancel_flag: Arc<AtomicBool>,
+    ) -> AtlasResult<GoogleAuthStartResponse> {
+        let body = encode_form(&[("client_id", &client_id), ("scope", MS_SCOPES)]);
+        let res = self
+            .http
+            .post(MS_DEVICE_CODE_URL)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await?;
+
+        let status_code = res.status();
+        let data: DeviceCodeResponse = res.json().await.map_err(|e| {
+            AtlasError::Messaggio(format!(
+                "Risposta non valida dal servizio Microsoft Device Flow ({status_code}): {e}"
+            ))
+        })?;
+
+        if let Some(err) = data.error {
+            let desc = data.error_description.unwrap_or(err);
+            return Err(AtlasError::Messaggio(format!(
+                "Avvio Device Flow Microsoft rifiutato: {desc}"
+            )));
+        }
+
+        self.spawn_device_flow_polling(
+            store,
+            "microsoft",
+            MS_TOKEN_URL,
+            client_id,
+            String::new(),
+            data,
+            cancel_flag,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_device_flow_polling(
+        &self,
+        store: Arc<MemoriaStore>,
+        provider: &'static str,
+        token_url: &'static str,
+        client_id: String,
+        client_secret: String,
+        data: DeviceCodeResponse,
+        cancel_flag: Arc<AtomicBool>,
+    ) -> AtlasResult<GoogleAuthStartResponse> {
         let expires_in = data.expires_in.unwrap_or(600);
         let interval_secs = data.interval.unwrap_or(5).max(3);
         let verification_url = data.verification_url.clone();
@@ -576,6 +1249,7 @@ impl CloudSyncService {
                 Err(p) => p.into_inner(),
             };
             guard.in_progress = true;
+            guard.provider = provider.to_string();
             guard.flow = "device".to_string();
             guard.verification_url = verification_url.clone();
             guard.user_code = user_code.clone();
@@ -588,6 +1262,8 @@ impl CloudSyncService {
             let outcome = svc
                 .poll_device_token(
                     store,
+                    provider,
+                    token_url,
                     client_id,
                     client_secret,
                     device_code,
@@ -608,6 +1284,7 @@ impl CloudSyncService {
                     guard.error = err.to_string();
                 }
             } else {
+                guard.provider.clear();
                 guard.flow.clear();
                 guard.verification_url.clear();
                 guard.user_code.clear();
@@ -629,6 +1306,8 @@ impl CloudSyncService {
     async fn poll_device_token(
         &self,
         store: Arc<MemoriaStore>,
+        provider: &str,
+        token_url: &str,
         client_id: String,
         client_secret: String,
         device_code: String,
@@ -638,6 +1317,11 @@ impl CloudSyncService {
     ) -> AtlasResult<()> {
         let deadline = Instant::now() + Duration::from_secs(expires_in);
         let grant = "urn:ietf:params:oauth:grant-type:device_code";
+        let provider_label = if provider == "microsoft" {
+            "Microsoft"
+        } else {
+            "Google"
+        };
 
         while Instant::now() < deadline {
             if cancel_flag.load(Ordering::Relaxed) {
@@ -670,35 +1354,58 @@ impl CloudSyncService {
 
             let res = self
                 .http
-                .post(GOOGLE_TOKEN_URL)
+                .post(token_url)
                 .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .body(encode_form(&form))
                 .send()
                 .await?;
 
-            let data: GoogleTokenResponse = res.json().await?;
+            let data: OAuthTokenResponse = res.json().await?;
             match data.error.as_deref() {
                 None => {
                     let access_token = data
                         .access_token
                         .filter(|s| !s.trim().is_empty())
                         .ok_or_else(|| {
-                            AtlasError::Messaggio("Google non ha restituito access_token.".into())
+                            AtlasError::Messaggio(format!(
+                                "{provider_label} non ha restituito access_token."
+                            ))
                         })?;
                     let refresh_token = data
                         .refresh_token
                         .filter(|s| !s.trim().is_empty())
                         .ok_or_else(|| {
-                            AtlasError::Messaggio(
-                                "Google non ha restituito refresh_token.".to_string(),
-                            )
+                            AtlasError::Messaggio(format!(
+                                "{provider_label} non ha restituito refresh_token."
+                            ))
                         })?;
-                    let email = self.fetch_google_email(&access_token).await.unwrap_or_default();
-                    store.update_vault_secrets(|s| {
-                        s.google_refresh_token = refresh_token;
-                        s.google_email = email;
-                    })?;
+
+                    if provider == "microsoft" {
+                        let email = self
+                            .fetch_microsoft_email(&access_token)
+                            .await
+                            .unwrap_or_default();
+                        store.update_vault_secrets(|s| {
+                            s.microsoft_refresh_token = refresh_token;
+                            s.microsoft_email = email;
+                        })?;
+                    } else {
+                        let email = self.fetch_google_email(&access_token).await.unwrap_or_default();
+                        store.update_vault_secrets(|s| {
+                            s.google_refresh_token = refresh_token;
+                            s.google_email = email;
+                            s.google_token_flow = "device".to_string();
+                        })?;
+                    }
+                    if store
+                        .get_meta_value(META_ACTIVE_PROVIDER)
+                        .unwrap_or_default()
+                        .trim()
+                        .is_empty()
+                    {
+                        let _ = store.set_meta_value(META_ACTIVE_PROVIDER, provider);
+                    }
                     return Ok(());
                 }
                 Some("authorization_pending") => continue,
@@ -706,10 +1413,10 @@ impl CloudSyncService {
                     interval_secs = (interval_secs + 5).min(30);
                     continue;
                 }
-                Some("access_denied") => {
-                    return Err(AtlasError::Messaggio(
-                        "Autorizzazione rifiutata sull'account Google.".to_string(),
-                    ));
+                Some("access_denied") | Some("declined") => {
+                    return Err(AtlasError::Messaggio(format!(
+                        "Autorizzazione rifiutata sull'account {provider_label}."
+                    )));
                 }
                 Some("expired_token") => {
                     return Err(AtlasError::Messaggio(
@@ -718,14 +1425,16 @@ impl CloudSyncService {
                 }
                 Some(other) => {
                     let desc = data.error_description.unwrap_or_else(|| other.to_string());
-                    return Err(AtlasError::Messaggio(format!("Errore Google OAuth: {desc}")));
+                    return Err(AtlasError::Messaggio(format!(
+                        "Errore {provider_label} OAuth: {desc}"
+                    )));
                 }
             }
         }
 
-        Err(AtlasError::Messaggio(
-            "Tempo scaduto per completare il codice dispositivo Google.".to_string(),
-        ))
+        Err(AtlasError::Messaggio(format!(
+            "Tempo scaduto per completare il codice dispositivo {provider_label}."
+        )))
     }
 
     async fn fetch_google_email(&self, access_token: &str) -> AtlasResult<String> {
@@ -745,22 +1454,46 @@ impl CloudSyncService {
             .to_string())
     }
 
+    async fn fetch_microsoft_email(&self, access_token: &str) -> AtlasResult<String> {
+        let res = self
+            .http
+            .get(MS_ME_URL)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .bearer_auth(access_token)
+            .send()
+            .await?;
+        let val: Value = res.json().await?;
+        let mail = val
+            .get("mail")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                val.get("userPrincipalName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
+        Ok(mail.to_string())
+    }
+
     async fn exchange_refresh_token(&self, secrets: &VaultSecrets) -> AtlasResult<String> {
-        let client_id = secrets.google_client_id.trim();
+        let (client_id, client_secret, _) = resolve_google_creds(secrets, &secrets.google_token_flow);
         let refresh_token = secrets.google_refresh_token.trim();
         if client_id.is_empty() || refresh_token.is_empty() {
             return Err(AtlasError::Messaggio(
-                "Account Google non collegato. Esegui prima l'accesso OAuth.".to_string(),
+                "Account Google non collegato. Esegui prima Accedi con Google.".to_string(),
             ));
         }
 
         let mut form: Vec<(&str, &str)> = vec![
-            ("client_id", client_id),
+            ("client_id", &client_id),
             ("refresh_token", refresh_token),
             ("grant_type", "refresh_token"),
         ];
-        if !secrets.google_client_secret.trim().is_empty() {
-            form.push(("client_secret", secrets.google_client_secret.trim()));
+        if !client_secret.trim().is_empty() {
+            form.push(("client_secret", client_secret.trim()));
         }
 
         let res = self
@@ -772,7 +1505,7 @@ impl CloudSyncService {
             .send()
             .await?;
 
-        let data: GoogleTokenResponse = res.json().await?;
+        let data: OAuthTokenResponse = res.json().await?;
         if let Some(err) = data.error {
             let desc = data.error_description.unwrap_or(err.clone());
             if err == "invalid_grant" {
@@ -789,6 +1522,86 @@ impl CloudSyncService {
         data.access_token
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| AtlasError::Messaggio("Token di accesso Google mancante.".to_string()))
+    }
+
+    async fn exchange_microsoft_refresh_token(
+        &self,
+        secrets: &VaultSecrets,
+    ) -> AtlasResult<(String, Option<String>)> {
+        let (client_id, _) = resolve_microsoft_client_id(secrets);
+        let refresh_token = secrets.microsoft_refresh_token.trim();
+        if client_id.is_empty() || refresh_token.is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Account Microsoft non collegato. Esegui prima Accedi con Microsoft.".to_string(),
+            ));
+        }
+
+        let form: Vec<(&str, &str)> = vec![
+            ("client_id", &client_id),
+            ("refresh_token", refresh_token),
+            ("grant_type", "refresh_token"),
+            ("scope", MS_SCOPES),
+        ];
+
+        let res = self
+            .http
+            .post(MS_TOKEN_URL)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(encode_form(&form))
+            .send()
+            .await?;
+
+        let data: OAuthTokenResponse = res.json().await?;
+        if let Some(err) = data.error {
+            let desc = data.error_description.unwrap_or(err.clone());
+            if err == "invalid_grant" {
+                return Err(AtlasError::Messaggio(
+                    "Sessione Microsoft revocata o scaduta: disconnetti e ricollega Microsoft."
+                        .to_string(),
+                ));
+            }
+            return Err(AtlasError::Messaggio(format!(
+                "Rinnovo token Microsoft fallito: {desc}"
+            )));
+        }
+
+        let access = data
+            .access_token
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                AtlasError::Messaggio("Token di accesso Microsoft mancante.".to_string())
+            })?;
+        let rotated = data.refresh_token.filter(|s| !s.trim().is_empty());
+        Ok((access, rotated))
+    }
+
+    fn format_google_drive_error(
+        &self,
+        status: reqwest::StatusCode,
+        body: &str,
+        operazione: &str,
+    ) -> String {
+        let low = body.to_lowercase();
+        let api_msg = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| v.get("error")?.get("message")?.as_str().map(str::to_string))
+            .unwrap_or_default();
+        if status.as_u16() == 401 || low.contains("invalid_grant") {
+            return format!(
+                "Sessione Google scaduta ({operazione}): disconnetti e ricollega Google."
+            );
+        }
+        if status.as_u16() == 403 && (low.contains("accessnotconfigured") || low.contains("has not been used in project")) {
+            return "Google Drive API non abilitata sul progetto Google Cloud Console.".to_string();
+        }
+        if status.as_u16() == 403 && (low.contains("insufficient") || low.contains("scope") || low.contains("permission")) {
+            return "Permesso Google Drive appDataFolder mancante: disconnetti e ricollega Google spuntando tutte le caselle nella schermata di consenso.".to_string();
+        }
+        if !api_msg.is_empty() {
+            return format!("Errore Google Drive ({operazione}, HTTP {}): {api_msg}", status.as_u16());
+        }
+        format!("Errore Google Drive ({operazione}, HTTP {}).", status.as_u16())
     }
 
     async fn find_drive_backup_file(&self, access_token: &str) -> AtlasResult<Option<String>> {
@@ -808,9 +1621,9 @@ impl CloudSyncService {
         if !res.status().is_success() {
             let code = res.status();
             let text = res.text().await.unwrap_or_default();
-            return Err(AtlasError::Messaggio(format!(
-                "Errore lettura Google Drive appDataFolder ({code}): {text}"
-            )));
+            return Err(AtlasError::Messaggio(
+                self.format_google_drive_error(code, &text, "lettura appDataFolder"),
+            ));
         }
 
         let list: GoogleDriveFileList = res.json().await?;
@@ -834,9 +1647,10 @@ impl CloudSyncService {
 
         if !res.status().is_success() {
             let code = res.status();
-            return Err(AtlasError::Messaggio(format!(
-                "Errore download snapshot da Google Drive ({code})."
-            )));
+            let text = res.text().await.unwrap_or_default();
+            return Err(AtlasError::Messaggio(
+                self.format_google_drive_error(code, &text, "download snapshot"),
+            ));
         }
         Ok(res.text().await?)
     }
@@ -880,92 +1694,196 @@ impl CloudSyncService {
         if !res.status().is_success() {
             let code = res.status();
             let text = res.text().await.unwrap_or_default();
+            return Err(AtlasError::Messaggio(
+                self.format_google_drive_error(code, &text, "caricamento snapshot"),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn download_onedrive_file(&self, access_token: &str) -> AtlasResult<Option<String>> {
+        let res = self
+            .http
+            .get(MS_ONEDRIVE_SYNC_URL)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .bearer_auth(access_token)
+            .send()
+            .await?;
+
+        if res.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !res.status().is_success() {
+            let code = res.status();
+            let text = res.text().await.unwrap_or_default();
             return Err(AtlasError::Messaggio(format!(
-                "Errore caricamento snapshot su Google Drive ({code}): {text}"
+                "Errore lettura OneDrive AppFolder ({code}): {text}"
+            )));
+        }
+        Ok(Some(res.text().await?))
+    }
+
+    async fn upload_onedrive_file(&self, access_token: &str, content: &str) -> AtlasResult<()> {
+        let res = self
+            .http
+            .put(MS_ONEDRIVE_SYNC_URL)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .bearer_auth(access_token)
+            .header("Content-Type", "application/json; charset=UTF-8")
+            .body(content.to_string())
+            .send()
+            .await?;
+
+        if !res.status().is_success() {
+            let code = res.status();
+            let text = res.text().await.unwrap_or_default();
+            return Err(AtlasError::Messaggio(format!(
+                "Errore caricamento snapshot su OneDrive ({code}): {text}"
             )));
         }
         Ok(())
     }
 
-    /** Esegue `sync` (merge + upload), `push` (solo upload) o `pull` (merge da Drive). */
-    pub async fn sync_drive(
+    /** Esegue `sync`, `push` o `pull` sul provider scelto (`"google"` o `"microsoft"`). */
+    pub async fn sync_provider(
         &self,
         store: &MemoriaStore,
+        provider: &str,
         action: &str,
         passphrase: Option<&str>,
         include_keys: bool,
     ) -> AtlasResult<CloudSyncActionResponse> {
+        let norm_prov = normalize_cloud_provider(provider)?;
         let norm_action = match action.trim().to_lowercase().as_str() {
             "push" => "push",
             "pull" => "pull",
             _ => "sync",
         };
-
-        let clean_pass = passphrase.map(str::trim).filter(|s| !s.is_empty());
-        if include_keys && clean_pass.map(|p| p.chars().count()).unwrap_or(0) < 8 {
-            return Err(AtlasError::Messaggio(
-                "Per sincronizzare le chiavi API su Drive inserisci una passphrase E2EE di almeno 8 caratteri.".to_string(),
-            ));
-        }
+        let is_ms = norm_prov == "microsoft";
+        let cloud_label = if is_ms { "OneDrive" } else { "Google Drive" };
 
         let secrets = store.get_vault_secrets();
-        let access_token = self.exchange_refresh_token(&secrets).await?;
-        let remote_id = self.find_drive_backup_file(&access_token).await?;
+        let saved_pass = secrets.cloud_sync_passphrase.trim().to_string();
+        let clean_pass_owned: Option<String> = passphrase
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| (!saved_pass.is_empty()).then_some(saved_pass));
+        let clean_pass = clean_pass_owned.as_deref();
+        if include_keys && clean_pass.map(|p| p.chars().count()).unwrap_or(0) < 8 {
+            return Err(AtlasError::Messaggio(format!(
+                "Per sincronizzare le chiavi API su {cloud_label} inserisci una passphrase E2EE di almeno 8 caratteri."
+            )));
+        }
+
+        let access_token = if is_ms {
+            self.get_microsoft_access_token(store).await?
+        } else {
+            self.get_access_token(store).await?
+        };
+
+        let drive_remote_id = if is_ms {
+            None
+        } else {
+            self.find_drive_backup_file(&access_token).await?
+        };
 
         let mut facts_imported = 0usize;
         let mut chats_imported = 0usize;
         let mut keys_imported = 0usize;
 
-        let summary = match norm_action {
+        let remote_raw: Option<String> = match norm_action {
             "pull" => {
-                let id = remote_id.ok_or_else(|| {
-                    AtlasError::Messaggio(
-                        "Nessun backup trovato su Google Drive (appDataFolder).".to_string(),
-                    )
-                })?;
-                let remote_raw = self.download_drive_file(&access_token, &id).await?;
-                let imp = store.import_backup(&remote_raw, clean_pass, "merge")?;
-                facts_imported = imp.facts_imported;
-                chats_imported = imp.chats_imported;
-                keys_imported = imp.keys_imported;
-                format!(
-                    "Scaricati da Drive: {facts_imported} appunti, {chats_imported} chat, {keys_imported} chiavi."
-                )
+                let raw = if is_ms {
+                    self.download_onedrive_file(&access_token).await?
+                } else if let Some(id) = drive_remote_id.as_deref() {
+                    Some(self.download_drive_file(&access_token, id).await?)
+                } else {
+                    None
+                };
+                if raw.is_none() {
+                    return Err(AtlasError::Messaggio(format!(
+                        "Nessun backup trovato su {cloud_label} (AppFolder)."
+                    )));
+                }
+                raw
             }
+            "sync" => {
+                if is_ms {
+                    self.download_onedrive_file(&access_token).await?
+                } else if let Some(id) = drive_remote_id.as_deref() {
+                    Some(self.download_drive_file(&access_token, id).await?)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
+        let had_remote = remote_raw.is_some();
+        if let Some(raw) = remote_raw {
+            let imp = store.import_backup(&raw, clean_pass, "merge")?;
+            facts_imported = imp.facts_imported;
+            chats_imported = imp.chats_imported;
+            keys_imported = imp.keys_imported;
+        }
+
+        let summary = match norm_action {
+            "pull" => format!(
+                "Scaricati da {cloud_label}: {facts_imported} appunti, {chats_imported} chat, {keys_imported} chiavi."
+            ),
             "push" => {
                 let exported = store.export_backup(clean_pass, include_keys)?;
-                self.upload_drive_file(&access_token, remote_id.as_deref(), &exported.content)
-                    .await?;
-                if exported.encrypted {
-                    "Snapshot cifrato E2EE caricato su Google Drive.".to_string()
+                if is_ms {
+                    self.upload_onedrive_file(&access_token, &exported.content)
+                        .await?;
                 } else {
-                    "Snapshot caricato su Google Drive.".to_string()
+                    self.upload_drive_file(
+                        &access_token,
+                        drive_remote_id.as_deref(),
+                        &exported.content,
+                    )
+                    .await?;
+                }
+                if exported.encrypted {
+                    format!("Snapshot cifrato E2EE caricato su {cloud_label}.")
+                } else {
+                    format!("Snapshot caricato su {cloud_label}.")
                 }
             }
             _ => {
-                if let Some(id) = remote_id.as_deref() {
-                    let remote_raw = self.download_drive_file(&access_token, id).await?;
-                    let imp = store.import_backup(&remote_raw, clean_pass, "merge")?;
-                    facts_imported = imp.facts_imported;
-                    chats_imported = imp.chats_imported;
-                    keys_imported = imp.keys_imported;
-                }
                 let exported = store.export_backup(clean_pass, include_keys)?;
-                self.upload_drive_file(&access_token, remote_id.as_deref(), &exported.content)
+                if is_ms {
+                    self.upload_onedrive_file(&access_token, &exported.content)
+                        .await?;
+                } else {
+                    self.upload_drive_file(
+                        &access_token,
+                        drive_remote_id.as_deref(),
+                        &exported.content,
+                    )
                     .await?;
-                if remote_id.is_some() {
+                }
+                if had_remote {
                     format!(
-                        "Sync completata: uniti {facts_imported} appunti, {chats_imported} chat, {keys_imported} chiavi."
+                        "Sync {cloud_label}: uniti {facts_imported} appunti, {chats_imported} chat, {keys_imported} chiavi."
                     )
                 } else {
-                    "Primo snapshot caricato su Google Drive.".to_string()
+                    format!("Primo snapshot caricato su {cloud_label}.")
                 }
             }
         };
 
         let synced_at = Local::now().format("%d/%m/%Y %H:%M").to_string();
-        store.set_meta_value(META_LAST_SYNC_AT, &synced_at)?;
-        store.set_meta_value(META_LAST_SYNC_SUMMARY, &summary)?;
+        if is_ms {
+            store.set_meta_value(META_MS_LAST_SYNC_AT, &synced_at)?;
+            store.set_meta_value(META_MS_LAST_SYNC_SUMMARY, &summary)?;
+            store.set_meta_value(META_ACTIVE_PROVIDER, "microsoft")?;
+        } else {
+            store.set_meta_value(META_LAST_SYNC_AT, &synced_at)?;
+            store.set_meta_value(META_LAST_SYNC_SUMMARY, &summary)?;
+            store.set_meta_value(META_ACTIVE_PROVIDER, "google")?;
+        }
 
         Ok(CloudSyncActionResponse {
             ok: true,
@@ -977,10 +1895,23 @@ impl CloudSyncService {
             keys_imported,
         })
     }
+
+    /** Compatibilità legacy: esegue `sync`, `push` o `pull` su Google Drive (`appDataFolder`). */
+    pub async fn sync_drive(
+        &self,
+        store: &MemoriaStore,
+        action: &str,
+        passphrase: Option<&str>,
+        include_keys: bool,
+    ) -> AtlasResult<CloudSyncActionResponse> {
+        self.sync_provider(store, "google", action, passphrase, include_keys)
+            .await
+    }
 }
 
 async fn wait_for_oauth_callback(
     listener: TcpListener,
+    provider_label: &str,
     expected_state: &str,
     cancel_flag: &AtomicBool,
     timeout: Duration,
@@ -1014,22 +1945,37 @@ async fn wait_for_oauth_callback(
 
                 let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
                 if let Some(err) = extract_query_param(query, "error") {
-                    let msg = format!("Accesso Google negato ({err}). Puoi chiudere questa scheda.");
-                    send_http_response(&mut stream, "400 Bad Request", &callback_html_page(false, &msg));
-                    return Err(AtlasError::Messaggio(format!("Google OAuth negato: {err}")));
+                    let msg = format!(
+                        "Accesso {provider_label} negato ({err}). Puoi chiudere questa scheda."
+                    );
+                    send_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        &callback_html_page(false, provider_label, &msg),
+                    );
+                    return Err(AtlasError::Messaggio(format!(
+                        "{provider_label} OAuth negato: {err}"
+                    )));
                 }
 
                 let state = extract_query_param(query, "state").unwrap_or_default();
                 let code = extract_query_param(query, "code").unwrap_or_default();
                 if code.is_empty() || state != expected_state {
                     let msg = "Parametri OAuth mancanti o state non valido.";
-                    send_http_response(&mut stream, "400 Bad Request", &callback_html_page(false, msg));
+                    send_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        &callback_html_page(false, provider_label, msg),
+                    );
                     return Err(AtlasError::Messaggio(msg.to_string()));
                 }
 
                 let ok_html = callback_html_page(
                     true,
-                    "Collegamento con Google completato! Puoi chiudere questa finestra e tornare su ATLAS.",
+                    provider_label,
+                    &format!(
+                        "Collegamento con {provider_label} completato! Puoi chiudere questa finestra e tornare su ATLAS."
+                    ),
                 );
                 send_http_response(&mut stream, "200 OK", &ok_html);
                 return Ok(code);
@@ -1045,13 +1991,13 @@ async fn wait_for_oauth_callback(
         }
     }
 
-    Err(AtlasError::Messaggio(
-        "Tempo scaduto in attesa del login Google dal browser.".to_string(),
-    ))
+    Err(AtlasError::Messaggio(format!(
+        "Tempo scaduto in attesa del login {provider_label} dal browser."
+    )))
 }
 
 // ============================================================================
-// 5. Unit Test CloudSync (PKCE, Multipart Drive & Configurazione Offline)
+// 5. Unit Test CloudSync (PKCE, Multipart Drive, Strada A / Microsoft & Vault)
 // ============================================================================
 
 #[cfg(test)]
@@ -1088,6 +2034,9 @@ mod tests {
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("access_type=offline"));
         assert!(url.contains("drive.appdata"));
+        assert!(url.contains("calendar.events"));
+        assert!(url.contains("tasks"));
+        assert!(!url.contains("gmail."));
         assert!(url.contains("state=STATE_123"));
 
         let body_bytes = build_drive_multipart_body(
@@ -1103,14 +2052,44 @@ mod tests {
     }
 
     #[test]
+    fn test_google_strada_a_vs_byo_scopes_e_microsoft_pkce_url() {
+        let std_scopes = google_pkce_scopes(false);
+        assert!(std_scopes.contains("drive.appdata"));
+        assert!(std_scopes.contains("calendar.events"));
+        assert!(std_scopes.contains("tasks"));
+        assert!(!std_scopes.contains("gmail."));
+
+        let byo_scopes = google_pkce_scopes(true);
+        assert!(byo_scopes.contains("gmail.readonly"));
+        assert!(byo_scopes.contains("gmail.compose"));
+
+        let ms_url = build_microsoft_pkce_auth_url(
+            "11111111-2222-3333-4444-555555555555",
+            "http://localhost:52100",
+            "MS_CHALLENGE",
+            "MS_STATE",
+        );
+        assert!(ms_url.starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"));
+        assert!(ms_url.contains("Files.ReadWrite.AppFolder"));
+        assert!(ms_url.contains("Calendars.ReadWrite"));
+        assert!(ms_url.contains("Tasks.ReadWrite"));
+        assert!(ms_url.contains("Mail.ReadWrite"));
+        assert!(!ms_url.contains("Mail.Send"));
+        assert!(ms_url.contains("state=MS_STATE"));
+    }
+
+    #[test]
     fn test_configure_e_disconnect_google_status() {
         let dir = temp_cloud_dir();
         let store = MemoriaStore::new(&dir);
         let svc = CloudSyncService::new(reqwest::Client::new());
 
         let initial = svc.get_status(&store);
-        assert!(!initial.configured);
+        assert!(!initial.google_using_custom_client);
         assert!(!initial.connected);
+        if !initial.google_builtin_available {
+            assert!(!initial.configured);
+        }
 
         let configured = svc
             .configure_oauth(
@@ -1120,6 +2099,7 @@ mod tests {
             )
             .expect("configurazione valida");
         assert!(configured.configured);
+        assert!(configured.google_using_custom_client);
         assert!(configured.has_client_secret);
         assert!(!configured.connected);
         assert!(configured.client_id_preview.contains("99887766"));
@@ -1128,18 +2108,85 @@ mod tests {
             .update_vault_secrets(|s| {
                 s.google_refresh_token = "1//refresh-demo-token".to_string();
                 s.google_email = "utente@gmail.com".to_string();
+                s.microsoft_client_id = "11111111-2222-3333-4444-555555555555".to_string();
+                s.microsoft_refresh_token = "ms-refresh-demo".to_string();
+                s.microsoft_email = "utente@outlook.com".to_string();
             })
             .expect("salvataggio token simulato");
 
         let connected = svc.get_status(&store);
         assert!(connected.connected);
+        assert!(connected.google_gmail_enabled);
         assert_eq!(connected.google_email, "utente@gmail.com");
+        assert!(connected.microsoft_connected);
+        assert_eq!(connected.microsoft_email, "utente@outlook.com");
 
         let disconnected = svc.disconnect(&store).expect("disconnect ok");
         assert!(disconnected.configured);
         assert!(!disconnected.connected);
         assert!(disconnected.google_email.is_empty());
+        assert!(disconnected.microsoft_connected);
+
+        let disconnected_ms = svc
+            .disconnect_provider(&store, "microsoft")
+            .expect("disconnect ms ok");
+        assert!(!disconnected_ms.microsoft_connected);
+        assert!(disconnected_ms.microsoft_email.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_e_forget_cloud_passphrase() {
+        let dir = temp_cloud_dir();
+        let store = MemoriaStore::new(&dir);
+        let svc = CloudSyncService::new(reqwest::Client::new());
+
+        assert!(!svc.get_status(&store).has_saved_passphrase);
+        assert!(svc.save_sync_passphrase(&store, Some("corta"), true).is_err());
+
+        let saved = svc
+            .save_sync_passphrase(&store, Some("PassphraseCloud99"), true)
+            .expect("salvataggio passphrase valido");
+        assert!(saved.has_saved_passphrase);
+        assert!(saved.saved_include_keys);
+        assert_eq!(
+            store.get_vault_secrets().cloud_sync_passphrase,
+            "PassphraseCloud99"
+        );
+
+        let cleared = svc
+            .save_sync_passphrase(&store, None, false)
+            .expect("dimentica passphrase ok");
+        assert!(!cleared.has_saved_passphrase);
+        assert!(!cleared.saved_include_keys);
+        assert!(store.get_vault_secrets().cloud_sync_passphrase.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_dotenv_content() {
+        let raw = "\
+# Commento iniziale
+ATLAS_GOOGLE_CLIENT_ID=\"123456-abc.apps.googleusercontent.com\"
+export ATLAS_GOOGLE_CLIENT_SECRET='sec=with=equals'
+ATLAS_MICROSOFT_CLIENT_ID=11111111-2222-3333-4444-555555555555
+MALFORMED_LINE_WITHOUT_EQUALS
+";
+        let map = parse_dotenv_content(raw);
+        assert_eq!(
+            map.get("ATLAS_GOOGLE_CLIENT_ID").map(String::as_str),
+            Some("123456-abc.apps.googleusercontent.com")
+        );
+        assert_eq!(
+            map.get("ATLAS_GOOGLE_CLIENT_SECRET").map(String::as_str),
+            Some("sec=with=equals")
+        );
+        assert_eq!(
+            map.get("ATLAS_MICROSOFT_CLIENT_ID").map(String::as_str),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+        assert!(!map.contains_key("MALFORMED_LINE_WITHOUT_EQUALS"));
     }
 }

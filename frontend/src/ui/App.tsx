@@ -771,9 +771,20 @@ export function App() {
           } else if (evt.type === "done") {
             fullReply = evt.risposta ?? fullReply;
             const finalFonti = evt.fonti || fontiMeta;
+            const pending = evt.pending_action ?? null;
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === streamId ? { id: undefined, role: "model", text: fullReply, time: nowTimeHHMM(), fonti: finalFonti } : m,
+                m.id === streamId
+                  ? {
+                      id: undefined,
+                      role: "model",
+                      text: fullReply,
+                      time: nowTimeHHMM(),
+                      fonti: finalFonti,
+                      pending_action: pending,
+                      pending_action_status: pending ? "pending" : undefined,
+                    }
+                  : m,
               ),
             );
             if (evt.azione?.startsWith("MEMORIZZA")) loadMemory(false);
@@ -1070,6 +1081,49 @@ export function App() {
             } catch { }
           }}
           onSpeakText={(t) => speakText(t)}
+          onConfirmPendingAction={async (idx) => {
+            const targetMsg = messages[idx];
+            const action = targetMsg?.pending_action;
+            if (!action) return;
+            setMessages((prev) =>
+              prev.map((m, i) => (i === idx ? { ...m, pending_action_status: "executing", pending_action_result: "" } : m)),
+            );
+            try {
+              const res = await getTransport().executeWorkspaceAction(action);
+              setMessages((prev) =>
+                prev.map((m, i) =>
+                  i === idx
+                    ? {
+                        ...m,
+                        pending_action_status: res.ok ? "confirmed" : "error",
+                        pending_action_result: res.message,
+                      }
+                    : m,
+                ),
+              );
+            } catch (err) {
+              const errMsg = err instanceof Error ? err.message : "Errore esecuzione azione Workspace.";
+              setMessages((prev) =>
+                prev.map((m, i) =>
+                  i === idx ? { ...m, pending_action_status: "error", pending_action_result: errMsg } : m,
+                ),
+              );
+              addClientNotification("error", "Google Workspace", errMsg);
+            }
+          }}
+          onCancelPendingAction={(idx) => {
+            setMessages((prev) =>
+              prev.map((m, i) =>
+                i === idx
+                  ? {
+                      ...m,
+                      pending_action_status: "cancelled",
+                      pending_action_result: "Operazione annullata dall'utente.",
+                    }
+                  : m,
+              ),
+            );
+          }}
           onVoiceStatus={(state, label) => {
             setOrbState(state);
             setOrbLabel(label);

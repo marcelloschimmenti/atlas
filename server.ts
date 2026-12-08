@@ -208,42 +208,88 @@ app.get("/api/cloud/status", (_req: Request, res: Response) => {
   res.json(brain.ottieniStatoCloudSync());
 });
 
-app.post("/api/cloud/config", (req: Request, res: Response) => {
+const handleCloudConfig = (req: Request, res: Response) => {
   try {
+    const provider = typeof req.body?.provider === "string" ? req.body.provider : "google";
     const clientId = String(req.body?.client_id ?? "");
     const clientSecret =
       typeof req.body?.client_secret === "string" ? req.body.client_secret : null;
-    res.json(brain.configuraGoogleOAuth(clientId, clientSecret));
+    res.json(brain.configuraCloudOAuth(provider, clientId, clientSecret));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     res.status(400).json({ errore: msg });
   }
-});
+};
+app.post("/api/cloud/config", handleCloudConfig);
+app.post("/api/cloud/oauth/config", handleCloudConfig);
 
-app.post("/api/cloud/auth/start", async (req: Request, res: Response) => {
+const handleCloudAuthStart = async (req: Request, res: Response) => {
   try {
+    const provider = typeof req.body?.provider === "string" ? req.body.provider : "google";
     const flow = typeof req.body?.flow === "string" ? req.body.flow : "pkce";
-    res.json(await brain.avviaGoogleOAuth(flow));
+    res.json(await brain.avviaCloudOAuth(provider, flow));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     res.status(400).json({ errore: msg });
   }
-});
+};
+app.post("/api/cloud/auth/start", handleCloudAuthStart);
+app.post("/api/cloud/oauth/start", handleCloudAuthStart);
 
-app.post("/api/cloud/auth/cancel", (_req: Request, res: Response) => {
+const handleCloudAuthCancel = (_req: Request, res: Response) => {
   res.json({ ok: brain.annullaGoogleOAuth() });
-});
+};
+app.post("/api/cloud/auth/cancel", handleCloudAuthCancel);
+app.post("/api/cloud/oauth/cancel", handleCloudAuthCancel);
 
-app.post("/api/cloud/disconnect", (_req: Request, res: Response) => {
-  res.json(brain.disconnettiGoogle());
+const handleCloudDisconnect = (req: Request, res: Response) => {
+  try {
+    const provider = typeof req.body?.provider === "string" ? req.body.provider : "google";
+    res.json(brain.disconnettiCloud(provider));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+};
+app.post("/api/cloud/disconnect", handleCloudDisconnect);
+app.post("/api/cloud/oauth/disconnect", handleCloudDisconnect);
+
+app.post("/api/cloud/passphrase", (req: Request, res: Response) => {
+  try {
+    const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : null;
+    const includeKeys = Boolean(req.body?.include_keys);
+    res.json(brain.salvaPassphraseCloud(passphrase, includeKeys));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
 });
 
 app.post("/api/cloud/sync", async (req: Request, res: Response) => {
   try {
+    const provider = typeof req.body?.provider === "string" ? req.body.provider : "google";
     const action = typeof req.body?.action === "string" ? req.body.action : "sync";
     const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : null;
     const includeKeys = Boolean(req.body?.include_keys);
-    res.json(await brain.sincronizzaGoogleDrive(action, passphrase, includeKeys));
+    res.json(await brain.sincronizzaCloud(provider, action, passphrase, includeKeys));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.get("/api/workspace/overview", async (_req: Request, res: Response) => {
+  try {
+    res.json(await brain.ottieniPanoramicaWorkspace());
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ errore: msg });
+  }
+});
+
+app.post("/api/workspace/action", async (req: Request, res: Response) => {
+  try {
+    res.json(await brain.eseguiAzioneWorkspace(req.body));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     res.status(400).json({ errore: msg });

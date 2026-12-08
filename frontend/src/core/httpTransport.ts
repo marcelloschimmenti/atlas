@@ -22,12 +22,15 @@ import type {
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
+  PendingAction,
   StorageStatus,
   StreamEvent,
   SystemStats,
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WorkspaceActionResult,
+  WorkspaceOverview,
 } from "./types";
 
 // ============================================================================
@@ -200,26 +203,52 @@ export class HttpTransport implements AtlasTransport {
     clientId: string,
     clientSecret: string | null = null,
   ): Promise<CloudSyncStatus> {
-    return requestJson("/api/cloud/config", {
+    return this.configureCloudOAuth("google", clientId, clientSecret);
+  }
+
+  async configureCloudOAuth(
+    provider: "google" | "microsoft",
+    clientId: string,
+    clientSecret: string | null = null,
+  ): Promise<CloudSyncStatus> {
+    return requestJson("/api/cloud/oauth/config", {
       method: "POST",
-      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+      body: JSON.stringify({ provider, client_id: clientId, client_secret: clientSecret }),
     });
   }
 
   async startGoogleAuth(flow: "pkce" | "device"): Promise<GoogleAuthStartResponse> {
-    return requestJson("/api/cloud/auth/start", {
+    return this.startCloudAuth("google", flow);
+  }
+
+  async startCloudAuth(
+    provider: "google" | "microsoft",
+    flow: "pkce" | "device",
+  ): Promise<GoogleAuthStartResponse> {
+    return requestJson("/api/cloud/oauth/start", {
       method: "POST",
-      body: JSON.stringify({ flow }),
+      body: JSON.stringify({ provider, flow }),
     });
   }
 
   async cancelGoogleAuth(): Promise<boolean> {
-    const res = await requestJson<{ ok: boolean }>("/api/cloud/auth/cancel", { method: "POST" });
+    return this.cancelCloudAuth();
+  }
+
+  async cancelCloudAuth(): Promise<boolean> {
+    const res = await requestJson<{ ok: boolean }>("/api/cloud/oauth/cancel", { method: "POST" });
     return Boolean(res.ok);
   }
 
   async disconnectGoogle(): Promise<CloudSyncStatus> {
-    return requestJson("/api/cloud/disconnect", { method: "POST" });
+    return this.disconnectCloud("google");
+  }
+
+  async disconnectCloud(provider: "google" | "microsoft"): Promise<CloudSyncStatus> {
+    return requestJson("/api/cloud/oauth/disconnect", {
+      method: "POST",
+      body: JSON.stringify({ provider }),
+    });
   }
 
   async syncGoogleDrive(
@@ -227,9 +256,39 @@ export class HttpTransport implements AtlasTransport {
     passphrase: string | null,
     includeKeys: boolean,
   ): Promise<CloudSyncActionResponse> {
+    return this.syncCloud("google", action, passphrase, includeKeys);
+  }
+
+  async syncCloud(
+    provider: "google" | "microsoft",
+    action: "sync" | "push" | "pull",
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncActionResponse> {
     return requestJson("/api/cloud/sync", {
       method: "POST",
-      body: JSON.stringify({ action, passphrase, include_keys: includeKeys }),
+      body: JSON.stringify({ provider, action, passphrase, include_keys: includeKeys }),
+    });
+  }
+
+  async saveCloudPassphrase(
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncStatus> {
+    return requestJson("/api/cloud/passphrase", {
+      method: "POST",
+      body: JSON.stringify({ passphrase, include_keys: includeKeys }),
+    });
+  }
+
+  async getWorkspaceOverview(): Promise<WorkspaceOverview> {
+    return requestJson("/api/workspace/overview");
+  }
+
+  async executeWorkspaceAction(action: PendingAction): Promise<WorkspaceActionResult> {
+    return requestJson("/api/workspace/action", {
+      method: "POST",
+      body: JSON.stringify(action),
     });
   }
 

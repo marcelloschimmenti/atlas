@@ -34,6 +34,10 @@ const KEYRING_SERVICE: &str = "com.atlas.assistant";
 #[cfg(all(feature = "os-keyring", not(test)))]
 const KEYRING_ACCOUNT: &str = "atlas-device-master-key";
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct VaultSecrets {
@@ -41,7 +45,7 @@ pub struct VaultSecrets {
     pub groq_api_key: String,
     pub openai_api_key: String,
     pub anthropic_api_key: String,
-    // Campi predisposti per Step 2 (Google OAuth + Sync Drive)
+    // Credenziali OAuth 2.0 (Google + Microsoft)
     #[serde(skip_serializing_if = "String::is_empty")]
     pub google_refresh_token: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -50,6 +54,19 @@ pub struct VaultSecrets {
     pub google_client_secret: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub google_email: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub google_token_flow: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub microsoft_client_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub microsoft_refresh_token: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub microsoft_email: String,
+    // Passphrase E2EE opzionale per sincronizzazione cloud (solo locale, mai esportata)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cloud_sync_passphrase: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub cloud_sync_include_keys: bool,
 }
 
 impl VaultSecrets {

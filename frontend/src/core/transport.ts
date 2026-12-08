@@ -11,6 +11,7 @@ import type {
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  CloudProviderId,
   CloudSyncActionResponse,
   CloudSyncStatus,
   DeviceContextOverride,
@@ -22,12 +23,15 @@ import type {
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
+  PendingAction,
   StorageStatus,
   StreamEvent,
   SystemStats,
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WorkspaceActionResult,
+  WorkspaceOverview,
 } from "./types";
 import { HttpTransport } from "./httpTransport";
 import { isTauriRuntime, TauriTransport } from "./tauriTransport";
@@ -66,14 +70,34 @@ export interface AtlasTransport {
   ): Promise<BackupImportResponse>;
   getCloudSyncStatus(): Promise<CloudSyncStatus>;
   configureGoogleOAuth(clientId: string, clientSecret?: string | null): Promise<CloudSyncStatus>;
+  configureCloudOAuth(
+    provider: CloudProviderId,
+    clientId: string,
+    clientSecret?: string | null,
+  ): Promise<CloudSyncStatus>;
   startGoogleAuth(flow: "pkce" | "device"): Promise<GoogleAuthStartResponse>;
+  startCloudAuth(provider: CloudProviderId, flow: "pkce" | "device"): Promise<GoogleAuthStartResponse>;
   cancelGoogleAuth(): Promise<boolean>;
+  cancelCloudAuth(): Promise<boolean>;
   disconnectGoogle(): Promise<CloudSyncStatus>;
+  disconnectCloud(provider: CloudProviderId): Promise<CloudSyncStatus>;
   syncGoogleDrive(
     action: "sync" | "push" | "pull",
     passphrase: string | null,
     includeKeys: boolean,
   ): Promise<CloudSyncActionResponse>;
+  syncCloud(
+    provider: CloudProviderId,
+    action: "sync" | "push" | "pull",
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncActionResponse>;
+  saveCloudPassphrase(
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncStatus>;
+  getWorkspaceOverview(): Promise<WorkspaceOverview>;
+  executeWorkspaceAction(action: PendingAction): Promise<WorkspaceActionResult>;
   openExternalUrl?(url: string): Promise<void>;
   getStats(): Promise<SystemStats>;
   getDeviceProfile(forceRefresh?: boolean): Promise<DeviceProfile>;

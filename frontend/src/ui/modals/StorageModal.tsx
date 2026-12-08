@@ -8,9 +8,9 @@
 
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { getTransport } from "../../core/transport";
-import type { CloudSyncStatus, MemorySearchHit, StorageStatus } from "../../core/types";
+import type { CloudProviderId, CloudSyncStatus, MemorySearchHit, StorageStatus } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
-import { IconDatabase } from "../icons";
+import { IconDatabase, IconGoogle, IconMicrosoft } from "../icons";
 
 // ============================================================================
 // 1. Tipi Props & Helper Download
@@ -33,6 +33,16 @@ function triggerFileDownload(filename: string, content: string): void {
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (err && typeof err === "object" && "message" in err) {
+    const msg = String((err as { message?: unknown }).message || "").trim();
+    if (msg) return msg;
+  }
+  return fallback;
 }
 
 // ============================================================================
@@ -62,21 +72,34 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const [importing, setImporting] = useState(false);
 
-  // Cloud Sync (Google OAuth + Drive E2EE)
+  // Cloud Sync (Google Strada A / BYO + Microsoft OneDrive)
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null);
   const [oauthClientId, setOauthClientId] = useState("");
   const [oauthClientSecret, setOauthClientSecret] = useState("");
+  const [msClientId, setMsClientId] = useState("");
   const [savingCloudConfig, setSavingCloudConfig] = useState(false);
-  const [authStarting, setAuthStarting] = useState(false);
+  const [authStarting, setAuthStarting] = useState<CloudProviderId | null>(null);
   const [cloudPass, setCloudPass] = useState("");
   const [showCloudPass, setShowCloudPass] = useState(false);
   const [cloudIncludeKeys, setCloudIncludeKeys] = useState(false);
-  const [syncingAction, setSyncingAction] = useState<"none" | "sync" | "push" | "pull">("none");
+  const [savingCloudPass, setSavingCloudPass] = useState(false);
+  const [syncingAction, setSyncingAction] = useState<{
+    provider: CloudProviderId;
+    action: "sync" | "push" | "pull";
+  } | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Feedback operazione
+  const [cloudFeedbackMsg, setCloudFeedbackMsg] = useState("");
+  const [cloudFeedbackKind, setCloudFeedbackKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [feedbackMsg, setFeedbackMsg] = useState("");
   const [feedbackKind, setFeedbackKind] = useState<"none" | "info" | "ok" | "err">("none");
+
+  const setCloudFeedback = useCallback((kind: "none" | "info" | "ok" | "err", msg: string) => {
+    setCloudFeedbackKind(kind);
+    setCloudFeedbackMsg(msg);
+  }, []);
 
   const loadStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -94,6 +117,9 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
     try {
       const cst = await getTransport().getCloudSyncStatus();
       setCloudStatus(cst);
+      if (cst.has_saved_passphrase) {
+        setCloudIncludeKeys(Boolean(cst.saved_include_keys));
+      }
     } catch {
       setCloudStatus(null);
     }
@@ -101,31 +127,37 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
 
   useEffect(() => {
     if (!isOpen) return;
+    setCloudFeedback("none", "");
     setFeedbackMsg("");
     setFeedbackKind("none");
     setSearchHits(null);
     setShowExportPass(false);
     setShowCloudPass(false);
     setCodeCopied(false);
+    setAdvancedOpen(false);
     loadStatus();
     loadCloudStatus();
-  }, [isOpen, loadStatus, loadCloudStatus]);
+  }, [isOpen, loadStatus, loadCloudStatus, setCloudFeedback]);
 
   useEffect(() => {
     if (!isOpen || !cloudStatus?.auth_in_progress) return;
+    const prevAuthProv = cloudStatus.auth_provider === "microsoft" ? "microsoft" : "google";
     const timer = window.setInterval(async () => {
       try {
         const next = await getTransport().getCloudSyncStatus();
         setCloudStatus(next);
         if (!next.auth_in_progress) {
-          if (next.connected) {
-            setFeedbackKind("ok");
-            setFeedbackMsg(
-              `Account Google collegato: ${next.google_email || "connessione attiva"}.`,
+          const isNowConnected =
+            prevAuthProv === "microsoft" ? next.microsoft_connected : next.connected;
+          const email = prevAuthProv === "microsoft" ? next.microsoft_email : next.google_email;
+          const label = prevAuthProv === "microsoft" ? "Microsoft" : "Google";
+          if (isNowConnected) {
+            setCloudFeedback(
+              "ok",
+              `Account ${label} collegato: ${email || "connessione attiva"}.`,
             );
           } else if (next.auth_error) {
-            setFeedbackKind("err");
-            setFeedbackMsg(next.auth_error);
+            setCloudFeedback("err", next.auth_error);
           }
         }
       } catch {
@@ -133,10 +165,11 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
       }
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [isOpen, cloudStatus?.auth_in_progress]);
+  }, [isOpen, cloudStatus?.auth_in_progress, cloudStatus?.auth_provider, setCloudFeedback]);
 
   const canIncludeKeys = exportPass.trim().length >= 8;
-  const canCloudIncludeKeys = cloudPass.trim().length >= 8;
+  const canCloudIncludeKeys =
+    cloudPass.trim().length >= 8 || Boolean(cloudStatus?.has_saved_passphrase);
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
@@ -222,84 +255,113 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
     }
   };
 
-  const handleSaveCloudConfig = async (e: FormEvent) => {
+  const handleSaveCloudConfig = async (e: FormEvent, provider: CloudProviderId) => {
     e.preventDefault();
     if (savingCloudConfig) return;
-    const cid = oauthClientId.trim();
+    const cid = (provider === "microsoft" ? msClientId : oauthClientId).trim();
+    const label = provider === "microsoft" ? "Microsoft" : "Google";
     if (!cid) {
-      setFeedbackKind("err");
-      setFeedbackMsg("Inserisci il Google OAuth Client ID.");
+      setCloudFeedback("err", `Inserisci il Client ID ${label}.`);
       return;
     }
     setSavingCloudConfig(true);
-    setFeedbackKind("info");
-    setFeedbackMsg("Salvataggio configurazione Google OAuth nel Vault...");
+    setCloudFeedback("info", `Salvataggio configurazione ${label} OAuth nel Vault...`);
     try {
-      const next = await getTransport().configureGoogleOAuth(
+      const next = await getTransport().configureCloudOAuth(
+        provider,
         cid,
-        oauthClientSecret.trim() ? oauthClientSecret.trim() : null,
+        provider === "google" && oauthClientSecret.trim() ? oauthClientSecret.trim() : null,
       );
       setCloudStatus(next);
-      setOauthClientId("");
-      setOauthClientSecret("");
-      setFeedbackKind("ok");
-      setFeedbackMsg("Client ID Google OAuth salvato nel Vault cifrato.");
+      if (provider === "microsoft") {
+        setMsClientId("");
+      } else {
+        setOauthClientId("");
+        setOauthClientSecret("");
+      }
+      setCloudFeedback("ok", `Client ID ${label} salvato nel Vault cifrato.`);
     } catch (err) {
-      setFeedbackKind("err");
-      setFeedbackMsg(err instanceof Error ? err.message : "Errore configurazione Google OAuth.");
+      setCloudFeedback("err", extractErrorMessage(err, `Errore configurazione ${label} OAuth.`));
     } finally {
       setSavingCloudConfig(false);
     }
   };
 
-  const handleStartGoogleAuth = async (flow: "pkce" | "device") => {
+  const handleResetBuiltinClient = async (provider: CloudProviderId) => {
+    if (savingCloudConfig) return;
+    const label = provider === "microsoft" ? "Microsoft" : "Google";
+    setSavingCloudConfig(true);
+    setCloudFeedback("info", `Ripristino Client ID predefinito ${label}...`);
+    try {
+      const next = await getTransport().configureCloudOAuth(provider, "", null);
+      setCloudStatus(next);
+      setCloudFeedback("ok", `Ripristinato Client ID ATLAS predefinito per ${label}.`);
+    } catch (err) {
+      setCloudFeedback("err", extractErrorMessage(err, "Errore ripristino OAuth."));
+    } finally {
+      setSavingCloudConfig(false);
+    }
+  };
+
+  const handleStartCloudAuth = async (provider: CloudProviderId, flow: "pkce" | "device") => {
     if (authStarting) return;
-    setAuthStarting(true);
+    const label = provider === "microsoft" ? "Microsoft" : "Google";
+    const isConfigured =
+      provider === "microsoft"
+        ? Boolean(cloudStatus?.microsoft_configured)
+        : Boolean(cloudStatus?.configured);
+    if (!isConfigured) {
+      setAdvancedOpen(true);
+      setCloudFeedback(
+        "info",
+        `Client ID ${label} predefinito non presente in questa build locale: inseriscilo qui sotto in Configurazione OAuth avanzata.`,
+      );
+      return;
+    }
+
+    setAuthStarting(provider);
     setCodeCopied(false);
-    setFeedbackKind("info");
-    setFeedbackMsg(
+    setCloudFeedback(
+      "info",
       flow === "device"
-        ? "Generazione codice dispositivo Google..."
-        : "Avvio accesso Google OAuth nel browser...",
+        ? `Generazione codice dispositivo ${label}...`
+        : `Avvio accesso ${label} nel browser...`,
     );
     try {
-      const res = await getTransport().startGoogleAuth(flow);
+      const res = await getTransport().startCloudAuth(provider, flow);
       await loadCloudStatus();
       const targetUrl = res.auth_url || res.verification_url;
       if (flow === "pkce" && targetUrl) {
         await getTransport().openExternalUrl?.(targetUrl);
-        setFeedbackMsg("Completa il login Google nella scheda del browser appena aperta.");
+        setCloudFeedback("info", `Completa il login ${label} nella scheda del browser appena aperta.`);
       } else if (res.user_code) {
-        setFeedbackMsg(`Inserisci il codice ${res.user_code} su ${res.verification_url}.`);
+        setCloudFeedback("info", `Inserisci il codice ${res.user_code} su ${res.verification_url}.`);
       }
     } catch (err) {
-      setFeedbackKind("err");
-      setFeedbackMsg(err instanceof Error ? err.message : "Errore avvio Google OAuth.");
+      setCloudFeedback("err", extractErrorMessage(err, `Errore avvio ${label} OAuth.`));
     } finally {
-      setAuthStarting(false);
+      setAuthStarting(null);
     }
   };
 
-  const handleCancelGoogleAuth = async () => {
+  const handleCancelCloudAuth = async () => {
     try {
-      await getTransport().cancelGoogleAuth();
+      await getTransport().cancelCloudAuth();
       await loadCloudStatus();
-      setFeedbackKind("info");
-      setFeedbackMsg("Autenticazione Google annullata.");
+      setCloudFeedback("info", "Autenticazione cloud annullata.");
     } catch {
       // ignore
     }
   };
 
-  const handleDisconnectGoogle = async () => {
+  const handleDisconnectCloud = async (provider: CloudProviderId) => {
+    const label = provider === "microsoft" ? "Microsoft" : "Google";
     try {
-      const next = await getTransport().disconnectGoogle();
+      const next = await getTransport().disconnectCloud(provider);
       setCloudStatus(next);
-      setFeedbackKind("ok");
-      setFeedbackMsg("Account Google scollegato da questo dispositivo.");
+      setCloudFeedback("ok", `Account ${label} scollegato da questo dispositivo.`);
     } catch (err) {
-      setFeedbackKind("err");
-      setFeedbackMsg(err instanceof Error ? err.message : "Errore durante la disconnessione.");
+      setCloudFeedback("err", extractErrorMessage(err, "Errore durante la disconnessione."));
     }
   };
 
@@ -315,32 +377,75 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
     }
   };
 
-  const handleCloudSync = async (action: "sync" | "push" | "pull") => {
-    if (syncingAction !== "none") return;
+  const handleSaveCloudPassphrase = async () => {
+    if (savingCloudPass) return;
     const pass = cloudPass.trim();
-    if (cloudIncludeKeys && pass.length < 8) {
-      setFeedbackKind("err");
-      setFeedbackMsg("Per sincronizzare le chiavi API inserisci una passphrase E2EE di almeno 8 caratteri.");
+    if (pass.length < 8) {
+      setCloudFeedback("err", "La passphrase E2EE da salvare deve avere almeno 8 caratteri.");
+      return;
+    }
+    setSavingCloudPass(true);
+    setCloudFeedback("info", "Salvataggio passphrase E2EE nel Vault locale...");
+    try {
+      const next = await getTransport().saveCloudPassphrase(pass, cloudIncludeKeys);
+      setCloudStatus(next);
+      setCloudPass("");
+      setShowCloudPass(false);
+      setCloudFeedback("ok", "Passphrase E2EE salvata nel Vault cifrato locale.");
+    } catch (err) {
+      setCloudFeedback("err", extractErrorMessage(err, "Errore salvataggio passphrase."));
+    } finally {
+      setSavingCloudPass(false);
+    }
+  };
+
+  const handleForgetCloudPassphrase = async () => {
+    if (savingCloudPass) return;
+    setSavingCloudPass(true);
+    setCloudFeedback("info", "Rimozione passphrase dal Vault locale...");
+    try {
+      const next = await getTransport().saveCloudPassphrase(null, false);
+      setCloudStatus(next);
+      setCloudPass("");
+      setCloudIncludeKeys(false);
+      setCloudFeedback("ok", "Passphrase E2EE rimossa dal Vault locale.");
+    } catch (err) {
+      setCloudFeedback("err", extractErrorMessage(err, "Errore rimozione passphrase."));
+    } finally {
+      setSavingCloudPass(false);
+    }
+  };
+
+  const handleCloudSync = async (
+    provider: CloudProviderId,
+    action: "sync" | "push" | "pull",
+  ) => {
+    if (syncingAction) return;
+    const cloudLabel = provider === "microsoft" ? "OneDrive" : "Google Drive";
+    const pass = cloudPass.trim();
+    const hasVaultOrInputPass = pass.length >= 8 || Boolean(cloudStatus?.has_saved_passphrase);
+    if (cloudIncludeKeys && !hasVaultOrInputPass) {
+      setCloudFeedback("err", "Per sincronizzare le chiavi API inserisci una passphrase E2EE di almeno 8 caratteri.");
       return;
     }
     if (pass && pass.length < 8) {
-      setFeedbackKind("err");
-      setFeedbackMsg("La passphrase E2EE deve contenere almeno 8 caratteri (o rimanere vuota).");
+      setCloudFeedback("err", "La passphrase E2EE deve contenere almeno 8 caratteri (o rimanere vuota).");
       return;
     }
 
-    setSyncingAction(action);
-    setFeedbackKind("info");
-    setFeedbackMsg(
+    setSyncingAction({ provider, action });
+    setCloudFeedback(
+      "info",
       action === "push"
-        ? "Caricamento snapshot cifrato su Google Drive..."
+        ? `Caricamento snapshot cifrato su ${cloudLabel}...`
         : action === "pull"
-          ? "Scaricamento snapshot da Google Drive..."
-          : "Sincronizzazione bidirezionale con Google Drive...",
+          ? `Scaricamento snapshot da ${cloudLabel}...`
+          : `Sincronizzazione bidirezionale con ${cloudLabel}...`,
     );
 
     try {
-      const res = await getTransport().syncGoogleDrive(
+      const res = await getTransport().syncCloud(
+        provider,
         action,
         pass || null,
         canCloudIncludeKeys && cloudIncludeKeys,
@@ -350,15 +455,16 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
       if (action !== "push") {
         await onRestored(res.keys_imported);
       }
-      setFeedbackKind("ok");
-      setFeedbackMsg(res.message);
+      setCloudFeedback("ok", res.message);
     } catch (err) {
-      setFeedbackKind("err");
-      setFeedbackMsg(err instanceof Error ? err.message : "Errore sincronizzazione Google Drive.");
+      setCloudFeedback("err", extractErrorMessage(err, `Errore sincronizzazione ${cloudLabel}.`));
     } finally {
-      setSyncingAction("none");
+      setSyncingAction(null);
     }
   };
+
+  const anyCloudConnected = Boolean(cloudStatus?.connected || cloudStatus?.microsoft_connected);
+  const authProviderLabel = cloudStatus?.auth_provider === "microsoft" ? "Microsoft" : "Google";
 
   return (
     <DraggableModal
@@ -407,91 +513,221 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
           )}
         </section>
 
-        {/* 2. Sincronizzazione Cloud (Google Drive E2EE appDataFolder) */}
+        {/* 2. Account SSO & Sincronizzazione Cloud E2EE (Google + Microsoft) */}
         <section className="storage-section cloud-sync-section">
           <div className="cloud-sync-header">
-            <div className="storage-section-title">SINCRONIZZAZIONE CLOUD (GOOGLE DRIVE E2EE)</div>
+            <div className="storage-section-title">ACCOUNT &amp; SINCRONIZZAZIONE CLOUD (E2EE)</div>
             <span
               className={`cloud-status-pill${
-                cloudStatus?.connected
+                anyCloudConnected
                   ? " connected"
                   : cloudStatus?.auth_in_progress
                     ? " pending"
                     : ""
               }`}
             >
-              {cloudStatus?.connected
-                ? `Connesso${cloudStatus.google_email ? `: ${cloudStatus.google_email}` : ""}`
-                : cloudStatus?.auth_in_progress
-                  ? "In attesa autorizzazione"
-                  : cloudStatus?.configured
-                    ? "Non collegato"
-                    : "Non configurato"}
+              {cloudStatus?.auth_in_progress
+                ? `Accesso ${authProviderLabel}...`
+                : cloudStatus?.connected && cloudStatus?.microsoft_connected
+                  ? "Google + Microsoft attivi"
+                  : cloudStatus?.connected
+                    ? `Google: ${cloudStatus.google_email || "Connesso"}`
+                    : cloudStatus?.microsoft_connected
+                      ? `Microsoft: ${cloudStatus.microsoft_email || "Connesso"}`
+                      : "Non collegato"}
             </span>
           </div>
 
-          <form className="cloud-config-form" onSubmit={handleSaveCloudConfig}>
-            <div className="cloud-config-inputs">
-              <input
-                type="text"
-                value={oauthClientId}
-                onChange={(e) => setOauthClientId(e.target.value)}
-                placeholder={
-                  cloudStatus?.configured
-                    ? `Client ID salvato (${cloudStatus.client_id_preview}) — sostituisci`
-                    : "Google OAuth Client ID (...apps.googleusercontent.com)"
-                }
-                autoComplete="off"
-              />
-              <input
-                type="password"
-                value={oauthClientSecret}
-                onChange={(e) => setOauthClientSecret(e.target.value)}
-                placeholder={
-                  cloudStatus?.has_client_secret
-                    ? "Client Secret salvato (opzionale)"
-                    : "Client Secret (opzionale per TV/Limited Input)"
-                }
-                autoComplete="off"
-              />
+          <div className="cloud-providers-grid">
+            {/* Card Google SSO */}
+            <div className={`cloud-provider-card${cloudStatus?.connected ? " is-connected" : ""}`}>
+              <div className="cloud-provider-head">
+                <div className="cloud-provider-id">
+                  <IconGoogle className="cloud-provider-ico" />
+                  <div>
+                    <strong>Google</strong>
+                    <span className="cloud-provider-caps">
+                      Drive E2EE · Calendar · Tasks{cloudStatus?.google_gmail_enabled ? " · Gmail" : ""}
+                    </span>
+                  </div>
+                </div>
+                {cloudStatus?.connected ? (
+                  <button
+                    type="button"
+                    className="small-btn"
+                    onClick={() => handleDisconnectCloud("google")}
+                  >
+                    Disconnetti
+                  </button>
+                ) : null}
+              </div>
+
+              {cloudStatus?.connected ? (
+                <div className="cloud-provider-body">
+                  <div className="storage-muted">
+                    {cloudStatus.google_email || "Account Google collegato"}
+                    {cloudStatus.last_sync_at ? ` · Sync ${cloudStatus.last_sync_at}` : ""}
+                  </div>
+                  <div className="cloud-sync-actions">
+                    <button
+                      type="button"
+                      className="small-btn primary-mini"
+                      disabled={syncingAction !== null}
+                      onClick={() => handleCloudSync("google", "sync")}
+                    >
+                      {syncingAction?.provider === "google" && syncingAction.action === "sync"
+                        ? "Sincronizzo..."
+                        : "Sincronizza"}
+                    </button>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={syncingAction !== null}
+                      onClick={() => handleCloudSync("google", "push")}
+                    >
+                      Carica
+                    </button>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={syncingAction !== null}
+                      onClick={() => handleCloudSync("google", "pull")}
+                    >
+                      Scarica
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="cloud-provider-actions">
+                  <button
+                    type="button"
+                    className="cloud-sso-btn cloud-sso-btn--google"
+                    disabled={Boolean(authStarting || cloudStatus?.auth_in_progress)}
+                    onClick={() => handleStartCloudAuth("google", "pkce")}
+                  >
+                    <IconGoogle className="cloud-sso-ico" />
+                    <span>
+                      {authStarting === "google" ? "Apertura browser..." : "Accedi con Google"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="small-btn cloud-tv-btn"
+                    disabled={Boolean(authStarting || cloudStatus?.auth_in_progress)}
+                    onClick={() => handleStartCloudAuth("google", "device")}
+                    title="Collegamento tramite codice su TV o dispositivo secondario"
+                  >
+                    Codice TV
+                  </button>
+                </div>
+              )}
             </div>
-            <button type="submit" className="small-btn" disabled={savingCloudConfig}>
-              {savingCloudConfig ? "Salvo..." : "Salva OAuth"}
-            </button>
-          </form>
 
-          <details className="cloud-guide">
-            <summary>Come ottenere un Client ID Google gratuito (3 minuti)</summary>
-            <ol>
-              <li>
-                Apri{" "}
-                <button
-                  type="button"
-                  className="cloud-link-btn"
-                  onClick={() => getTransport().openExternalUrl?.("https://console.cloud.google.com/")}
-                >
-                  Google Cloud Console
-                </button>{" "}
-                e crea un progetto gratuito abilitando l&apos;API <strong>Google Drive API</strong>.
-              </li>
-              <li>
-                In <strong>APIs &amp; Services → OAuth consent screen</strong> aggiungi lo scope{" "}
-                <code>.../auth/drive.appdata</code> e la tua email nei Test Users.
-              </li>
-              <li>
-                Crea credenziali <strong>OAuth Client ID</strong> di tipo <strong>Desktop App</strong>{" "}
-                (per PKCE desktop) oppure <strong>TVs and Limited Input devices</strong> (per Device Flow mobile/TV) e incollalo sopra.
-              </li>
-            </ol>
-          </details>
+            {/* Card Microsoft SSO */}
+            <div className={`cloud-provider-card${cloudStatus?.microsoft_connected ? " is-connected" : ""}`}>
+              <div className="cloud-provider-head">
+                <div className="cloud-provider-id">
+                  <IconMicrosoft className="cloud-provider-ico" />
+                  <div>
+                    <strong>Microsoft</strong>
+                    <span className="cloud-provider-caps">
+                      OneDrive E2EE · Calendario · To Do · Outlook
+                    </span>
+                  </div>
+                </div>
+                {cloudStatus?.microsoft_connected ? (
+                  <button
+                    type="button"
+                    className="small-btn"
+                    onClick={() => handleDisconnectCloud("microsoft")}
+                  >
+                    Disconnetti
+                  </button>
+                ) : null}
+              </div>
 
-          {cloudStatus?.auth_in_progress ? (
+              {cloudStatus?.microsoft_connected ? (
+                <div className="cloud-provider-body">
+                  <div className="storage-muted">
+                    {cloudStatus.microsoft_email || "Account Microsoft collegato"}
+                    {cloudStatus.microsoft_last_sync_at
+                      ? ` · Sync ${cloudStatus.microsoft_last_sync_at}`
+                      : ""}
+                  </div>
+                  <div className="cloud-sync-actions">
+                    <button
+                      type="button"
+                      className="small-btn primary-mini"
+                      disabled={syncingAction !== null}
+                      onClick={() => handleCloudSync("microsoft", "sync")}
+                    >
+                      {syncingAction?.provider === "microsoft" && syncingAction.action === "sync"
+                        ? "Sincronizzo..."
+                        : "Sincronizza"}
+                    </button>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={syncingAction !== null}
+                      onClick={() => handleCloudSync("microsoft", "push")}
+                    >
+                      Carica
+                    </button>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={syncingAction !== null}
+                      onClick={() => handleCloudSync("microsoft", "pull")}
+                    >
+                      Scarica
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="cloud-provider-actions">
+                  <button
+                    type="button"
+                    className="cloud-sso-btn cloud-sso-btn--microsoft"
+                    disabled={Boolean(authStarting || cloudStatus?.auth_in_progress)}
+                    onClick={() => handleStartCloudAuth("microsoft", "pkce")}
+                  >
+                    <IconMicrosoft className="cloud-sso-ico" />
+                    <span>
+                      {authStarting === "microsoft"
+                        ? "Apertura browser..."
+                        : "Accedi con Microsoft"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="small-btn cloud-tv-btn"
+                    disabled={Boolean(authStarting || cloudStatus?.auth_in_progress)}
+                    onClick={() => handleStartCloudAuth("microsoft", "device")}
+                    title="Collegamento tramite codice su TV o dispositivo secondario"
+                  >
+                    Codice TV
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {cloudFeedbackKind !== "none" && cloudFeedbackMsg && (
+            <div
+              className={`settings-status${cloudFeedbackKind === "ok" ? " ok" : cloudFeedbackKind === "err" ? " err" : ""}`}
+              aria-live="polite"
+            >
+              {cloudFeedbackMsg}
+            </div>
+          )}
+
+          {cloudStatus?.auth_in_progress && (
             <div className="cloud-auth-box">
               <div className="cloud-auth-row">
                 <span>
                   {cloudStatus.auth_flow === "device"
-                    ? "Inserisci il codice dispositivo su Google:"
-                    : "Completa l'accesso Google nel browser:"}
+                    ? `Inserisci il codice dispositivo su ${authProviderLabel}:`
+                    : `Completa l'accesso ${authProviderLabel} nel browser:`}
                 </span>
                 <div className="cloud-auth-actions">
                   {cloudStatus.verification_url && (
@@ -500,10 +736,10 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                       className="small-btn"
                       onClick={() => getTransport().openExternalUrl?.(cloudStatus.verification_url)}
                     >
-                      Apri pagina Google
+                      Apri pagina {authProviderLabel}
                     </button>
                   )}
-                  <button type="button" className="small-btn" onClick={handleCancelGoogleAuth}>
+                  <button type="button" className="small-btn" onClick={handleCancelCloudAuth}>
                     Annulla
                   </button>
                 </div>
@@ -520,43 +756,25 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                 <div className="storage-muted cloud-url-hint">{cloudStatus.verification_url}</div>
               )}
             </div>
-          ) : (
-            cloudStatus?.configured &&
-            !cloudStatus?.connected && (
-              <div className="cloud-auth-buttons">
-                <button
-                  type="button"
-                  className="ctrl-btn primary"
-                  disabled={authStarting}
-                  onClick={() => handleStartGoogleAuth("pkce")}
-                >
-                  Accedi con Google (Desktop)
-                </button>
-                <button
-                  type="button"
-                  className="ctrl-btn"
-                  disabled={authStarting}
-                  onClick={() => handleStartGoogleAuth("device")}
-                >
-                  Codice Dispositivo (Mobile / TV)
-                </button>
-              </div>
-            )
           )}
 
-          {cloudStatus?.connected && (
+          {anyCloudConnected && (
             <div className="cloud-connected-panel">
-              <div className="storage-row-between">
-                <div className="storage-muted">
-                  {cloudStatus.last_sync_at
-                    ? `Ultima sync: ${cloudStatus.last_sync_at} — ${cloudStatus.last_sync_summary}`
-                    : "Nessuna sincronizzazione eseguita su questo dispositivo."}
+              {cloudStatus?.has_saved_passphrase && (
+                <div className="cloud-pass-saved-row">
+                  <span className="storage-muted">
+                    Passphrase E2EE salvata nel Vault cifrato locale.
+                  </span>
+                  <button
+                    type="button"
+                    className="small-btn"
+                    disabled={savingCloudPass}
+                    onClick={handleForgetCloudPassphrase}
+                  >
+                    {savingCloudPass ? "..." : "Dimentica"}
+                  </button>
                 </div>
-                <button type="button" className="small-btn" onClick={handleDisconnectGoogle}>
-                  Disconnetti Google
-                </button>
-              </div>
-
+              )}
               <div className="settings-input-row">
                 <input
                   type={showCloudPass ? "text" : "password"}
@@ -564,9 +782,15 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                   onChange={(e) => {
                     const v = e.target.value;
                     setCloudPass(v);
-                    if (v.trim().length < 8) setCloudIncludeKeys(false);
+                    if (v.trim().length < 8 && !cloudStatus?.has_saved_passphrase) {
+                      setCloudIncludeKeys(false);
+                    }
                   }}
-                  placeholder="Passphrase E2EE per Drive (min 8 caratteri per chiavi API)"
+                  placeholder={
+                    cloudStatus?.has_saved_passphrase
+                      ? "Passphrase nel Vault (lascia vuoto per usarla o scrivi per sostituire)"
+                      : "Passphrase E2EE per sync cloud (min 8 caratteri per chiavi API)"
+                  }
                   autoComplete="new-password"
                 />
                 <button
@@ -576,8 +800,18 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                 >
                   {showCloudPass ? "Nascondi" : "Mostra"}
                 </button>
+                {cloudPass.trim().length >= 8 && (
+                  <button
+                    type="button"
+                    className="small-btn primary-mini"
+                    disabled={savingCloudPass}
+                    onClick={handleSaveCloudPassphrase}
+                    title="Custodisci la passphrase solo nel Vault cifrato di questo dispositivo"
+                  >
+                    {savingCloudPass ? "..." : "Salva"}
+                  </button>
+                )}
               </div>
-
               <label className="storage-check-label">
                 <input
                   type="checkbox"
@@ -587,35 +821,125 @@ export function StorageModal({ isOpen, onClose, onOpenSavedChat, onRestored }: S
                 />
                 <span>Sincronizza anche chiavi API cifrate (richiede passphrase ≥ 8 caratteri)</span>
               </label>
-
-              <div className="cloud-sync-actions">
-                <button
-                  type="button"
-                  className="ctrl-btn primary"
-                  disabled={syncingAction !== "none"}
-                  onClick={() => handleCloudSync("sync")}
-                >
-                  {syncingAction === "sync" ? "Sincronizzo..." : "Sincronizza ora"}
-                </button>
-                <button
-                  type="button"
-                  className="ctrl-btn"
-                  disabled={syncingAction !== "none"}
-                  onClick={() => handleCloudSync("push")}
-                >
-                  {syncingAction === "push" ? "Carico..." : "Carica su Drive"}
-                </button>
-                <button
-                  type="button"
-                  className="ctrl-btn"
-                  disabled={syncingAction !== "none"}
-                  onClick={() => handleCloudSync("pull")}
-                >
-                  {syncingAction === "pull" ? "Scarico..." : "Scarica da Drive"}
-                </button>
-              </div>
             </div>
           )}
+
+          <details
+            className="cloud-guide cloud-advanced-details"
+            open={advancedOpen}
+            onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
+          >
+            <summary>Configurazione OAuth avanzata (Client ID personalizzato / Gmail API)</summary>
+            <div className="cloud-advanced-body">
+              <p className="storage-muted">
+                L&apos;accesso 1-click Google usa i permessi standard gratuiti (Drive E2EE, Calendar, Tasks).
+                Per sbloccare anche <strong>Gmail OAuth</strong> inserisci un Client ID personale Google Cloud
+                oppure usa <strong>Microsoft Outlook</strong> 1-click già incluso.
+              </p>
+
+              <form className="cloud-config-form" onSubmit={(e) => handleSaveCloudConfig(e, "google")}>
+                <div className="cloud-config-inputs">
+                  <input
+                    type="text"
+                    value={oauthClientId}
+                    onChange={(e) => setOauthClientId(e.target.value)}
+                    placeholder={
+                      cloudStatus?.google_using_custom_client
+                        ? `Google BYO attivo (${cloudStatus.client_id_preview}) — sostituisci`
+                        : cloudStatus?.configured
+                          ? `Google predefinito (${cloudStatus.client_id_preview}) — opzionale BYO`
+                          : "Google OAuth Client ID (...apps.googleusercontent.com)"
+                    }
+                    autoComplete="off"
+                  />
+                  <input
+                    type="password"
+                    value={oauthClientSecret}
+                    onChange={(e) => setOauthClientSecret(e.target.value)}
+                    placeholder={
+                      cloudStatus?.has_client_secret
+                        ? "Google Client Secret salvato (opzionale)"
+                        : "Google Client Secret (per app Desktop)"
+                    }
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="cloud-auth-actions">
+                  <button type="submit" className="small-btn" disabled={savingCloudConfig}>
+                    Salva Google
+                  </button>
+                  {cloudStatus?.google_using_custom_client && cloudStatus?.google_builtin_available && (
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={savingCloudConfig}
+                      onClick={() => handleResetBuiltinClient("google")}
+                    >
+                      Ripristina default ATLAS
+                    </button>
+                  )}
+                </div>
+              </form>
+
+              <form className="cloud-config-form" onSubmit={(e) => handleSaveCloudConfig(e, "microsoft")}>
+                <div className="cloud-config-inputs">
+                  <input
+                    type="text"
+                    value={msClientId}
+                    onChange={(e) => setMsClientId(e.target.value)}
+                    placeholder={
+                      cloudStatus?.microsoft_using_custom_client
+                        ? `Microsoft BYO attivo (${cloudStatus.microsoft_client_id_preview}) — sostituisci`
+                        : cloudStatus?.microsoft_configured
+                          ? `Microsoft predefinito (${cloudStatus.microsoft_client_id_preview}) — opzionale BYO`
+                          : "Microsoft Application (Client) ID (UUID, senza Secret)"
+                    }
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="cloud-auth-actions">
+                  <button type="submit" className="small-btn" disabled={savingCloudConfig}>
+                    Salva Microsoft
+                  </button>
+                  {cloudStatus?.microsoft_using_custom_client && cloudStatus?.microsoft_builtin_available && (
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={savingCloudConfig}
+                      onClick={() => handleResetBuiltinClient("microsoft")}
+                    >
+                      Ripristina default ATLAS
+                    </button>
+                  )}
+                </div>
+              </form>
+
+              <ol>
+                <li>
+                  <strong>Google BYO:</strong> su{" "}
+                  <button
+                    type="button"
+                    className="cloud-link-btn"
+                    onClick={() => getTransport().openExternalUrl?.("https://console.cloud.google.com/")}
+                  >
+                    Google Cloud Console
+                  </button>{" "}
+                  crea un client <em>Desktop App</em>, abilita Drive, Calendar, Tasks e Gmail API e aggiungi la tua email ai Test Users.
+                </li>
+                <li>
+                  <strong>Microsoft BYO:</strong> su{" "}
+                  <button
+                    type="button"
+                    className="cloud-link-btn"
+                    onClick={() => getTransport().openExternalUrl?.("https://entra.microsoft.com/")}
+                  >
+                    Microsoft Entra App Registrations
+                  </button>{" "}
+                  aggiungi Redirect URI <code>http://localhost</code> (Public client/native), abilita <em>Allow public client flows</em> e delega <code>Files.ReadWrite.AppFolder</code>, <code>Calendars.ReadWrite</code>, <code>Tasks.ReadWrite</code>, <code>Mail.Read</code>, <code>Mail.ReadWrite</code>.
+                </li>
+              </ol>
+            </div>
+          </details>
         </section>
 
         {/* 3. Ricerca Rapida Memoria FTS5 */}

@@ -21,6 +21,9 @@ export interface MessaggioChat {
   time: string;
   fonti?: FonteWeb[];
   isSystem?: boolean;
+  pending_action?: PendingAction | null;
+  pending_action_status?: "pending" | "executing" | "confirmed" | "cancelled" | "error";
+  pending_action_result?: string;
 }
 
 export interface ChatSalvataMeta {
@@ -76,6 +79,7 @@ export interface StreamEvent {
   risposta?: string;
   fonti?: FonteWeb[];
   azione?: string | null;
+  pending_action?: PendingAction | null;
   nome_utente?: string;
   message?: string;
 }
@@ -303,23 +307,40 @@ export interface BackupImportResponse {
 }
 
 // ============================================================================
-// 5. Tipi Sincronizzazione Cloud (Google OAuth + Drive E2EE)
+// 5. Tipi Sincronizzazione Cloud Multi-Provider (Google + Microsoft)
 // ============================================================================
+
+export type CloudProviderId = "google" | "microsoft";
 
 export interface CloudSyncStatus {
   provider: string;
+  active_provider: "" | "google" | "microsoft" | string;
   configured: boolean;
   has_client_secret: boolean;
   client_id_preview: string;
   connected: boolean;
   google_email: string;
+  google_builtin_available: boolean;
+  google_using_custom_client: boolean;
+  google_gmail_enabled: boolean;
+  microsoft_builtin_available: boolean;
+  microsoft_using_custom_client: boolean;
+  microsoft_configured: boolean;
+  microsoft_client_id_preview: string;
+  microsoft_connected: boolean;
+  microsoft_email: string;
+  microsoft_last_sync_at: string;
+  microsoft_last_sync_summary: string;
   auth_in_progress: boolean;
+  auth_provider: "" | "google" | "microsoft" | string;
   auth_flow: "" | "pkce" | "device" | string;
   verification_url: string;
   user_code: string;
   auth_error: string;
   last_sync_at: string;
   last_sync_summary: string;
+  has_saved_passphrase: boolean;
+  saved_include_keys: boolean;
 }
 
 export interface GoogleAuthStartResponse {
@@ -339,4 +360,71 @@ export interface CloudSyncActionResponse {
   facts_imported: number;
   chats_imported: number;
   keys_imported: number;
+}
+
+// ============================================================================
+// 6. Tipi Workspace Multi-Provider (Calendar, Tasks, Mail) & Conferma Azioni
+// ============================================================================
+
+export interface CalendarEvent {
+  id: string;
+  provider?: "google" | "microsoft" | string;
+  summary: string;
+  start: string;
+  end: string;
+  location: string;
+  description: string;
+  html_link: string;
+  all_day: boolean;
+}
+
+export interface GoogleTaskItem {
+  id: string;
+  provider?: "google" | "microsoft" | string;
+  list_id: string;
+  title: string;
+  notes: string;
+  due: string;
+  completed: boolean;
+}
+
+export interface GmailSummary {
+  id: string;
+  provider?: "google" | "microsoft" | string;
+  thread_id: string;
+  from: string;
+  subject: string;
+  date: string;
+  snippet: string;
+  unread: boolean;
+}
+
+export interface WorkspaceOverview {
+  connected: boolean;
+  google_email: string;
+  microsoft_connected: boolean;
+  microsoft_email: string;
+  gmail_available: boolean;
+  calendar_events: CalendarEvent[];
+  tasks: GoogleTaskItem[];
+  recent_emails: GmailSummary[];
+  calendar_error: string | null;
+  tasks_error: string | null;
+  gmail_error: string | null;
+}
+
+export interface PendingAction {
+  id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface WorkspaceActionResult {
+  ok: boolean;
+  kind: string;
+  message: string;
+  item_id?: string;
+  html_link?: string;
 }

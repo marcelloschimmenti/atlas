@@ -24,12 +24,15 @@ import type {
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
+  PendingAction,
   StorageStatus,
   StreamEvent,
   SystemStats,
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WorkspaceActionResult,
+  WorkspaceOverview,
 } from "./types";
 
 // ============================================================================
@@ -251,30 +254,57 @@ export class VegaTransport implements AtlasTransport {
   async getCloudSyncStatus(): Promise<CloudSyncStatus> {
     return {
       provider: "google_drive",
+      active_provider: "",
       configured: false,
       has_client_secret: false,
       client_id_preview: "",
       connected: false,
       google_email: "",
+      google_builtin_available: false,
+      google_using_custom_client: false,
+      google_gmail_enabled: false,
+      microsoft_builtin_available: false,
+      microsoft_using_custom_client: false,
+      microsoft_configured: false,
+      microsoft_client_id_preview: "",
+      microsoft_connected: false,
+      microsoft_email: "",
+      microsoft_last_sync_at: "",
+      microsoft_last_sync_summary: "",
       auth_in_progress: false,
+      auth_provider: "",
       auth_flow: "",
       verification_url: "",
       user_code: "",
       auth_error: "",
       last_sync_at: "",
       last_sync_summary: "",
+      has_saved_passphrase: false,
+      saved_include_keys: false,
     };
   }
 
   async configureGoogleOAuth(): Promise<CloudSyncStatus> {
-    throw new Error("Google Cloud Sync non disponibile su Amazon Vega OS.");
+    throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
+  async configureCloudOAuth(): Promise<CloudSyncStatus> {
+    throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
   }
 
   async startGoogleAuth(): Promise<GoogleAuthStartResponse> {
-    throw new Error("Google Cloud Sync non disponibile su Amazon Vega OS.");
+    throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
+  async startCloudAuth(): Promise<GoogleAuthStartResponse> {
+    throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
   }
 
   async cancelGoogleAuth(): Promise<boolean> {
+    return false;
+  }
+
+  async cancelCloudAuth(): Promise<boolean> {
     return false;
   }
 
@@ -282,8 +312,40 @@ export class VegaTransport implements AtlasTransport {
     return this.getCloudSyncStatus();
   }
 
+  async disconnectCloud(): Promise<CloudSyncStatus> {
+    return this.getCloudSyncStatus();
+  }
+
   async syncGoogleDrive(): Promise<CloudSyncActionResponse> {
-    throw new Error("Google Cloud Sync non disponibile su Amazon Vega OS.");
+    throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
+  async syncCloud(): Promise<CloudSyncActionResponse> {
+    throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
+  async saveCloudPassphrase(): Promise<CloudSyncStatus> {
+    throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
+  async getWorkspaceOverview(): Promise<WorkspaceOverview> {
+    return {
+      connected: false,
+      google_email: "",
+      microsoft_connected: false,
+      microsoft_email: "",
+      gmail_available: false,
+      calendar_events: [],
+      tasks: [],
+      recent_emails: [],
+      calendar_error: null,
+      tasks_error: null,
+      gmail_error: null,
+    };
+  }
+
+  async executeWorkspaceAction(_action: PendingAction): Promise<WorkspaceActionResult> {
+    throw new Error("Google Workspace non disponibile su Amazon Vega OS.");
   }
 
   async getStats(): Promise<SystemStats> {

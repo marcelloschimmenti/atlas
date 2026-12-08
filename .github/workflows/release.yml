@@ -18,9 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versione SemVer (es. 3.3.0)"
+        description: "Versione SemVer (es. 3.4.0)"
         required: true
-        default: "3.3.0"
+        default: "3.4.0"
 
 permissions:
   contents: write
@@ -136,6 +136,12 @@ jobs:
 
       - name: Compila installer nativi Windows Tauri 2
         shell: pwsh
+        env:
+          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
+          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
+          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
+          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
+          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
         run: |
           npm --prefix frontend ci --no-audit --no-fund
           node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles nsis,msi
@@ -211,6 +217,11 @@ jobs:
         env:
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
+          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
+          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
+          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
+          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund
@@ -277,6 +288,12 @@ jobs:
           node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
 
       - name: Compila immagine disco .dmg Tauri 2
+        env:
+          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
+          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
+          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
+          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
+          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund
@@ -381,6 +398,11 @@ jobs:
           ATLAS_KEYSTORE_PASSWORD: ${{ secrets.ATLAS_KEYSTORE_PASSWORD }}
           ATLAS_KEY_ALIAS: ${{ secrets.ATLAS_KEY_ALIAS }}
           ATLAS_KEY_PASSWORD: ${{ secrets.ATLAS_KEY_PASSWORD }}
+          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
+          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
+          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
+          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
+          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund
@@ -475,6 +497,11 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
+          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
+          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
+          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
+          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
         run: |
           VER="${{ steps.ver.outputs.version }}"
           npm --prefix frontend ci --no-audit --no-fund

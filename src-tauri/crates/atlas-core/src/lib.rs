@@ -12,6 +12,7 @@ pub mod system;
 pub mod types;
 pub mod vault;
 pub mod weather;
+pub mod workspace;
 
 use crate::ai::AiService;
 use crate::cloud_sync::CloudSyncService;
@@ -26,11 +27,13 @@ use crate::types::{
     CatalogoModelliAi, CloudSyncActionResponse, CloudSyncStatus, DeleteChatResponse,
     DeviceContextOverride, DeviceProfile, FattoMemoria, GoogleAuthStartResponse,
     ImpostazioniComplete, ImpostazioniRisolte, LaunchAppResponse, MemoriaPayload,
-    MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, ProvidersFlag,
-    QuickAskResponse, SavedChatsResponse, SelectVoiceResponse, StorageStatus, StreamEvent,
-    SystemStats, VoicesPayload, WeatherData, WeatherSuggestion, DEFAULT_GEMINI_MODEL,
+    MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, PendingAction,
+    ProvidersFlag, QuickAskResponse, SavedChatsResponse, SelectVoiceResponse, StorageStatus,
+    StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion, WorkspaceActionResult,
+    WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
+use crate::workspace::WorkspaceService;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -47,6 +50,7 @@ pub struct AtlasCore {
     sistema: SistemaService,
     ai: AiService,
     cloud_sync: CloudSyncService,
+    workspace: WorkspaceService,
 }
 
 impl AtlasCore {
@@ -63,7 +67,8 @@ impl AtlasCore {
             meteo: MeteoService::new(client.clone()),
             sistema: SistemaService::new(),
             ai: AiService::new(client.clone()),
-            cloud_sync: CloudSyncService::new(client),
+            cloud_sync: CloudSyncService::new(client.clone()),
+            workspace: WorkspaceService::new(client),
         }
     }
 
@@ -151,6 +156,8 @@ impl AtlasCore {
                 &self.modelli,
                 &self.sistema,
                 &self.meteo,
+                &self.cloud_sync,
+                &self.workspace,
                 &self.notifiche,
                 message,
                 weather_context,
@@ -250,6 +257,17 @@ impl AtlasCore {
             .configure_oauth(&self.store, client_id, client_secret)
     }
 
+    /** Configura (o ripristina se vuoto) OAuth BYO per Google o Microsoft. */
+    pub fn configure_cloud_oauth(
+        &self,
+        provider: &str,
+        client_id: &str,
+        client_secret: Option<&str>,
+    ) -> AtlasResult<CloudSyncStatus> {
+        self.cloud_sync
+            .configure_provider_oauth(&self.store, provider, client_id, client_secret)
+    }
+
     /** Avvia il flusso Google OAuth (`"pkce"` desktop o `"device"` per TV/mobile). */
     pub async fn start_google_auth(&self, flow: &str) -> AtlasResult<GoogleAuthStartResponse> {
         self.cloud_sync
@@ -257,7 +275,18 @@ impl AtlasCore {
             .await
     }
 
-    /** Annulla l'autenticazione Google OAuth eventualmente in corso. */
+    /** Avvia il login OAuth per `provider` (`"google"` | `"microsoft"`) con `flow` (`"pkce"` | `"device"`). */
+    pub async fn start_cloud_auth(
+        &self,
+        provider: &str,
+        flow: &str,
+    ) -> AtlasResult<GoogleAuthStartResponse> {
+        self.cloud_sync
+            .start_provider_auth(Arc::clone(&self.store), provider, flow)
+            .await
+    }
+
+    /** Annulla l'autenticazione OAuth eventualmente in corso. */
     pub fn cancel_google_auth(&self) -> bool {
         self.cloud_sync.cancel_auth()
     }
@@ -267,6 +296,11 @@ impl AtlasCore {
         self.cloud_sync.disconnect(&self.store)
     }
 
+    /** Disconnette Google o Microsoft rimuovendo refresh token ed email dal Vault. */
+    pub fn disconnect_cloud(&self, provider: &str) -> AtlasResult<CloudSyncStatus> {
+        self.cloud_sync.disconnect_provider(&self.store, provider)
+    }
+
     /** Sincronizza snapshot E2EE con Google Drive (`sync`, `push`, `pull`). */
     pub async fn sync_google_drive(
         &self,
@@ -274,15 +308,54 @@ impl AtlasCore {
         passphrase: Option<&str>,
         include_keys: bool,
     ) -> AtlasResult<CloudSyncActionResponse> {
+        self.sync_cloud("google", action, passphrase, include_keys)
+            .await
+    }
+
+    /** Salva o rimuove nel Vault cifrato locale la passphrase E2EE per la sync cloud. */
+    pub fn save_cloud_passphrase(
+        &self,
+        passphrase: Option<&str>,
+        include_keys: bool,
+    ) -> AtlasResult<CloudSyncStatus> {
+        self.cloud_sync
+            .save_sync_passphrase(&self.store, passphrase, include_keys)
+    }
+
+    /** Sincronizza snapshot E2EE con Google Drive o Microsoft OneDrive (`sync`, `push`, `pull`). */
+    pub async fn sync_cloud(
+        &self,
+        provider: &str,
+        action: &str,
+        passphrase: Option<&str>,
+        include_keys: bool,
+    ) -> AtlasResult<CloudSyncActionResponse> {
         let res = self
             .cloud_sync
-            .sync_drive(&self.store, action, passphrase, include_keys)
+            .sync_provider(&self.store, provider, action, passphrase, include_keys)
             .await?;
         if res.keys_imported > 0 {
             self.modelli.reset_cache().await;
             self.notifiche.reset_stato_ai();
         }
         Ok(res)
+    }
+
+    /** Restituisce la panoramica di Google Calendar, Tasks e Gmail per l'account connesso. */
+    pub async fn get_workspace_overview(&self) -> WorkspaceOverview {
+        self.workspace
+            .get_overview(&self.store, &self.cloud_sync)
+            .await
+    }
+
+    /** Esegue una scrittura Google Workspace solo dopo conferma esplicita dell'utente. */
+    pub async fn execute_workspace_action(
+        &self,
+        action: &PendingAction,
+    ) -> AtlasResult<WorkspaceActionResult> {
+        self.workspace
+            .execute_action(&self.store, &self.cloud_sync, action)
+            .await
     }
 
     pub fn get_stats(&self) -> SystemStats {

@@ -4,6 +4,7 @@
 //! e Anthropic senza limiti CORS, oltre alla ricerca web DuckDuckGo/Wikipedia,
 //! alle azioni contestuali e alla sintesi vocale WAV tramite Gemini TTS.
 
+use crate::cloud_sync::CloudSyncService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::storage::{
@@ -11,10 +12,11 @@ use crate::storage::{
 };
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasError, AtlasResult, DeviceProfile, FonteWeb, MemoriaAtlas, MessaggioChat, StreamEvent,
-    SystemStats, ValoreMetrico, WeatherData,
+    AtlasError, AtlasResult, CloudSyncStatus, DeviceProfile, FonteWeb, MemoriaAtlas, MessaggioChat,
+    PendingAction, StreamEvent, SystemStats, ValoreMetrico, WeatherData,
 };
 use crate::weather::MeteoService;
+use crate::workspace::{parse_pending_workspace_action, WorkspaceService};
 use base64::Engine;
 use futures_util::StreamExt;
 use regex::Regex;
@@ -226,6 +228,7 @@ fn build_system_instruction(
     weather_opt: Option<&WeatherData>,
     device: &DeviceProfile,
     stats: &SystemStats,
+    cloud_status: &CloudSyncStatus,
 ) -> String {
     let nome_utente = mem.impostazioni.nome_utente.trim();
     let ora_attuale = format_date_time_now();
@@ -255,6 +258,35 @@ fn build_system_instruction(
     let contesto_meteo = formatta_contesto_meteo(weather_opt);
     let contesto_dispositivo = formatta_contesto_dispositivo(device, stats);
     let regola_stile = stile_per_dispositivo(&device.device_kind);
+    let mut ws_parts: Vec<String> = Vec::new();
+    if cloud_status.connected {
+        let email = if cloud_status.google_email.is_empty() {
+            "account collegato".to_string()
+        } else {
+            cloud_status.google_email.clone()
+        };
+        let gmail_note = if cloud_status.google_gmail_enabled {
+            "Calendar, Tasks, Gmail e Drive"
+        } else {
+            "Calendar, Tasks e Drive (Gmail disattivato su Client ID pubblico Strada A)"
+        };
+        ws_parts.push(format!("Google CONNESSO ({email}): {gmail_note}"));
+    }
+    if cloud_status.microsoft_connected {
+        let email = if cloud_status.microsoft_email.is_empty() {
+            "account collegato".to_string()
+        } else {
+            cloud_status.microsoft_email.clone()
+        };
+        ws_parts.push(format!(
+            "Microsoft CONNESSO ({email}): Calendario Outlook, Microsoft To Do, Outlook Mail e OneDrive"
+        ));
+    }
+    let stato_workspace = if ws_parts.is_empty() {
+        "Workspace Cloud: NON CONNESSO (se l'utente chiede calendario, attività o email, invitalo ad aprire ☰ → Memoria & Backup e premere Accedi con Google o Accedi con Microsoft).".to_string()
+    } else {
+        ws_parts.join("\n")
+    };
 
     format!(
         "Sei ATLAS, un assistente personale AI elegante, brillante e preciso. \
@@ -262,6 +294,7 @@ Parli sempre in italiano con tono chiaro, sicuro, leggermente ironico ma sempre 
 {istruzione_nome} Data e ora attuali: {ora_attuale}.\n\n\
 DISPOSITIVO E SISTEMA ATTUALE:\n{contesto_dispositivo}\n\n\
 POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n\
+INTEGRAZIONI WORKSPACE:\n{stato_workspace}\n\n\
 MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n{fatti_testo}\n\n\
 REGOLE DI RAGIONAMENTO:\n\
 - {regola_stile}\n\
@@ -274,7 +307,17 @@ REGOLE DI RAGIONAMENTO:\n\
   [AZIONE:APRI_URL:https://...]\n\
   [AZIONE:STATO_PC]\n\
   [AZIONE:INFO_SISTEMA]\n\
-  [AZIONE:METEO:citta]\n"
+  [AZIONE:METEO:citta]\n\
+- Se l'utente chiede di consultare Calendario, Attività/To Do o Email (Google o Microsoft, sola lettura), aggiungi alla fine:\n\
+  [AZIONE:CALENDARIO_LISTA]\n\
+  [AZIONE:ATTIVITA_LISTA]\n\
+  [AZIONE:MAIL_LISTA:query] (accetta anche [AZIONE:GMAIL_LISTA:query], es. unread oppure vuoto dopo i due punti per le ultime email)\n\
+- Se l'utente chiede di CREARE/MODIFICARE un evento su Calendario, AGGIUNGERE/COMPLETARE un'attività o SCRIVERE una bozza email (richiede sempre conferma esplicita in chat; puoi includere \"provider\":\"google\"|\"microsoft\" se l'utente lo specifica), descrivi brevemente cosa stai per preparare e aggiungi alla fine uno di questi tag JSON validi:\n\
+  [AZIONE:CALENDARIO_CREA:{{\"summary\":\"Titolo\",\"start\":\"YYYY-MM-DDTHH:MM:SS+01:00\",\"end\":\"YYYY-MM-DDTHH:MM:SS+01:00\",\"location\":\"\",\"description\":\"\"}}]\n\
+  [AZIONE:CALENDARIO_MODIFICA:{{\"event_id\":\"id\",\"summary\":\"Titolo\",\"start\":\"...\",\"end\":\"...\",\"location\":\"\"}}]\n\
+  [AZIONE:ATTIVITA_CREA:{{\"title\":\"Titolo\",\"notes\":\"\",\"due\":\"YYYY-MM-DD\"}}]\n\
+  [AZIONE:ATTIVITA_COMPLETA:{{\"task_id\":\"id\",\"title\":\"Titolo\"}}]\n\
+  [AZIONE:MAIL_BOZZA:{{\"to\":\"email@esempio.com\",\"subject\":\"Oggetto\",\"body\":\"Testo bozza\"}}]\n"
     )
 }
 
@@ -480,12 +523,15 @@ impl AiService {
         risultati
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn esegui_azione(
         &self,
         tag_azione: &str,
         store: &MemoriaStore,
         sistema: &SistemaService,
         meteo: &MeteoService,
+        cloud: &CloudSyncService,
+        workspace: &WorkspaceService,
         notifiche: &Arc<RegistroNotifiche>,
     ) -> Option<String> {
         let mut parts = tag_azione.splitn(2, ':');
@@ -519,6 +565,116 @@ impl AiService {
                 } else {
                     Some(res.message)
                 }
+            }
+            "CALENDARIO_LISTA" => {
+                let st = cloud.get_status(store);
+                if !st.connected && !st.microsoft_connected {
+                    return Some("Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.".to_string());
+                }
+                let ov = workspace.get_overview(store, cloud).await;
+                if ov.calendar_events.is_empty() {
+                    if let Some(err) = ov.calendar_error {
+                        return Some(err);
+                    }
+                    return Some("Non hai eventi in programma nei prossimi 7 giorni.".to_string());
+                }
+                let both = st.connected && st.microsoft_connected;
+                let list: Vec<String> = ov
+                    .calendar_events
+                    .iter()
+                    .take(8)
+                    .map(|e| {
+                        let tag = if both {
+                            if e.provider == "microsoft" { "[Microsoft] " } else { "[Google] " }
+                        } else {
+                            ""
+                        };
+                        format!("• {tag}{} ({})", e.summary, e.start)
+                    })
+                    .collect();
+                Some(format!("Prossimi impegni in calendario:\n{}", list.join("\n")))
+            }
+            "ATTIVITA_LISTA" => {
+                let st = cloud.get_status(store);
+                if !st.connected && !st.microsoft_connected {
+                    return Some("Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.".to_string());
+                }
+                let ov = workspace.get_overview(store, cloud).await;
+                if ov.tasks.is_empty() {
+                    if let Some(err) = ov.tasks_error {
+                        return Some(err);
+                    }
+                    return Some("Non ci sono attività aperte al momento.".to_string());
+                }
+                let both = st.connected && st.microsoft_connected;
+                let list: Vec<String> = ov
+                    .tasks
+                    .iter()
+                    .take(10)
+                    .map(|t| {
+                        let tag = if both {
+                            if t.provider == "microsoft" { "[Microsoft] " } else { "[Google] " }
+                        } else {
+                            ""
+                        };
+                        if t.due.is_empty() {
+                            format!("• {tag}{}", t.title)
+                        } else {
+                            format!("• {tag}{} (scadenza {})", t.title, &t.due[..t.due.len().min(10)])
+                        }
+                    })
+                    .collect();
+                Some(format!("Attività aperte:\n{}", list.join("\n")))
+            }
+            "GMAIL_LISTA" | "MAIL_LISTA" => {
+                let st = cloud.get_status(store);
+                if !st.connected && !st.microsoft_connected {
+                    return Some("Nessun account Google o Microsoft collegato: aprilo da ☰ → Memoria & Backup.".to_string());
+                }
+                if !st.google_gmail_enabled && !st.microsoft_connected {
+                    return Some("La lettura Gmail OAuth richiede un Client ID personale in Avanzate (Strada A). Collega Microsoft in ☰ → Memoria & Backup per leggere Outlook Email con 1 clic.".to_string());
+                }
+                let mut emails = Vec::new();
+                let mut errs = Vec::new();
+                if st.google_gmail_enabled {
+                    match cloud.get_access_token(store).await {
+                        Ok(token) => match workspace.list_emails(&token, arg, 6).await {
+                            Ok(v) => emails.extend(v),
+                            Err(e) => errs.push(e.to_string()),
+                        },
+                        Err(e) => errs.push(e.to_string()),
+                    }
+                }
+                if st.microsoft_connected {
+                    match cloud.get_microsoft_access_token(store).await {
+                        Ok(ms_token) => match workspace.ms_list_emails(&ms_token, arg, 6).await {
+                            Ok(v) => emails.extend(v),
+                            Err(e) => errs.push(e.to_string()),
+                        },
+                        Err(e) => errs.push(e.to_string()),
+                    }
+                }
+                if emails.is_empty() {
+                    if !errs.is_empty() {
+                        return Some(errs.join(" · "));
+                    }
+                    return Some("Nessuna email trovata per questa richiesta.".to_string());
+                }
+                let both = st.google_gmail_enabled && st.microsoft_connected;
+                let list: Vec<String> = emails
+                    .iter()
+                    .take(6)
+                    .map(|m| {
+                        let prov = if both {
+                            if m.provider == "microsoft" { "[Outlook] " } else { "[Gmail] " }
+                        } else {
+                            ""
+                        };
+                        let stato = if m.unread { "[Non letta] " } else { "" };
+                        format!("• {prov}{stato}{} — {}", m.subject, m.from)
+                    })
+                    .collect();
+                Some(format!("Ultime email:\n{}", list.join("\n")))
             }
             "METEO" => {
                 let q = if arg.is_empty() {
@@ -918,6 +1074,8 @@ impl AiService {
         modelli: &ModelliService,
         sistema: &SistemaService,
         meteo: &MeteoService,
+        cloud: &CloudSyncService,
+        workspace: &WorkspaceService,
         notifiche: &Arc<RegistroNotifiche>,
         messaggio_utente: &str,
         weather_context: Option<WeatherData>,
@@ -930,6 +1088,7 @@ impl AiService {
                 risposta: Some("Non risulta configurata nessuna API Key. Apri il menu ☰ → Chiavi per inserire e salvare la tua chiave Google Gemini (o di un altro provider).".to_string()),
                 fonti: Some(Vec::new()),
                 azione: None,
+                pending_action: None,
                 nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
                 message: None,
             });
@@ -939,8 +1098,14 @@ impl AiService {
         let mem = store.carica();
         let device_profile = sistema.ottieni_profilo_dispositivo(false);
         let sys_stats = sistema.ottieni_stato();
-        let system_instruction =
-            build_system_instruction(&mem, weather_context.as_ref(), &device_profile, &sys_stats);
+        let cloud_status = cloud.get_status(store);
+        let system_instruction = build_system_instruction(
+            &mem,
+            weather_context.as_ref(),
+            &device_profile,
+            &sys_stats,
+            &cloud_status,
+        );
         let mut turns: Vec<TurnoAi> = mem
             .conversazione
             .iter()
@@ -986,21 +1151,22 @@ impl AiService {
                     {
                         let delta = &clean_now[emitted_len..safe_end];
                         emitted_len = safe_end;
-                        if !delta.is_empty() {
-                            emit(StreamEvent {
-                                event_type: "delta".to_string(),
-                                text: Some(delta.to_string()),
-                                risposta: None,
-                                fonti: None,
-                                azione: None,
-                                nome_utente: None,
-                                message: None,
-                            });
+                            if !delta.is_empty() {
+                                emit(StreamEvent {
+                                    event_type: "delta".to_string(),
+                                    text: Some(delta.to_string()),
+                                    risposta: None,
+                                    fonti: None,
+                                    azione: None,
+                                    pending_action: None,
+                                    nome_utente: None,
+                                    message: None,
+                                });
+                            }
                         }
-                    }
-                },
-            )
-            .await;
+                    },
+                )
+                .await;
 
         if let Err(err) = stream_res {
             let msg = err.to_string();
@@ -1011,6 +1177,7 @@ impl AiService {
                 risposta: Some(format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}")),
                 fonti: Some(Vec::new()),
                 azione: None,
+                pending_action: None,
                 nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
                 message: None,
             });
@@ -1037,6 +1204,7 @@ impl AiService {
                     risposta: None,
                     fonti: Some(fonti.clone()),
                     azione: None,
+                    pending_action: None,
                     nome_utente: None,
                     message: None,
                 });
@@ -1092,6 +1260,7 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
                                     risposta: None,
                                     fonti: None,
                                     azione: None,
+                                    pending_action: None,
                                     nome_utente: None,
                                     message: None,
                                 });
@@ -1109,6 +1278,7 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
                     risposta: Some(format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}")),
                     fonti: Some(Vec::new()),
                     azione: None,
+                    pending_action: None,
                     nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
                     message: None,
                 });
@@ -1126,15 +1296,21 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
             .trim()
             .to_string();
 
+        let mut pending_action: Option<PendingAction> = None;
         if let Some(ref act) = azione_eseguita {
-            if let Some(esito) = self
-                .esegui_azione(act, store, sistema, meteo, notifiche)
+            let mut parts = act.splitn(2, ':');
+            let tipo = parts.next().unwrap_or("").trim().to_uppercase();
+            let arg = parts.next().unwrap_or("").trim();
+            if let Some(pending) = parse_pending_workspace_action(&tipo, arg) {
+                pending_action = Some(pending);
+            } else if let Some(esito) = self
+                .esegui_azione(act, store, sistema, meteo, cloud, workspace, notifiche)
                 .await
             {
                 if testo_pulito.is_empty() {
                     testo_pulito = esito;
                 } else {
-                    testo_pulito = format!("{testo_pulito} {esito}");
+                    testo_pulito = format!("{testo_pulito}\n{esito}");
                 }
             }
         }
@@ -1147,6 +1323,7 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
             risposta: Some(testo_pulito),
             fonti: Some(fonti),
             azione: azione_eseguita,
+            pending_action,
             nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
             message: None,
         });
@@ -1327,7 +1504,12 @@ mod tests {
             uptime_seconds: 120,
         };
 
-        let prompt = build_system_instruction(&mem, Some(&weather), &device, &stats);
+        let cloud_status = CloudSyncStatus {
+            provider: "google_drive".to_string(),
+            ..Default::default()
+        };
+
+        let prompt = build_system_instruction(&mem, Some(&weather), &device, &stats, &cloud_status);
         assert!(prompt.contains("Giulia"));
         assert!(prompt.contains("Preferisce risposte concise"));
         assert!(prompt.contains("Palermo"));
@@ -1369,10 +1551,19 @@ mod tests {
             battery_plugged: Some(false),
             uptime_seconds: 60,
         };
+        let cloud_status = CloudSyncStatus {
+            provider: "google_drive".to_string(),
+            configured: true,
+            client_id_preview: "123".to_string(),
+            connected: true,
+            google_email: "utente@gmail.com".to_string(),
+            ..Default::default()
+        };
 
-        let prompt = build_system_instruction(&mem, None, &device, &stats);
+        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status);
         assert!(prompt.contains("Pixel 9"));
         assert!(prompt.contains("WhatsApp"));
         assert!(prompt.contains("dispositivo mobile"));
+        assert!(prompt.contains("utente@gmail.com"));
     }
 }

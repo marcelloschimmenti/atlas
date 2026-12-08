@@ -45,6 +45,8 @@ export interface ChatPanelProps {
   onForkFromMessage: (msgIndex: number) => void;
   onSaveToNotes: (text: string) => void;
   onSpeakText: (text: string) => void;
+  onConfirmPendingAction?: (msgIndex: number) => Promise<void> | void;
+  onCancelPendingAction?: (msgIndex: number) => void;
   onVoiceStatus: (state: "idle" | "active", label: string) => void;
 }
 
@@ -135,6 +137,8 @@ export function ChatPanel({
   onForkFromMessage,
   onSaveToNotes,
   onSpeakText,
+  onConfirmPendingAction,
+  onCancelPendingAction,
   onVoiceStatus,
 }: ChatPanelProps) {
   const [inputVal, setInputVal] = useState("");
@@ -350,6 +354,51 @@ export function ChatPanel({
                         <span>Invia</span>
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {!isStreamingMsg && m.pending_action && (
+                  <div className={`msg-action-confirm status-${m.pending_action_status || "pending"}`}>
+                    <div className="msg-action-confirm-head">
+                      <strong>{m.pending_action.title}</strong>
+                      {m.pending_action_status === "confirmed" && (
+                        <span className="msg-action-badge ok">Confermata</span>
+                      )}
+                      {m.pending_action_status === "cancelled" && (
+                        <span className="msg-action-badge cancelled">Annullata</span>
+                      )}
+                      {m.pending_action_status === "error" && (
+                        <span className="msg-action-badge err">Errore</span>
+                      )}
+                    </div>
+                    <p className="msg-action-confirm-summary">{m.pending_action.summary}</p>
+                    {m.pending_action_result && (
+                      <p className="msg-action-confirm-result">{m.pending_action_result}</p>
+                    )}
+                    {(m.pending_action_status === undefined ||
+                      m.pending_action_status === "pending" ||
+                      m.pending_action_status === "error") && (
+                      <div className="msg-action-confirm-btns">
+                        <button
+                          type="button"
+                          className="small-btn primary-mini"
+                          onClick={() => onConfirmPendingAction?.(idx)}
+                        >
+                          <IconCheck />
+                          <span>Conferma ed esegui</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="small-btn"
+                          onClick={() => onCancelPendingAction?.(idx)}
+                        >
+                          Annulla
+                        </button>
+                      </div>
+                    )}
+                    {m.pending_action_status === "executing" && (
+                      <div className="msg-action-confirm-result">Esecuzione su Google Workspace in corso...</div>
+                    )}
                   </div>
                 )}
 
