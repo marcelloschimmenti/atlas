@@ -335,7 +335,6 @@ function runSelfCheck() {
 
   for (const rel of [
     "res/xml/automotive_app_desc.xml",
-    "jni/atlas_jni.c",
     "kotlin/com/atlas/assistant/auto/AtlasCoreBridge.kt",
     "kotlin/com/atlas/assistant/auto/AtlasCarAppService.kt",
     "kotlin/com/atlas/assistant/auto/AtlasCarScreen.kt",

@@ -42,5 +42,6 @@ mobile_android/ios/
 
 # === 5. IDE e file di sistema ===
 .idea/
+.vscode/
 .DS_Store
 Thumbs.db
