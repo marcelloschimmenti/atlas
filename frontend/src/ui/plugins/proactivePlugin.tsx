@@ -18,7 +18,7 @@ import {
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import type { ProactivePreferences } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
-import { IconSparkles } from "../icons";
+import { IconSparkles, IconSpeaker } from "../icons";
 
 // ============================================================================
 // 1. Helper Formattazione Orari & Etichette Permessi OS
@@ -27,9 +27,23 @@ import { IconSparkles } from "../icons";
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => h);
 const BRIEFING_HOURS = [5, 6, 7, 8, 9, 10, 11, 12];
 const LEAD_MINUTE_OPTIONS = [15, 30, 45, 60, 90, 120];
+const BRIEFING_REFRESH_OPTIONS = [
+  { value: 0, label: "Solo manuale" },
+  { value: 15, label: "Ogni 15 minuti" },
+  { value: 30, label: "Ogni 30 minuti" },
+  { value: 60, label: "Ogni ora" },
+  { value: 120, label: "Ogni 2 ore" },
+];
 
 function formatHour(h: number): string {
   return `${String(((h % 24) + 24) % 24).padStart(2, "0")}:00`;
+}
+
+function formatLocalTime(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
 }
 
 function describeNotifStatus(status: NativeNotifPermissionStatus): string {
@@ -53,12 +67,14 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     dismissProactiveAlert,
     resetProactiveHabits,
     askAtlasPrompt,
+    speakText,
   } = useAtlasPluginData();
 
   const [permStatus, setPermStatus] = useState<NativeNotifPermissionStatus>(() =>
     getNativeNotificationStatus(),
   );
   const [notifFeedback, setNotifFeedback] = useState("");
+  const [priorityDraft, setPriorityDraft] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
@@ -66,6 +82,10 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setPermStatus(getNativeNotificationStatus());
     void refreshProactive(false);
   }, [isOpen, refreshProactive]);
+
+  useEffect(() => {
+    setPriorityDraft(proactiveState?.prefs?.priority_senders ?? "");
+  }, [proactiveState?.prefs?.priority_senders]);
 
   if (!isOpen) return null;
 
@@ -79,7 +99,11 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     quiet_hours_start: 22,
     quiet_hours_end: 7,
     battery_alerts: true,
+    urgent_email_alerts: true,
+    priority_senders: "",
+    briefing_refresh_minutes: 30,
   };
+  const refreshMinutes = prefs.briefing_refresh_minutes ?? 30;
   const habits = proactiveState?.habits;
   const alerts = proactiveState?.alerts ?? [];
   const briefing = proactiveState?.briefing ?? null;
@@ -131,7 +155,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       title={
         <span className="card-title-ico">
           <IconSparkles />
-          <span>BRIEFING & PROATTIVITÀ</span>
+          <span>BRIEFING</span>
         </span>
       }
       headerActions={
@@ -140,7 +164,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           className="small-btn"
           disabled={proactiveBusy}
           onClick={() => void refreshProactive(true)}
-          title="Rigenera ora il briefing e rivaluta gli alert"
+          title="Aggiorna ora il briefing e rivaluta gli alert"
         >
           {proactiveBusy ? "Analisi..." : "Aggiorna"}
         </button>
@@ -155,18 +179,23 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
         {/* 1. Briefing Mattutino */}
         <section className="storage-section proactive-briefing-card">
-          <div className="storage-row-between">
+          <div className="storage-row-between proactive-briefing-head">
             <span className="storage-section-title">BRIEFING DEL GIORNO</span>
-            <div className="proactive-actions-inline">
-              <button
-                type="button"
-                className="small-btn primary-mini"
-                disabled={proactiveBusy}
-                onClick={() => void refreshProactive(true)}
-              >
-                Genera Briefing Ora
-              </button>
-              {briefing && (
+            {briefing ? (
+              <div className="proactive-actions-inline">
+                <button
+                  type="button"
+                  className="small-btn"
+                  title="Leggi ad alta voce il Briefing"
+                  onClick={() => {
+                    const script =
+                      briefing.spoken_script ||
+                      `${briefing.greeting}. ${briefing.weather_summary}. ${briefing.highlights.join(". ")}`;
+                    speakText(script);
+                  }}
+                >
+                  <IconSpeaker /> Ascolta Briefing
+                </button>
                 <button
                   type="button"
                   className="small-btn"
@@ -177,19 +206,61 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 >
                   Approfondisci in Chat
                 </button>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="proactive-actions-inline">
+                <button
+                  type="button"
+                  className="small-btn primary-mini"
+                  disabled={proactiveBusy}
+                  onClick={() => void refreshProactive(true)}
+                >
+                  Genera Briefing Ora
+                </button>
+              </div>
+            )}
           </div>
 
           {briefing ? (
             <>
               <div className="proactive-briefing-greeting">{briefing.greeting}</div>
+              <div className="proactive-briefing-meta storage-muted">
+                {formatLocalTime(briefing.generated_at)
+                  ? `Aggiornato alle ${formatLocalTime(briefing.generated_at)}`
+                  : "Briefing odierno"}
+                {refreshMinutes > 0
+                  ? ` · Aggiornamento automatico ogni ${refreshMinutes} min`
+                  : " · Solo manuale (tasto Aggiorna)"}
+              </div>
               <div className="proactive-briefing-stats">
                 <span className="proactive-chip">Agenda: {briefing.events_count}</span>
                 <span className="proactive-chip">Attività: {briefing.tasks_count}</span>
                 <span className="proactive-chip">Email non lette: {briefing.unread_emails_count}</span>
+                {(briefing.urgent_emails_count ?? 0) > 0 && (
+                  <span className="proactive-chip is-warning">
+                    Email urgenti: {briefing.urgent_emails_count}
+                  </span>
+                )}
                 <span className="proactive-chip">Appunti: {briefing.notes_count}</span>
               </div>
+              {(briefing.weather_agenda_advice?.length ?? 0) > 0 && (
+                <div className="proactive-advice-box">
+                  {briefing.weather_agenda_advice?.map((adv, idx) => (
+                    <div key={`${idx}-${adv.slice(0, 12)}`}>{adv}</div>
+                  ))}
+                </div>
+              )}
+              {(briefing.urgent_emails?.length ?? 0) > 0 && (
+                <div className="proactive-urgent-box">
+                  <div className="proactive-urgent-title">Email prioritarie rilevate localmente</div>
+                  {briefing.urgent_emails?.map((em, idx) => (
+                    <div key={`${em.from}-${idx}`} className="proactive-urgent-item">
+                      <strong>{em.from}</strong> — {em.subject}{" "}
+                      <span className="storage-muted">({em.reason})</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               <ul className="proactive-highlights-list">
                 {briefing.highlights.map((h, i) => (
                   <li key={`${i}-${h.slice(0, 12)}`}>{h}</li>
@@ -317,9 +388,51 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               />
               Avviso batteria scarica (&le; 18%)
             </label>
+            <label className="storage-check-label">
+              <input
+                type="checkbox"
+                checked={prefs.urgent_email_alerts !== false}
+                onChange={(e) => updatePref({ urgent_email_alerts: e.target.checked })}
+              />
+              Avvisi email urgenti (classificazione locale)
+            </label>
+          </div>
+          <div className="proactive-priority-row">
+            <label className="proactive-select-field" style={{ flex: 1 }}>
+              <span>Mittenti prioritari (separati da virgola)</span>
+              <input
+                type="text"
+                className="storage-input"
+                placeholder="es. boss@azienda.it, banca, noreply@pec..."
+                value={priorityDraft}
+                onChange={(e) => setPriorityDraft(e.target.value)}
+                onBlur={() => {
+                  updatePref({ priority_senders: priorityDraft.trim() });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    updatePref({ priority_senders: priorityDraft.trim() });
+                  }
+                }}
+              />
+            </label>
           </div>
 
           <div className="proactive-selects-grid">
+            <label className="proactive-select-field">
+              <span>Aggiornamento automatico</span>
+              <select
+                value={refreshMinutes}
+                onChange={(e) => updatePref({ briefing_refresh_minutes: Number(e.target.value) })}
+              >
+                {BRIEFING_REFRESH_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="proactive-select-field">
               <span>Ora Briefing</span>
               <select
@@ -432,8 +545,8 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
 export const proactivePlugin: AtlasPluginDefinition = {
   id: "proactive",
-  title: "Briefing & Proattività",
-  description: "Briefing mattutino, alert meteo/calendario, abitudini locali e notifiche OS native.",
+  title: "Briefing",
+  description: "Briefing del giorno, aggiornamento periodico, alert meteo/calendario e notifiche OS native.",
   slot: "modal",
   order: 25,
   showInWidgetsMenu: true,

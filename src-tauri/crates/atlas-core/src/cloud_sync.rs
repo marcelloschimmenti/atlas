@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use crate::storage::MemoriaStore;
 use crate::types::{
     ActiveSessionSnapshot, AtlasError, AtlasResult, AutoSyncResponse, CloudSyncActionResponse,
-    CloudSyncStatus, ContinuityState, GoogleAuthStartResponse,
+    CloudSyncStatus, ContinuityState, GoogleAuthStartResponse, SyncHistoryEntry,
 };
 use crate::vault::VaultSecrets;
 
@@ -63,8 +63,17 @@ const META_MS_LAST_SYNC_AT: &str = "cloud_ms_last_sync_at";
 const META_MS_LAST_SYNC_SUMMARY: &str = "cloud_ms_last_sync_summary";
 const META_AUTO_SYNC_ENABLED: &str = "cloud_auto_sync_enabled";
 const META_AUTO_SYNC_PROVIDER: &str = "cloud_auto_sync_provider";
+const META_AUTO_SYNC_INTERVAL_MIN: &str = "cloud_auto_sync_interval_min";
+const META_AUTO_SYNC_PAUSE_LOW_BATT: &str = "cloud_auto_sync_pause_low_batt";
+const META_AUTO_SYNC_ALLOW_BG: &str = "cloud_auto_sync_allow_bg";
+const META_AUTO_SYNC_DAILY_HOUR: &str = "cloud_auto_sync_daily_hour";
+const META_AUTO_SYNC_DAILY_LAST_DATE: &str = "cloud_auto_sync_daily_last_date";
+const META_SYNC_HISTORY: &str = "cloud_sync_history_json";
 const META_LAST_AUTO_SYNC_AT: &str = "cloud_last_auto_sync_at";
 const META_LAST_AUTO_SYNC_ERROR: &str = "cloud_last_auto_sync_error";
+
+const DEFAULT_AUTO_SYNC_INTERVAL_MIN: u32 = 5;
+const MAX_SYNC_HISTORY_ENTRIES: usize = 10;
 
 const OAUTH_LOOPBACK_TIMEOUT_SECS: u64 = 180;
 const HTTP_TIMEOUT_SECS: u64 = 30;
@@ -369,15 +378,23 @@ fn resolve_auto_sync_targets(
             }
         }
         _ => {
-            if active_provider == "microsoft" && microsoft_connected {
-                vec!["microsoft"]
-            } else if google_connected {
-                vec!["google"]
-            } else if microsoft_connected {
-                vec!["microsoft"]
+            let mut out = Vec::new();
+            if active_provider == "microsoft" {
+                if microsoft_connected {
+                    out.push("microsoft");
+                }
+                if google_connected {
+                    out.push("google");
+                }
             } else {
-                Vec::new()
+                if google_connected {
+                    out.push("google");
+                }
+                if microsoft_connected {
+                    out.push("microsoft");
+                }
             }
+            out
         }
     }
 }
@@ -659,6 +676,67 @@ impl CloudSyncService {
         }
     }
 
+fn load_sync_history(store: &MemoriaStore) -> Vec<SyncHistoryEntry> {
+    store
+        .get_meta_value(META_SYNC_HISTORY)
+        .and_then(|raw| serde_json::from_str::<Vec<SyncHistoryEntry>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn append_sync_history(
+    store: &MemoriaStore,
+    provider: &str,
+    action: &str,
+    ok: bool,
+    summary: &str,
+) {
+    let mut history = Self::load_sync_history(store);
+    history.insert(
+        0,
+        SyncHistoryEntry {
+            timestamp: Local::now().format("%d/%m %H:%M").to_string(),
+            provider: provider.to_string(),
+            action: action.to_string(),
+            ok,
+            summary: summary.chars().take(160).collect(),
+        },
+    );
+    if history.len() > MAX_SYNC_HISTORY_ENTRIES {
+        history.truncate(MAX_SYNC_HISTORY_ENTRIES);
+    }
+    if let Ok(json) = serde_json::to_string(&history) {
+        let _ = store.set_meta_value(META_SYNC_HISTORY, &json);
+    }
+}
+
+fn read_auto_sync_interval_min(store: &MemoriaStore) -> u32 {
+    match store.get_meta_value(META_AUTO_SYNC_INTERVAL_MIN) {
+        Some(raw) => match raw.trim().parse::<u32>() {
+            Ok(0) => 0,
+            Ok(v) => v.clamp(1, 1440),
+            Err(_) => DEFAULT_AUTO_SYNC_INTERVAL_MIN,
+        },
+        None => DEFAULT_AUTO_SYNC_INTERVAL_MIN,
+    }
+}
+
+fn read_meta_bool_default_true(store: &MemoriaStore, key: &str) -> bool {
+    let raw = store
+        .get_meta_value(key)
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    !matches!(raw.as_str(), "0" | "false" | "off" | "no")
+}
+
+fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
+    store
+        .get_meta_value(META_AUTO_SYNC_DAILY_HOUR)
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|&h| (0..=23).contains(&h))
+        .map(|h| h as u8)
+}
+
     /** Restituisce lo stato completo di continuità cross-device e l'eventuale handoff pendente. */
     pub fn get_continuity_state(
         &self,
@@ -685,6 +763,14 @@ impl CloudSyncService {
             auto_sync_enabled: status.auto_sync_enabled,
             auto_sync_provider: status.auto_sync_provider,
             auto_sync_ready: status.auto_sync_ready,
+            auto_sync_interval_minutes: Self::read_auto_sync_interval_min(store),
+            auto_sync_pause_on_low_battery: Self::read_meta_bool_default_true(
+                store,
+                META_AUTO_SYNC_PAUSE_LOW_BATT,
+            ),
+            auto_sync_allow_background: Self::read_meta_bool_default_true(store, META_AUTO_SYNC_ALLOW_BG),
+            auto_sync_daily_backup_hour: Self::read_daily_backup_hour(store),
+            sync_history: Self::load_sync_history(store),
             last_auto_sync_at: store.get_meta_value(META_LAST_AUTO_SYNC_AT).unwrap_or_default(),
             last_auto_sync_error: store
                 .get_meta_value(META_LAST_AUTO_SYNC_ERROR)
@@ -693,12 +779,17 @@ impl CloudSyncService {
         }
     }
 
-    /** Configura preferenze di auto-sync E2EE e provider target (`auto`, `google`, `microsoft`, `both`). */
+    /** Configura preferenze e scheduler di auto-sync E2EE (`auto`, `google`, `microsoft`, `both`). */
+    #[allow(clippy::too_many_arguments)]
     pub fn configure_auto_sync(
         &self,
         store: &MemoriaStore,
         enabled: bool,
         provider: Option<&str>,
+        interval_minutes: Option<u32>,
+        pause_on_low_battery: Option<bool>,
+        allow_background: Option<bool>,
+        daily_backup_hour: Option<i32>,
         device_kind: &str,
         device_label: &str,
     ) -> AtlasResult<ContinuityState> {
@@ -706,6 +797,23 @@ impl CloudSyncService {
         if let Some(raw_prov) = provider {
             let norm = normalize_auto_sync_provider(raw_prov)?;
             store.set_meta_value(META_AUTO_SYNC_PROVIDER, norm)?;
+        }
+        if let Some(mins) = interval_minutes {
+            let norm_mins = if mins == 0 { 0 } else { mins.clamp(1, 1440) };
+            store.set_meta_value(META_AUTO_SYNC_INTERVAL_MIN, &norm_mins.to_string())?;
+        }
+        if let Some(pause) = pause_on_low_battery {
+            store.set_meta_value(META_AUTO_SYNC_PAUSE_LOW_BATT, if pause { "1" } else { "0" })?;
+        }
+        if let Some(allow_bg) = allow_background {
+            store.set_meta_value(META_AUTO_SYNC_ALLOW_BG, if allow_bg { "1" } else { "0" })?;
+        }
+        if let Some(hour) = daily_backup_hour {
+            if (0..=23).contains(&hour) {
+                store.set_meta_value(META_AUTO_SYNC_DAILY_HOUR, &hour.to_string())?;
+            } else {
+                let _ = store.delete_meta_value(META_AUTO_SYNC_DAILY_HOUR);
+            }
         }
         let _ = store.delete_meta_value(META_LAST_AUTO_SYNC_ERROR);
         Ok(self.get_continuity_state(store, device_kind, device_label))
@@ -2103,6 +2211,7 @@ impl CloudSyncService {
             store.set_meta_value(META_LAST_SYNC_SUMMARY, &summary)?;
             store.set_meta_value(META_ACTIVE_PROVIDER, "google")?;
         }
+        Self::append_sync_history(store, cloud_label, norm_action, true, &summary);
 
         Ok((
             CloudSyncActionResponse {
@@ -2118,19 +2227,35 @@ impl CloudSyncService {
         ))
     }
 
-    /** Esegue un ciclo sicuro di auto-sync E2EE (`check` o `push`) se abilitato e con passphrase nel Vault. */
+    /** Esegue un ciclo sicuro di auto-sync E2EE (`check` o `push`) rispettando scheduler e batteria. */
     pub async fn run_auto_sync(
         &self,
         store: &MemoriaStore,
         reason: &str,
         device_kind: &str,
         device_label: &str,
+        low_battery: bool,
     ) -> AutoSyncResponse {
         let norm_reason = if reason.trim().eq_ignore_ascii_case("push") {
             "push"
         } else {
             "check"
         };
+        let pause_low_batt = Self::read_meta_bool_default_true(store, META_AUTO_SYNC_PAUSE_LOW_BATT);
+        if pause_low_batt && low_battery && norm_reason == "check" {
+            return AutoSyncResponse {
+                ok: true,
+                skipped: true,
+                reason: "In pausa per batteria scarica (<= 20%)".to_string(),
+                providers_synced: Vec::new(),
+                facts_imported: 0,
+                chats_imported: 0,
+                keys_imported: 0,
+                handoff_detected: false,
+                continuity: self.get_continuity_state(store, device_kind, device_label),
+            };
+        }
+
         let status = self.get_status(store);
         if status.auth_in_progress {
             return AutoSyncResponse {
@@ -2211,7 +2336,24 @@ impl CloudSyncService {
         }
         let _guard = SyncInFlightGuard(&self.sync_in_flight);
 
-        let action = if norm_reason == "push" { "sync" } else { "pull" };
+        let daily_hour = Self::read_daily_backup_hour(store);
+        let today_iso = Local::now().format("%Y-%m-%d").to_string();
+        let current_hour = Local::now().format("%H").to_string().parse::<u8>().unwrap_or(0);
+        let daily_due = daily_hour
+            .map(|h| {
+                current_hour >= h
+                    && store
+                        .get_meta_value(META_AUTO_SYNC_DAILY_LAST_DATE)
+                        .unwrap_or_default()
+                        != today_iso
+            })
+            .unwrap_or(false);
+
+        let action = if norm_reason == "push" || daily_due {
+            "sync"
+        } else {
+            "pull"
+        };
         let include_keys = status.saved_include_keys;
         let mut providers_synced = Vec::new();
         let mut facts_imported = 0usize;
@@ -2247,6 +2389,13 @@ impl CloudSyncService {
                     if norm_reason == "check" && msg.contains("Nessun backup trovato su") {
                         providers_synced.push(prov.to_string());
                     } else {
+                        Self::append_sync_history(
+                            store,
+                            if prov == "microsoft" { "OneDrive" } else { "Google Drive" },
+                            action,
+                            false,
+                            &msg,
+                        );
                         errors.push(format!("{prov}: {msg}"));
                     }
                 }
@@ -2256,6 +2405,9 @@ impl CloudSyncService {
         let now_str = Local::now().format("%d/%m/%Y %H:%M").to_string();
         if !providers_synced.is_empty() {
             let _ = store.set_meta_value(META_LAST_AUTO_SYNC_AT, &now_str);
+            if daily_due && errors.is_empty() {
+                let _ = store.set_meta_value(META_AUTO_SYNC_DAILY_LAST_DATE, &today_iso);
+            }
         }
         if errors.is_empty() {
             let _ = store.delete_meta_value(META_LAST_AUTO_SYNC_ERROR);
@@ -2601,11 +2753,72 @@ MALFORMED_LINE_WITHOUT_EQUALS
         assert!(ready.auto_sync_ready);
 
         let updated = svc
-            .configure_auto_sync(&store, false, Some("google"), "desktop", "PC Test")
+            .configure_auto_sync(
+                &store,
+                false,
+                Some("google"),
+                None,
+                None,
+                None,
+                None,
+                "desktop",
+                "PC Test",
+            )
             .expect("disattiva auto-sync");
         assert!(!updated.auto_sync_enabled);
         assert_eq!(updated.auto_sync_provider, "google");
         assert!(!updated.auto_sync_ready);
+
+        assert_eq!(
+            resolve_auto_sync_targets("auto", "microsoft", true, true),
+            vec!["microsoft", "google"]
+        );
+        assert_eq!(
+            resolve_auto_sync_targets("auto", "google", true, true),
+            vec!["google", "microsoft"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_scheduler_config_e_sync_history() {
+        let dir = temp_cloud_dir();
+        let store = MemoriaStore::new(&dir);
+        let svc = CloudSyncService::new(reqwest::Client::new());
+
+        let state = svc
+            .configure_auto_sync(
+                &store,
+                true,
+                Some("both"),
+                Some(30),
+                Some(true),
+                Some(false),
+                Some(21),
+                "desktop",
+                "PC Scheduler",
+            )
+            .expect("configura scheduler");
+        assert_eq!(state.auto_sync_interval_minutes, 30);
+        assert!(state.auto_sync_pause_on_low_battery);
+        assert!(!state.auto_sync_allow_background);
+        assert_eq!(state.auto_sync_daily_backup_hour, Some(21));
+
+        CloudSyncService::append_sync_history(&store, "OneDrive", "sync", true, "Allineato 42.0 KB");
+        CloudSyncService::append_sync_history(&store, "Google Drive", "pull", false, "Timeout rete");
+        let after = svc.get_continuity_state(&store, "desktop", "PC Scheduler");
+        assert_eq!(after.sync_history.len(), 2);
+        assert_eq!(after.sync_history[0].provider, "Google Drive");
+        assert!(!after.sync_history[0].ok);
+        assert_eq!(after.sync_history[1].provider, "OneDrive");
+        assert!(after.sync_history[1].ok);
+
+        let cleared_hour = svc
+            .configure_auto_sync(&store, true, None, Some(0), None, None, Some(-1), "desktop", "PC Scheduler")
+            .expect("azzera ora backup giornaliero");
+        assert_eq!(cleared_hour.auto_sync_interval_minutes, 0);
+        assert_eq!(cleared_hour.auto_sync_daily_backup_hour, None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

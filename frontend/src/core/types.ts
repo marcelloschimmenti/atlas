@@ -364,6 +364,14 @@ export interface SessionHandoffCandidate {
   notes_count: number;
 }
 
+export interface SyncHistoryEntry {
+  timestamp: string;
+  provider: string;
+  action: string;
+  ok: boolean;
+  summary: string;
+}
+
 export interface ContinuityState {
   device_id: string;
   device_kind: string;
@@ -373,6 +381,11 @@ export interface ContinuityState {
   auto_sync_enabled: boolean;
   auto_sync_provider: string;
   auto_sync_ready: boolean;
+  auto_sync_interval_minutes?: number;
+  auto_sync_pause_on_low_battery?: boolean;
+  auto_sync_allow_background?: boolean;
+  auto_sync_daily_backup_hour?: number | null;
+  sync_history?: SyncHistoryEntry[];
   last_auto_sync_at: string;
   last_auto_sync_error: string;
   pending_handoff: SessionHandoffCandidate | null;
@@ -498,6 +511,17 @@ export interface ProactivePreferences {
   quiet_hours_start: number;
   quiet_hours_end: number;
   battery_alerts: boolean;
+  urgent_email_alerts?: boolean;
+  priority_senders?: string;
+  briefing_refresh_minutes?: number;
+}
+
+export interface UrgentEmailItem {
+  id: string;
+  provider: string;
+  from: string;
+  subject: string;
+  reason: string;
 }
 
 export interface UserHabitsSummary {
@@ -530,6 +554,10 @@ export interface MorningBriefingSnapshot {
   tasks_count: number;
   tasks_summary: string[];
   unread_emails_count: number;
+  urgent_emails_count?: number;
+  urgent_emails?: UrgentEmailItem[];
+  weather_agenda_advice?: string[];
+  spoken_script?: string;
   notes_count: number;
   highlights: string[];
   chat_prompt: string;

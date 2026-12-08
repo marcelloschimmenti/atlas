@@ -236,8 +236,21 @@ export class TauriTransport implements AtlasTransport {
   async configureAutoSync(
     enabled: boolean,
     provider: string | null = null,
+    options: {
+      interval_minutes?: number;
+      pause_on_low_battery?: boolean;
+      allow_background?: boolean;
+      daily_backup_hour?: number | null;
+    } = {},
   ): Promise<ContinuityState> {
-    return invoke("configure_auto_sync", { enabled, provider });
+    return invoke("configure_auto_sync", {
+      enabled,
+      provider,
+      intervalMinutes: options.interval_minutes ?? null,
+      pauseOnLowBattery: options.pause_on_low_battery ?? null,
+      allowBackground: options.allow_background ?? null,
+      dailyBackupHour: options.daily_backup_hour ?? null,
+    });
   }
 
   async runAutoSync(reason: "check" | "push" = "check"): Promise<AutoSyncResponse> {

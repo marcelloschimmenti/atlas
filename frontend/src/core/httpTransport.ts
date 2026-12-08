@@ -294,10 +294,23 @@ export class HttpTransport implements AtlasTransport {
   async configureAutoSync(
     enabled: boolean,
     provider: string | null = null,
+    options: {
+      interval_minutes?: number;
+      pause_on_low_battery?: boolean;
+      allow_background?: boolean;
+      daily_backup_hour?: number | null;
+    } = {},
   ): Promise<ContinuityState> {
     return requestJson("/api/continuity/config", {
       method: "POST",
-      body: JSON.stringify({ enabled, provider }),
+      body: JSON.stringify({
+        enabled,
+        provider,
+        interval_minutes: options.interval_minutes,
+        pause_on_low_battery: options.pause_on_low_battery,
+        allow_background: options.allow_background,
+        daily_backup_hour: options.daily_backup_hour,
+      }),
     });
   }
 

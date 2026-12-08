@@ -44,6 +44,7 @@ export interface AtlasPluginDataContext {
   dismissProactiveAlert: (alertId: string) => Promise<void>;
   resetProactiveHabits: () => Promise<void>;
   askAtlasPrompt: (prompt: string) => void;
+  speakText: (text: string) => void;
   isDesktopNative: boolean;
   autostartEnabled: boolean;
   toggleAutostart: () => Promise<void>;
@@ -81,6 +82,7 @@ const defaultCtx: AtlasPluginDataContext = {
   dismissProactiveAlert: async () => {},
   resetProactiveHabits: async () => {},
   askAtlasPrompt: () => {},
+  speakText: () => {},
   isDesktopNative: false,
   autostartEnabled: false,
   toggleAutostart: async () => {},

@@ -948,18 +948,58 @@ export function App() {
     const weatherTimer = window.setInterval(() => {
       refreshWeatherRef.current();
     }, 600000);
-    const proactiveTimer = window.setInterval(() => {
+
+    return () => {
+      active = false;
+      window.clearInterval(statsTimer);
+      window.clearInterval(weatherTimer);
+      if (autoSyncDebounceRef.current !== null) {
+        window.clearTimeout(autoSyncDebounceRef.current);
+      }
+    };
+  }, [fetchWeather, loadAiModels, loadMemory, loadProactiveState, loadWeatherFromSettings, refreshContinuity, refreshDeviceProfile, refreshNotifications, refreshProactive, refreshStats, triggerAutoSync, updateOnlineIndicator]);
+
+  // Aggiornamento periodico automatico di Briefing e alert proattivi
+  useEffect(() => {
+    const enabled = proactiveState?.prefs?.enabled !== false;
+    const refreshMin = proactiveState?.prefs?.briefing_refresh_minutes ?? 30;
+    const pollMinutes = refreshMin > 0 ? Math.min(10, Math.max(5, refreshMin)) : enabled ? 10 : 0;
+    if (pollMinutes <= 0) return;
+
+    const timer = window.setInterval(() => {
       if (document.visibilityState === "visible" && !isStreamingRef.current) {
         void refreshProactive(false);
       }
-    }, 600000);
-    const continuityTimer = window.setInterval(() => {
-      if (document.visibilityState === "visible" && !isStreamingRef.current) {
-        lastAutoCheckTsRef.current = Date.now();
-        void triggerAutoSync("check");
-      }
-    }, 90000);
+    }, pollMinutes * 60_000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [proactiveState?.prefs?.enabled, proactiveState?.prefs?.briefing_refresh_minutes, refreshProactive]);
+
+  // Scheduler auto-sync configurabile (intervallo personalizzabile, pausa background/Tray, backup giornaliero)
+  useEffect(() => {
+    const intervalMin = continuity?.auto_sync_interval_minutes ?? 2;
+    const allowBg = continuity?.auto_sync_allow_background !== false;
+    const hasDailyBackup = continuity?.auto_sync_daily_backup_hour !== null && continuity?.auto_sync_daily_backup_hour !== undefined;
+
+    const runIfAllowed = () => {
+      if (isStreamingRef.current) return;
+      if (!allowBg && document.visibilityState !== "visible") return;
+      lastAutoCheckTsRef.current = Date.now();
+      void triggerAutoSync("check");
+    };
+
+    const pollMs =
+      intervalMin > 0
+        ? Math.max(1, intervalMin) * 60_000
+        : hasDailyBackup
+          ? 15 * 60_000
+          : 0;
+    const continuityTimer = pollMs > 0 ? window.setInterval(runIfAllowed, pollMs) : null;
+
     const onVisibilityChange = () => {
+      if (intervalMin <= 0 && !hasDailyBackup) return;
       if (document.visibilityState === "visible" && !isStreamingRef.current) {
         const now = Date.now();
         if (now - lastAutoCheckTsRef.current >= 45000) {
@@ -971,17 +1011,17 @@ export function App() {
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
-      active = false;
-      window.clearInterval(statsTimer);
-      window.clearInterval(weatherTimer);
-      window.clearInterval(proactiveTimer);
-      window.clearInterval(continuityTimer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (autoSyncDebounceRef.current !== null) {
-        window.clearTimeout(autoSyncDebounceRef.current);
+      if (continuityTimer !== null) {
+        window.clearInterval(continuityTimer);
       }
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [fetchWeather, loadAiModels, loadMemory, loadProactiveState, loadWeatherFromSettings, refreshContinuity, refreshDeviceProfile, refreshNotifications, refreshProactive, refreshStats, triggerAutoSync, updateOnlineIndicator]);
+  }, [
+    continuity?.auto_sync_interval_minutes,
+    continuity?.auto_sync_allow_background,
+    continuity?.auto_sync_daily_backup_hour,
+    triggerAutoSync,
+  ]);
 
   // Invio messaggio in streaming SSE
   const sendMessage = useCallback(
@@ -1143,6 +1183,9 @@ export function App() {
       askAtlasPrompt: (prompt: string) => {
         void sendMessage(prompt);
       },
+      speakText: (text: string) => {
+        void speakText(text);
+      },
       isDesktopNative,
       autostartEnabled,
       toggleAutostart,
@@ -1151,7 +1194,7 @@ export function App() {
       toggleHotkey,
       openQuickOverlay: () => openQuickOverlay("system"),
     }),
-    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault, proactiveState, proactiveBusy, refreshProactive, saveProactivePrefs, dismissProactiveAlert, resetProactiveHabits, sendMessage, isDesktopNative, autostartEnabled, toggleAutostart, hotkeyEnabled, hotkeyCombo, toggleHotkey, openQuickOverlay],
+    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault, proactiveState, proactiveBusy, refreshProactive, saveProactivePrefs, dismissProactiveAlert, resetProactiveHabits, sendMessage, speakText, isDesktopNative, autostartEnabled, toggleAutostart, hotkeyEnabled, hotkeyCombo, toggleHotkey, openQuickOverlay],
   );
 
   // Listener scorciatoia Ctrl+K, evento Tauri Overlay Rapido e trigger nativi Android (Assist / Tile)

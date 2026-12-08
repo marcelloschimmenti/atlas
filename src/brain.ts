@@ -186,6 +186,14 @@ export interface SessionHandoffCandidateNode {
   notes_count: number;
 }
 
+export interface SyncHistoryEntryNode {
+  timestamp: string;
+  provider: string;
+  action: string;
+  ok: boolean;
+  summary: string;
+}
+
 export interface ContinuityStateNode {
   device_id: string;
   device_kind: string;
@@ -195,6 +203,11 @@ export interface ContinuityStateNode {
   auto_sync_enabled: boolean;
   auto_sync_provider: string;
   auto_sync_ready: boolean;
+  auto_sync_interval_minutes: number;
+  auto_sync_pause_on_low_battery: boolean;
+  auto_sync_allow_background: boolean;
+  auto_sync_daily_backup_hour: number | null;
+  sync_history: SyncHistoryEntryNode[];
   last_auto_sync_at: string;
   last_auto_sync_error: string;
   pending_handoff: SessionHandoffCandidateNode | null;
@@ -4689,10 +4702,15 @@ function resolveAutoSyncTargetsNode(
   }
   if (pref === "google") return googleConnected ? ["google"] : [];
   if (pref === "microsoft") return msConnected ? ["microsoft"] : [];
-  if (activeProvider === "microsoft" && msConnected) return ["microsoft"];
-  if (googleConnected) return ["google"];
-  if (msConnected) return ["microsoft"];
-  return [];
+  const out: Array<"google" | "microsoft"> = [];
+  if (activeProvider === "microsoft") {
+    if (msConnected) out.push("microsoft");
+    if (googleConnected) out.push("google");
+  } else {
+    if (googleConnected) out.push("google");
+    if (msConnected) out.push("microsoft");
+  }
+  return out;
 }
 
 let autoSyncInFlightNode = false;
@@ -5559,6 +5577,7 @@ export async function sincronizzaCloud(
   const min = String(now.getMinutes()).padStart(2, "0");
   const syncedAt = `${dd}/${mm}/${now.getFullYear()} ${hh}:${min}`;
   writeCloudMetaNode(normProv, syncedAt, summary);
+  appendSyncHistoryNode(normProv === "microsoft" ? "OneDrive" : "Google Drive", normAction, true, summary);
 
   return {
     ok: true,
@@ -5570,6 +5589,53 @@ export async function sincronizzaCloud(
     keys_imported: keysImported,
     handoff_detected: handoffDetected,
   };
+}
+
+function loadSyncHistoryNode(): SyncHistoryEntryNode[] {
+  const raw = getMetaValueNode("cloud_sync_history_json");
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SyncHistoryEntryNode[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendSyncHistoryNode(provider: string, action: string, ok: boolean, summary: string): void {
+  const history = loadSyncHistoryNode();
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  history.unshift({
+    timestamp: `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`,
+    provider,
+    action,
+    ok,
+    summary: String(summary || "").slice(0, 160),
+  });
+  if (history.length > 10) history.length = 10;
+  setMetaValueNode("cloud_sync_history_json", JSON.stringify(history));
+}
+
+function readAutoSyncIntervalNode(): number {
+  const raw = getMetaValueNode("cloud_auto_sync_interval_min").trim();
+  if (!raw) return 5;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 5;
+  if (parsed <= 0) return 0;
+  return Math.max(1, Math.min(1440, Math.round(parsed)));
+}
+
+function readMetaBoolDefaultTrueNode(key: string): boolean {
+  const raw = getMetaValueNode(key).trim().toLowerCase();
+  return !["0", "false", "off", "no"].includes(raw);
+}
+
+function readDailyBackupHourNode(): number | null {
+  const raw = getMetaValueNode("cloud_auto_sync_daily_hour").trim();
+  if (!raw) return null;
+  const h = Number(raw);
+  return Number.isInteger(h) && h >= 0 && h <= 23 ? h : null;
 }
 
 /** Restituisce lo stato attuale della continuità cross-device e dell'eventuale handoff. */
@@ -5586,26 +5652,79 @@ export function ottieniStatoContinuita(): ContinuityStateNode {
     auto_sync_enabled: cloud.auto_sync_enabled,
     auto_sync_provider: cloud.auto_sync_provider,
     auto_sync_ready: cloud.auto_sync_ready,
+    auto_sync_interval_minutes: readAutoSyncIntervalNode(),
+    auto_sync_pause_on_low_battery: readMetaBoolDefaultTrueNode("cloud_auto_sync_pause_low_batt"),
+    auto_sync_allow_background: readMetaBoolDefaultTrueNode("cloud_auto_sync_allow_bg"),
+    auto_sync_daily_backup_hour: readDailyBackupHourNode(),
+    sync_history: loadSyncHistoryNode(),
     last_auto_sync_at: getMetaValueNode("cloud_last_auto_sync_at"),
     last_auto_sync_error: getMetaValueNode("cloud_last_auto_sync_error"),
     pending_handoff: getPendingHandoffCandidateNode(),
   };
 }
 
-/** Configura preferenze auto-sync E2EE e restituisce lo stato di continuità aggiornato. */
-export function configuraAutoSync(enabled: boolean, provider?: string | null): ContinuityStateNode {
+export interface AutoSyncOptionsNode {
+  interval_minutes?: number;
+  pause_on_low_battery?: boolean;
+  allow_background?: boolean;
+  daily_backup_hour?: number | null;
+}
+
+/** Configura preferenze e scheduler auto-sync E2EE e restituisce lo stato aggiornato. */
+export function configuraAutoSync(
+  enabled: boolean,
+  provider?: string | null,
+  options?: AutoSyncOptionsNode,
+): ContinuityStateNode {
   setMetaValueNode("cloud_auto_sync_enabled", enabled ? "1" : "0");
   if (typeof provider === "string") {
     const norm = normalizeAutoSyncProviderNode(provider);
     setMetaValueNode("cloud_auto_sync_provider", norm);
   }
+  if (typeof options?.interval_minutes === "number" && Number.isFinite(options.interval_minutes)) {
+    const normMin =
+      options.interval_minutes <= 0 ? 0 : Math.max(1, Math.min(1440, Math.round(options.interval_minutes)));
+    setMetaValueNode("cloud_auto_sync_interval_min", String(normMin));
+  }
+  if (typeof options?.pause_on_low_battery === "boolean") {
+    setMetaValueNode("cloud_auto_sync_pause_low_batt", options.pause_on_low_battery ? "1" : "0");
+  }
+  if (typeof options?.allow_background === "boolean") {
+    setMetaValueNode("cloud_auto_sync_allow_bg", options.allow_background ? "1" : "0");
+  }
+  if (options && "daily_backup_hour" in options) {
+    const h = options.daily_backup_hour;
+    if (typeof h === "number" && Number.isInteger(h) && h >= 0 && h <= 23) {
+      setMetaValueNode("cloud_auto_sync_daily_hour", String(h));
+    } else {
+      deleteMetaValueNode("cloud_auto_sync_daily_hour");
+    }
+  }
   deleteMetaValueNode("cloud_last_auto_sync_error");
   return ottieniStatoContinuita();
 }
 
-/** Esegue un ciclo sicuro di auto-sync E2EE (`check` o `push`). */
+/** Esegue un ciclo sicuro di auto-sync E2EE (`check` o `push`) rispettando scheduler e batteria. */
 export async function eseguiAutoSync(reason = "check") {
   const normReason = reason.trim().toLowerCase() === "push" ? "push" : "check";
+  const statsNow = ottieniStatoPc();
+  const isLowBattery =
+    typeof statsNow.battery_percent === "number" &&
+    statsNow.battery_plugged === false &&
+    statsNow.battery_percent <= 20;
+  if (readMetaBoolDefaultTrueNode("cloud_auto_sync_pause_low_batt") && isLowBattery && normReason === "check") {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "In pausa per batteria scarica (<= 20%)",
+      providers_synced: [] as string[],
+      facts_imported: 0,
+      chats_imported: 0,
+      keys_imported: 0,
+      handoff_detected: false,
+      continuity: ottieniStatoContinuita(),
+    };
+  }
   const status = ottieniStatoCloudSync();
   if (status.auth_in_progress) {
     return {
@@ -5681,7 +5800,15 @@ export async function eseguiAutoSync(reason = "check") {
   }
 
   autoSyncInFlightNode = true;
-  const action = normReason === "push" ? "sync" : "pull";
+  const dailyHour = readDailyBackupHourNode();
+  const todayIsoDaily = formatLocalIsoDateNode(new Date());
+  const currentHourDaily = new Date().getHours();
+  const dailyDue =
+    dailyHour !== null &&
+    currentHourDaily >= dailyHour &&
+    getMetaValueNode("cloud_auto_sync_daily_last_date") !== todayIsoDaily;
+
+  const action = normReason === "push" || dailyDue ? "sync" : "pull";
   const includeKeys = status.saved_include_keys;
   const providersSynced: string[] = [];
   let factsImported = 0;
@@ -5704,6 +5831,7 @@ export async function eseguiAutoSync(reason = "check") {
         if (normReason === "check" && msg.includes("Nessun backup trovato su")) {
           providersSynced.push(prov);
         } else {
+          appendSyncHistoryNode(prov === "microsoft" ? "OneDrive" : "Google Drive", action, false, msg);
           errors.push(`${prov}: ${msg}`);
         }
       }
@@ -5719,6 +5847,9 @@ export async function eseguiAutoSync(reason = "check") {
   const min = String(now.getMinutes()).padStart(2, "0");
   if (providersSynced.length > 0) {
     setMetaValueNode("cloud_last_auto_sync_at", `${dd}/${mm}/${now.getFullYear()} ${hh}:${min}`);
+    if (dailyDue && errors.length === 0) {
+      setMetaValueNode("cloud_auto_sync_daily_last_date", todayIsoDaily);
+    }
   }
   if (errors.length === 0) {
     deleteMetaValueNode("cloud_last_auto_sync_error");
@@ -6685,6 +6816,17 @@ export interface ProactivePreferencesNode {
   quiet_hours_start: number;
   quiet_hours_end: number;
   battery_alerts: boolean;
+  urgent_email_alerts: boolean;
+  priority_senders: string;
+  briefing_refresh_minutes: number;
+}
+
+export interface UrgentEmailItemNode {
+  id: string;
+  provider: string;
+  from: string;
+  subject: string;
+  reason: string;
 }
 
 export interface UserHabitsSummaryNode {
@@ -6717,6 +6859,10 @@ export interface MorningBriefingSnapshotNode {
   tasks_count: number;
   tasks_summary: string[];
   unread_emails_count: number;
+  urgent_emails_count: number;
+  urgent_emails: UrgentEmailItemNode[];
+  weather_agenda_advice: string[];
+  spoken_script: string;
   notes_count: number;
   highlights: string[];
   chat_prompt: string;
@@ -6760,11 +6906,19 @@ const DEFAULT_PROACTIVE_PREFS: ProactivePreferencesNode = {
   quiet_hours_start: 22,
   quiet_hours_end: 7,
   battery_alerts: true,
+  urgent_email_alerts: true,
+  priority_senders: "",
+  briefing_refresh_minutes: 30,
 };
 
 function sanitizeProactivePrefsNode(raw?: Partial<ProactivePreferencesNode> | null): ProactivePreferencesNode {
   const merged = { ...DEFAULT_PROACTIVE_PREFS, ...(raw || {}) };
   const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(n) || min)));
+  const rawRefresh = Number(merged.briefing_refresh_minutes);
+  const refreshMinutes =
+    Number.isFinite(rawRefresh) && rawRefresh === 0
+      ? 0
+      : clamp(Number.isFinite(rawRefresh) ? rawRefresh : 30, 5, 720);
   return {
     enabled: Boolean(merged.enabled),
     native_notifications: Boolean(merged.native_notifications),
@@ -6775,7 +6929,71 @@ function sanitizeProactivePrefsNode(raw?: Partial<ProactivePreferencesNode> | nu
     quiet_hours_start: ((Math.round(Number(merged.quiet_hours_start) || 0) % 24) + 24) % 24,
     quiet_hours_end: ((Math.round(Number(merged.quiet_hours_end) || 0) % 24) + 24) % 24,
     battery_alerts: Boolean(merged.battery_alerts),
+    urgent_email_alerts: merged.urgent_email_alerts !== false,
+    priority_senders: String(merged.priority_senders || "").trim(),
+    briefing_refresh_minutes: refreshMinutes,
   };
+}
+
+function briefingGreetingBucketNode(hour: number): number {
+  if (hour < 13) return 0;
+  if (hour < 18) return 1;
+  return 2;
+}
+
+function briefingNeedsPeriodicRefreshNode(
+  now: Date,
+  existing: MorningBriefingSnapshotNode | null,
+  refreshMinutes: number,
+): boolean {
+  if (refreshMinutes === 0) return false;
+  if (!existing) return true;
+  if (existing.date !== formatLocalIsoDateNode(now)) return true;
+  const gen = new Date(String(existing.generated_at || ""));
+  if (Number.isNaN(gen.getTime())) return true;
+  if (briefingGreetingBucketNode(gen.getHours()) !== briefingGreetingBucketNode(now.getHours())) {
+    return true;
+  }
+  return (now.getTime() - gen.getTime()) / 60_000 >= refreshMinutes;
+}
+
+function classifyUrgentEmailsNode(emails: GmailSummaryNode[], prioritySenders: string): UrgentEmailItemNode[] {
+  const vipTokens = prioritySenders
+    .split(/[,;]/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length >= 2);
+  const urgentKeywords = [
+    "urgente", "urgent", "asap", "scadenza", "deadline", "entro oggi", "importante",
+    "important", "azione richiesta", "action required", "fattura", "pagamento", "bonifico",
+    "volo", "treno", "sicurezza", "allerta",
+  ];
+  const replyHints = ["conferma", "rispond", "in attesa", "fammi sapere"];
+
+  const ranked: Array<{ prio: number; item: UrgentEmailItemNode }> = [];
+  for (const m of emails) {
+    if (!m.unread) continue;
+    const fromLow = (m.from || "").toLowerCase();
+    const subjLow = (m.subject || "").toLowerCase();
+    const snipLow = (m.snippet || "").toLowerCase();
+    const isVip = vipTokens.length > 0 && vipTokens.some((t) => fromLow.includes(t) || subjLow.includes(t));
+    const isKw = urgentKeywords.some((k) => subjLow.includes(k) || snipLow.includes(k));
+    const needsReply = subjLow.includes("?") || replyHints.some((h) => snipLow.includes(h));
+    if (!isVip && !isKw && !needsReply) continue;
+    const prio = isVip ? 0 : isKw ? 1 : 2;
+    const reason = isVip ? "Mittente prioritario" : isKw ? "Urgente / Scadenza" : "Richiede risposta";
+    ranked.push({
+      prio,
+      item: {
+        id: m.id,
+        provider: m.provider || "google",
+        from: (m.from || "").trim(),
+        subject: (m.subject || "").trim() || "(Senza oggetto)",
+        reason,
+      },
+    });
+  }
+  ranked.sort((a, b) => a.prio - b.prio);
+  return ranked.slice(0, 4).map((r) => r.item);
 }
 
 function isQuietHoursNode(hour: number, start: number, end: number): boolean {
@@ -7059,7 +7277,7 @@ export async function valutaMotoreProattivo(
     storedAlerts.unshift(cand);
   };
 
-  // 1. Briefing Mattutino
+  // 1. Briefing Mattutino (automatico nella finestra mattutina, on-demand o refresh periodico silenzioso)
   const alreadyToday = briefing?.date === todayIso;
   const autoDue =
     prefs.morning_briefing_enabled &&
@@ -7067,8 +7285,10 @@ export async function valutaMotoreProattivo(
     !alreadyToday &&
     nowHour >= prefs.morning_briefing_hour &&
     nowHour < 13;
+  const periodicRefreshDue =
+    prefs.enabled && briefingNeedsPeriodicRefreshNode(now, briefing, prefs.briefing_refresh_minutes);
 
-  if (forceBriefing || autoDue) {
+  if (forceBriefing || autoDue || periodicRefreshDue) {
     const nome = ottieniNomeUtente().trim();
     const baseSaluto = nowHour < 13 ? "Buongiorno" : nowHour < 18 ? "Buon pomeriggio" : "Buonasera";
     const greeting = nome ? `${baseSaluto} ${nome}, ecco il tuo briefing di oggi.` : `${baseSaluto}! Ecco il tuo riepilogo di oggi.`;
@@ -7096,7 +7316,39 @@ export async function valutaMotoreProattivo(
     const openTasks = tasks.filter((t) => !t.completed);
     const tasksSummary = openTasks.slice(0, 5).map((t) => (t.due ? `${t.title} (scad. ${t.due.slice(0, 10)})` : t.title));
     const unreadEmailsCount = emails.filter((e) => e.unread).length;
+    const urgentEmails = classifyUrgentEmailsNode(emails, prefs.priority_senders);
+    const urgentEmailsCount = urgentEmails.length;
     const notesCount = mem.fatti.length;
+
+    const weatherAgendaAdvice: string[] = [];
+    if (resolvedWeather) {
+      const f0 = resolvedWeather.forecast?.[0];
+      const chance = f0?.rain_chance ?? 0;
+      const dLow = (resolvedWeather.desc || "").toLowerCase();
+      const windN = Number(resolvedWeather.wind_kmph);
+      const tempN = Number(resolvedWeather.temp_c);
+      let condNote = "";
+      if (["piogg", "temporal", "rovesc", "pioviggin", "neve"].some((w) => dLow.includes(w)) || chance >= 50) {
+        condNote = `${resolvedWeather.desc}${chance > 0 ? ` (${chance}%)` : ""}: porta ombrello o parti con anticipo`;
+      } else if (Number.isFinite(windN) && windN >= 35) {
+        condNote = `vento forte (${Math.round(windN)} km/h): attenzione negli spostamenti`;
+      } else if (Number.isFinite(tempN) && tempN <= 6) {
+        condNote = `temperatura rigida (${Math.round(tempN)}°C): vestiti pesante`;
+      } else if (Number.isFinite(tempN) && tempN >= 33) {
+        condNote = `caldo intenso (${Math.round(tempN)}°C): evita ore centrali esposte`;
+      }
+      if (condNote) {
+        for (const ev of events) {
+          if (ev.all_day || !ev.start) continue;
+          const d = new Date(ev.start);
+          if (Number.isNaN(d.getTime()) || formatLocalIsoDateNode(d) !== todayIso) continue;
+          const hhmm = d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+          const place = ev.location ? ` (${ev.location})` : "";
+          weatherAgendaAdvice.push(`${hhmm} ${ev.summary}${place} — ${condNote}`);
+          if (weatherAgendaAdvice.length >= 3) break;
+        }
+      }
+    }
 
     const highlights = [`Meteo: ${weatherSummary}`];
     highlights.push(
@@ -7104,9 +7356,37 @@ export async function valutaMotoreProattivo(
         ? `Agenda oggi (${eventsSummary.length} impegni): ${eventsSummary.slice(0, 2).join(" · ")}`
         : "Agenda oggi: nessun evento imminente rilevato.",
     );
+    if (weatherAgendaAdvice.length > 0) {
+      highlights.push(`Incrocio Meteo × Agenda: ${weatherAgendaAdvice[0]}`);
+    }
+    if (urgentEmails.length > 0) {
+      highlights.push(
+        `Email urgenti (${urgentEmailsCount}): ${urgentEmails.slice(0, 2).map((u) => `${u.subject} (${u.reason})`).join(", ")}`,
+      );
+    } else if (unreadEmailsCount > 0) {
+      highlights.push(`Posta in arrivo: ${unreadEmailsCount} email non lette.`);
+    }
     if (openTasks.length > 0) highlights.push(`Attività aperte: ${openTasks.length} da completare.`);
-    if (unreadEmailsCount > 0) highlights.push(`Posta in arrivo: ${unreadEmailsCount} email non lette.`);
     if (notesCount > 0) highlights.push(`Appunti salvati nella chat attiva: ${notesCount}.`);
+
+    const speechParts: string[] = [greeting];
+    if (resolvedWeather) {
+      speechParts.push(`A ${resolvedWeather.citta} ci sono ${resolvedWeather.temp_c} gradi con ${resolvedWeather.desc.toLowerCase()}.`);
+    }
+    if (eventsSummary.length === 0) {
+      speechParts.push("Oggi non risultano eventi in calendario.");
+    } else {
+      speechParts.push(`Hai ${eventsSummary.length} ${eventsSummary.length === 1 ? "impegno" : "impegni"} in agenda oggi, il primo è ${eventsSummary[0].replace(" — ", " alle ")}.`);
+    }
+    if (weatherAgendaAdvice.length > 0) {
+      speechParts.push(`Consiglio meteo per l'agenda: ${weatherAgendaAdvice[0]}.`);
+    }
+    if (urgentEmails.length > 0) {
+      speechParts.push(`Segnalo ${urgentEmailsCount} email urgente in posta: ${urgentEmails[0].subject}.`);
+    }
+    if (openTasks.length > 0) {
+      speechParts.push(`Restano ${openTasks.length} attività aperte da completare.`);
+    }
 
     const snap: MorningBriefingSnapshotNode = {
       date: todayIso,
@@ -7118,34 +7398,40 @@ export async function valutaMotoreProattivo(
       tasks_count: openTasks.length,
       tasks_summary: tasksSummary,
       unread_emails_count: unreadEmailsCount,
+      urgent_emails_count: urgentEmailsCount,
+      urgent_emails: urgentEmails,
+      weather_agenda_advice: weatherAgendaAdvice,
+      spoken_script: speechParts.join(" "),
       notes_count: notesCount,
       highlights,
       chat_prompt:
-        "Preparami un briefing sintetico e operativo per organizzare la giornata di oggi tra meteo, impegni in calendario, attività aperte e priorità.",
+        "Preparami un briefing sintetico e operativo per organizzare la giornata di oggi tra meteo, impegni in calendario, email urgenti e attività aperte.",
     };
     briefing = snap;
     setMetaValueNode(META_PROACTIVE_BRIEFING, JSON.stringify(snap));
 
-    const alertId = `briefing:${todayIso}`;
-    const bAlert: ProactiveAlertNode = {
-      id: alertId,
-      kind: "morning_briefing",
-      severity: "info",
-      title: `Briefing del giorno · ${now.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })}`,
-      body: highlights.slice(0, 3).join(" · "),
-      created_at: now.toISOString(),
-      action_prompt: snap.chat_prompt,
-      dismissed: false,
-    };
-    const existingIdx = storedAlerts.findIndex((a) => a.id === alertId);
-    if (existingIdx >= 0) {
-      if (forceBriefing) {
-        storedAlerts[existingIdx] = bAlert;
+    if (forceBriefing || autoDue) {
+      const alertId = `briefing:${todayIso}`;
+      const bAlert: ProactiveAlertNode = {
+        id: alertId,
+        kind: "morning_briefing",
+        severity: "info",
+        title: `Briefing del giorno · ${now.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })}`,
+        body: highlights.slice(0, 3).join(" · "),
+        created_at: now.toISOString(),
+        action_prompt: snap.chat_prompt,
+        dismissed: false,
+      };
+      const existingIdx = storedAlerts.findIndex((a) => a.id === alertId);
+      if (existingIdx >= 0) {
+        if (forceBriefing) {
+          storedAlerts[existingIdx] = bAlert;
+          newAlerts.push(bAlert);
+        }
+      } else {
         newAlerts.push(bAlert);
+        storedAlerts.unshift(bAlert);
       }
-    } else {
-      newAlerts.push(bAlert);
-      storedAlerts.unshift(bAlert);
     }
   }
 
@@ -7236,6 +7522,24 @@ export async function valutaMotoreProattivo(
         action_prompt: "Mostrami lo stato attuale di batteria e risorse del dispositivo.",
         dismissed: false,
       });
+    }
+
+    // 6. Email urgenti non lette o da mittenti prioritari
+    if (prefs.urgent_email_alerts) {
+      const urgentList = classifyUrgentEmailsNode(emails, prefs.priority_senders);
+      if (urgentList.length > 0) {
+        const top = urgentList[0];
+        pushUnique({
+          id: `urgent_email:${todayIso}:${urgentList.length}`,
+          kind: "urgent_email",
+          severity: "warning",
+          title: urgentList.length === 1 ? `Email urgente: ${top.subject}` : `${urgentList.length} email urgenti in arrivo`,
+          body: urgentList.slice(0, 2).map((u) => `${u.subject} — ${u.from} (${u.reason})`).join("; "),
+          created_at: now.toISOString(),
+          action_prompt: "Riassumimi le email urgenti ricevute oggi e preparami una bozza di risposta per la più importante.",
+          dismissed: false,
+        });
+      }
     }
   }
 

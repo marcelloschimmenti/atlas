@@ -454,13 +454,23 @@ export function StorageModal({
     }
   };
 
-  const handleAutoSyncChange = async (enabled: boolean, providerOverride?: string) => {
+  const handleAutoSyncChange = async (
+    enabled: boolean,
+    providerOverride?: string,
+    options?: {
+      interval_minutes?: number;
+      pause_on_low_battery?: boolean;
+      allow_background?: boolean;
+      daily_backup_hour?: number | null;
+    },
+  ) => {
     if (savingAutoSync) return;
     setSavingAutoSync(true);
     try {
       const next = await getTransport().configureAutoSync(
         enabled,
         providerOverride ?? continuity?.auto_sync_provider ?? cloudStatus?.auto_sync_provider ?? "auto",
+        options,
       );
       setContinuity(next);
       await loadCloudStatus();
@@ -916,23 +926,120 @@ export function StorageModal({
                         )
                       }
                     >
-                      <option value="auto">Automatico</option>
-                      <option value="google">Google Drive</option>
-                      <option value="microsoft">OneDrive</option>
-                      <option value="both">Entrambi</option>
+                      <option value="auto">Automatico (tutti i connessi)</option>
+                      <option value="google">Solo Google Drive</option>
+                      <option value="microsoft">Solo OneDrive</option>
+                      <option value="both">Google Drive + OneDrive</option>
                     </select>
                   )}
                 </div>
+                {cloudStatus?.has_saved_passphrase && (
+                  <div className="sync-scheduler-grid">
+                    <label className="proactive-select-field">
+                      <span>Frequenza auto-sync</span>
+                      <select
+                        disabled={savingAutoSync}
+                        value={continuity?.auto_sync_interval_minutes ?? 2}
+                        onChange={(e) =>
+                          void handleAutoSyncChange(
+                            Boolean(continuity?.auto_sync_enabled ?? cloudStatus?.auto_sync_enabled),
+                            undefined,
+                            { interval_minutes: Number(e.target.value) },
+                          )
+                        }
+                      >
+                        <option value={0}>Solo manuale</option>
+                        <option value={2}>Ogni 2 minuti</option>
+                        <option value={5}>Ogni 5 minuti</option>
+                        <option value={15}>Ogni 15 minuti</option>
+                        <option value={30}>Ogni 30 minuti</option>
+                        <option value={60}>Ogni ora</option>
+                      </select>
+                    </label>
+                    <label className="proactive-select-field">
+                      <span>Backup automatico giornaliero</span>
+                      <select
+                        disabled={savingAutoSync}
+                        value={continuity?.auto_sync_daily_backup_hour ?? -1}
+                        onChange={(e) =>
+                          void handleAutoSyncChange(
+                            Boolean(continuity?.auto_sync_enabled ?? cloudStatus?.auto_sync_enabled),
+                            undefined,
+                            { daily_backup_hour: Number(e.target.value) },
+                          )
+                        }
+                      >
+                        <option value={-1}>Disattivato</option>
+                        <option value={8}>08:00</option>
+                        <option value={12}>12:00</option>
+                        <option value={18}>18:00</option>
+                        <option value={21}>21:00</option>
+                        <option value={23}>23:00</option>
+                      </select>
+                    </label>
+                    <label className="storage-check-label">
+                      <input
+                        type="checkbox"
+                        disabled={savingAutoSync}
+                        checked={continuity?.auto_sync_pause_on_low_battery !== false}
+                        onChange={(e) =>
+                          void handleAutoSyncChange(
+                            Boolean(continuity?.auto_sync_enabled ?? cloudStatus?.auto_sync_enabled),
+                            undefined,
+                            { pause_on_low_battery: e.target.checked },
+                          )
+                        }
+                      />
+                      Pausa con batteria scarica (&le; 20%)
+                    </label>
+                    <label className="storage-check-label">
+                      <input
+                        type="checkbox"
+                        disabled={savingAutoSync}
+                        checked={continuity?.auto_sync_allow_background !== false}
+                        onChange={(e) =>
+                          void handleAutoSyncChange(
+                            Boolean(continuity?.auto_sync_enabled ?? cloudStatus?.auto_sync_enabled),
+                            undefined,
+                            { allow_background: e.target.checked },
+                          )
+                        }
+                      />
+                      Esegui anche in background / System Tray
+                    </label>
+                  </div>
+                )}
                 {!cloudStatus?.has_saved_passphrase ? (
                   <div className="storage-muted">
                     Salva la passphrase E2EE nel Vault locale con il tasto <strong>Salva</strong> qui sopra per abilitare la sincronizzazione automatica e il banner di handoff PC ↔ Smartphone.
                   </div>
                 ) : (
-                  <div className="storage-muted">
-                    Sessione: <code>{(continuity?.session_id || cloudStatus?.session_id || "").slice(0, 8)}</code>
-                    {continuity?.last_auto_sync_at ? ` · Auto-sync ${continuity.last_auto_sync_at}` : " · Auto-sync pronto"}
-                    {continuity?.last_auto_sync_error ? ` · Avviso: ${continuity.last_auto_sync_error}` : ""}
-                  </div>
+                  <>
+                    <div className="storage-muted">
+                      Sessione: <code>{(continuity?.session_id || cloudStatus?.session_id || "").slice(0, 8)}</code>
+                      {continuity?.last_auto_sync_at ? ` · Auto-sync ${continuity.last_auto_sync_at}` : " · Auto-sync pronto"}
+                      {continuity?.last_auto_sync_error ? ` · Avviso: ${continuity.last_auto_sync_error}` : ""}
+                    </div>
+                    {(continuity?.sync_history?.length ?? 0) > 0 && (
+                      <details className="sync-history-details">
+                        <summary>Storico ultimi sync ({continuity?.sync_history?.length})</summary>
+                        <ul className="sync-history-list">
+                          {continuity?.sync_history?.map((item, idx) => (
+                            <li
+                              key={`${item.timestamp}-${idx}`}
+                              className={`sync-history-row ${item.ok ? "is-ok" : "is-err"}`}
+                            >
+                              <span className="sync-history-time">{item.timestamp}</span>
+                              <span className="sync-history-meta">
+                                {item.provider} · {item.action}
+                              </span>
+                              <span className="sync-history-msg">{item.summary}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </>
                 )}
               </div>
             </div>

@@ -696,10 +696,21 @@ fn configure_auto_sync(
     state: State<'_, AppState>,
     enabled: bool,
     provider: Option<String>,
+    interval_minutes: Option<u32>,
+    pause_on_low_battery: Option<bool>,
+    allow_background: Option<bool>,
+    daily_backup_hour: Option<i32>,
 ) -> Result<ContinuityState, String> {
     state
         .core
-        .configure_auto_sync(enabled, provider.as_deref())
+        .configure_auto_sync(
+            enabled,
+            provider.as_deref(),
+            interval_minutes,
+            pause_on_low_battery,
+            allow_background,
+            daily_backup_hour,
+        )
         .map_err(|e| e.to_string())
 }
 

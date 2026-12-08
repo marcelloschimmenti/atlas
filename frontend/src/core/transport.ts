@@ -48,6 +48,13 @@ import { isVegaRuntime, VegaTransport } from "./vegaTransport";
 // 1. Contratto Unificato AtlasTransport
 // ============================================================================
 
+export interface AutoSyncConfigOptions {
+  interval_minutes?: number;
+  pause_on_low_battery?: boolean;
+  allow_background?: boolean;
+  daily_backup_hour?: number | null;
+}
+
 export interface AtlasTransport {
   getSettings(forceRefresh?: boolean): Promise<ImpostazioniComplete>;
   saveSettings(patch: Record<string, unknown>): Promise<ImpostazioniComplete>;
@@ -104,7 +111,11 @@ export interface AtlasTransport {
     includeKeys: boolean,
   ): Promise<CloudSyncStatus>;
   getContinuityState(): Promise<ContinuityState>;
-  configureAutoSync(enabled: boolean, provider?: string | null): Promise<ContinuityState>;
+  configureAutoSync(
+    enabled: boolean,
+    provider?: string | null,
+    options?: AutoSyncConfigOptions,
+  ): Promise<ContinuityState>;
   runAutoSync(reason?: "check" | "push"): Promise<AutoSyncResponse>;
   acceptSessionHandoff(): Promise<HandoffActionResponse>;
   dismissSessionHandoff(): Promise<ContinuityState>;

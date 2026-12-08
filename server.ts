@@ -286,7 +286,21 @@ app.post("/api/continuity/config", (req: Request, res: Response) => {
   try {
     const enabled = Boolean(req.body?.enabled);
     const provider = typeof req.body?.provider === "string" ? req.body.provider : null;
-    res.json(brain.configuraAutoSync(enabled, provider));
+    const options: brain.AutoSyncOptionsNode = {};
+    if (typeof req.body?.interval_minutes === "number") {
+      options.interval_minutes = req.body.interval_minutes;
+    }
+    if (typeof req.body?.pause_on_low_battery === "boolean") {
+      options.pause_on_low_battery = req.body.pause_on_low_battery;
+    }
+    if (typeof req.body?.allow_background === "boolean") {
+      options.allow_background = req.body.allow_background;
+    }
+    if ("daily_backup_hour" in (req.body || {})) {
+      options.daily_backup_hour =
+        typeof req.body.daily_backup_hour === "number" ? req.body.daily_backup_hour : -1;
+    }
+    res.json(brain.configuraAutoSync(enabled, provider, options));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     res.status(400).json({ errore: msg });

@@ -639,6 +639,17 @@ pub struct SessionHandoffCandidate {
     pub notes_count: usize,
 }
 
+/// Voce compatta dello storico sincronizzazioni cloud per monitorare gli ultimi sync.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SyncHistoryEntry {
+    pub timestamp: String,
+    pub provider: String,
+    pub action: String,
+    pub ok: bool,
+    pub summary: String,
+}
+
 /// Stato completo della continuità cross-device e dell'auto-sync E2EE.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -651,6 +662,13 @@ pub struct ContinuityState {
     pub auto_sync_enabled: bool,
     pub auto_sync_provider: String,
     pub auto_sync_ready: bool,
+    pub auto_sync_interval_minutes: u32,
+    pub auto_sync_pause_on_low_battery: bool,
+    pub auto_sync_allow_background: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_sync_daily_backup_hour: Option<u8>,
+    #[serde(default)]
+    pub sync_history: Vec<SyncHistoryEntry>,
     pub last_auto_sync_at: String,
     pub last_auto_sync_error: String,
     pub pending_handoff: Option<SessionHandoffCandidate>,
@@ -799,6 +817,9 @@ pub struct ProactivePreferences {
     pub quiet_hours_start: u8,
     pub quiet_hours_end: u8,
     pub battery_alerts: bool,
+    pub urgent_email_alerts: bool,
+    pub priority_senders: String,
+    pub briefing_refresh_minutes: u32,
 }
 
 impl Default for ProactivePreferences {
@@ -813,8 +834,22 @@ impl Default for ProactivePreferences {
             quiet_hours_start: 22,
             quiet_hours_end: 7,
             battery_alerts: true,
+            urgent_email_alerts: true,
+            priority_senders: String::new(),
+            briefing_refresh_minutes: 30,
         }
     }
+}
+
+/// Email classificata localmente come urgente o proveniente da mittente prioritario.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UrgentEmailItem {
+    pub id: String,
+    pub provider: String,
+    pub from: String,
+    pub subject: String,
+    pub reason: String,
 }
 
 /// Riepilogo delle abitudini e del contesto d'uso appresi localmente (100% privato).
@@ -857,6 +892,14 @@ pub struct MorningBriefingSnapshot {
     pub tasks_count: usize,
     pub tasks_summary: Vec<String>,
     pub unread_emails_count: usize,
+    #[serde(default)]
+    pub urgent_emails_count: usize,
+    #[serde(default)]
+    pub urgent_emails: Vec<UrgentEmailItem>,
+    #[serde(default)]
+    pub weather_agenda_advice: Vec<String>,
+    #[serde(default)]
+    pub spoken_script: String,
     pub notes_count: usize,
     pub highlights: Vec<String>,
     pub chat_prompt: String,

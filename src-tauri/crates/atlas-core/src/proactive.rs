@@ -18,7 +18,7 @@ use crate::system::SistemaService;
 use crate::types::{
     CalendarEvent, GmailSummary, GoogleTaskItem, MorningBriefingSnapshot, ProactiveAlert,
     ProactiveEvaluateResponse, ProactivePreferences, ProactiveState, SystemStats,
-    UserHabitsSummary, ValoreMetrico, WeatherData,
+    UrgentEmailItem, UserHabitsSummary, ValoreMetrico, WeatherData,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -67,7 +67,45 @@ pub fn sanitize_prefs(mut prefs: ProactivePreferences) -> ProactivePreferences {
     prefs.calendar_lead_minutes = prefs.calendar_lead_minutes.clamp(10, 240);
     prefs.quiet_hours_start %= 24;
     prefs.quiet_hours_end %= 24;
+    if prefs.briefing_refresh_minutes != 0 {
+        prefs.briefing_refresh_minutes = prefs.briefing_refresh_minutes.clamp(5, 720);
+    }
     prefs
+}
+
+fn greeting_bucket(hour: u32) -> u8 {
+    if hour < 13 {
+        0
+    } else if hour < 18 {
+        1
+    } else {
+        2
+    }
+}
+
+fn briefing_needs_periodic_refresh(
+    now: DateTime<Local>,
+    existing: Option<&MorningBriefingSnapshot>,
+    refresh_minutes: u32,
+) -> bool {
+    if refresh_minutes == 0 {
+        return false;
+    }
+    let Some(prev) = existing else {
+        return true;
+    };
+    let today_iso = now.format("%Y-%m-%d").to_string();
+    if prev.date != today_iso {
+        return true;
+    }
+    let Ok(dt) = DateTime::parse_from_rfc3339(prev.generated_at.trim()) else {
+        return true;
+    };
+    let gen_local = dt.with_timezone(&Local);
+    if greeting_bucket(gen_local.hour()) != greeting_bucket(now.hour()) {
+        return true;
+    }
+    now.signed_duration_since(gen_local).num_minutes() >= refresh_minutes as i64
 }
 
 /** Verifica se l'ora locale corrente rientra nella fascia silenziosa configurata. */
@@ -291,6 +329,152 @@ fn append_alert_if_missing(
     alerts.insert(0, candidate);
 }
 
+/** Classifica localmente le email non lette individuando mittenti prioritari e urgenze. */
+pub fn classify_urgent_emails(emails: &[GmailSummary], priority_senders: &str) -> Vec<UrgentEmailItem> {
+    let vip_tokens: Vec<String> = priority_senders
+        .split([',', ';'])
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s.chars().count() >= 2)
+        .collect();
+
+    const URGENT_KEYWORDS: &[&str] = &[
+        "urgente",
+        "urgent",
+        "asap",
+        "scadenza",
+        "deadline",
+        "entro oggi",
+        "importante",
+        "important",
+        "azione richiesta",
+        "action required",
+        "fattura",
+        "pagamento",
+        "bonifico",
+        "volo",
+        "treno",
+        "sicurezza",
+        "allerta",
+    ];
+    const REPLY_HINTS: &[&str] = &["conferma", "rispond", "in attesa", "fammi sapere"];
+
+    let mut ranked: Vec<(u8, UrgentEmailItem)> = Vec::new();
+    for m in emails {
+        if !m.unread {
+            continue;
+        }
+        let from_low = m.from.to_lowercase();
+        let subj_low = m.subject.to_lowercase();
+        let snip_low = m.snippet.to_lowercase();
+
+        let is_vip = !vip_tokens.is_empty()
+            && vip_tokens
+                .iter()
+                .any(|tok| from_low.contains(tok) || subj_low.contains(tok));
+        let is_kw = URGENT_KEYWORDS
+            .iter()
+            .any(|kw| subj_low.contains(kw) || snip_low.contains(kw));
+        let needs_reply = subj_low.contains('?')
+            || REPLY_HINTS.iter().any(|h| snip_low.contains(h));
+
+        if !is_vip && !is_kw && !needs_reply {
+            continue;
+        }
+
+        let (priority, reason) = if is_vip {
+            (0u8, "Mittente prioritario".to_string())
+        } else if is_kw {
+            (1u8, "Urgente / Scadenza".to_string())
+        } else {
+            (2u8, "Richiede risposta".to_string())
+        };
+
+        ranked.push((
+            priority,
+            UrgentEmailItem {
+                id: m.id.clone(),
+                provider: m.provider.clone(),
+                from: m.from.trim().to_string(),
+                subject: if m.subject.trim().is_empty() {
+                    "(Senza oggetto)".to_string()
+                } else {
+                    m.subject.trim().to_string()
+                },
+                reason,
+            },
+        ));
+    }
+
+    ranked.sort_by_key(|(prio, _)| *prio);
+    ranked.into_iter().take(4).map(|(_, item)| item).collect()
+}
+
+fn build_weather_agenda_advice(
+    now: DateTime<Local>,
+    weather_opt: Option<&WeatherData>,
+    events: &[CalendarEvent],
+) -> Vec<String> {
+    let Some(w) = weather_opt else {
+        return Vec::new();
+    };
+    if !w.ok {
+        return Vec::new();
+    }
+
+    let (has_rain, _, rain_detail) = extract_rain_signal(w);
+    let wind_val = match &w.wind_kmph {
+        ValoreMetrico::Intero(n) => Some(*n as f64),
+        ValoreMetrico::Decimale(f) => Some(*f),
+        ValoreMetrico::Testo(_) => None,
+    };
+    let temp_val = match &w.temp_c {
+        ValoreMetrico::Intero(n) => Some(*n as f64),
+        ValoreMetrico::Decimale(f) => Some(*f),
+        ValoreMetrico::Testo(_) => None,
+    };
+
+    let mut condition_note = String::new();
+    if has_rain {
+        condition_note = format!("{rain_detail}: porta ombrello o prevedi margine sugli spostamenti");
+    } else if wind_val.map(|v| v >= 35.0).unwrap_or(false) {
+        condition_note = format!("vento forte ({:.0} km/h): attenzione negli spostamenti", wind_val.unwrap_or(0.0));
+    } else if temp_val.map(|t| t <= 6.0).unwrap_or(false) {
+        condition_note = format!("temperatura rigida ({:.0}°C): vestiti pesante", temp_val.unwrap_or(0.0));
+    } else if temp_val.map(|t| t >= 33.0).unwrap_or(false) {
+        condition_note = format!("caldo intenso ({:.0}°C): evita ore centrali esposte", temp_val.unwrap_or(0.0));
+    }
+    if condition_note.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for ev in events {
+        if ev.all_day {
+            continue;
+        }
+        let Some(ev_dt) = parse_event_local_start(&ev.start, false) else {
+            continue;
+        };
+        if ev_dt.date_naive() != now.date_naive() {
+            continue;
+        }
+        let hhmm = ev_dt.format("%H:%M").to_string();
+        let place = if ev.location.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", ev.location.trim())
+        };
+        out.push(format!(
+            "{hhmm} {}{place} — {condition_note}",
+            ev.summary.trim()
+        ));
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_morning_briefing_snapshot(
     now: DateTime<Local>,
@@ -299,6 +483,7 @@ fn build_morning_briefing_snapshot(
     events: &[CalendarEvent],
     tasks: &[GoogleTaskItem],
     emails: &[GmailSummary],
+    priority_senders: &str,
     notes_count: usize,
 ) -> MorningBriefingSnapshot {
     let today_iso = now.format("%Y-%m-%d").to_string();
@@ -375,6 +560,9 @@ fn build_morning_briefing_snapshot(
         .collect();
 
     let unread_emails_count = emails.iter().filter(|m| m.unread).count();
+    let urgent_emails = classify_urgent_emails(emails, priority_senders);
+    let urgent_emails_count = urgent_emails.len();
+    let weather_agenda_advice = build_weather_agenda_advice(now, weather_opt, events);
 
     let mut highlights: Vec<String> = Vec::new();
     highlights.push(format!("Meteo: {weather_summary}"));
@@ -387,15 +575,64 @@ fn build_morning_briefing_snapshot(
     } else {
         highlights.push("Agenda oggi: nessun evento imminente rilevato.".to_string());
     }
+    if !weather_agenda_advice.is_empty() {
+        highlights.push(format!("Incrocio Meteo × Agenda: {}", weather_agenda_advice[0]));
+    }
+    if !urgent_emails.is_empty() {
+        let preview = urgent_emails
+            .iter()
+            .take(2)
+            .map(|u| format!("{} ({})", u.subject, u.reason))
+            .collect::<Vec<_>>()
+            .join(", ");
+        highlights.push(format!("Email urgenti ({urgent_emails_count}): {preview}"));
+    } else if unread_emails_count > 0 {
+        highlights.push(format!("Posta in arrivo: {unread_emails_count} email non lette."));
+    }
     if !open_tasks.is_empty() {
         highlights.push(format!("Attività aperte: {} da completare.", open_tasks.len()));
-    }
-    if unread_emails_count > 0 {
-        highlights.push(format!("Posta in arrivo: {unread_emails_count} email non lette."));
     }
     if notes_count > 0 {
         highlights.push(format!("Appunti salvati nella chat attiva: {notes_count}."));
     }
+
+    let mut speech_parts: Vec<String> = vec![greeting.clone()];
+    if let Some(w) = weather_opt.filter(|w| w.ok) {
+        speech_parts.push(format!(
+            "A {} ci sono {} gradi con {}.",
+            w.citta,
+            format_metrico(&w.temp_c),
+            w.desc.to_lowercase()
+        ));
+    }
+    if events_summary.is_empty() {
+        speech_parts.push("Oggi non risultano eventi in calendario.".to_string());
+    } else {
+        speech_parts.push(format!(
+            "Hai {} {} in agenda oggi, il primo è {}.",
+            events_summary.len(),
+            if events_summary.len() == 1 { "impegno" } else { "impegni" },
+            events_summary[0].replace(" — ", " alle ")
+        ));
+    }
+    if let Some(adv) = weather_agenda_advice.first() {
+        speech_parts.push(format!("Consiglio meteo per l'agenda: {adv}."));
+    }
+    if !urgent_emails.is_empty() {
+        speech_parts.push(format!(
+            "Segnalo {} {} urgente in posta: {}.",
+            urgent_emails_count,
+            if urgent_emails_count == 1 { "email" } else { "email" },
+            urgent_emails[0].subject
+        ));
+    }
+    if !open_tasks.is_empty() {
+        speech_parts.push(format!(
+            "Restano {} attività aperte da completare.",
+            open_tasks.len()
+        ));
+    }
+    let spoken_script = speech_parts.join(" ");
 
     MorningBriefingSnapshot {
         date: today_iso,
@@ -407,9 +644,13 @@ fn build_morning_briefing_snapshot(
         tasks_count: open_tasks.len(),
         tasks_summary,
         unread_emails_count,
+        urgent_emails_count,
+        urgent_emails,
+        weather_agenda_advice,
+        spoken_script,
         notes_count,
         highlights,
-        chat_prompt: "Preparami un briefing sintetico e operativo per organizzare la giornata di oggi tra meteo, impegni in calendario, attività aperte e priorità.".to_string(),
+        chat_prompt: "Preparami un briefing sintetico e operativo per organizzare la giornata di oggi tra meteo, impegni in calendario, email urgenti e attività aperte.".to_string(),
     }
 }
 
@@ -438,7 +679,7 @@ fn evaluate_rules_pure(
         return (updated_briefing, new_alerts);
     }
 
-    // Regola 1: Briefing Mattutino (automatico nella finestra mattutina o on-demand)
+    // Regola 1: Briefing Mattutino (automatico nella finestra mattutina, on-demand o refresh periodico silenzioso)
     let already_today = existing_briefing
         .map(|b| b.date == today_iso)
         .unwrap_or(false);
@@ -447,8 +688,10 @@ fn evaluate_rules_pure(
         && !already_today
         && now_hour >= prefs.morning_briefing_hour
         && now_hour < 13;
+    let periodic_refresh_due = prefs.enabled
+        && briefing_needs_periodic_refresh(now, existing_briefing, prefs.briefing_refresh_minutes);
 
-    if force_briefing || auto_briefing_due {
+    if force_briefing || auto_briefing_due || periodic_refresh_due {
         let snap = build_morning_briefing_snapshot(
             now,
             nome_utente,
@@ -456,29 +699,32 @@ fn evaluate_rules_pure(
             events,
             tasks,
             emails,
+            &prefs.priority_senders,
             notes_count,
         );
-        let summary_body = snap.highlights.iter().take(3).cloned().collect::<Vec<_>>().join(" · ");
-        let alert_id = format!("briefing:{today_iso}");
-        let briefing_alert = ProactiveAlert {
-            id: alert_id.clone(),
-            kind: "morning_briefing".to_string(),
-            severity: "info".to_string(),
-            title: format!("Briefing del giorno · {}", now.format("%d/%m")),
-            body: summary_body,
-            created_at: format_utc_rfc3339_now(),
-            action_prompt: snap.chat_prompt.clone(),
-            dismissed: false,
-        };
+        if force_briefing || auto_briefing_due {
+            let summary_body = snap.highlights.iter().take(3).cloned().collect::<Vec<_>>().join(" · ");
+            let alert_id = format!("briefing:{today_iso}");
+            let briefing_alert = ProactiveAlert {
+                id: alert_id.clone(),
+                kind: "morning_briefing".to_string(),
+                severity: "info".to_string(),
+                title: format!("Briefing del giorno · {}", now.format("%d/%m")),
+                body: summary_body,
+                created_at: format_utc_rfc3339_now(),
+                action_prompt: snap.chat_prompt.clone(),
+                dismissed: false,
+            };
 
-        if let Some(pos) = existing_alerts.iter().position(|a| a.id == alert_id) {
-            if force_briefing {
-                existing_alerts[pos] = briefing_alert.clone();
-                new_alerts.push(briefing_alert);
+            if let Some(pos) = existing_alerts.iter().position(|a| a.id == alert_id) {
+                if force_briefing {
+                    existing_alerts[pos] = briefing_alert.clone();
+                    new_alerts.push(briefing_alert);
+                }
+            } else {
+                new_alerts.push(briefing_alert.clone());
+                existing_alerts.insert(0, briefing_alert);
             }
-        } else {
-            new_alerts.push(briefing_alert.clone());
-            existing_alerts.insert(0, briefing_alert);
         }
         updated_briefing = Some(snap);
     }
@@ -599,6 +845,36 @@ fn evaluate_rules_pure(
                     append_alert_if_missing(existing_alerts, &mut new_alerts, bat_alert);
                 }
             }
+        }
+    }
+
+    // Regola 6: Email urgenti non lette o da mittenti prioritari
+    if prefs.urgent_email_alerts {
+        let urgent_list = classify_urgent_emails(emails, &prefs.priority_senders);
+        if !urgent_list.is_empty() {
+            let top = &urgent_list[0];
+            let count = urgent_list.len();
+            let preview = urgent_list
+                .iter()
+                .take(2)
+                .map(|u| format!("{} — {} ({})", u.subject, u.from, u.reason))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let mail_alert = ProactiveAlert {
+                id: format!("urgent_email:{today_iso}:{count}"),
+                kind: "urgent_email".to_string(),
+                severity: "warning".to_string(),
+                title: if count == 1 {
+                    format!("Email urgente: {}", top.subject)
+                } else {
+                    format!("{count} email urgenti in arrivo")
+                },
+                body: preview,
+                created_at: format_utc_rfc3339_now(),
+                action_prompt: "Riassumimi le email urgenti ricevute oggi e preparami una bozza di risposta per la più importante.".to_string(),
+                dismissed: false,
+            };
+            append_alert_if_missing(existing_alerts, &mut new_alerts, mail_alert);
         }
     }
 
@@ -976,7 +1252,7 @@ mod tests {
 
     #[test]
     fn test_calendar_weather_and_upcoming_alerts_dedup() {
-        let now = Local::now();
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 10, 0, 0).unwrap();
         let soon = now + ChronoDuration::minutes(25);
         let rain = sample_rain_weather("Milano");
         let events = vec![CalendarEvent {
@@ -1036,7 +1312,7 @@ mod tests {
 
     #[test]
     fn test_morning_briefing_builder_with_rain_and_events() {
-        let now = Local::now();
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 9, 30, 0).unwrap();
         let soon = now + ChronoDuration::minutes(90);
         let rain = sample_rain_weather("Roma");
         let events = vec![CalendarEvent {
@@ -1098,6 +1374,135 @@ mod tests {
         assert_eq!(snap.tasks_count, 1);
         assert_eq!(snap.unread_emails_count, 1);
         assert_eq!(snap.notes_count, 3);
+        assert!(!snap.spoken_script.is_empty());
         assert!(new_alerts.iter().any(|a| a.kind == "morning_briefing"));
+    }
+
+    #[test]
+    fn test_urgent_emails_classification_and_spoken_briefing() {
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 9, 30, 0).unwrap();
+        let soon = now + ChronoDuration::minutes(60);
+        let rain = sample_rain_weather("Palermo");
+        let events = vec![CalendarEvent {
+            id: "ev-2".to_string(),
+            provider: "google".to_string(),
+            summary: "Incontro Studio".to_string(),
+            start: soon.to_rfc3339(),
+            end: (soon + ChronoDuration::hours(1)).to_rfc3339(),
+            location: "Centro".to_string(),
+            description: String::new(),
+            html_link: String::new(),
+            all_day: false,
+        }];
+        let emails = vec![
+            GmailSummary {
+                id: "m-vip".to_string(),
+                provider: "google".to_string(),
+                thread_id: "t-vip".to_string(),
+                from: "direzione@cliente-top.it".to_string(),
+                subject: "Aggiornamento piano".to_string(),
+                date: String::new(),
+                snippet: "Quando puoi sentiamoci".to_string(),
+                unread: true,
+            },
+            GmailSummary {
+                id: "m-kw".to_string(),
+                provider: "microsoft".to_string(),
+                thread_id: "t-kw".to_string(),
+                from: "billing@fornitore.it".to_string(),
+                subject: "Fattura in scadenza entro oggi".to_string(),
+                date: String::new(),
+                snippet: "Azione richiesta".to_string(),
+                unread: true,
+            },
+            GmailSummary {
+                id: "m-read".to_string(),
+                provider: "google".to_string(),
+                thread_id: "t-read".to_string(),
+                from: "newsletter@spam.it".to_string(),
+                subject: "Urgente offerta!".to_string(),
+                date: String::new(),
+                snippet: String::new(),
+                unread: false,
+            },
+        ];
+
+        let prefs = ProactivePreferences {
+            quiet_hours_start: 2,
+            quiet_hours_end: 2,
+            priority_senders: "cliente-top.it".to_string(),
+            urgent_email_alerts: true,
+            ..Default::default()
+        };
+        let mut alerts = Vec::new();
+        let (briefing_opt, new_alerts) = evaluate_rules_pure(
+            now,
+            &prefs,
+            "Marcello",
+            Some(&rain),
+            &events,
+            &[],
+            &emails,
+            None,
+            1,
+            &mut alerts,
+            None,
+            true,
+        );
+
+        let snap = briefing_opt.expect("Briefing 2.0 atteso");
+        assert_eq!(snap.urgent_emails_count, 2);
+        assert_eq!(snap.urgent_emails[0].reason, "Mittente prioritario");
+        assert_eq!(snap.urgent_emails[1].reason, "Urgente / Scadenza");
+        assert!(!snap.weather_agenda_advice.is_empty());
+        assert!(snap.spoken_script.contains("Palermo"));
+        assert!(new_alerts.iter().any(|a| a.kind == "urgent_email"));
+    }
+
+    #[test]
+    fn test_periodic_briefing_refresh_and_greeting_shift() {
+        let now_evening = Local.with_ymd_and_hms(2026, 12, 8, 22, 45, 0).unwrap();
+        let morning_dt = Local.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap();
+        let stale_snap = MorningBriefingSnapshot {
+            date: now_evening.format("%Y-%m-%d").to_string(),
+            generated_at: morning_dt.to_rfc3339(),
+            greeting: "Buongiorno Marcello".to_string(),
+            ..Default::default()
+        };
+        let prefs = ProactivePreferences {
+            quiet_hours_start: 22,
+            quiet_hours_end: 7,
+            briefing_refresh_minutes: 30,
+            ..Default::default()
+        };
+        let mut alerts = Vec::new();
+        let (updated_opt, new_alerts) = evaluate_rules_pure(
+            now_evening,
+            &prefs,
+            "Marcello",
+            None,
+            &[],
+            &[],
+            &[],
+            None,
+            0,
+            &mut alerts,
+            Some(&stale_snap),
+            false,
+        );
+        let refreshed = updated_opt.expect("Briefing aggiornato periodicamente");
+        assert!(refreshed.greeting.starts_with("Buonasera"));
+        assert!(new_alerts.is_empty());
+
+        assert!(!briefing_needs_periodic_refresh(
+            now_evening,
+            Some(&refreshed),
+            30,
+        ));
+        assert!(!briefing_needs_periodic_refresh(
+            now_evening,
+            Some(&stale_snap),
+            0,
+        ));
     }
 }

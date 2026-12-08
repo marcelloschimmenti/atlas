@@ -366,17 +366,25 @@ impl AtlasCore {
         )
     }
 
-    /** Salva le preferenze di auto-sync E2EE e restituisce lo stato di continuità aggiornato. */
+    /** Salva le preferenze e lo scheduler di auto-sync E2EE e restituisce lo stato aggiornato. */
     pub fn configure_auto_sync(
         &self,
         enabled: bool,
         provider: Option<&str>,
+        interval_minutes: Option<u32>,
+        pause_on_low_battery: Option<bool>,
+        allow_background: Option<bool>,
+        daily_backup_hour: Option<i32>,
     ) -> AtlasResult<ContinuityState> {
         let profile = self.sistema.ottieni_profilo_dispositivo(false);
         self.cloud_sync.configure_auto_sync(
             &self.store,
             enabled,
             provider,
+            interval_minutes,
+            pause_on_low_battery,
+            allow_background,
+            daily_backup_hour,
             &profile.device_kind,
             &profile.device_label,
         )
@@ -385,6 +393,11 @@ impl AtlasCore {
     /** Esegue un ciclo automatico di verifica o push E2EE se abilitato e con passphrase nel Vault. */
     pub async fn run_auto_sync(&self, reason: &str) -> AutoSyncResponse {
         let profile = self.sistema.ottieni_profilo_dispositivo(false);
+        let stats = self.sistema.ottieni_stato();
+        let low_battery = stats
+            .battery_percent
+            .map(|pct| pct <= 20.0 && stats.battery_plugged == Some(false))
+            .unwrap_or(false);
         let res = self
             .cloud_sync
             .run_auto_sync(
@@ -392,6 +405,7 @@ impl AtlasCore {
                 reason,
                 &profile.device_kind,
                 &profile.device_label,
+                low_battery,
             )
             .await;
         if res.keys_imported > 0 {

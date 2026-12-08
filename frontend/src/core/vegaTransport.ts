@@ -350,7 +350,11 @@ export class VegaTransport implements AtlasTransport {
     };
   }
 
-  async configureAutoSync(): Promise<ContinuityState> {
+  async configureAutoSync(
+    _enabled?: boolean,
+    _provider?: string | null,
+    _options?: Record<string, unknown>,
+  ): Promise<ContinuityState> {
     return this.getContinuityState();
   }
 
