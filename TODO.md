@@ -29,3 +29,4 @@
 - La modale "Workspace & Account" deve essere rinominata in "Workspace"
 - Il menu "Casa & Domotica" e la relativa modale devono essere rinominati in "Domotica"
 - Il menu "Memoria & Backup" e la relativa modale devono essere rinominati in "Backup"
+- Il menu "Briefing" e la relativa modale devono essere rinominati in "Attività"

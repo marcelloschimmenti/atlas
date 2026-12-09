@@ -387,6 +387,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
     - Modale `"Workspace & Account"` → `"Workspace"`
     - Menu e modale `"Casa & Domotica"` → `"Domotica"`
     - Menu e modale `"Memoria & Backup"` → `"Backup"`
+    - Menu e modale `"Briefing"` → `"Attività"`
 - **Nuove Funzionalità Future (da `TODO.md` — Da progettare e implementare):**
   - **Interazione vocale a mani libere (Wake Word):** attivazione vocale fluida tramite parola chiave per interpellare ATLAS senza usare necessariamente la tastiera.
   - **Messaggistica istantanea (WhatsApp / Telegram):** integrazione per consentire ad ATLAS di leggere messaggi e inviare risposte rapide (100% gratuita e con conferme esplicite).
