@@ -16,31 +16,25 @@ vault.enc
 *.atlasbak
 *.jks
 *.keystore
+keystore.properties
+src-tauri/android-keystore/
 
 # === 2. Dipendenze, cache e build Node.js / TypeScript / Tauri ===
 node_modules/
 frontend/node_modules/
 frontend/dist/
 dist/
-static/dist/
 src-tauri/target/
 src-tauri/gen/
 *.tsbuildinfo
 *.log
 
 # === 3. Cartelle temporanee di packaging e distribuzioni locali ===
-build_win_tmp/
-build_linux_tmp/
-build_deb_tmp/
-build_rpm_tmp/
+build_vega_tmp/
+build_ipa/
 dists/
 
-# === 4. Capacitor / Mobile iOS generati ===
-mobile_android/node_modules/
-mobile_android/www/
-mobile_android/ios/
-
-# === 5. IDE e file di sistema ===
+# === 4. IDE e file di sistema ===
 .idea/
 .vscode/
 .DS_Store

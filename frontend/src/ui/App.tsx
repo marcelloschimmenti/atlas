@@ -484,10 +484,7 @@ export function App() {
         const conv = data.conversazione || [];
         if (conv.length === 0) {
           const winNome = String((window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE || "").trim();
-          const attrNome = String(document.body?.getAttribute("data-user") || "").trim();
-          const rawNome = winNome || attrNome;
-          const nome = rawNome && !rawNome.includes("{{") ? rawNome : "";
-          setMessages([{ role: "model", text: getSalutoIniziale(nome), time: nowTimeHHMM() }]);
+          setMessages([{ role: "model", text: getSalutoIniziale(winNome), time: nowTimeHHMM() }]);
         } else {
           setMessages(conv);
         }

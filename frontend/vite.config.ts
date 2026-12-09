@@ -1,7 +1,6 @@
 // ============================================================================
 // ATLAS HUD Frontend - Configurazione Vite + React 19
-// Compila il bundle di produzione in ../static/dist per il server Express
-// oppure in ./dist quando invocato per la shell nativa Tauri 2 (--mode tauri).
+// Compila il bundle di produzione in ./dist per tutte le shell Tauri 2 e Vega OS.
 // ============================================================================
 
 import fs from "node:fs";
@@ -28,21 +27,21 @@ const MIME_TYPES: Record<string, string> = {
 
 /**
  * Serve `/manifest.json` e `/static/*` direttamente da disco in Vite dev,
- * evitando dipendenze dal server Express `:3000` durante `npm run tauri:dev`.
+ * bloccando eventuali chiamate legacy `/api/*` verso il server Express rimosso.
  */
-function serveLocalStaticAssets(isTauri: boolean): Plugin {
+function serveLocalStaticAssets(): Plugin {
   return {
     name: "atlas-local-static-assets",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const rawPath = (req.url || "/").split("?")[0];
 
-        if (isTauri && rawPath.startsWith("/api/")) {
+        if (rawPath.startsWith("/api/")) {
           res.statusCode = 503;
           res.setHeader("Content-Type", "application/json; charset=utf-8");
           res.end(
             JSON.stringify({
-              errore: "Modalità Tauri dev attiva: usa la finestra nativa ATLAS.",
+              errore: "Modalità nativa Tauri 2 attiva: avvia ATLAS tramite finestra nativa (`npm run tauri:dev`).",
             }),
           );
           return;
@@ -99,14 +98,12 @@ function serveLocalStaticAssets(isTauri: boolean): Plugin {
 // 2. Configurazione Principale Vite
 // ============================================================================
 
-export default defineConfig(({ mode }) => {
-  const isTauri = mode === "tauri" || Boolean(process.env.TAURI_ENV_PLATFORM);
-
+export default defineConfig(() => {
   return {
-    plugins: [react(), serveLocalStaticAssets(isTauri)],
-    base: isTauri ? "./" : "/static/dist/",
+    plugins: [react(), serveLocalStaticAssets()],
+    base: "./",
     build: {
-      outDir: isTauri ? "dist" : "../static/dist",
+      outDir: "dist",
       emptyOutDir: true,
       sourcemap: false,
     },
@@ -116,11 +113,6 @@ export default defineConfig(({ mode }) => {
       fs: {
         allow: [".."],
       },
-      proxy: isTauri
-        ? undefined
-        : {
-            "/api": "http://127.0.0.1:3000",
-          },
     },
   };
 });

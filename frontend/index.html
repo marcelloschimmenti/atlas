@@ -1,7 +1,6 @@
 <!--
   ATLAS HUD - Template Frontend React 19 + Vite
-  Mantiene i segnaposto {{ nome_utente }}, {{ nome_utente | tojson }} e {{ asset_v }}
-  sostituiti dinamicamente da server.ts (e compatibili con le build standalone).
+  Compilato in `frontend/dist/` per tutte le piattaforme Tauri 2 (Desktop, Android/Fire TV, iOS) e Amazon Vega OS.
 -->
 <!DOCTYPE html>
 <html lang="it">
@@ -25,7 +24,7 @@
     rel="stylesheet" />
 </head>
 
-<body data-user="{{ nome_utente }}">
+<body>
   <div id="root"></div>
   <script type="module" src="/src/main.tsx"></script>
 </body>

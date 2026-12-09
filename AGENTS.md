@@ -28,6 +28,6 @@ Mantenere sempre questa sequenza logica dall'alto verso il basso:
 ## 3. Vincoli Specifici del Progetto ATLAS
 - **100% gratuito:** utilizzare esclusivamente API, SDK e strumenti senza costi.
 - **Build multipiattaforma:** non generare pacchetti locali in `dists/` dopo le modifiche al codice; le distribuzioni ufficiali vengono compilate su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Line ending:** mantenere `LF` (`\n`) su tutti gli script `.sh` (`avvia_atlas.sh`) e `CRLF` su `.bat`.
-- **Segreti e dati utente:** le chiavi API e le preferenze sono salvate in `memoria_atlas.json` tramite la modale UI dedicata (`☰ → Chiavi`), senza file `.env`; non committare mai `memoria_atlas.json`, `.env`, `node_modules/`, `*.jks` o `*.keystore`.
-- **Template standalone mobile:** preservare invariati i segnaposto `{{ asset_v }}`, `{{ nome_utente }}`, `{{ nome_utente | tojson }}` e `<script src="/static/app.js?v={{ asset_v }}"></script>` in `templates/index.html`, poiché vengono sostituiti in fase di build da Android/iOS.
+- **Line ending:** mantenere `LF` (`\n`) su tutti gli script `.sh` / `.mjs` e `CRLF` su eventuali script Windows (`.bat`, `.ps1`).
+- **Segreti e dati utente:** le chiavi API, i token OAuth e le preferenze sono salvati localmente in `atlas.db` (SQLite) e `vault.enc` (Vault cifrato AES-256-GCM) tramite le modali UI dedicate (`☰ → Chiavi`, `☰ → Memoria & Backup`), senza file `.env`; non committare mai `atlas.db*`, `vault.enc`, `.atlas_device.key`, `memoria_atlas.json*`, `.env`, `node_modules/`, `*.jks`, `*.keystore`, `keystore.properties` o `src-tauri/android-keystore/`.
+- **Frontend condiviso multipiattaforma:** il frontend React 19 + Vite (`frontend/`) viene compilato direttamente in `frontend/dist/` per tutte le piattaforme Tauri 2 (Desktop, Android/Fire TV, iOS) e per Amazon Vega OS, senza template HTML server-side o layer standalone legacy.

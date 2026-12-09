@@ -4,24 +4,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node server.ts",
-    "build": "tsc --noEmit",
-    "start": "node server.ts",
-    "lint": "tsc --noEmit",
+    "dev": "npm --prefix frontend run dev",
     "dev:ui": "npm --prefix frontend run dev",
-    "build:ui": "npm --prefix frontend run build",
+    "build": "npm --prefix frontend run build:tauri",
+    "build:ui": "npm --prefix frontend run build:tauri",
     "build:ui:tauri": "npm --prefix frontend run build:tauri",
+    "lint": "npm --prefix frontend run lint",
     "lint:ui": "npm --prefix frontend run lint",
+    "tauri": "node frontend/node_modules/@tauri-apps/cli/tauri.js",
     "tauri:dev": "node frontend/node_modules/@tauri-apps/cli/tauri.js dev",
-    "tauri:build": "node frontend/node_modules/@tauri-apps/cli/tauri.js build"
+    "tauri:build": "node frontend/node_modules/@tauri-apps/cli/tauri.js build",
+    "check:android": "node src-tauri/android-firetv/patch-android-manifest.mjs --check"
   },
   "dependencies": {
-    "@google/genai": "^3.6.1",
-    "express": "^5.3.0"
-  },
-  "devDependencies": {
-    "@types/express": "^5.0.6",
-    "@types/node": "^26.6.11",
-    "typescript": "^7.0.2"
+    "cargo": "^0.8.0",
+    "npm": "^12.2.3"
   }
 }

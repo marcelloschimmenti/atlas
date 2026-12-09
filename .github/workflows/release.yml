@@ -6,7 +6,7 @@
 #   - macOS (.dmg)
 #   - Android + Amazon Fire TV (Leanback) + Android Auto (.apk firmato)
 #   - Amazon Vega OS / Kepler Kit ARM64 (libatlas_ffi.a + bridge C++ + dist)
-#   - iOS (.ipa non firmato per sideloading)
+#   - iOS Tauri 2 (.ipa non firmato per sideloading)
 # ============================================================================
 
 name: Release Multipiattaforma ATLAS
@@ -42,9 +42,7 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: |
-            package-lock.json
-            frontend/package-lock.json
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -61,12 +59,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
 
-      - name: Verifica lint, build duale UI, dry-run Fire TV e unit test Rust
+      - name: Verifica lint, build UI Tauri, dry-run Fire TV e unit test Rust
         run: |
-          npm ci --no-audit --no-fund
           npm --prefix frontend ci --no-audit --no-fund
           npm run lint
-          npm --prefix frontend run lint
           npm run build:ui:tauri
           node src-tauri/android-firetv/patch-android-manifest.mjs --check
           cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture
@@ -531,9 +527,9 @@ jobs:
           done
           exit 1
 
-  # === Job 7: Build iOS (.ipa non firmato per sideloading) ===
+  # === Job 7: Build iOS Tauri 2 (.ipa non firmato per sideloading) ===
   build-ios:
-    name: Build iOS (.ipa non firmato)
+    name: Build iOS Tauri 2 (.ipa non firmato)
     needs: [lint]
     runs-on: macos-latest
     steps:
@@ -545,9 +541,21 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: mobile_android/package-lock.json
+          cache-dependency-path: frontend/package-lock.json
 
-      - name: Determina versione SemVer
+      - name: Setup Rust con target iOS (aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Determina versione SemVer e aggiorna manifest
         id: ver
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -556,58 +564,55 @@ jobs:
             VER="${GITHUB_REF_NAME#v}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
 
-      - name: Prepara asset web standalone
+      - name: Inizializza Tauri iOS e compila archivio Xcode non firmato
+        env:
+          CI: "true"
+          APPLE_DEVELOPMENT_TEAM: "0000000000"
+          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
+          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
+          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
+          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
+          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
         run: |
-          mkdir -p mobile_android/www/static
-          cp -R static/* mobile_android/www/static/
-          python3 - <<'PY'
-          from pathlib import Path
-          tpl = Path("templates/index.html").read_text(encoding="utf-8")
-          tpl = tpl.replace("{{ asset_v }}", "1")
-          tpl = tpl.replace("{{ nome_utente | tojson }}", '""')
-          tpl = tpl.replace("{{ nome_utente }}", "Utente")
-          tpl = tpl.replace('href="/static/', 'href="static/')
-          tpl = tpl.replace('src="/static/', 'src="static/')
-          tpl = tpl.replace('href="/manifest.json"', 'href="static/manifest.json"')
-          tpl = tpl.replace(
-              '<script src="static/app.js?v=1"></script>',
-              '<script>window.ATLAS_STANDALONE = true;</script>\n  <script src="static/mobile_standalone.js?v=1"></script>\n  <script src="static/app.js?v=1"></script>'
-          )
-          Path("mobile_android/www/index.html").write_text(tpl, encoding="utf-8")
-          PY
+          npm --prefix frontend ci --no-audit --no-fund
+          npm run build:ui:tauri
+          node frontend/node_modules/@tauri-apps/cli/tauri.js ios init --ci
 
-      - name: Inizializza Capacitor iOS e compila archivio Xcode
-        working-directory: mobile_android
-        run: |
-          npm ci
-          if [ ! -d "ios" ]; then
-            npx cap add ios
+          XCODE_PROJ="$(find src-tauri/gen/apple -maxdepth 2 -name '*.xcodeproj' -type d | head -n 1)"
+          if [ -z "$XCODE_PROJ" ]; then
+            echo "::error::Progetto Xcode Tauri iOS non generato in src-tauri/gen/apple."
+            exit 1
           fi
-          npx cap sync ios
-          xcodebuild -project ios/App/App.xcodeproj \
-            -scheme App \
+          SCHEME="$(xcodebuild -list -project "$XCODE_PROJ" | awk '/Schemes:/{f=1;next} f && NF{gsub(/^[ \t]+|[ \t]+$/,""); print; exit}')"
+          SCHEME="${SCHEME:-ATLAS_iOS}"
+          echo "Compilazione Xcode Tauri iOS: progetto=${XCODE_PROJ} scheme=${SCHEME}"
+
+          mkdir -p build_ipa
+          xcodebuild archive \
+            -project "$XCODE_PROJ" \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -archivePath build_ipa/Atlas.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            -archivePath build/Atlas.xcarchive \
-            archive || xcodebuild -workspace ios/App/App.xcworkspace \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -archivePath build/Atlas.xcarchive \
-            archive
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
 
       - name: Impacchetta .ipa non firmato
         run: |
           VER="${{ steps.ver.outputs.version }}"
+          APP_BUNDLE="$(find build_ipa/Atlas.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "::error::Nessun bundle .app trovato in build_ipa/Atlas.xcarchive/Products/Applications."
+            exit 1
+          fi
           mkdir -p dists/ios build_ipa/Payload
-          cp -R mobile_android/build/Atlas.xcarchive/Products/Applications/App.app build_ipa/Payload/
+          cp -R "$APP_BUNDLE" build_ipa/Payload/
           (cd build_ipa && zip -r "../dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" Payload)
 
       - name: Carica IPA iOS su GitHub Release

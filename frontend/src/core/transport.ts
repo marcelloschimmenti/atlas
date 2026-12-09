@@ -1,9 +1,9 @@
 /**
- * ATLAS HUD Frontend - Astrazione Trasporto Dati (Backend / Tauri / Vega)
+ * ATLAS HUD Frontend - Astrazione Trasporto Dati (Tauri 2 IPC / Vega OS)
  *
- * Isola la UI e gli hook React 19 dal canale di comunicazione sottostante:
- * nella Fase 1 usa HttpTransport verso Express, mentre in Fase 2/3 verra'
- * sostituito con TauriTransport (IPC Rust) o TurboModule Vega OS senza modificare la UI.
+ * Isola la UI e gli hook React 19 dal canale nativo sottostante:
+ * usa `TauriTransport` (IPC Rust su Desktop, Android/Fire TV e iOS) oppure
+ * `VegaTransport` (bridge C++ su Amazon Vega OS) senza modificare la UI.
  */
 
 import type {
@@ -53,7 +53,6 @@ import type {
   WorkspaceActionResult,
   WorkspaceOverview,
 } from "./types";
-import { HttpTransport } from "./httpTransport";
 import { isTauriRuntime, TauriTransport } from "./tauriTransport";
 import { isVegaRuntime, VegaTransport } from "./vegaTransport";
 
@@ -208,9 +207,9 @@ let activeTransport: AtlasTransport = isTauriRuntime()
   ? new TauriTransport()
   : isVegaRuntime()
     ? new VegaTransport()
-    : new HttpTransport();
+    : new TauriTransport();
 
-/** Restituisce l'istanza corrente di AtlasTransport (HTTP, Tauri IPC o Bridge nativo). */
+/** Restituisce l'istanza corrente di AtlasTransport (Tauri IPC o Bridge nativo Vega OS). */
 export function getTransport(): AtlasTransport {
   return activeTransport;
 }

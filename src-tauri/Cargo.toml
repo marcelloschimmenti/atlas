@@ -1,7 +1,7 @@
 # ==============================================================================
 # ATLAS Shell Nativa - Manifest Cargo Tauri 2
 # Integra il crate condiviso `atlas-core`, la System Tray desktop,
-# le scorciatoie globali opzionali e il target mobile/TV Android.
+# le scorciatoie globali opzionali e i target mobile/TV Android e iOS.
 # ==============================================================================
 
 [workspace]
@@ -12,7 +12,7 @@ resolver = "2"
 name = "atlas-tauri"
 version = "3.11.0"
 edition = "2021"
-description = "Shell nativa Tauri 2 per ATLAS HUD (Desktop, System Tray, Android & Fire TV)"
+description = "Shell nativa Tauri 2 per ATLAS HUD (Desktop, System Tray, Android, Fire TV & iOS)"
 
 [lib]
 name = "atlas_tauri_lib"

@@ -25,7 +25,7 @@ fn round1(val: f64) -> f64 {
 }
 
 fn default_device_kind() -> &'static str {
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
         "smartphone"
     } else {
         "desktop"
@@ -47,6 +47,8 @@ fn label_for_device_kind(kind: &str) -> &'static str {
 fn default_runtime_name() -> &'static str {
     if cfg!(target_os = "android") {
         "tauri-android"
+    } else if cfg!(target_os = "ios") {
+        "tauri-ios"
     } else {
         "tauri-desktop"
     }

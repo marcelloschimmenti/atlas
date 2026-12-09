@@ -3,7 +3,7 @@
  *
  * Connette direttamente l'interfaccia React 19 al crate Rust `atlas-core`
  * tramite comandi `invoke` ed eventi asincroni `atlas://chat-stream/<id>`,
- * eliminando Express locale e limiti CORS su desktop e mobile.
+ * su Desktop, Android/Fire TV e iOS senza limiti CORS.
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -71,6 +71,7 @@ export function isTauriRuntime(): boolean {
 
 export class TauriTransport implements AtlasTransport {
   isDesktopNative(): boolean {
+    if (!isTauriRuntime()) return false;
     const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
     return !/Android|iPhone|iPad|iPod/i.test(ua);
   }
