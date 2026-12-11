@@ -11,22 +11,25 @@
 - Aggiunta di routine automatiche basate su orari o posizione.
 - Possibilità di analizzare documenti cartacei o oggetti tramite la webcam del PC o la fotocamera dello smartphone
 
-# 2. Miglioramenti
+# 2. Miglioramenti e modifiche
 
 - [x] (Completato in `v3.8.0` — Fase 6) Scheduling della sincronizzazione automatica periodica sui cloud connessi _(frequenza configurabile, backup giornaliero, pausa batteria scarica, background/tray, sync multi-provider su `"auto"` e storico ultimi 10 sync)_
 - Aumentare la fluidità dell'App su dispositivi mobili: funziona bene ma si potrebbe migliorare l'esperienza rendendo l'interfaccia un po' più reattiva e meno "scattosa" specialmente nella visualizzazione delle modali più o meno complesse
 - Il bnner relativo al brefing del giorno posizionato in alto nel widget chat risulta troppo invadente sopratutto su mobile dove occupa una porzione considerevole dell'area visibile. Potrebbe esere traasformto in una notitifica pop-up che scompare dopo qualche secondo o che può essere chiusa con un click che apre la modale del briefing. Quando si chiude la modale la notifica del briefing può rimanere visibile nell'apposito menu da dedicargli.
 - Il banner relativo al "Continua da..." un altro dispsitivo posizionato in alto nel widget chat risulta troppo invadente e in ogni caso non c'è, secondo me necessità di intervento da parte dell'utente: allienamento, sincronizzaizone, ripresa e continuità delle attività devono avvenire automaticamente ed in modo assolutamente trasparente per l'utente.
+- Le opzioni "Riavvia server" e "Spegni ATLAS" devono essere rimosse dal toast menu perché non sono più necessarie: ATLAS dovrà essere spento tramite l'opzione "Esci ds ATLAS" già presente nel menu contestuale accessibile dall'icona di ATLAS presente nel System Tray. Valuteremo in seguito se inserire nel menu constestuale del System Yray anche l'opzione di riavvio del server
+- Il menu "Sistema" e la relativa modale "Sistema & Dispositivo" devono essere rinominati in "Info"
+- Nll menu dei widget deve essere creata una nuova Opzione "sistema" che apre un sottomenu contenente l'opzione "Info" (ex menu Sistema già rinominato) e tutte le opzioni presenti nel toast menu. A questo punto il toast menu dovrebbe essere rimasto vuoto e può essere eliminato
+- La modale "Workspace & Account" deve essere rinominata in "Workspace" esttamente come la voce di menu che la richiama
+- Il menu "Casa & Domotica" e la relativa modale richiamata devono essere rinominati in "Domotica"
+- Il menu "Memoria & Backup" e la relativa modale richiamata devono essere rinominati in "Backup"
+- Il menu "Briefing" e la relativa modale devono richiamata essere rinominati in "Attività"
+- Rimuovere dalla topbar: la scritta ATLAS, il widget menu spostandolo nel main HUD in alto a destra ed il menu delle notifiche spostandolo nel main HUD in alto a sinistra. A questo punto la topbar dovrebbe essere rimasta vuota e può essere eliminata
+- Il salvataggio delle chat devere esseere effettuato automaticamente ogni 30 se e ad ogni chiusura dell'App
+- La sincronizzazione, oltre alla schedulazione automatica periodica ed a quella manuale tramite appositi tasti presenti nella modale, deve essere fatta automaticamente ad ofni avvio di ATLAS e, se possibile, prima di ogni chiusura. Nessun messaggio deve essere perso in tutte le fasi e nei cambi di dispositivo
+- Rinominare la Pipeline CI/CD "Release Multipiattaforma ATLAS" in "Release ATLAS"
 
 # 3. Bugfix
 
 - [x] (Risolto in `v3.7.1`) Su dispositivo mobile (Android) l'accesso con Google o Microsoft non funziona: cliccando su Accedi con Google e su Accedi con Microsoft si apre il pop-up per l'inserimento delle credenziali ma il processo di login si interrompe prima della scelta dei servizi da collegare mostrando pagina nera vuota. _(Risolto aprendo OAuth nel browser di sistema Android tramite `AtlasAndroid.openExternalUrl` con `Intent.ACTION_VIEW` + `BROWSABLE` e pagina callback mobile-friendly)._
 - [x] (Risolto in `v3.8.0`) L'auto-sync in modalità `Automatico` saltava Google Drive quando OneDrive risultava il provider attivo; inoltre il banner cross-device e il banner Briefing su mobile sforavano lateralmente i bordi della chat. _(Risolto sincronizzando in `"auto"` tutti i provider connessi e applicando wrapping/vincoli `max-width`/`min-width: 0` su mobile per `.handoff-banner` e `.proactive-banner`)._
-
-# 4. Modifiche
-
-- La modale "Sistema & Dispositivo" deve essere rinominata in "Sistema"
-- La modale "Workspace & Account" deve essere rinominata in "Workspace"
-- Il menu "Casa & Domotica" e la relativa modale devono essere rinominati in "Domotica"
-- Il menu "Memoria & Backup" e la relativa modale devono essere rinominati in "Backup"
-- Il menu "Briefing" e la relativa modale devono essere rinominati in "Attività"
