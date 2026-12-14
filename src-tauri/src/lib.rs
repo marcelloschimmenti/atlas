@@ -1664,6 +1664,129 @@ async fn send_quick_message(
         .await)
 }
 
+#[tauri::command]
+fn scan_pc_maintenance(
+    state: State<'_, AppState>,
+    min_size_mb: Option<u64>,
+) -> Result<atlas_core::types::PcMaintenanceReport, String> {
+    Ok(state.core.scan_pc_maintenance(min_size_mb))
+}
+
+#[tauri::command]
+fn delete_maintenance_file(
+    state: State<'_, AppState>,
+    path: String,
+    confirmed: bool,
+) -> Result<atlas_core::types::MaintenanceDeleteResult, String> {
+    Ok(state.core.delete_maintenance_file(&path, confirmed))
+}
+
+#[tauri::command]
+fn get_network_security_snapshot(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::NetworkSecuritySnapshot, String> {
+    Ok(state.core.get_network_security_snapshot())
+}
+
+#[tauri::command]
+fn save_network_monitor_config(
+    state: State<'_, AppState>,
+    config: atlas_core::types::NetworkMonitorConfig,
+) -> Result<atlas_core::types::NetworkMonitorConfig, String> {
+    state
+        .core
+        .save_network_monitor_config(config)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_automation_overview(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::AutomationOverview, String> {
+    Ok(state.core.get_automation_overview())
+}
+
+#[tauri::command]
+fn upsert_dev_target(
+    state: State<'_, AppState>,
+    target: atlas_core::types::DevWatchTarget,
+) -> Result<Vec<atlas_core::types::DevWatchTarget>, String> {
+    state
+        .core
+        .upsert_dev_target(target)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_dev_target(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::DevWatchTarget>, String> {
+    state.core.delete_dev_target(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn check_dev_target(
+    state: State<'_, AppState>,
+    id: String,
+    run_script: Option<bool>,
+) -> Result<atlas_core::types::DevWatchCheckResult, String> {
+    Ok(state.core.check_dev_target(&id, run_script.unwrap_or(false)))
+}
+
+#[tauri::command]
+fn upsert_web_watch(
+    state: State<'_, AppState>,
+    watch: atlas_core::types::WebPageWatch,
+) -> Result<Vec<atlas_core::types::WebPageWatch>, String> {
+    state
+        .core
+        .upsert_web_watch(watch)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_web_watch(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::WebPageWatch>, String> {
+    state.core.delete_web_watch(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn check_web_watch(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<atlas_core::types::WebPageWatch, String> {
+    state
+        .core
+        .check_web_watch(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn upsert_form_profile(
+    state: State<'_, AppState>,
+    profile: atlas_core::types::FormAutofillProfile,
+) -> Result<Vec<atlas_core::types::FormAutofillProfile>, String> {
+    state
+        .core
+        .upsert_form_profile(profile)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_form_profile(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::FormAutofillProfile>, String> {
+    state
+        .core
+        .delete_form_profile(&id)
+        .map_err(|e| e.to_string())
+}
+
 // ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
@@ -1840,6 +1963,19 @@ pub fn run() {
             delete_messaging_contact,
             sync_telegram_inbox,
             send_quick_message,
+            scan_pc_maintenance,
+            delete_maintenance_file,
+            get_network_security_snapshot,
+            save_network_monitor_config,
+            get_automation_overview,
+            upsert_dev_target,
+            delete_dev_target,
+            check_dev_target,
+            upsert_web_watch,
+            delete_web_watch,
+            check_web_watch,
+            upsert_form_profile,
+            delete_form_profile,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

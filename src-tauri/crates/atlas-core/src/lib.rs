@@ -9,6 +9,7 @@ pub mod device_control;
 pub mod knowledge_comms;
 pub mod models;
 pub mod notifications;
+pub mod ops_automation;
 pub mod proactive;
 pub mod productivity;
 pub mod routines;
@@ -26,6 +27,7 @@ use crate::device_control::DeviceControlService;
 use crate::knowledge_comms::{extract_meeting_structure_offline, KnowledgeCommsService};
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
+use crate::ops_automation::OpsAutomationService;
 use crate::proactive::ProactiveService;
 use crate::productivity::{sanitize_image_base64, truncate_chars, ProductivityService};
 use crate::routines::RoutinesFocusService;
@@ -35,22 +37,25 @@ use crate::storage::{
 };
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasError, AtlasResult, AutoSyncResponse, BackupExportResponse, BackupImportResponse, CarCardItem,
-    CarCardsPayload, CatalogoModelliAi, ClipboardProcessResult, ClipboardTextResult,
-    CloudDocumentReadResult, CloudDocumentSearchResult, CloudSyncActionResponse, CloudSyncStatus,
-    ContinuityState, DeleteChatResponse, DeviceContextOverride, DeviceControlResult,
-    DeviceControlState, DeviceProfile, FattoMemoria, FocusSessionState, GoogleAuthStartResponse,
-    HandoffActionResponse, ImageAnalysisResult, ImpostazioniComplete, ImpostazioniRisolte,
-    LaunchAppResponse, LocalFileReadResult, LocalFileSearchResult, MeetingExportResult,
-    MeetingRecord, MemoriaPayload, MemorySearchResult, MessagingConfigPatch, MessagingContact,
-    MessagingState, NewChatResponse, NotifichePayload, NotificationFilterConfig,
-    OpenSavedChatResponse, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
-    ProactiveState, ProvidersFlag, QuickAskResponse, RoutineRule, RoutineRunResult,
-    RoutinesFocusOverview, SavedChatsResponse, ScreenshotResult, SelectVoiceResponse,
-    SemanticQueryResult, SendMessageResult, SmartHomeCommandResult, SmartHomeConfig,
-    SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState, SnippetGenerateResult,
-    SnippetTemplate, StorageStatus, StreamEvent, SystemStats, VoicesPayload, WeatherData,
-    WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
+    AtlasError, AtlasResult, AutoSyncResponse, AutomationOverview, BackupExportResponse,
+    BackupImportResponse, CarCardItem, CarCardsPayload, CatalogoModelliAi, ClipboardProcessResult,
+    ClipboardTextResult, CloudDocumentReadResult, CloudDocumentSearchResult,
+    CloudSyncActionResponse, CloudSyncStatus, ContinuityState, DeleteChatResponse,
+    DevWatchCheckResult, DevWatchTarget, DeviceContextOverride, DeviceControlResult,
+    DeviceControlState, DeviceProfile, FattoMemoria, FocusSessionState, FormAutofillProfile,
+    GoogleAuthStartResponse, HandoffActionResponse, ImageAnalysisResult, ImpostazioniComplete,
+    ImpostazioniRisolte, LaunchAppResponse, LocalFileReadResult, LocalFileSearchResult,
+    MaintenanceDeleteResult, MeetingExportResult, MeetingRecord, MemoriaPayload, MemorySearchResult,
+    MessagingConfigPatch, MessagingContact, MessagingState, NetworkMonitorConfig,
+    NetworkSecuritySnapshot, NewChatResponse, NotifichePayload, NotificationFilterConfig,
+    OpenSavedChatResponse, PcMaintenanceReport, PendingAction, ProactiveEvaluateResponse,
+    ProactivePreferences, ProactiveState, ProvidersFlag, QuickAskResponse, RoutineRule,
+    RoutineRunResult, RoutinesFocusOverview, SavedChatsResponse, ScreenshotResult,
+    SelectVoiceResponse, SemanticQueryResult, SendMessageResult, SmartHomeCommandResult,
+    SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState,
+    SnippetGenerateResult, SnippetTemplate, StorageStatus, StreamEvent, SystemStats, VoicesPayload,
+    WeatherData, WeatherSuggestion, WebPageWatch, WorkspaceActionResult, WorkspaceOverview,
+    DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -76,6 +81,7 @@ pub struct AtlasCore {
     productivity: ProductivityService,
     routines: RoutinesFocusService,
     knowledge_comms: KnowledgeCommsService,
+    ops_automation: OpsAutomationService,
     smarthome: SmartHomeService,
 }
 
@@ -97,6 +103,7 @@ impl AtlasCore {
             cloud_sync: CloudSyncService::new(client.clone()),
             smarthome: SmartHomeService::new(client.clone()),
             knowledge_comms: KnowledgeCommsService::new(client.clone()),
+            ops_automation: OpsAutomationService::new(client.clone()),
             workspace: WorkspaceService::new(client),
             proactive: ProactiveService::new(),
             productivity: ProductivityService::new(),
@@ -1788,6 +1795,91 @@ impl AtlasCore {
             .send_quick_message(&self.store, channel, recipient, text, confirmed)
             .await
     }
+
+    // ------------------------------------------------------------------------
+    // Manutenzione Proattiva PC, Rete/VPN, Dev/Git & Automazione Browser (Fase 14)
+    // ------------------------------------------------------------------------
+
+    /** Analizza le cartelle autorizzate rilevando file duplicati e file pesanti. */
+    pub fn scan_pc_maintenance(&self, min_size_mb: Option<u64>) -> PcMaintenanceReport {
+        self.ops_automation.scan_pc_maintenance(
+            &self.store,
+            &self.device_control,
+            min_size_mb.unwrap_or(50),
+        )
+    }
+
+    /** Elimina un file nelle cartelle autorizzate solo dopo conferma esplicita. */
+    pub fn delete_maintenance_file(&self, path: &str, confirmed: bool) -> MaintenanceDeleteResult {
+        self.ops_automation
+            .delete_maintenance_file(&self.store, &self.device_control, path, confirmed)
+    }
+
+    /** Rileva stato interfacce VPN, traffico rete e consumi top processi CPU/RAM. */
+    pub fn get_network_security_snapshot(&self) -> NetworkSecuritySnapshot {
+        self.ops_automation
+            .get_network_security_snapshot(&self.store, &self.notifiche)
+    }
+
+    /** Salva le soglie di monitoraggio rete, processi e alert disconnessione VPN. */
+    pub fn save_network_monitor_config(
+        &self,
+        config: NetworkMonitorConfig,
+    ) -> AtlasResult<NetworkMonitorConfig> {
+        self.ops_automation.save_net_config(&self.store, config)
+    }
+
+    /** Restituisce l'elenco completo di repository Git, script, pagine monitorate e profili moduli. */
+    pub fn get_automation_overview(&self) -> AutomationOverview {
+        self.ops_automation.get_automation_overview(&self.store)
+    }
+
+    /** Crea o aggiorna un target di monitoraggio Git o script locale. */
+    pub fn upsert_dev_target(&self, target: DevWatchTarget) -> AtlasResult<Vec<DevWatchTarget>> {
+        self.ops_automation.upsert_dev_target(&self.store, target)
+    }
+
+    /** Elimina un target di monitoraggio Git o script locale per ID. */
+    pub fn delete_dev_target(&self, id: &str) -> AtlasResult<Vec<DevWatchTarget>> {
+        self.ops_automation.delete_dev_target(&self.store, id)
+    }
+
+    /** Verifica lo stato Git o controlla/esegue uno script monitorato. */
+    pub fn check_dev_target(&self, id: &str, run_script: bool) -> DevWatchCheckResult {
+        self.ops_automation
+            .check_dev_target(&self.store, id, run_script)
+    }
+
+    /** Crea o aggiorna una pagina web pubblica monitorata. */
+    pub fn upsert_web_watch(&self, watch: WebPageWatch) -> AtlasResult<Vec<WebPageWatch>> {
+        self.ops_automation.upsert_web_watch(&self.store, watch)
+    }
+
+    /** Elimina una pagina web monitorata per ID. */
+    pub fn delete_web_watch(&self, id: &str) -> AtlasResult<Vec<WebPageWatch>> {
+        self.ops_automation.delete_web_watch(&self.store, id)
+    }
+
+    /** Verifica le variazioni di contenuto su una pagina web monitorata. */
+    pub async fn check_web_watch(&self, id: &str) -> AtlasResult<WebPageWatch> {
+        self.ops_automation
+            .check_web_watch(&self.store, &self.notifiche, id)
+            .await
+    }
+
+    /** Crea o aggiorna un profilo di autocompilazione moduli browser. */
+    pub fn upsert_form_profile(
+        &self,
+        profile: FormAutofillProfile,
+    ) -> AtlasResult<Vec<FormAutofillProfile>> {
+        self.ops_automation
+            .upsert_form_profile(&self.store, profile)
+    }
+
+    /** Elimina un profilo di autocompilazione moduli browser per ID. */
+    pub fn delete_form_profile(&self, id: &str) -> AtlasResult<Vec<FormAutofillProfile>> {
+        self.ops_automation.delete_form_profile(&self.store, id)
+    }
 }
 
 // ============================================================================
@@ -1969,6 +2061,38 @@ mod tests {
             .send_quick_message("whatsapp", "3339876543", "Ciao dal test", false)
             .await;
         assert!(blocked.requires_confirmation);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_ops_automation_facade_offline() {
+        let dir = temp_core_dir();
+        let core = AtlasCore::new(&dir);
+
+        let net = core.get_network_security_snapshot();
+        assert!(net.ok);
+
+        let saved_cfg = core
+            .save_network_monitor_config(NetworkMonitorConfig {
+                vpn_watch_enabled: false,
+                cpu_alert_pct: 80.0,
+                ram_alert_mb: 2048,
+            })
+            .unwrap();
+        assert!(!saved_cfg.vpn_watch_enabled);
+
+        let dev = core
+            .upsert_dev_target(DevWatchTarget {
+                id: String::new(),
+                name: "Repo Locale".to_string(),
+                kind: "git_repo".to_string(),
+                path: dir.to_string_lossy().to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(dev.len(), 1);
+        assert_eq!(core.get_automation_overview().dev_targets.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

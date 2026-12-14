@@ -9,6 +9,7 @@
 import type {
   AutoSyncResponse,
   AutostartStatus,
+  AutomationOverview,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
@@ -22,12 +23,15 @@ import type {
   CloudSyncActionResponse,
   CloudSyncStatus,
   ContinuityState,
+  DevWatchCheckResult,
+  DevWatchTarget,
   DeviceContextOverride,
   DeviceControlResult,
   DeviceControlState,
   DeviceProfile,
   FattoMemoria,
   FocusSessionState,
+  FormAutofillProfile,
   GoogleAuthStartResponse,
   HandoffActionResponse,
   ImageAnalysisResult,
@@ -35,6 +39,7 @@ import type {
   LaunchAppResponse,
   LocalFileReadResult,
   LocalFileSearchResult,
+  MaintenanceDeleteResult,
   MeetingExportResult,
   MeetingRecord,
   MemoriaPayload,
@@ -42,8 +47,11 @@ import type {
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
+  NetworkMonitorConfig,
+  NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  PcMaintenanceReport,
   PendingAction,
   ProactiveEvaluateResponse,
   ProactivePreferences,
@@ -69,6 +77,7 @@ import type {
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WebPageWatch,
   WorkspaceActionResult,
   WorkspaceOverview,
 } from "./types";
@@ -286,6 +295,19 @@ export interface AtlasTransport {
     text: string,
     confirmed: boolean,
   ): Promise<SendMessageResult>;
+  scanPcMaintenance(minSizeMb?: number): Promise<PcMaintenanceReport>;
+  deleteMaintenanceFile(path: string, confirmed: boolean): Promise<MaintenanceDeleteResult>;
+  getNetworkSecuritySnapshot(): Promise<NetworkSecuritySnapshot>;
+  saveNetworkMonitorConfig(config: NetworkMonitorConfig): Promise<NetworkMonitorConfig>;
+  getAutomationOverview(): Promise<AutomationOverview>;
+  upsertDevTarget(target: DevWatchTarget): Promise<DevWatchTarget[]>;
+  deleteDevTarget(id: string): Promise<DevWatchTarget[]>;
+  checkDevTarget(id: string, runScript?: boolean): Promise<DevWatchCheckResult>;
+  upsertWebWatch(watch: WebPageWatch): Promise<WebPageWatch[]>;
+  deleteWebWatch(id: string): Promise<WebPageWatch[]>;
+  checkWebWatch(id: string): Promise<WebPageWatch>;
+  upsertFormProfile(profile: FormAutofillProfile): Promise<FormAutofillProfile[]>;
+  deleteFormProfile(id: string): Promise<FormAutofillProfile[]>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   restartServer(): Promise<void>;
   shutdownServer(): Promise<void>;

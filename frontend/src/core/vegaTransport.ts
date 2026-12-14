@@ -9,6 +9,7 @@
 import type { AtlasTransport } from "./transport";
 import type {
   AutoSyncResponse,
+  AutomationOverview,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
@@ -21,6 +22,8 @@ import type {
   CloudSyncActionResponse,
   CloudSyncStatus,
   ContinuityState,
+  DevWatchCheckResult,
+  DevWatchTarget,
   DeviceContextOverride,
   DeviceControlResult,
   DeviceControlState,
@@ -28,6 +31,7 @@ import type {
   FattoMemoria,
   FocusSessionState,
   FonteWeb,
+  FormAutofillProfile,
   GoogleAuthStartResponse,
   HandoffActionResponse,
   ImageAnalysisResult,
@@ -35,14 +39,18 @@ import type {
   LaunchAppResponse,
   LocalFileReadResult,
   LocalFileSearchResult,
+  MaintenanceDeleteResult,
   MeetingExportResult,
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
   MessagingContact,
   MessagingState,
+  NetworkMonitorConfig,
+  NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  PcMaintenanceReport,
   PendingAction,
   ProactiveEvaluateResponse,
   ProactivePreferences,
@@ -68,6 +76,7 @@ import type {
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WebPageWatch,
   WorkspaceActionResult,
   WorkspaceOverview,
 } from "./types";
@@ -969,6 +978,103 @@ export class VegaTransport implements AtlasTransport {
       external_url: null,
       message: "Messaggistica non attiva su runtime TV.",
     };
+  }
+
+  async scanPcMaintenance(): Promise<PcMaintenanceReport> {
+    return {
+      ok: false,
+      scanned_dirs: [],
+      scanned_files: 0,
+      large_files: [],
+      duplicate_groups: [],
+      total_reclaimable_mb: 0,
+      suggestions: ["Manutenzione PC disponibile su Desktop."],
+      scanned_at: "",
+    };
+  }
+
+  async deleteMaintenanceFile(path: string): Promise<MaintenanceDeleteResult> {
+    return {
+      ok: false,
+      requires_confirmation: false,
+      path,
+      freed_mb: 0,
+      message: "Operazione non supportata su runtime TV.",
+    };
+  }
+
+  async getNetworkSecuritySnapshot(): Promise<NetworkSecuritySnapshot> {
+    return {
+      ok: false,
+      vpn_detected: false,
+      vpn_interfaces: [],
+      vpn_disconnected_alert: false,
+      interfaces: [],
+      top_processes: [],
+      alerts: [],
+      config: { vpn_watch_enabled: false, cpu_alert_pct: 65, ram_alert_mb: 1536 },
+      checked_at: "",
+    };
+  }
+
+  async saveNetworkMonitorConfig(config: NetworkMonitorConfig): Promise<NetworkMonitorConfig> {
+    return config;
+  }
+
+  async getAutomationOverview(): Promise<AutomationOverview> {
+    return { dev_targets: [], web_watches: [], form_profiles: [] };
+  }
+
+  async upsertDevTarget(): Promise<DevWatchTarget[]> {
+    return [];
+  }
+
+  async deleteDevTarget(): Promise<DevWatchTarget[]> {
+    return [];
+  }
+
+  async checkDevTarget(id: string): Promise<DevWatchCheckResult> {
+    return {
+      id,
+      name: "",
+      kind: "git_repo",
+      path: "",
+      ok: false,
+      branch: null,
+      dirty_files: 0,
+      last_commit: null,
+      output: "Non disponibile su runtime TV.",
+      checked_at: "",
+    };
+  }
+
+  async upsertWebWatch(): Promise<WebPageWatch[]> {
+    return [];
+  }
+
+  async deleteWebWatch(): Promise<WebPageWatch[]> {
+    return [];
+  }
+
+  async checkWebWatch(id: string): Promise<WebPageWatch> {
+    return {
+      id,
+      name: "",
+      url: "",
+      last_hash: "",
+      last_excerpt: "",
+      last_checked_at: null,
+      changed: false,
+      last_error: "Non disponibile su runtime TV.",
+    };
+  }
+
+  async upsertFormProfile(): Promise<FormAutofillProfile[]> {
+    return [];
+  }
+
+  async deleteFormProfile(): Promise<FormAutofillProfile[]> {
+    return [];
   }
 
   async restartServer(): Promise<void> {

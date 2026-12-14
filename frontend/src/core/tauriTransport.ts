@@ -12,6 +12,7 @@ import type { AtlasTransport } from "./transport";
 import type {
   AutoSyncResponse,
   AutostartStatus,
+  AutomationOverview,
   BackupExportResponse,
   BackupImportResponse,
   CatalogoModelliAi,
@@ -24,12 +25,15 @@ import type {
   CloudSyncActionResponse,
   CloudSyncStatus,
   ContinuityState,
+  DevWatchCheckResult,
+  DevWatchTarget,
   DeviceContextOverride,
   DeviceControlResult,
   DeviceControlState,
   DeviceProfile,
   FattoMemoria,
   FocusSessionState,
+  FormAutofillProfile,
   GoogleAuthStartResponse,
   HandoffActionResponse,
   ImageAnalysisResult,
@@ -37,6 +41,7 @@ import type {
   LaunchAppResponse,
   LocalFileReadResult,
   LocalFileSearchResult,
+  MaintenanceDeleteResult,
   MeetingExportResult,
   MeetingRecord,
   MemoriaPayload,
@@ -44,8 +49,11 @@ import type {
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
+  NetworkMonitorConfig,
+  NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  PcMaintenanceReport,
   PendingAction,
   ProactiveEvaluateResponse,
   ProactivePreferences,
@@ -71,6 +79,7 @@ import type {
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WebPageWatch,
   WorkspaceActionResult,
   WorkspaceOverview,
 } from "./types";
@@ -708,6 +717,61 @@ export class TauriTransport implements AtlasTransport {
     confirmed: boolean,
   ): Promise<SendMessageResult> {
     return invoke("send_quick_message", { channel, recipient, text, confirmed });
+  }
+
+  async scanPcMaintenance(minSizeMb = 50): Promise<PcMaintenanceReport> {
+    return invoke("scan_pc_maintenance", { minSizeMb });
+  }
+
+  async deleteMaintenanceFile(
+    path: string,
+    confirmed: boolean,
+  ): Promise<MaintenanceDeleteResult> {
+    return invoke("delete_maintenance_file", { path, confirmed });
+  }
+
+  async getNetworkSecuritySnapshot(): Promise<NetworkSecuritySnapshot> {
+    return invoke("get_network_security_snapshot");
+  }
+
+  async saveNetworkMonitorConfig(config: NetworkMonitorConfig): Promise<NetworkMonitorConfig> {
+    return invoke("save_network_monitor_config", { config });
+  }
+
+  async getAutomationOverview(): Promise<AutomationOverview> {
+    return invoke("get_automation_overview");
+  }
+
+  async upsertDevTarget(target: DevWatchTarget): Promise<DevWatchTarget[]> {
+    return invoke("upsert_dev_target", { target });
+  }
+
+  async deleteDevTarget(id: string): Promise<DevWatchTarget[]> {
+    return invoke("delete_dev_target", { id });
+  }
+
+  async checkDevTarget(id: string, runScript = false): Promise<DevWatchCheckResult> {
+    return invoke("check_dev_target", { id, runScript });
+  }
+
+  async upsertWebWatch(watch: WebPageWatch): Promise<WebPageWatch[]> {
+    return invoke("upsert_web_watch", { watch });
+  }
+
+  async deleteWebWatch(id: string): Promise<WebPageWatch[]> {
+    return invoke("delete_web_watch", { id });
+  }
+
+  async checkWebWatch(id: string): Promise<WebPageWatch> {
+    return invoke("check_web_watch", { id });
+  }
+
+  async upsertFormProfile(profile: FormAutofillProfile): Promise<FormAutofillProfile[]> {
+    return invoke("upsert_form_profile", { profile });
+  }
+
+  async deleteFormProfile(id: string): Promise<FormAutofillProfile[]> {
+    return invoke("delete_form_profile", { id });
   }
 
   async sendNativeNotification(title: string, body: string): Promise<boolean> {

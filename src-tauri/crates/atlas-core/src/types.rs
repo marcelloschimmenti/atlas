@@ -1570,3 +1570,196 @@ pub struct SendMessageResult {
     pub external_url: Option<String>,
     pub message: String,
 }
+
+// ============================================================================
+// 15. Tipi Manutenzione PC, Rete/VPN, Script/Git & Automazione Browser (Fase 14)
+// ============================================================================
+
+/// Singolo file di grandi dimensioni individuato nelle cartelle monitorate.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LargeFileItem {
+    pub path: String,
+    pub name: String,
+    pub size_mb: f64,
+    pub modified_at: String,
+}
+
+/// Gruppo di file identici per dimensione e hash SHA-256 nelle cartelle monitorate.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DuplicateFileGroup {
+    pub hash_short: String,
+    pub size_mb: f64,
+    pub reclaimable_mb: f64,
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// Report completo della scansione proattiva di manutenzione e pulizia del PC.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PcMaintenanceReport {
+    pub ok: bool,
+    #[serde(default)]
+    pub scanned_dirs: Vec<String>,
+    pub scanned_files: usize,
+    #[serde(default)]
+    pub large_files: Vec<LargeFileItem>,
+    #[serde(default)]
+    pub duplicate_groups: Vec<DuplicateFileGroup>,
+    pub total_reclaimable_mb: f64,
+    #[serde(default)]
+    pub suggestions: Vec<String>,
+    pub scanned_at: String,
+}
+
+/// Esito dell'eliminazione controllata di un file (con conferma esplicita obbligatoria).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MaintenanceDeleteResult {
+    pub ok: bool,
+    pub requires_confirmation: bool,
+    pub path: String,
+    pub freed_mb: f64,
+    pub message: String,
+}
+
+/// Configurazione delle soglie per monitoraggio processi, banda e disconnessione VPN.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkMonitorConfig {
+    pub vpn_watch_enabled: bool,
+    pub cpu_alert_pct: f32,
+    pub ram_alert_mb: u64,
+}
+
+impl Default for NetworkMonitorConfig {
+    fn default() -> Self {
+        Self {
+            vpn_watch_enabled: true,
+            cpu_alert_pct: 65.0,
+            ram_alert_mb: 1536,
+        }
+    }
+}
+
+/// Traffico cumulativo di un'interfaccia di rete locale o tunnel VPN.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NetworkInterfaceInfo {
+    pub name: String,
+    pub rx_mb: f64,
+    pub tx_mb: f64,
+    pub is_vpn: bool,
+}
+
+/// Consumo CPU e RAM di un processo locale monitorato.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProcessResourceInfo {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_pct: f32,
+    pub ram_mb: u64,
+    pub high_usage: bool,
+}
+
+/// Istantanea completa della sicurezza locale, stato VPN, interfacce e processi pesanti.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NetworkSecuritySnapshot {
+    pub ok: bool,
+    pub vpn_detected: bool,
+    #[serde(default)]
+    pub vpn_interfaces: Vec<String>,
+    pub vpn_disconnected_alert: bool,
+    #[serde(default)]
+    pub interfaces: Vec<NetworkInterfaceInfo>,
+    #[serde(default)]
+    pub top_processes: Vec<ProcessResourceInfo>,
+    #[serde(default)]
+    pub alerts: Vec<String>,
+    pub config: NetworkMonitorConfig,
+    pub checked_at: String,
+}
+
+/// Target monitorato tra repository Git locali o script di utilità.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DevWatchTarget {
+    pub id: String,
+    pub name: String,
+    /// Tipo: `git_repo` | `script`
+    pub kind: String,
+    pub path: String,
+    pub last_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<String>,
+}
+
+/// Esito del controllo Git o dell'esecuzione sicura di uno script monitorato.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DevWatchCheckResult {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub dirty_files: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_commit: Option<String>,
+    pub output: String,
+    pub checked_at: String,
+}
+
+/// Pagina web pubblica monitorata per rilevare variazioni di contenuto.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WebPageWatch {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub last_hash: String,
+    pub last_excerpt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<String>,
+    pub changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// Coppia chiave-valore per compilazione automatica di moduli ripetitivi nel browser.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FormFieldEntry {
+    pub key: String,
+    pub value: String,
+}
+
+/// Profilo salvato per autocompilazione sicura tramite Bookmarklet nel browser utente.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FormAutofillProfile {
+    pub id: String,
+    pub name: String,
+    pub url_hint: String,
+    #[serde(default)]
+    pub fields: Vec<FormFieldEntry>,
+    pub updated_at: String,
+}
+
+/// Panoramica unificata di target Git/script, pagine monitorate e profili moduli browser.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AutomationOverview {
+    #[serde(default)]
+    pub dev_targets: Vec<DevWatchTarget>,
+    #[serde(default)]
+    pub web_watches: Vec<WebPageWatch>,
+    #[serde(default)]
+    pub form_profiles: Vec<FormAutofillProfile>,
+}

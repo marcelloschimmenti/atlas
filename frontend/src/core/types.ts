@@ -1061,3 +1061,125 @@ export interface SendMessageResult {
   external_url?: string | null;
   message: string;
 }
+
+// ============================================================================
+// 14. Tipi Manutenzione PC, Rete/VPN, Script/Git & Automazione Browser (Fase 14)
+// ============================================================================
+
+export interface LargeFileItem {
+  path: string;
+  name: string;
+  size_mb: number;
+  modified_at: string;
+}
+
+export interface DuplicateFileGroup {
+  hash_short: string;
+  size_mb: number;
+  reclaimable_mb: number;
+  files: string[];
+}
+
+export interface PcMaintenanceReport {
+  ok: boolean;
+  scanned_dirs: string[];
+  scanned_files: number;
+  large_files: LargeFileItem[];
+  duplicate_groups: DuplicateFileGroup[];
+  total_reclaimable_mb: number;
+  suggestions: string[];
+  scanned_at: string;
+}
+
+export interface MaintenanceDeleteResult {
+  ok: boolean;
+  requires_confirmation: boolean;
+  path: string;
+  freed_mb: number;
+  message: string;
+}
+
+export interface NetworkMonitorConfig {
+  vpn_watch_enabled: boolean;
+  cpu_alert_pct: number;
+  ram_alert_mb: number;
+}
+
+export interface NetworkInterfaceInfo {
+  name: string;
+  rx_mb: number;
+  tx_mb: number;
+  is_vpn: boolean;
+}
+
+export interface ProcessResourceInfo {
+  pid: number;
+  name: string;
+  cpu_pct: number;
+  ram_mb: number;
+  high_usage: boolean;
+}
+
+export interface NetworkSecuritySnapshot {
+  ok: boolean;
+  vpn_detected: boolean;
+  vpn_interfaces: string[];
+  vpn_disconnected_alert: boolean;
+  interfaces: NetworkInterfaceInfo[];
+  top_processes: ProcessResourceInfo[];
+  alerts: string[];
+  config: NetworkMonitorConfig;
+  checked_at: string;
+}
+
+export interface DevWatchTarget {
+  id: string;
+  name: string;
+  kind: "git_repo" | "script" | string;
+  path: string;
+  last_status: string;
+  last_checked_at?: string | null;
+}
+
+export interface DevWatchCheckResult {
+  id: string;
+  name: string;
+  kind: string;
+  path: string;
+  ok: boolean;
+  branch?: string | null;
+  dirty_files: number;
+  last_commit?: string | null;
+  output: string;
+  checked_at: string;
+}
+
+export interface WebPageWatch {
+  id: string;
+  name: string;
+  url: string;
+  last_hash: string;
+  last_excerpt: string;
+  last_checked_at?: string | null;
+  changed: boolean;
+  last_error?: string | null;
+}
+
+export interface FormFieldEntry {
+  key: string;
+  value: string;
+}
+
+export interface FormAutofillProfile {
+  id: string;
+  name: string;
+  url_hint: string;
+  fields: FormFieldEntry[];
+  updated_at: string;
+}
+
+export interface AutomationOverview {
+  dev_targets: DevWatchTarget[];
+  web_watches: WebPageWatch[];
+  form_profiles: FormAutofillProfile[];
+}
