@@ -585,6 +585,29 @@ jobs:
             echo "::error::Progetto Xcode Tauri iOS non generato in src-tauri/gen/apple."
             exit 1
           fi
+
+          # Precompila direttamente la staticlib Rust per evitare `tauri ios xcode-script`
+          # (che richiede `cli-options-server.json` di `tauri ios build` con firma attiva)
+          export IPHONEOS_DEPLOYMENT_TARGET=14.0
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          cargo build --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios --release --lib
+          mkdir -p src-tauri/gen/apple/Externals/arm64/release
+          cp src-tauri/target/aarch64-apple-ios/release/libatlas_tauri_lib.a src-tauri/gen/apple/Externals/arm64/release/libapp.a
+
+          PBXPROJ="${XCODE_PROJ}/project.pbxproj"
+          node -e "
+            const fs = require('fs');
+            const p = process.argv[1];
+            let s = fs.readFileSync(p, 'utf8');
+            const scriptRe = /shellScript = \"[^\"]*xcode-script[^\"]*\";/g;
+            if (!scriptRe.test(s)) {
+              throw new Error('Build phase xcode-script non trovata in project.pbxproj');
+            }
+            s = s.replace(scriptRe, 'shellScript = \"echo Rust staticlib precompilata per iOS arm64;\\\\n\";');
+            s = s.replace(/[ \\t]*\"[^\"]*x86_64[^\"]*libapp\\.a\",?\\r?\\n/g, '');
+            fs.writeFileSync(p, s);
+          " "$PBXPROJ"
+
           SCHEME="$(xcodebuild -list -project "$XCODE_PROJ" | awk '/Schemes:/{f=1;next} f && NF{gsub(/^[ \t]+|[ \t]+$/,""); print; exit}')"
           SCHEME="${SCHEME:-ATLAS_iOS}"
           echo "Compilazione Xcode Tauri iOS: progetto=${XCODE_PROJ} scheme=${SCHEME}"
@@ -593,7 +616,8 @@ jobs:
           xcodebuild archive \
             -project "$XCODE_PROJ" \
             -scheme "$SCHEME" \
-            -configuration Release \
+            -configuration release \
+            -arch arm64 \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -archivePath build_ipa/Atlas.xcarchive \

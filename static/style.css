@@ -2661,16 +2661,11 @@ body.mode-light .msg-edit-box textarea {
   cursor: pointer;
 }
 
-.mic-inline {
-  background: var(--bg-panel);
-  border: 1px solid var(--cyan-dim);
-  color: var(--text);
-}
-
+/* Il pulsante microfono eredita lo stile .send-btn degli altri bottoni input e cambia stato solo in ascolto */
 .mic-inline.listening {
-  border-color: var(--cyan);
-  color: var(--cyan);
-  box-shadow: 0 0 14px var(--cyan-dim);
+  background: linear-gradient(135deg, #dc2626, #f43f5e);
+  color: #ffffff;
+  box-shadow: 0 0 16px rgba(244, 63, 94, 0.55);
 }
 
 /* ========================================================================== */
