@@ -638,7 +638,6 @@ jobs:
             -project "$XCODE_PROJ" \
             -scheme "$SCHEME" \
             -configuration release \
-            -arch arm64 \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -archivePath build_ipa/Atlas.xcarchive \

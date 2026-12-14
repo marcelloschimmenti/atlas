@@ -422,6 +422,9 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Inversione Controlli HUD (`frontend/src/ui/components/HudControls.tsx`, `static/style.css`):** spostato il pulsante Menu Widget nell'angolo in alto a sinistra (`.hud-corner-left` con `.top-menu-dropdown` ancorato a sinistra) e il pulsante Centro Notifiche nell'angolo in alto a destra (`.hud-corner-right` con `.notif-dropdown` ancorato a destra).
 - **Fix `ENOENT` in `Build iOS Tauri 2` (`.github/workflows/release.yml`):** sostituito `node - "$PBXPROJ"` (che passava `'-'` in `process.argv[1]`) con passaggio del percorso via variabile d'ambiente `PBXPROJ="$PBXPROJ" node <<'EOF'` (`process.env.PBXPROJ`).
 
+## 3.49 Patch `v4.0.5` — Fix Flag `-arch` in `xcodebuild archive` iOS (14/12/2026)
+- **Fix `Build iOS Tauri 2` (`.github/workflows/release.yml`):** rimosso `-arch arm64` da `xcodebuild archive` perché incompatibile con `-destination 'generic/platform=iOS'` su Xcode 26 (`destination implies architecture, architecture must not also be specified`).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -449,7 +452,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
     - Pannello **Centro Ops** con scansione duplicati/file pesanti e pulizia confermata (`scan_pc_maintenance`, `delete_maintenance_file`), rilevamento interfacce VPN/processi pesanti (`get_network_security_snapshot`), controllo repository Git/script (`check_dev_target`), monitoraggio modifiche web e profili Bookmarklet moduli.
 - **File di tracciamento progetto:** d'ora in avanti gli avanzamenti, l'architettura e i changelog vengono tracciati in **`STATO.md`** (lasciando `README.md` vuoto fino alla stesura della documentazione pubblica). Il file **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix segnalati dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v4.0.4`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v4.0.5`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `69` unit test Rust (`67` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
