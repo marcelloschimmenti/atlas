@@ -184,46 +184,55 @@ export const HudControls = memo(function HudControls({
           </button>
 
           {openMenu === "widgets" && (
-            <div className="top-menu-dropdown" id="widgets-menu-dropdown" role="menu" aria-label="Widget e impostazioni di sistema">
-              {menuPlugins.map((plugin) => (
+            <div className="top-menu-panels">
+              <div className="top-menu-dropdown" id="widgets-menu-dropdown" role="menu" aria-label="Widget e impostazioni di sistema">
+                {menuPlugins.map((plugin) => (
+                  <button
+                    key={plugin.id}
+                    type="button"
+                    className="top-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      setSystemSubmenuOpen(false);
+                      onOpenPlugin(plugin.id);
+                    }}
+                  >
+                    <span className="menu-icon">{plugin.icon}</span>
+                    <span className="menu-label">{plugin.title}</span>
+                  </button>
+                ))}
+
+                <div className="top-menu-divider" />
+
                 <button
-                  key={plugin.id}
                   type="button"
-                  className="top-menu-item"
+                  className={`top-menu-item widget-submenu-trigger${systemSubmenuOpen ? " is-open" : ""}`}
+                  id="btn-system-submenu"
                   role="menuitem"
-                  onClick={() => {
-                    setOpenMenu("none");
-                    setSystemSubmenuOpen(false);
-                    onOpenPlugin(plugin.id);
+                  aria-haspopup="menu"
+                  aria-controls="system-submenu-dropdown"
+                  aria-expanded={systemSubmenuOpen}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSystemSubmenuOpen((prev) => !prev);
                   }}
                 >
-                  <span className="menu-icon">{plugin.icon}</span>
-                  <span className="menu-label">{plugin.title}</span>
+                  <span className="menu-icon"><IconSettings /></span>
+                  <span className="menu-label">Sistema</span>
+                  <span className="submenu-chevron" aria-hidden="true">
+                    <IconChevronRight />
+                  </span>
                 </button>
-              ))}
-
-              <div className="top-menu-divider" />
-
-              <button
-                type="button"
-                className={`top-menu-item widget-submenu-trigger${systemSubmenuOpen ? " is-open" : ""}`}
-                id="btn-system-submenu"
-                role="menuitem"
-                aria-expanded={systemSubmenuOpen}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSystemSubmenuOpen((prev) => !prev);
-                }}
-              >
-                <span className="menu-icon"><IconSettings /></span>
-                <span className="menu-label">Sistema</span>
-                <span className="submenu-chevron" aria-hidden="true">
-                  <IconChevronRight />
-                </span>
-              </button>
+              </div>
 
               {systemSubmenuOpen && (
-                <div className="widget-submenu" role="menu" aria-label="Sottomenu Sistema">
+                <div
+                  className="top-menu-dropdown widget-submenu-flyout"
+                  id="system-submenu-dropdown"
+                  role="menu"
+                  aria-label="Sottomenu Sistema"
+                >
                   <button
                     type="button"
                     className="top-menu-item"

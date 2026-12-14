@@ -180,6 +180,17 @@ body {
   font-weight: 700;
 }
 
+.top-menu-panels {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  z-index: 90;
+}
+
 .top-menu-dropdown {
   position: absolute;
   top: calc(100% + 8px);
@@ -199,6 +210,18 @@ body {
   flex-direction: column;
   gap: 3px;
   z-index: 90;
+}
+
+.top-menu-panels > .top-menu-dropdown {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  flex-shrink: 0;
+}
+
+.top-menu-panels > #widgets-menu-dropdown {
+  max-height: min(50vh, 430px);
 }
 
 .top-menu-dropdown.hidden {
@@ -249,23 +272,37 @@ body {
   color: var(--text-dim);
 }
 
+.widget-submenu-trigger.is-open {
+  background: rgba(0, 229, 255, 0.14);
+  border-color: var(--cyan-dim);
+}
+
 .widget-submenu-trigger.is-open .submenu-chevron {
   transform: rotate(90deg);
   color: var(--cyan);
 }
 
-.widget-submenu {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 2px 0 2px 10px;
-  padding-left: 8px;
-  border-left: 1px solid var(--cyan-dim);
+.top-menu-panels > .top-menu-dropdown.widget-submenu-flyout {
+  position: absolute;
+  top: calc(100% - 6px);
+  left: 44px;
+  right: auto;
+  min-width: 235px;
+  max-width: calc(100vw - 68px);
+  max-height: min(40vh, 360px);
+  z-index: 95;
+  animation: submenuDropIn 0.14s ease-out;
 }
 
-.widget-submenu .top-menu-item {
-  padding: 7px 8px;
-  font-size: 0.88rem;
+@keyframes submenuDropIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .top-menu-divider {
@@ -3885,6 +3922,12 @@ body.mode-light .weather-suggestions {
     right: 10px;
     width: auto;
     max-width: none;
+  }
+
+  .top-menu-panels > .top-menu-dropdown.widget-submenu-flyout {
+    min-width: 215px;
+    width: min(250px, calc(100vw - 64px));
+    max-height: min(40vh, 340px);
   }
 }
 
