@@ -80,6 +80,7 @@ export interface AtlasTransport {
   truncateChat(keepCount: number): Promise<void>;
   forkChat(keepCount: number): Promise<void>;
   getSavedChats(): Promise<{ chats: ChatSalvataMeta[]; active_id?: string | null }>;
+  saveCurrentChat(): Promise<boolean>;
   newChat(): Promise<{ ok: boolean; salvata?: ChatSalvataMeta | null }>;
   openSavedChat(chatId: string): Promise<{ ok: boolean; chat?: ChatSalvataMeta }>;
   deleteSavedChat(chatId: string): Promise<{ eliminata: boolean }>;
@@ -128,7 +129,7 @@ export interface AtlasTransport {
     provider?: string | null,
     options?: AutoSyncConfigOptions,
   ): Promise<ContinuityState>;
-  runAutoSync(reason?: "check" | "push"): Promise<AutoSyncResponse>;
+  runAutoSync(reason?: "check" | "push" | "startup" | "shutdown"): Promise<AutoSyncResponse>;
   acceptSessionHandoff(): Promise<HandoffActionResponse>;
   dismissSessionHandoff(): Promise<ContinuityState>;
   getWorkspaceOverview(): Promise<WorkspaceOverview>;

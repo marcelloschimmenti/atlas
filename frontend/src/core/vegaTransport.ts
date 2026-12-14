@@ -197,6 +197,10 @@ export class VegaTransport implements AtlasTransport {
     return resolveBridgeJson(this.bridge.getSavedChatsJson());
   }
 
+  async saveCurrentChat(): Promise<boolean> {
+    return false;
+  }
+
   async newChat(): Promise<{ ok: boolean; salvata?: ChatSalvataMeta | null }> {
     if (!this.bridge.newChatJson) {
       return { ok: true, salvata: null };

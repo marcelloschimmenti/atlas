@@ -547,7 +547,7 @@ export function StorageModal({
       title={
         <span className="card-title-ico">
           <IconDatabase />
-          MEMORIA & BACKUP
+          BACKUP
         </span>
       }
     >

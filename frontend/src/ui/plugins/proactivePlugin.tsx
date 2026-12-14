@@ -155,7 +155,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       title={
         <span className="card-title-ico">
           <IconSparkles />
-          <span>BRIEFING</span>
+          <span>ATTIVITÀ</span>
         </span>
       }
       headerActions={
@@ -545,8 +545,8 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
 export const proactivePlugin: AtlasPluginDefinition = {
   id: "proactive",
-  title: "Briefing",
-  description: "Briefing del giorno, aggiornamento periodico, alert meteo/calendario e notifiche OS native.",
+  title: "Attività",
+  description: "Attività, Briefing del giorno, alert meteo/calendario e notifiche OS native.",
   slot: "modal",
   order: 25,
   showInWidgetsMenu: true,

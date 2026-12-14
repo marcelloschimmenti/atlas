@@ -6,27 +6,23 @@
  * salvataggio in appunti, export Markdown/PDF) e la cronologia chat.
  */
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { FonteWeb, MessaggioChat, ProactiveAlert, SessionHandoffCandidate } from "../../core/types";
+import { memo, useEffect, useRef, useState, type FormEvent } from "react";
+import type { FonteWeb, MessaggioChat } from "../../core/types";
 import {
   IconBranch,
   IconCheck,
   IconCopy,
   IconDownload,
   IconEdit,
-  IconLaptop,
   IconLink,
   IconMail,
   IconMoreHorizontal,
   IconNotes,
   IconPrinter,
   IconRefresh,
-  IconSmartphone,
-  IconSparkles,
   IconSpeaker,
   IconThumbDown,
   IconThumbUp,
-  IconTv,
 } from "../icons";
 
 // ============================================================================
@@ -51,40 +47,8 @@ export interface ChatPanelProps {
   onSpeakText: (text: string) => void;
   onConfirmPendingAction?: (msgIndex: number) => Promise<void> | void;
   onCancelPendingAction?: (msgIndex: number) => void;
-  handoffCandidate?: SessionHandoffCandidate | null;
-  handoffBusy?: boolean;
   autoSyncActive?: boolean;
-  onAcceptHandoff?: () => Promise<void> | void;
-  onDismissHandoff?: () => Promise<void> | void;
-  proactiveAlert?: ProactiveAlert | null;
-  onAskProactivePrompt?: (prompt: string) => void;
-  onDismissProactiveAlert?: (alertId: string) => void;
-  onOpenProactive?: () => void;
   onVoiceStatus: (state: "idle" | "active", label: string) => void;
-}
-
-function formatHandoffAge(rawIso: string): string {
-  const ts = Date.parse(rawIso || "");
-  if (!Number.isFinite(ts)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "pochi secondi fa";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} min fa`;
-  const diffHrs = Math.floor(diffMin / 60);
-  if (diffHrs < 24) return `${diffHrs} h fa`;
-  return new Date(ts).toLocaleString("it-IT", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function renderHandoffDeviceIcon(deviceKind: string) {
-  const kind = (deviceKind || "").toLowerCase();
-  if (kind === "smartphone" || kind === "tablet") return <IconSmartphone />;
-  if (kind === "fire_tv" || kind === "smart_tv") return <IconTv />;
-  return <IconLaptop />;
 }
 
 // ============================================================================
@@ -158,7 +122,7 @@ function exportPdf(text: string, fonti: FonteWeb[] = []): void {
 // ============================================================================
 
 /** Renderizza il widget chat principale nella colonna destra dell'HUD. */
-export function ChatPanel({
+export const ChatPanel = memo(function ChatPanel({
   messages,
   aiControlsEnabled,
   isStreaming,
@@ -176,15 +140,7 @@ export function ChatPanel({
   onSpeakText,
   onConfirmPendingAction,
   onCancelPendingAction,
-  handoffCandidate,
-  handoffBusy = false,
   autoSyncActive = false,
-  onAcceptHandoff,
-  onDismissHandoff,
-  proactiveAlert,
-  onAskProactivePrompt,
-  onDismissProactiveAlert,
-  onOpenProactive,
   onVoiceStatus,
 }: ChatPanelProps) {
   const [inputVal, setInputVal] = useState("");
@@ -346,105 +302,6 @@ export function ChatPanel({
             </button>
           </div>
         </div>
-
-        {handoffCandidate && (
-          <div className="handoff-banner" role="region" aria-label="Continua sessione da altro dispositivo">
-            <div className="handoff-banner-main">
-              <span className="handoff-banner-ico" aria-hidden="true">
-                {renderHandoffDeviceIcon(handoffCandidate.device_kind)}
-              </span>
-              <div className="handoff-banner-copy">
-                <div className="handoff-banner-title">
-                  <span>Continua da {handoffCandidate.device_label || "altro dispositivo"}</span>
-                  <span className="handoff-provider-tag">
-                    {handoffCandidate.provider === "microsoft" ? "OneDrive E2EE" : "Google Drive E2EE"}
-                  </span>
-                </div>
-                <div className="handoff-banner-meta">
-                  <span>{handoffCandidate.title || "Sessione attiva"}</span>
-                  <span>·</span>
-                  <span>
-                    {handoffCandidate.messages_count} msg · {handoffCandidate.notes_count} appunti
-                  </span>
-                  {handoffCandidate.updated_at && (
-                    <>
-                      <span>·</span>
-                      <span>{formatHandoffAge(handoffCandidate.updated_at)}</span>
-                    </>
-                  )}
-                </div>
-                {handoffCandidate.preview && (
-                  <div className="handoff-banner-preview">{handoffCandidate.preview}</div>
-                )}
-              </div>
-            </div>
-            <div className="handoff-banner-actions">
-              <button
-                type="button"
-                className="small-btn primary-mini"
-                disabled={handoffBusy || isStreaming}
-                onClick={() => onAcceptHandoff?.()}
-              >
-                {handoffBusy ? "Ripristino..." : "Continua qui"}
-              </button>
-              <button
-                type="button"
-                className="small-btn"
-                disabled={handoffBusy}
-                onClick={() => onDismissHandoff?.()}
-              >
-                Ignora
-              </button>
-            </div>
-          </div>
-        )}
-
-        {proactiveAlert && (
-          <div
-            className={`proactive-banner${proactiveAlert.severity === "warning" ? " is-warning" : ""}`}
-            role="region"
-            aria-label="Suggerimento proattivo ATLAS"
-          >
-            <div className="proactive-banner-main">
-              <span className="proactive-banner-ico" aria-hidden="true">
-                <IconSparkles />
-              </span>
-              <div className="proactive-banner-copy">
-                <div className="proactive-banner-title">{proactiveAlert.title}</div>
-                <div className="proactive-banner-body">{proactiveAlert.body}</div>
-              </div>
-            </div>
-            <div className="proactive-banner-actions">
-              {proactiveAlert.action_prompt && (
-                <button
-                  type="button"
-                  className="small-btn primary-mini"
-                  disabled={!aiControlsEnabled || isStreaming}
-                  onClick={() => onAskProactivePrompt?.(proactiveAlert.action_prompt)}
-                >
-                  Chiedi ad ATLAS
-                </button>
-              )}
-              {onOpenProactive && (
-                <button
-                  type="button"
-                  className="small-btn"
-                  onClick={onOpenProactive}
-                >
-                  Briefing
-                </button>
-              )}
-              <button
-                type="button"
-                className="small-btn"
-                title="Chiudi avviso"
-                onClick={() => onDismissProactiveAlert?.(proactiveAlert.id)}
-              >
-                &times;
-              </button>
-            </div>
-          </div>
-        )}
 
         <div className="chat-messages" id="chat-messages" ref={listRef}>
           {messages.map((m, idx) => {
@@ -797,4 +654,4 @@ export function ChatPanel({
       </div>
     </section>
   );
-}
+});

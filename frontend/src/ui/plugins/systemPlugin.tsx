@@ -1,12 +1,12 @@
 /**
- * ATLAS HUD Plugin - Modale Diagnostica Sistema & Profilo Dispositivo (`SISTEMA`)
+ * ATLAS HUD Plugin - Modale Diagnostica & Profilo Dispositivo (`INFO`)
  *
  * Visualizza tipo dispositivo (PC, Smartphone, Tablet, Smart/Fire TV, Auto),
- * CPU, RAM, disco, batteria e l'elenco ricercabile delle applicazioni di sistema
- * e installate con avvio rapido.
+ * indicatori a lancetta (tachimetri SVG) per CPU, RAM, Disco e Batteria,
+ * controlli sistema, file autorizzati e catalogo applicazioni.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAtlasPluginData } from "../../core/atlasContext";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
@@ -17,18 +17,121 @@ import type {
   ScreenshotResult,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
-import { IconPulse } from "../icons";
+import { IconInfo } from "../icons";
 
 // ============================================================================
-// 1. Helper Barre Telemetria & Formattazione Dispositivo
+// 1. Componente Tachimetro SVG Telemetria (CPU, RAM, Disco, Batteria)
 // ============================================================================
 
-function barStyle(pct: number): React.CSSProperties {
-  const val = Math.max(0, Math.min(100, Number(pct) || 0));
-  return {
-    width: `${val}%`,
-    backgroundSize: val > 0 ? `${(10000 / val).toFixed(1)}% 100%` : "100% 100%",
-  };
+interface TelemetryGaugeProps {
+  id?: string;
+  label: string;
+  percent: number | null;
+  valueText: string;
+  subText?: string;
+  invertedScale?: boolean;
+  charging?: boolean;
+}
+
+const GAUGE_CX = 60;
+const GAUGE_CY = 60;
+const GAUGE_R = 44;
+const GAUGE_ARC_LEN = Math.PI * GAUGE_R;
+
+function gaugeToneColor(pct: number, invertedScale: boolean, charging: boolean): string {
+  if (charging) return "#00e5ff";
+  if (invertedScale) {
+    if (pct <= 20) return "#f87171";
+    if (pct <= 45) return "#fbbf24";
+    return "#34d399";
+  }
+  if (pct >= 85) return "#f87171";
+  if (pct >= 65) return "#fbbf24";
+  return "#00e5ff";
+}
+
+/** Quadrante a lancetta SVG semicircolare uniforme per CPU, RAM, Disco e Batteria. */
+function TelemetryGauge({
+  id,
+  label,
+  percent,
+  valueText,
+  subText,
+  invertedScale = false,
+  charging = false,
+}: TelemetryGaugeProps) {
+  const uid = useId().replace(/:/g, "");
+  const hasVal = typeof percent === "number" && Number.isFinite(percent);
+  const clamped = hasVal ? Math.max(0, Math.min(100, percent)) : 0;
+  const angleDeg = -90 + (clamped / 100) * 180;
+  const dashOffset = GAUGE_ARC_LEN * (1 - clamped / 100);
+  const tone = hasVal ? gaugeToneColor(clamped, invertedScale, charging) : "#64748b";
+
+  return (
+    <div className="gauge-card" id={id}>
+      <div className="gauge-header">
+        <span className="gauge-label">{label}</span>
+        {charging && <span className="gauge-charge-tag">⚡</span>}
+      </div>
+      <svg
+        className="gauge-svg"
+        viewBox="0 0 120 72"
+        role="img"
+        aria-label={`${label}: ${valueText}`}
+      >
+        <defs>
+          <linearGradient id={`g-${uid}`} x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor={invertedScale ? "#f87171" : "#34d399"} />
+            <stop offset="55%" stopColor="#fbbf24" />
+            <stop offset="100%" stopColor={invertedScale ? "#00e5ff" : "#f87171"} />
+          </linearGradient>
+        </defs>
+
+        {/* Arco sfondo */}
+        <path
+          className="gauge-track"
+          d="M 16 60 A 44 44 0 0 1 104 60"
+          fill="none"
+          strokeWidth="8"
+          strokeLinecap="round"
+        />
+
+        {/* Arco attivo proporzionale */}
+        {hasVal && (
+          <path
+            className="gauge-arc"
+            d="M 16 60 A 44 44 0 0 1 104 60"
+            fill="none"
+            stroke={`url(#g-${uid})`}
+            strokeWidth="8"
+            strokeLinecap="round"
+            strokeDasharray={GAUGE_ARC_LEN.toFixed(2)}
+            strokeDashoffset={dashOffset.toFixed(2)}
+          />
+        )}
+
+        {/* Tacche scala 0 / 50 / 100 */}
+        <line x1="16" y1="60" x2="21" y2="60" className="gauge-tick" />
+        <line x1="60" y1="16" x2="60" y2="21" className="gauge-tick" />
+        <line x1="104" y1="60" x2="99" y2="60" className="gauge-tick" />
+
+        {/* Lancetta dinamica */}
+        <g
+          className="gauge-needle"
+          style={{
+            transform: `rotate(${angleDeg.toFixed(1)}deg)`,
+            transformOrigin: `${GAUGE_CX}px ${GAUGE_CY}px`,
+          }}
+        >
+          <line x1={GAUGE_CX} y1={GAUGE_CY} x2={GAUGE_CX} y2="22" stroke={tone} strokeWidth="2.4" strokeLinecap="round" />
+        </g>
+        <circle cx={GAUGE_CX} cy={GAUGE_CY} r="4.2" fill={tone} />
+        <circle cx={GAUGE_CX} cy={GAUGE_CY} r="1.8" fill="#04090f" />
+      </svg>
+      <strong className="gauge-val">{valueText}</strong>
+      {subText && <span className="gauge-sub">{subText}</span>}
+    </div>
+  );
 }
 
 // ============================================================================
@@ -78,6 +181,8 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       : undefined;
   const isAndroidNative = Boolean(androidBridge?.openAssistantSettings);
 
+  const fileSearchDebounceRef = useRef<number | null>(null);
+
   const loadControlsAndFiles = useCallback(async (q = "") => {
     try {
       const st = await getTransport().getDeviceControlState();
@@ -91,17 +196,21 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      refreshStats();
-      refreshDeviceProfile(false);
-      setLaunchFeedback("");
-      setIntegrationFeedback("");
-      setControlFeedback("");
-      setPowerConfirm(null);
-      setFileFeedback("");
-      void loadControlsAndFiles(fileQuery);
-    }
-  }, [isOpen, refreshStats, refreshDeviceProfile, loadControlsAndFiles, fileQuery]);
+    if (!isOpen) return;
+    refreshStats();
+    refreshDeviceProfile(false);
+    setLaunchFeedback("");
+    setIntegrationFeedback("");
+    setControlFeedback("");
+    setPowerConfirm(null);
+    setFileFeedback("");
+    void loadControlsAndFiles("");
+    return () => {
+      if (fileSearchDebounceRef.current !== null) {
+        window.clearTimeout(fileSearchDebounceRef.current);
+      }
+    };
+  }, [isOpen, refreshStats, refreshDeviceProfile, loadControlsAndFiles]);
 
   const handleMedia = async (action: string, value?: number) => {
     setControlFeedback("");
@@ -154,16 +263,22 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
   const handleSearchFiles = async (q: string) => {
     setFileQuery(q);
-    setFileBusy(true);
-    setFileFeedback("");
-    try {
-      const res = await getTransport().searchLocalFiles(q, 35);
-      setFileEntries(res.files);
-    } catch (err) {
-      setFileFeedback(err instanceof Error ? err.message : "Errore ricerca file locali.");
-    } finally {
-      setFileBusy(false);
+    if (fileSearchDebounceRef.current !== null) {
+      window.clearTimeout(fileSearchDebounceRef.current);
     }
+    fileSearchDebounceRef.current = window.setTimeout(async () => {
+      fileSearchDebounceRef.current = null;
+      setFileBusy(true);
+      setFileFeedback("");
+      try {
+        const res = await getTransport().searchLocalFiles(q, 35);
+        setFileEntries(res.files);
+      } catch (err) {
+        setFileFeedback(err instanceof Error ? err.message : "Errore ricerca file locali.");
+      } finally {
+        setFileBusy(false);
+      }
+    }, 180);
   };
 
   const handleAddAllowedDir = async () => {
@@ -204,14 +319,27 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
   const cpuLabel =
     stats?.cpu_mode === "freq" ? "CPU (Freq)" : stats?.cpu_mode === "app" ? "CPU (App)" : "CPU";
-  const cpuVal = stats ? `${stats.cpu}%` : "--%";
+  const cpuPct = stats ? stats.cpu : null;
+  const cpuVal = stats ? `${Math.round(stats.cpu)}%` : "--%";
   const ramTotal = stats?.ram_total_gb ?? deviceProfile?.ram_total_gb ?? 0;
   const ramUsed = stats?.ram_used_gb ?? 0;
-  const ramVal = stats ? `${stats.ram_percent}% (${ramUsed}/${ramTotal} GB)` : "--%";
-  const diskVal = stats ? `${stats.disk_used_gb}/${stats.disk_total_gb} GB` : "--";
+  const ramPct = stats ? stats.ram_percent : null;
+  const ramVal = stats ? `${Math.round(stats.ram_percent)}%` : "--%";
+  const ramSub = ramTotal > 0 ? `${ramUsed}/${ramTotal} GB` : "";
+  const diskPct =
+    stats && stats.disk_total_gb > 0
+      ? Math.min(100, Math.max(0, (stats.disk_used_gb / stats.disk_total_gb) * 100))
+      : null;
+  const diskVal = diskPct !== null ? `${Math.round(diskPct)}%` : "--%";
+  const diskSub = stats ? `${stats.disk_used_gb}/${stats.disk_total_gb} GB` : "";
+  const battHasPct = stats !== null && stats.battery_percent !== null;
+  const battPct = battHasPct ? stats.battery_percent : stats ? 100 : null;
   const battVal = stats
-    ? (stats.battery_percent !== null ? `${stats.battery_percent}%${stats.battery_plugged ? " ⚡" : ""}` : "AC")
+    ? (battHasPct ? `${stats.battery_percent}%` : "AC")
     : "--";
+  const battSub = stats
+    ? (battHasPct ? (stats.battery_plugged ? "In carica" : "Batteria") : "Alimentazione rete")
+    : "";
 
   const filteredApps = useMemo(() => {
     const all = deviceProfile?.installed_apps || [];
@@ -240,8 +368,8 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       cardClassName="card-diag system-modal-wide"
       title={
         <span className="card-title-ico">
-          <IconPulse />
-          SISTEMA & DISPOSITIVO
+          <IconInfo />
+          INFO
         </span>
       }
     >
@@ -272,60 +400,37 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
-        <div className="stat-row">
-          <div className="stat-label">
-            <span className="stat-title-ico">
-              <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="4" y="4" width="16" height="16" rx="2" />
-                <rect x="9" y="9" width="6" height="6" />
-                <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
-              </svg>
-              <span id="cpu-label">{cpuLabel}</span>
-            </span>
-            <span id="cpu-val">{cpuVal}</span>
-          </div>
-          <div className="progress-track">
-            <div className="progress-fill" id="cpu-bar" style={barStyle(stats?.cpu ?? 0)} />
-          </div>
-        </div>
-
-        <div className="stat-row">
-          <div className="stat-label">
-            <span className="stat-title-ico">
-              <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M6 19v-3M10 19v-3M14 19v-3M18 19v-3M8 11V9M16 11V9M12 11V9M2 15h20M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
-              </svg>
-              RAM
-            </span>
-            <span id="ram-val">{ramVal}</span>
-          </div>
-          <div className="progress-track">
-            <div className="progress-fill" id="ram-bar" style={barStyle(stats?.ram_percent ?? 0)} />
-          </div>
-        </div>
-
-        <div className="mini-metrics">
-          <div className="mini-box">
-            <small className="mini-lbl-ico">
-              <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <ellipse cx="12" cy="5" rx="9" ry="3" />
-                <path d="M3 5v14a9 3 0 0 0 18 0V5" />
-                <path d="M3 12a9 3 0 0 0 18 0" />
-              </svg>
-              DISCO
-            </small>
-            <strong id="disk-val">{diskVal}</strong>
-          </div>
-          <div className="mini-box">
-            <small className="mini-lbl-ico">
-              <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="2" y="7" width="16" height="10" rx="2" />
-                <line x1="22" y1="11" x2="22" y2="13" />
-              </svg>
-              BATTERIA
-            </small>
-            <strong id="batt-val">{battVal}</strong>
-          </div>
+        <div className="telemetry-gauges-grid">
+          <TelemetryGauge
+            id="gauge-cpu"
+            label={cpuLabel}
+            percent={cpuPct}
+            valueText={cpuVal}
+            subText={deviceProfile ? `${deviceProfile.cpu_cores} core` : undefined}
+          />
+          <TelemetryGauge
+            id="gauge-ram"
+            label="RAM"
+            percent={ramPct}
+            valueText={ramVal}
+            subText={ramSub}
+          />
+          <TelemetryGauge
+            id="gauge-disk"
+            label="DISCO"
+            percent={diskPct}
+            valueText={diskVal}
+            subText={diskSub}
+          />
+          <TelemetryGauge
+            id="gauge-battery"
+            label="BATTERIA"
+            percent={battPct}
+            valueText={battVal}
+            subText={battSub}
+            invertedScale={battHasPct}
+            charging={Boolean(stats?.battery_plugged)}
+          />
         </div>
 
         <div className="device-profile-card sys-integration-card">
@@ -707,11 +812,11 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
 export const systemPlugin: AtlasPluginDefinition = {
   id: "system",
-  title: "Sistema",
-  description: "Profilo dispositivo, CPU, RAM, Disco, Batteria e lancio app",
+  title: "Info",
+  description: "Profilo dispositivo, tachimetri CPU, RAM, Disco, Batteria e lancio app",
   slot: "modal",
   order: 20,
-  showInWidgetsMenu: true,
-  icon: <IconPulse />,
+  showInWidgetsMenu: false,
+  icon: <IconInfo />,
   render: SystemModalPlugin,
 };

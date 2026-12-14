@@ -308,7 +308,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       title={
         <span className="card-title-ico">
           <IconCalendar />
-          WORKSPACE &amp; ACCOUNT
+          WORKSPACE
         </span>
       }
       headerActions={
@@ -323,7 +323,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             <strong>Nessun account cloud collegato</strong>
             <p className="notes-hint">
               Per abilitare Calendario, Attività/To Do ed Email su ATLAS apri{" "}
-              <strong>☰ → Memoria &amp; Backup</strong> e accedi con{" "}
+              <strong>Widget → Sistema → Backup</strong> e accedi con{" "}
               <strong>Google</strong> o <strong>Microsoft</strong> con un clic.
             </p>
             {overview.calendar_error && (

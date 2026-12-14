@@ -2227,7 +2227,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         ))
     }
 
-    /** Esegue un ciclo sicuro di auto-sync E2EE (`check` o `push`) rispettando scheduler e batteria. */
+    /** Esegue un ciclo sicuro di auto-sync E2EE (`startup`, `check`, `push` o `shutdown`) rispettando scheduler e batteria. */
     pub async fn run_auto_sync(
         &self,
         store: &MemoriaStore,
@@ -2236,13 +2236,14 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         device_label: &str,
         low_battery: bool,
     ) -> AutoSyncResponse {
-        let norm_reason = if reason.trim().eq_ignore_ascii_case("push") {
+        let trimmed = reason.trim().to_ascii_lowercase();
+        let norm_reason = if matches!(trimmed.as_str(), "push" | "shutdown") {
             "push"
         } else {
             "check"
         };
         let pause_low_batt = Self::read_meta_bool_default_true(store, META_AUTO_SYNC_PAUSE_LOW_BATT);
-        if pause_low_batt && low_battery && norm_reason == "check" {
+        if pause_low_batt && low_battery && norm_reason == "check" && trimmed != "startup" {
             return AutoSyncResponse {
                 ok: true,
                 skipped: true,

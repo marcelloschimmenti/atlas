@@ -405,10 +405,22 @@ fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
             "tray_overlay" => open_quick_overlay(app, "tray"),
             "tray_toggle" => toggle_main_window(app, "tray_toggle"),
             "tray_quit" => {
-                if let Some(st) = app.try_state::<AppState>() {
-                    st.quitting.store(true, Ordering::SeqCst);
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
                 }
-                app.exit(0);
+                let core_opt = app.try_state::<AppState>().map(|st| {
+                    st.quitting.store(true, Ordering::SeqCst);
+                    st.core.clone()
+                });
+                let app_handle = app.clone();
+                if let Some(core) = core_opt {
+                    tauri::async_runtime::spawn(async move {
+                        flush_and_sync_before_exit(core).await;
+                        app_handle.exit(0);
+                    });
+                } else {
+                    app.exit(0);
+                }
             }
             _ => {}
         })
@@ -1251,6 +1263,20 @@ $appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powers
     }
 }
 
+async fn flush_and_sync_before_exit(core: Arc<AtlasCore>) {
+    let _ = core.save_current_chat();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        core.run_auto_sync("shutdown"),
+    )
+    .await;
+}
+
+#[tauri::command]
+fn save_current_chat(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.core.save_current_chat())
+}
+
 #[tauri::command]
 async fn restart_app(state: State<'_, AppState>) -> Result<(), String> {
     state.core.reset_caches().await;
@@ -1258,8 +1284,9 @@ async fn restart_app(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn shutdown_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn shutdown_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.quitting.store(true, Ordering::SeqCst);
+    flush_and_sync_before_exit(state.core.clone()).await;
     app.exit(0);
     Ok(())
 }
@@ -1470,6 +1497,7 @@ pub fn run() {
             dismiss_proactive_alert,
             reset_proactive_habits,
             send_native_notification,
+            save_current_chat,
             restart_app,
             shutdown_app,
             set_global_shortcut,

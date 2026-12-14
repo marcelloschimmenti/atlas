@@ -1089,6 +1089,41 @@ impl MemoriaStore {
         Some(nuova)
     }
 
+    /** Salva o aggiorna la chat attiva su SQLite solo se contiene novità rispetto all'ultimo salvataggio. */
+    pub fn salva_chat_attiva(&self) -> bool {
+        let mut mem = self.carica();
+        if mem.conversazione.is_empty() && mem.fatti.is_empty() {
+            return false;
+        }
+        if let Some(attiva_id) = mem.chat_attiva_id.as_deref() {
+            if let Some(existing) = mem.chat_salvate.iter().find(|c| c.id == attiva_id) {
+                if !existing.titolo.trim().is_empty()
+                    && existing.messaggi.len() == mem.conversazione.len()
+                    && existing.appunti.len() == mem.fatti.len()
+                    && existing
+                        .messaggi
+                        .iter()
+                        .zip(mem.conversazione.iter())
+                        .all(|(a, b)| a.role == b.role && a.text == b.text)
+                    && existing
+                        .appunti
+                        .iter()
+                        .zip(mem.fatti.iter())
+                        .all(|(a, b)| a.id == b.id && a.testo == b.testo)
+                {
+                    return false;
+                }
+            }
+        }
+
+        let Some(saved) = Self::salva_chat_corrente(&mut mem) else {
+            return false;
+        };
+        mem.chat_attiva_id = Some(saved.id);
+        self.salva(mem);
+        true
+    }
+
     pub fn biforca_chat(&self, keep_count: usize) {
         let mut mem = self.carica();
         let conv = mem.conversazione.clone();
@@ -2441,5 +2476,30 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn test_salva_chat_attiva_idempotente() {
+        let dir = std::env::temp_dir().join(format!("atlas_test_autosave_{}", Uuid::new_v4()));
+        let store = MemoriaStore::new(dir.clone());
+
+        assert!(!store.salva_chat_attiva());
+
+        store.registra_turno_chat("Ciao ATLAS", "Ciao! Come posso aiutarti?");
+        assert!(store.salva_chat_attiva());
+        assert_eq!(store.ottieni_chat_salvate().chats.len(), 1);
+
+        // Nessuna modifica: la seconda chiamata non deve riscrivere né duplicare
+        assert!(!store.salva_chat_attiva());
+        assert_eq!(store.ottieni_chat_salvate().chats.len(), 1);
+
+        // Nuovo turno: sync_attiva_se_presente aggiorna già la chat attiva in-place senza duplicati
+        store.registra_turno_chat("Che ore sono?", "Ecco l'orario corrente.");
+        assert!(!store.salva_chat_attiva());
+        let saved = store.ottieni_chat_salvate();
+        assert_eq!(saved.chats.len(), 1);
+        assert_eq!(saved.chats[0].count, 4);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

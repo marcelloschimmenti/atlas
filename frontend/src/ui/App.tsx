@@ -35,12 +35,11 @@ import type {
 } from "../core/types";
 import { ChatPanel } from "./components/ChatPanel";
 import { HoloOrb } from "./components/HoloOrb";
-import { Topbar } from "./components/Topbar";
+import { HudControls, type BriefingToastData } from "./components/HudControls";
 import { ApiKeysModal } from "./modals/ApiKeysModal";
 import { AppearanceModal, isLightModeActive, type AppearanceConfig } from "./modals/AppearanceModal";
 import { QuickOverlayModal } from "./modals/QuickOverlayModal";
 import { SavedChatsModal } from "./modals/SavedChatsModal";
-import { ShutdownModal } from "./modals/ShutdownModal";
 import { StorageModal } from "./modals/StorageModal";
 import { VoicesModal } from "./modals/VoicesModal";
 import { registerBuiltinPlugins } from "./plugins";
@@ -196,9 +195,6 @@ function applyAppearanceToDom(cfg: AppearanceConfig): void {
 export function App() {
   registerBuiltinPlugins();
 
-  const [offlineShutdown, setOfflineShutdown] = useState(false);
-  const [restarting, setRestarting] = useState(false);
-
   // Stato AI & Modelli (parte sempre da elenco vuoto fino a sync completato)
   const [aiControlsEnabled, setAiControlsEnabled] = useState(false);
   const [aiOnline, setAiOnline] = useState(false);
@@ -244,17 +240,22 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
   const [settingsInfoMsg, setSettingsInfoMsg] = useState("");
-  const [shutdownOpen, setShutdownOpen] = useState(false);
   const [continuity, setContinuity] = useState<ContinuityState | null>(null);
-  const [handoffBusy, setHandoffBusy] = useState(false);
   const autoSyncDebounceRef = useRef<number | null>(null);
   const lastAutoCheckTsRef = useRef(0);
+  const lastShutdownFlushTsRef = useRef(0);
   const [proactiveState, setProactiveState] = useState<ProactiveState | null>(null);
   const [proactiveBusy, setProactiveBusy] = useState(false);
+  const [briefingToast, setBriefingToast] = useState<BriefingToastData | null>(null);
+  const shownToastIdsRef = useRef<Set<string>>(new Set());
   const weatherRef = useRef<WeatherData | null>(null);
   weatherRef.current = weather;
   const isStreamingRef = useRef(false);
   isStreamingRef.current = isStreaming;
+  const messagesRef = useRef<MessaggioChat[]>([]);
+  messagesRef.current = messages;
+  const factsRef = useRef<FattoMemoria[]>([]);
+  factsRef.current = facts;
 
   // Aspetto & Modalita' TV D-pad
   const [savedAppearance, setSavedAppearance] = useState<AppearanceConfig>({
@@ -274,8 +275,14 @@ export function App() {
   const isDesktopNative = useMemo(() => Boolean(getTransport().isDesktopNative?.()), []);
 
   const sidebarPlugins = useMemo(() => pluginRegistry.getBySlot("sidebar"), []);
-  const menuPlugins = useMemo(() => pluginRegistry.getMenuPlugins(), []);
+  const menuPlugins = useMemo(
+    () => pluginRegistry.getMenuPlugins().filter((p) => p.id !== "system"),
+    [],
+  );
   const modalPlugins = useMemo(() => pluginRegistry.getBySlot("modal"), []);
+  const anyModalOpen = Boolean(
+    activePluginModal || themesOpen || voicesOpen || chatsOpen || settingsOpen || storageOpen || quickOverlayOpen,
+  );
 
   // Registra una notifica client deduplicando quelle identiche consecutive
   const addClientNotification = useCallback((livello: LivelloNotifica, sorgente: string, messaggio: string) => {
@@ -630,14 +637,28 @@ export function App() {
   }, []);
 
   const triggerAutoSync = useCallback(
-    async (reason: "check" | "push") => {
-      if (reason === "check" && isStreamingRef.current) return;
+    async (reason: "check" | "push" | "startup" | "shutdown") => {
+      if ((reason === "check" || reason === "startup") && isStreamingRef.current) return;
       try {
         const res = await getTransport().runAutoSync(reason);
         setContinuity(res.continuity);
         if (!res.skipped) {
-          if (res.facts_imported > 0 || res.chats_imported > 0) {
-            await loadMemory(false);
+          // Continuità cross-device trasparente: applica subito l'handoff remoto senza banner né click
+          if (res.continuity.pending_handoff && !isStreamingRef.current) {
+            try {
+              const handoff = await getTransport().acceptSessionHandoff();
+              setContinuity(handoff.continuity);
+              if (handoff.applied) {
+                setFacts(handoff.memory.fatti || []);
+                if (handoff.memory.conversazione && handoff.memory.conversazione.length > 0) {
+                  setMessages(handoff.memory.conversazione);
+                }
+              }
+            } catch { }
+          } else if (res.facts_imported > 0 || res.chats_imported > 0) {
+            const hasOnlyGreeting =
+              messagesRef.current.length <= 1 && !messagesRef.current.some((m) => m.role === "user");
+            await loadMemory(hasOnlyGreeting);
           }
           if (res.keys_imported > 0) {
             setOfflineNotifDismissed(false);
@@ -661,46 +682,6 @@ export function App() {
       }
     }, 3500);
   }, [triggerAutoSync]);
-
-  const handleAcceptHandoff = useCallback(async () => {
-    if (handoffBusy || isStreamingRef.current) return;
-    setHandoffBusy(true);
-    try {
-      const res = await getTransport().acceptSessionHandoff();
-      setContinuity(res.continuity);
-      if (res.applied) {
-        setFacts(res.memory.fatti || []);
-        setMessages(
-          res.memory.conversazione && res.memory.conversazione.length > 0
-            ? res.memory.conversazione
-            : [
-                {
-                  role: "model",
-                  text: res.message || "Sessione ripresa dall'altro dispositivo.",
-                  time: nowTimeHHMM(),
-                  isSystem: true,
-                },
-              ],
-        );
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err || "Errore ripresa sessione remota.");
-      addClientNotification("warning", "Continuità", msg);
-    } finally {
-      setHandoffBusy(false);
-    }
-  }, [handoffBusy, addClientNotification]);
-
-  const handleDismissHandoff = useCallback(async () => {
-    if (handoffBusy) return;
-    setHandoffBusy(true);
-    try {
-      const next = await getTransport().dismissSessionHandoff();
-      setContinuity(next);
-    } catch { } finally {
-      setHandoffBusy(false);
-    }
-  }, [handoffBusy]);
 
   const loadProactiveState = useCallback(async () => {
     try {
@@ -929,7 +910,7 @@ export function App() {
       await loadProactiveState();
       lastAutoCheckTsRef.current = Date.now();
       if (active) {
-        void triggerAutoSync("check");
+        void triggerAutoSync("startup");
         window.setTimeout(() => {
           if (active) void refreshProactive(false);
         }, 4000);
@@ -1019,6 +1000,88 @@ export function App() {
     continuity?.auto_sync_daily_backup_hour,
     triggerAutoSync,
   ]);
+
+  // Auto-salvataggio chat ogni 30s + salvataggio e sync in chiusura/background
+  useEffect(() => {
+    const flushAndSyncExit = () => {
+      if (isStreamingRef.current) return;
+      const now = Date.now();
+      if (now - lastShutdownFlushTsRef.current < 4000) return;
+      lastShutdownFlushTsRef.current = now;
+      void getTransport().saveCurrentChat().catch(() => false);
+      void triggerAutoSync("shutdown");
+    };
+
+    const autoSaveTimer = window.setInterval(() => {
+      if (isStreamingRef.current) return;
+      const hasUserContent =
+        messagesRef.current.some((m) => !m.isSystem && m.role === "user") || factsRef.current.length > 0;
+      if (hasUserContent) {
+        void getTransport().saveCurrentChat().catch(() => false);
+      }
+    }, 30_000);
+
+    const onVisibilityHide = () => {
+      if (document.visibilityState === "hidden") {
+        flushAndSyncExit();
+      }
+    };
+    const onPageHide = () => {
+      flushAndSyncExit();
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityHide);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.clearInterval(autoSaveTimer);
+      document.removeEventListener("visibilitychange", onVisibilityHide);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [triggerAutoSync]);
+
+  // Pop-up temporaneo non invasivo per nuovo Briefing o alert Attività
+  useEffect(() => {
+    const topAlert = proactiveState?.alerts?.[0] ?? null;
+    const briefing = proactiveState?.briefing ?? null;
+    let candidate: BriefingToastData | null = null;
+    if (topAlert) {
+      candidate = {
+        id: `alert:${topAlert.id}`,
+        title: topAlert.title,
+        body: topAlert.body,
+        severity: topAlert.severity,
+      };
+    } else if (briefing) {
+      const briefKey = `briefing:${briefing.generated_at || briefing.greeting}`;
+      candidate = {
+        id: briefKey,
+        title: "Briefing di Oggi",
+        body: briefing.weather_summary || briefing.highlights[0] || briefing.greeting,
+        severity: "info",
+      };
+    }
+    if (!candidate || shownToastIdsRef.current.has(candidate.id)) return;
+    shownToastIdsRef.current.add(candidate.id);
+    setBriefingToast(candidate);
+  }, [proactiveState]);
+
+  useEffect(() => {
+    if (!briefingToast) return;
+    const timer = window.setTimeout(() => {
+      setBriefingToast(null);
+    }, 7000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [briefingToast]);
+
+  // Mette in pausa le animazioni GPU pesanti dell'orb quando una modale è aperta (fluidità mobile)
+  useEffect(() => {
+    document.body.classList.toggle("has-open-modal", anyModalOpen);
+    return () => {
+      document.body.classList.remove("has-open-modal");
+    };
+  }, [anyModalOpen]);
 
   // Invio messaggio in streaming SSE
   const sendMessage = useCallback(
@@ -1239,72 +1302,44 @@ export function App() {
     };
   }, [openQuickOverlay]);
 
-  if (offlineShutdown) {
-    return (
-      <div className="offline-screen">
-        <div className="brand-title">ATLAS</div>
-        <p style={{ color: "var(--text-dim)", fontSize: "1.1rem" }}>
-          Sistemi spenti correttamente. Puoi chiudere questa scheda.
-        </p>
-      </div>
-    );
-  }
-
   return (
     <AtlasPluginContext.Provider value={pluginDataContext}>
       <div className="hud-bg-grid" />
 
-      <Topbar
-        notifications={mergedNotifications}
-        menuPlugins={menuPlugins}
-        tvMode={tvMode}
-        isDesktopNative={isDesktopNative}
-        autostartEnabled={autostartEnabled}
-        hotkeyEnabled={hotkeyEnabled}
-        restarting={restarting}
-        onRefreshNotifications={refreshNotifications}
-        onClearNotifications={clearAllNotifications}
-        onOpenPlugin={(id) => setActivePluginModal(id)}
-        onOpenQuickOverlay={() => openQuickOverlay("menu")}
-        onOpenThemes={() => setThemesOpen(true)}
-        onOpenVoices={() => setVoicesOpen(true)}
-        onOpenSettings={() => {
-          setSettingsInfoMsg("");
-          setSettingsOpen(true);
-        }}
-        onOpenStorage={() => setStorageOpen(true)}
-        onToggleTvMode={() => {
-          const next = !tvMode;
-          setTvMode(next);
-          applyTvMode(next);
-        }}
-        onToggleAutostart={toggleAutostart}
-        onToggleHotkey={toggleHotkey}
-        onRestartServer={async () => {
-          setRestarting(true);
-          setOrbState("thinking");
-          setOrbLabel("Riavvio server ATLAS in corso...");
-          try {
-            await getTransport().restartServer();
-          } catch { }
-          await new Promise((r) => setTimeout(r, 1000));
-          for (let i = 0; i < 75; i += 1) {
-            try {
-              await getTransport().getSettings(false);
-              window.location.reload();
-              return;
-            } catch {
-              await new Promise((r) => setTimeout(r, 400));
-            }
-          }
-          setRestarting(false);
-          setOrbState("idle");
-          addClientNotification("error", "Sistema", "Riavvio non riuscito: controlla il server.");
-        }}
-        onOpenShutdown={() => setShutdownOpen(true)}
-      />
-
       <main className={`hud-grid${sidebarPlugins.length === 0 ? " no-sidebar" : ""}`}>
+        <HudControls
+          notifications={mergedNotifications}
+          proactiveAlerts={proactiveState?.alerts ?? []}
+          briefingSummary={proactiveState?.briefing ?? null}
+          briefingToast={briefingToast}
+          menuPlugins={menuPlugins}
+          tvMode={tvMode}
+          isDesktopNative={isDesktopNative}
+          autostartEnabled={autostartEnabled}
+          hotkeyEnabled={hotkeyEnabled}
+          onRefreshNotifications={refreshNotifications}
+          onClearNotifications={clearAllNotifications}
+          onDismissProactiveAlert={(id) => {
+            void dismissProactiveAlert(id);
+          }}
+          onDismissBriefingToast={() => setBriefingToast(null)}
+          onOpenPlugin={(id) => setActivePluginModal(id)}
+          onOpenQuickOverlay={() => openQuickOverlay("menu")}
+          onOpenThemes={() => setThemesOpen(true)}
+          onOpenVoices={() => setVoicesOpen(true)}
+          onOpenSettings={() => {
+            setSettingsInfoMsg("");
+            setSettingsOpen(true);
+          }}
+          onOpenStorage={() => setStorageOpen(true)}
+          onToggleTvMode={() => {
+            const next = !tvMode;
+            setTvMode(next);
+            applyTvMode(next);
+          }}
+          onToggleAutostart={toggleAutostart}
+          onToggleHotkey={toggleHotkey}
+        />
         {sidebarPlugins.length > 0 && (
           <section className="panel-col left-col" id="left-col">
             {sidebarPlugins.map((plugin) => {
@@ -1428,19 +1463,7 @@ export function App() {
             } catch { }
           }}
           onSpeakText={(t) => speakText(t)}
-          handoffCandidate={continuity?.pending_handoff ?? null}
-          handoffBusy={handoffBusy}
           autoSyncActive={Boolean(continuity?.auto_sync_ready)}
-          onAcceptHandoff={handleAcceptHandoff}
-          onDismissHandoff={handleDismissHandoff}
-          proactiveAlert={proactiveState?.alerts?.[0] ?? null}
-          onAskProactivePrompt={(prompt) => {
-            void sendMessage(prompt);
-          }}
-          onDismissProactiveAlert={(id) => {
-            void dismissProactiveAlert(id);
-          }}
-          onOpenProactive={() => setActivePluginModal("proactive")}
           onConfirmPendingAction={async (idx) => {
             const targetMsg = messages[idx];
             const action = targetMsg?.pending_action;
@@ -1491,119 +1514,118 @@ export function App() {
         />
       </main>
 
-      {/* Plugin Modali Registrati (Sistema, Meteo & futuri plugin) */}
-      {modalPlugins.map((plugin) => {
-        const ModalComp = plugin.render;
-        return (
-          <ModalComp
-            key={plugin.id}
-            isOpen={activePluginModal === plugin.id}
-            onClose={() => setActivePluginModal((cur) => (cur === plugin.id ? null : cur))}
-            onOpenPlugin={(id) => setActivePluginModal(id)}
-          />
-        );
-      })}
+      {/* Plugin Modali Registrati (montati su richiesta per massima fluidità mobile) */}
+      {modalPlugins
+        .filter((plugin) => activePluginModal === plugin.id)
+        .map((plugin) => {
+          const ModalComp = plugin.render;
+          return (
+            <ModalComp
+              key={plugin.id}
+              isOpen={true}
+              onClose={() => setActivePluginModal((cur) => (cur === plugin.id ? null : cur))}
+              onOpenPlugin={(id) => setActivePluginModal(id)}
+            />
+          );
+        })}
 
-      <AppearanceModal
-        isOpen={themesOpen}
-        saved={savedAppearance}
-        onPreview={(cfg) => applyAppearanceToDom(cfg)}
-        onCancel={() => {
-          applyAppearanceToDom(savedAppearance);
-          setThemesOpen(false);
-        }}
-        onSave={async (cfg) => {
-          setSavedAppearance(cfg);
-          applyAppearanceToDom(cfg);
-          await getTransport().saveSettings({
-            modo_tema: cfg.modeId,
-            layout: cfg.layoutId,
-            colore: cfg.colorId,
-            font: cfg.fontId,
-          });
-          setThemesOpen(false);
-        }}
-      />
+      {themesOpen && (
+        <AppearanceModal
+          isOpen={true}
+          saved={savedAppearance}
+          onPreview={(cfg) => applyAppearanceToDom(cfg)}
+          onCancel={() => {
+            applyAppearanceToDom(savedAppearance);
+            setThemesOpen(false);
+          }}
+          onSave={async (cfg) => {
+            setSavedAppearance(cfg);
+            applyAppearanceToDom(cfg);
+            await getTransport().saveSettings({
+              modo_tema: cfg.modeId,
+              layout: cfg.layoutId,
+              colore: cfg.colorId,
+              font: cfg.fontId,
+            });
+            setThemesOpen(false);
+          }}
+        />
+      )}
 
-      <VoicesModal
-        isOpen={voicesOpen}
-        onClose={() => setVoicesOpen(false)}
-        onPreviewVoice={(voiceId) => speakText("Sistemi ATLAS operativi. Come posso aiutarti oggi?", voiceId)}
-      />
+      {voicesOpen && (
+        <VoicesModal
+          isOpen={true}
+          onClose={() => setVoicesOpen(false)}
+          onPreviewVoice={(voiceId) => speakText("Sistemi ATLAS operativi. Come posso aiutarti oggi?", voiceId)}
+        />
+      )}
 
-      <SavedChatsModal
-        isOpen={chatsOpen}
-        onClose={() => setChatsOpen(false)}
-        onOpenChat={openSavedChatById}
-        onChatDeleted={() => scheduleAutoSyncPush()}
-      />
+      {chatsOpen && (
+        <SavedChatsModal
+          isOpen={true}
+          onClose={() => setChatsOpen(false)}
+          onOpenChat={openSavedChatById}
+          onChatDeleted={() => scheduleAutoSyncPush()}
+        />
+      )}
 
-      <StorageModal
-        isOpen={storageOpen}
-        onClose={() => setStorageOpen(false)}
-        onOpenSavedChat={openSavedChatById}
-        onRestored={async (keysImported) => {
-          await loadMemory(false);
-          if (keysImported > 0) {
+      {storageOpen && (
+        <StorageModal
+          isOpen={true}
+          onClose={() => setStorageOpen(false)}
+          onOpenSavedChat={openSavedChatById}
+          onRestored={async (keysImported) => {
+            await loadMemory(false);
+            if (keysImported > 0) {
+              setOfflineNotifDismissed(false);
+              setAiControlsEnabled(true);
+              await loadAiModels("", null, true);
+            }
+            await refreshNotifications();
+            await refreshContinuity();
+          }}
+          onContinuityChanged={() => {
+            void refreshContinuity();
+            void triggerAutoSync("push");
+          }}
+        />
+      )}
+
+      {settingsOpen && (
+        <ApiKeysModal
+          isOpen={true}
+          initialMessage={settingsInfoMsg}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsInfoMsg("");
+          }}
+          onSaved={async (imp) => {
             setOfflineNotifDismissed(false);
-            setAiControlsEnabled(true);
-            await loadAiModels("", null, true);
-          }
-          await refreshNotifications();
-          await refreshContinuity();
-        }}
-        onContinuityChanged={() => {
-          void refreshContinuity();
-          void triggerAutoSync("push");
-        }}
-      />
+            setAiControlsEnabled(Boolean(imp.resolved?.has_api_key));
+            const activeUid = imp.resolved?.ai_uid || selectedModelUid || DEFAULT_AI_UID;
+            const syncedCatalog = imp.resolved?.models_catalog || null;
+            await loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
+            await refreshNotifications();
+          }}
+        />
+      )}
 
-      <ApiKeysModal
-        isOpen={settingsOpen}
-        initialMessage={settingsInfoMsg}
-        onClose={() => {
-          setSettingsOpen(false);
-          setSettingsInfoMsg("");
-        }}
-        onSaved={async (imp) => {
-          setOfflineNotifDismissed(false);
-          setAiControlsEnabled(Boolean(imp.resolved?.has_api_key));
-          const activeUid = imp.resolved?.ai_uid || selectedModelUid || DEFAULT_AI_UID;
-          const syncedCatalog = imp.resolved?.models_catalog || null;
-          await loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
-          await refreshNotifications();
-        }}
-      />
-
-      <ShutdownModal
-        isOpen={shutdownOpen}
-        onClose={() => setShutdownOpen(false)}
-        onConfirm={async () => {
-          setShutdownOpen(false);
-          setOrbState("idle");
-          try {
-            await getTransport().shutdownServer();
-          } catch { }
-          window.open("", "_self");
-          window.close();
-          setOfflineShutdown(true);
-        }}
-      />
-
-      <QuickOverlayModal
-        isOpen={quickOverlayOpen}
-        sourceLabel={quickOverlaySource}
-        aiControlsEnabled={aiControlsEnabled}
-        isStreaming={isStreaming}
-        installedApps={deviceProfile?.installed_apps ?? []}
-        topAlert={proactiveState?.alerts?.[0] ?? null}
-        onClose={() => setQuickOverlayOpen(false)}
-        onSendPrompt={(prompt) => {
-          void sendMessage(prompt);
-        }}
-        onLaunchApp={launchApp}
-        onOpenPlugin={(id) => setActivePluginModal(id)}
-      />
+      {quickOverlayOpen && (
+        <QuickOverlayModal
+          isOpen={true}
+          sourceLabel={quickOverlaySource}
+          aiControlsEnabled={aiControlsEnabled}
+          isStreaming={isStreaming}
+          installedApps={deviceProfile?.installed_apps ?? []}
+          topAlert={proactiveState?.alerts?.[0] ?? null}
+          onClose={() => setQuickOverlayOpen(false)}
+          onSendPrompt={(prompt) => {
+            void sendMessage(prompt);
+          }}
+          onLaunchApp={launchApp}
+          onOpenPlugin={(id) => setActivePluginModal(id)}
+        />
+      )}
     </AtlasPluginContext.Provider>
   );
 }

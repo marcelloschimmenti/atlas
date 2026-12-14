@@ -441,7 +441,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       title={
         <span className="card-title-ico">
           <IconHome />
-          CASA &amp; DOMOTICA
+          DOMOTICA
         </span>
       }
       headerActions={
@@ -1138,7 +1138,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
 export const smarthomePlugin: AtlasPluginDefinition = {
   id: "smarthome",
-  title: "Casa & Domotica",
+  title: "Domotica",
   description: "Luci, prese, termostati, tapparelle, scene e Home Assistant",
   slot: "modal",
   order: 28,

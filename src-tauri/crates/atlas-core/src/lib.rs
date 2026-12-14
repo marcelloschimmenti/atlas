@@ -216,6 +216,11 @@ impl AtlasCore {
         }
     }
 
+    /** Salva o aggiorna la chat attiva corrente in SQLite evitando duplicati. */
+    pub fn save_current_chat(&self) -> bool {
+        self.store.salva_chat_attiva()
+    }
+
     pub fn get_memory(&self) -> MemoriaPayload {
         self.store.get_memory_payload()
     }
@@ -406,6 +411,7 @@ impl AtlasCore {
 
     /** Esegue un ciclo automatico di verifica o push E2EE se abilitato e con passphrase nel Vault. */
     pub async fn run_auto_sync(&self, reason: &str) -> AutoSyncResponse {
+        let _ = self.store.salva_chat_attiva();
         let profile = self.sistema.ottieni_profilo_dispositivo(false);
         let stats = self.sistema.ottieni_stato();
         let low_battery = stats

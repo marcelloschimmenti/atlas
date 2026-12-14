@@ -193,7 +193,7 @@ export function QuickOverlayModal({
             placeholder={
               aiControlsEnabled
                 ? "Chiedi ad ATLAS o cerca un'app installata..."
-                : "Configura prima una chiave API in ☰ → Chiavi"
+                : "Configura prima una chiave API in Widget → Sistema → Chiavi"
             }
             value={query}
             disabled={!aiControlsEnabled || isStreaming}
@@ -277,7 +277,7 @@ export function QuickOverlayModal({
               onOpenPlugin("proactive");
             }}
           >
-            Pannello Briefing
+            Pannello Attività
           </button>
         </div>
       </div>

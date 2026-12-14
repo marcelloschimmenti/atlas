@@ -6,7 +6,7 @@
  * cliccabile, il selettore modelli sincronizzato e il toggle ragionamento.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ModelloAi, OrbState, WeatherData } from "../../core/types";
 import { classifyWeatherCondition, getWeatherMiniEmoji, getWeatherPhase } from "../icons";
 
@@ -35,7 +35,7 @@ export interface HoloOrbProps {
 // ============================================================================
 
 /** Renderizza la colonna centrale dell'HUD con nucleo, stato e selettore AI. */
-export function HoloOrb({
+export const HoloOrb = memo(function HoloOrb({
   orbState,
   orbLabel,
   aiOnline,
@@ -327,4 +327,4 @@ export function HoloOrb({
       </div>
     </section>
   );
-}
+});

@@ -129,6 +129,10 @@ export class TauriTransport implements AtlasTransport {
     return invoke("get_saved_chats");
   }
 
+  async saveCurrentChat(): Promise<boolean> {
+    return invoke("save_current_chat");
+  }
+
   async newChat(): Promise<{ ok: boolean; salvata?: ChatSalvataMeta | null }> {
     return invoke("new_chat");
   }
@@ -267,7 +271,9 @@ export class TauriTransport implements AtlasTransport {
     });
   }
 
-  async runAutoSync(reason: "check" | "push" = "check"): Promise<AutoSyncResponse> {
+  async runAutoSync(
+    reason: "check" | "push" | "startup" | "shutdown" = "check",
+  ): Promise<AutoSyncResponse> {
     return invoke("run_auto_sync", { reason });
   }
 
