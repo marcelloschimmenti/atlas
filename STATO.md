@@ -425,6 +425,11 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 ## 3.49 Patch `v4.0.5` — Fix Flag `-arch` in `xcodebuild archive` iOS (14/12/2026)
 - **Fix `Build iOS Tauri 2` (`.github/workflows/release.yml`):** rimosso `-arch arm64` da `xcodebuild archive` perché incompatibile con `-destination 'generic/platform=iOS'` su Xcode 26 (`destination implies architecture, architecture must not also be specified`).
 
+## 3.50 Patch `v4.0.6` — Sottomenu Sistema Appendice, Controlli AI in Alto al Centro & `BrowserPreviewTransport` (14/12/2026)
+- **Sottomenu Sistema come Appendice (`HudControls.tsx`, `style.css`):** scorporato il sottomenu `Sistema` in una seconda tendina agganciata sotto la voce `Sistema` (`.widget-submenu-flyout` con `top: calc(100% - 6px)` e `left: 44px`) su Desktop e Mobile senza allungare la tendina Widget.
+- **Controlli AI in Alto al Centro HUD (`HudControls.tsx`, `HoloOrb.tsx`, `App.tsx`, `style.css`):** spostati il selettore dei modelli linguistici (`#model-picker`) e il toggle `Rapido`/`Profondo` (`#btn-thinking-mode`) in `.hud-top-center`, coordinando la chiusura automatica tra menu e adattando lo stile su schermi mobili stretti (`<= 600px` / `<= 440px`) e la posizione di `.briefing-toast`.
+- **Anteprima Browser DevTools (`browserPreviewTransport.ts`, `transport.ts`, `TODO.md`):** introdotto `BrowserPreviewTransport` mock persistito su `localStorage` per testare layout, chiavi demo, modelli, chat e modali in Chrome (`localhost:5173`), pianificando per il futuro l'**Opzione 2** (Bridge HTTP/SSE Rust `axum` su `atlas-core` + `HttpTransport`).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -450,9 +455,10 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
     - Pannello **Hub Conoscenza** con ricerca trasversale su email, file locali, chat, appunti e riunioni (`query_semantic_memory`), dettatura/sintesi riunioni con esportazione azioni 1-click (`analyze_meeting_transcript`, `export_meeting_action`) e messaggistica **Telegram Bot API / WhatsApp** protetta da Vault e conferma esplicita.
   - **Fase 14 — Manutenzione Proattiva PC, Rete/VPN, Monitoraggio Dev & Browser (Completata):**
     - Pannello **Centro Ops** con scansione duplicati/file pesanti e pulizia confermata (`scan_pc_maintenance`, `delete_maintenance_file`), rilevamento interfacce VPN/processi pesanti (`get_network_security_snapshot`), controllo repository Git/script (`check_dev_target`), monitoraggio modifiche web e profili Bookmarklet moduli.
+- **Supporto Browser & Anteprima UI:** fuori dai runtime nativi Tauri 2 e Vega OS è attivo `BrowserPreviewTransport` (`frontend/src/core/browserPreviewTransport.ts`, dati demo su `localStorage`) per testare layout desktop/mobile, chiavi demo, modelli e chat in Chrome DevTools. Come estensione futura è pianificata l'**Opzione 2**: un bridge HTTP/SSE locale in Rust (`axum`) sopra `atlas-core` abbinato a `HttpTransport` (per avere backend/Vault reali anche da browser senza limiti CORS e modalità Web Companion LAN opzionale).
 - **File di tracciamento progetto:** d'ora in avanti gli avanzamenti, l'architettura e i changelog vengono tracciati in **`STATO.md`** (lasciando `README.md` vuoto fino alla stesura della documentazione pubblica). Il file **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix segnalati dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v4.0.5`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v4.0.6`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `69` unit test Rust (`67` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:

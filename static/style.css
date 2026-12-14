@@ -146,6 +146,44 @@ body {
   right: calc(16px + env(safe-area-inset-right, 0px));
 }
 
+.hud-top-center {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  max-width: calc(100vw - 128px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hud-model-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.hud-top-center .model-picker {
+  width: clamp(165px, 24vw, 260px);
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.hud-top-center .model-picker-trigger {
+  min-height: 36px;
+  height: 36px;
+}
+
+.hud-top-center .thinking-toggle-btn {
+  min-height: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -464,7 +502,7 @@ body.mode-light .top-menu-dropdown {
 
 .briefing-toast {
   position: fixed;
-  top: calc(12px + env(safe-area-inset-top, 0px));
+  top: calc(58px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 85;
@@ -929,7 +967,8 @@ body.mode-light .notif-item.warning .notif-level-tag {
   white-space: nowrap;
 }
 
-.thinking-toggle-btn.deep {
+.thinking-toggle-btn.deep,
+.thinking-toggle-btn.deep-mode {
   border-color: var(--amber);
   color: var(--amber);
   background: rgba(245, 158, 11, 0.12);
@@ -3888,8 +3927,40 @@ body.mode-light .weather-suggestions {
     right: calc(10px + env(safe-area-inset-right, 0px));
   }
 
+  .hud-top-center {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    max-width: calc(100vw - 108px);
+  }
+
+  .hud-model-controls {
+    gap: 6px;
+    width: 100%;
+  }
+
+  .hud-top-center .model-picker {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: 210px;
+  }
+
+  .hud-top-center .model-picker-trigger {
+    min-height: 34px;
+    height: 34px;
+    padding: 4px 9px;
+    font-size: 0.78rem;
+    gap: 5px;
+  }
+
+  .hud-top-center .thinking-toggle-btn {
+    min-height: 34px;
+    height: 34px;
+    padding: 4px 8px;
+    font-size: 0.76rem;
+  }
+
   .briefing-toast {
-    top: calc(50px + env(safe-area-inset-top, 0px));
+    top: calc(52px + env(safe-area-inset-top, 0px));
     width: calc(100vw - 20px);
   }
 
@@ -3928,6 +3999,18 @@ body.mode-light .weather-suggestions {
     min-width: 215px;
     width: min(250px, calc(100vw - 64px));
     max-height: min(40vh, 340px);
+  }
+}
+
+@media (max-width: 440px) {
+  .hud-top-center .thinking-toggle-btn {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .hud-top-center .thinking-toggle-btn .btn-label {
+    display: none;
   }
 }
 

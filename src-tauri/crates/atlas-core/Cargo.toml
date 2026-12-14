@@ -5,7 +5,7 @@
 
 [package]
 name = "atlas-core"
-version = "4.0.5"
+version = "4.0.6"
 edition = "2021"
 description = "Core unificato di ATLAS (AI multi-provider, memoria persistente, meteo, TTS e telemetria)"
 

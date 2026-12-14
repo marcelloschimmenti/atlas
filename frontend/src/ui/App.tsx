@@ -1461,6 +1461,28 @@ export function App() {
           hotkeyEnabled={hotkeyEnabled}
           focusState={routinesOverview?.focus ?? null}
           notifDigest={routinesOverview?.notif_digest ?? null}
+          models={models}
+          modelsTitle={modelsTitle}
+          selectedUid={selectedModelUid}
+          aiControlsEnabled={aiControlsEnabled}
+          fastThinking={fastThinking}
+          onSelectModel={async (uid) => {
+            setSelectedModelUid(uid);
+            const sep = uid.indexOf("::");
+            const provider = sep !== -1 ? uid.slice(0, sep) : "gemini";
+            const model = sep !== -1 ? uid.slice(sep + 2) : uid;
+            try {
+              await getTransport().saveSettings({ ai_provider: provider, ai_model: model });
+            } catch { }
+          }}
+          onToggleThinking={async () => {
+            if (!aiControlsEnabled) return;
+            const next = !fastThinking;
+            setFastThinking(next);
+            try {
+              await getTransport().saveSettings({ ragionamento_rapido: next });
+            } catch { }
+          }}
           onRefreshNotifications={refreshNotifications}
           onClearNotifications={clearAllNotifications}
           onDismissProactiveAlert={(id) => {
@@ -1506,29 +1528,7 @@ export function App() {
           aiOnline={aiOnline}
           healthLevel={healthLevel}
           weather={weather}
-          models={models}
-          modelsTitle={modelsTitle}
-          selectedUid={selectedModelUid}
-          aiControlsEnabled={aiControlsEnabled}
-          fastThinking={fastThinking}
           onOpenWeather={() => setActivePluginModal("weather")}
-          onSelectModel={async (uid) => {
-            setSelectedModelUid(uid);
-            const sep = uid.indexOf("::");
-            const provider = sep !== -1 ? uid.slice(0, sep) : "gemini";
-            const model = sep !== -1 ? uid.slice(sep + 2) : uid;
-            try {
-              await getTransport().saveSettings({ ai_provider: provider, ai_model: model });
-            } catch { }
-          }}
-          onToggleThinking={async () => {
-            if (!aiControlsEnabled) return;
-            const next = !fastThinking;
-            setFastThinking(next);
-            try {
-              await getTransport().saveSettings({ ragionamento_rapido: next });
-            } catch { }
-          }}
         />
 
         <ChatPanel
