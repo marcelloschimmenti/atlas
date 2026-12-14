@@ -606,9 +606,10 @@ jobs:
           cp src-tauri/target/aarch64-apple-ios/release/libatlas_tauri_lib.a src-tauri/gen/apple/Externals/arm64/release/libapp.a
 
           PBXPROJ="${XCODE_PROJ}/project.pbxproj"
-          node - "$PBXPROJ" <<'EOF'
+          PBXPROJ="$PBXPROJ" node <<'EOF'
           const fs = require('fs');
-          const p = process.argv[1];
+          const p = process.env.PBXPROJ;
+          if (!p) throw new Error('Variabile PBXPROJ non impostata');
           let s = fs.readFileSync(p, 'utf8');
           let replaced = 0;
           s = s.replace(/(shellScript\s*=\s*")((?:\\.|[^"\\])*)(";)/g, (full, pre, body, post) => {

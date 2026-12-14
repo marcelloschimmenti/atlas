@@ -2,8 +2,8 @@
  * ATLAS HUD Frontend - Controlli HUD Negli Angoli & Notifica Pop-up Attività
  *
  * Sostituisce la Topbar e il toast menu con:
- * - Menu Notifiche + sezione "Attività & Briefing" ancorato in alto a sinistra
- * - Menu Widget (Meteo, Attività, Workspace, Domotica + sottomenu "Sistema") in alto a destra
+ * - Menu Widget (Meteo, Attività, Workspace, Domotica + sottomenu "Sistema") in alto a sinistra
+ * - Menu Notifiche + sezione "Attività & Briefing" ancorato in alto a destra
  * - Notifica pop-up temporanea Briefing/Attività al centro in alto dell'HUD
  */
 
@@ -165,233 +165,8 @@ export const HudControls = memo(function HudControls({
 
   return (
     <>
-      {/* Angolo In Alto a Sinistra: Centro Notifiche & Attività/Briefing */}
+      {/* Angolo In Alto a Sinistra: Menu Widget + Sottomenu Sistema */}
       <div className="hud-corner-left" ref={leftCornerRef}>
-        <div className="notif-menu-wrap" id="notif-menu-wrap">
-          <button
-            type="button"
-            className={`icon-btn notif-trigger${errCount > 0 ? " has-error" : warnCount > 0 ? " has-warning" : proactiveCount > 0 ? " has-proactive" : ""}`}
-            id="btn-notifications"
-            title="Notifiche, Attività e log di sistema"
-            aria-expanded={openMenu === "notif"}
-            aria-haspopup="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleMenu("notif");
-            }}
-          >
-            <IconBell />
-            <span
-              className={`notif-badge${totalCount === 0 ? " hidden" : errCount > 0 ? " err" : warnCount > 0 ? " warn" : " info"}`}
-              id="notif-badge"
-            >
-              {totalCount > 99 ? "99+" : totalCount}
-            </span>
-          </button>
-
-          {openMenu === "notif" && (
-            <div className="notif-dropdown" id="notif-dropdown" role="region" aria-label="Notifiche, attività e log di sistema">
-              <div className="notif-header">
-                <span className="notif-title">
-                  NOTIFICHE
-                  {notifDigest?.shield_active && (
-                    <span className="notif-shield-badge">SCUDO ATTIVO</span>
-                  )}
-                </span>
-                <div className="notif-header-btns">
-                  <button
-                    type="button"
-                    className="small-btn"
-                    title="Configura filtro notifiche e Focus"
-                    onClick={() => {
-                      setOpenMenu("none");
-                      onOpenPlugin("routines");
-                    }}
-                  >
-                    Filtro
-                  </button>
-                  <button
-                    type="button"
-                    className="small-btn notif-clear-btn"
-                    id="btn-clear-notifications"
-                    title="Svuota log di sistema"
-                    onClick={onClearNotifications}
-                  >
-                    <IconTrash />
-                    <span>Svuota</span>
-                  </button>
-                </div>
-              </div>
-
-              {(briefingSummary || proactiveAlerts.length > 0) && (
-                <div className="notif-proactive-section">
-                  <div className="notif-section-title">ATTIVITÀ &amp; BRIEFING</div>
-                  {briefingSummary && (
-                    <button
-                      type="button"
-                      className="notif-proactive-item is-briefing"
-                      onClick={openActivityModal}
-                    >
-                      <div className="notif-meta">
-                        <span className="notif-meta-left">
-                          <span className="notif-level-tag">BRIEFING</span>
-                          <span className="notif-source">Attività del giorno</span>
-                        </span>
-                        <span>Apri &rarr;</span>
-                      </div>
-                      <div className="notif-msg">
-                        {briefingSummary.weather_summary ||
-                          briefingSummary.highlights[0] ||
-                          briefingSummary.greeting}
-                      </div>
-                    </button>
-                  )}
-                  {proactiveAlerts.map((alert) => (
-                    <div
-                      key={alert.id}
-                      className={`notif-proactive-item${alert.severity === "warning" || alert.severity === "critical" ? " is-warning" : ""}`}
-                    >
-                      <button
-                        type="button"
-                        className="notif-proactive-body-btn"
-                        onClick={openActivityModal}
-                      >
-                        <div className="notif-meta">
-                          <span className="notif-meta-left">
-                            <span className="notif-level-tag">
-                              {alert.severity === "warning" || alert.severity === "critical" ? "AVVISO" : "ATTIVITÀ"}
-                            </span>
-                            <span className="notif-source">{alert.title}</span>
-                          </span>
-                        </div>
-                        <div className="notif-msg">{alert.body}</div>
-                      </button>
-                      <button
-                        type="button"
-                        className="small-btn notif-dismiss-btn"
-                        title="Rimuovi notifica"
-                        aria-label={`Rimuovi ${alert.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDismissProactiveAlert(alert.id);
-                        }}
-                      >
-                        &times;
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="notif-section-title">LOG DI SISTEMA</div>
-              <ul className="notif-list" id="notif-list">
-                {displayNotifications.length === 0 ? (
-                  <li className="notif-empty">
-                    {notifDigest?.shield_active
-                      ? "Nessun avviso urgente (Scudo Focus attivo)."
-                      : "Nessun errore o avviso nei log."}
-                  </li>
-                ) : (
-                  displayNotifications.map((item, idx) => (
-                    <li
-                      key={`${item.id}-${item.timestamp}-${idx}`}
-                      className={`notif-item ${item.livello === "error" ? "error" : "warning"}`}
-                    >
-                      <div className="notif-meta">
-                        <span className="notif-meta-left">
-                          <span className="notif-level-tag">{item.livello === "error" ? "ERRORE" : "AVVISO"}</span>
-                          <span className="notif-source">{item.sorgente || "Sistema"}</span>
-                        </span>
-                        <span>{item.ora || ""}</span>
-                      </div>
-                      <div className="notif-msg">{item.messaggio}</div>
-                    </li>
-                  ))
-                )}
-              </ul>
-
-              {notifDigest && notifDigest.filtered_count > 0 && (
-                <div className="notif-digest-dropdown">
-                  <div className="notif-section-title">
-                    RIEPILOGO RAGGRUPPATO ({notifDigest.filtered_count})
-                  </div>
-                  <div className="notif-digest-list">
-                    {notifDigest.digest_groups.map((g) => (
-                      <div key={g.source} className="notif-digest-row">
-                        <span>
-                          <strong>{g.source}</strong> ({g.count})
-                        </span>
-                        <span className="notif-digest-msg">{g.latest_message}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="small-btn"
-                    onClick={() => {
-                      setOpenMenu("none");
-                      onOpenPlugin("routines");
-                    }}
-                  >
-                    Impostazioni Filtro
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Notifica Pop-up Temporanea Briefing / Attività */}
-      {briefingToast && (
-        <div
-          className={`briefing-toast${briefingToast.severity === "warning" || briefingToast.severity === "critical" ? " is-warning" : ""}`}
-          role="status"
-          aria-live="polite"
-        >
-          <button
-            type="button"
-            className="briefing-toast-main"
-            title="Apri Attività e Briefing"
-            onClick={openActivityModal}
-          >
-            <span className="briefing-toast-ico" aria-hidden="true">
-              <IconSparkles />
-            </span>
-            <span className="briefing-toast-copy">
-              <span className="briefing-toast-title">{briefingToast.title}</span>
-              <span className="briefing-toast-body">{briefingToast.body}</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="small-btn briefing-toast-close"
-            title="Chiudi notifica"
-            aria-label="Chiudi notifica"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDismissBriefingToast();
-            }}
-          >
-            <IconClose />
-          </button>
-        </div>
-      )}
-
-      {/* Angolo In Alto a Destra: Pill Focus + Menu Widget + Sottomenu Sistema */}
-      <div className="hud-corner-right" ref={rightCornerRef}>
-        {focusState?.active && (
-          <button
-            type="button"
-            className="hud-focus-pill"
-            id="btn-hud-focus-pill"
-            title={`Focus attivo: ${focusState.label} — clicca per gestire`}
-            onClick={() => onOpenPlugin("routines")}
-          >
-            <IconTimer />
-            <span>FOCUS {focusClock}</span>
-          </button>
-        )}
         <div className="top-menu-wrap widgets-menu-wrap" id="widgets-menu-wrap">
           <button
             type="button"
@@ -588,6 +363,231 @@ export const HudControls = memo(function HudControls({
                       </span>
                     </button>
                   )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Notifica Pop-up Temporanea Briefing / Attività */}
+      {briefingToast && (
+        <div
+          className={`briefing-toast${briefingToast.severity === "warning" || briefingToast.severity === "critical" ? " is-warning" : ""}`}
+          role="status"
+          aria-live="polite"
+        >
+          <button
+            type="button"
+            className="briefing-toast-main"
+            title="Apri Attività e Briefing"
+            onClick={openActivityModal}
+          >
+            <span className="briefing-toast-ico" aria-hidden="true">
+              <IconSparkles />
+            </span>
+            <span className="briefing-toast-copy">
+              <span className="briefing-toast-title">{briefingToast.title}</span>
+              <span className="briefing-toast-body">{briefingToast.body}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="small-btn briefing-toast-close"
+            title="Chiudi notifica"
+            aria-label="Chiudi notifica"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDismissBriefingToast();
+            }}
+          >
+            <IconClose />
+          </button>
+        </div>
+      )}
+
+      {/* Angolo In Alto a Destra: Pill Focus + Centro Notifiche & Attività/Briefing */}
+      <div className="hud-corner-right" ref={rightCornerRef}>
+        {focusState?.active && (
+          <button
+            type="button"
+            className="hud-focus-pill"
+            id="btn-hud-focus-pill"
+            title={`Focus attivo: ${focusState.label} — clicca per gestire`}
+            onClick={() => onOpenPlugin("routines")}
+          >
+            <IconTimer />
+            <span>FOCUS {focusClock}</span>
+          </button>
+        )}
+        <div className="notif-menu-wrap" id="notif-menu-wrap">
+          <button
+            type="button"
+            className={`icon-btn notif-trigger${errCount > 0 ? " has-error" : warnCount > 0 ? " has-warning" : proactiveCount > 0 ? " has-proactive" : ""}`}
+            id="btn-notifications"
+            title="Notifiche, Attività e log di sistema"
+            aria-expanded={openMenu === "notif"}
+            aria-haspopup="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleMenu("notif");
+            }}
+          >
+            <IconBell />
+            <span
+              className={`notif-badge${totalCount === 0 ? " hidden" : errCount > 0 ? " err" : warnCount > 0 ? " warn" : " info"}`}
+              id="notif-badge"
+            >
+              {totalCount > 99 ? "99+" : totalCount}
+            </span>
+          </button>
+
+          {openMenu === "notif" && (
+            <div className="notif-dropdown" id="notif-dropdown" role="region" aria-label="Notifiche, attività e log di sistema">
+              <div className="notif-header">
+                <span className="notif-title">
+                  NOTIFICHE
+                  {notifDigest?.shield_active && (
+                    <span className="notif-shield-badge">SCUDO ATTIVO</span>
+                  )}
+                </span>
+                <div className="notif-header-btns">
+                  <button
+                    type="button"
+                    className="small-btn"
+                    title="Configura filtro notifiche e Focus"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      onOpenPlugin("routines");
+                    }}
+                  >
+                    Filtro
+                  </button>
+                  <button
+                    type="button"
+                    className="small-btn notif-clear-btn"
+                    id="btn-clear-notifications"
+                    title="Svuota log di sistema"
+                    onClick={onClearNotifications}
+                  >
+                    <IconTrash />
+                    <span>Svuota</span>
+                  </button>
+                </div>
+              </div>
+
+              {(briefingSummary || proactiveAlerts.length > 0) && (
+                <div className="notif-proactive-section">
+                  <div className="notif-section-title">ATTIVITÀ &amp; BRIEFING</div>
+                  {briefingSummary && (
+                    <button
+                      type="button"
+                      className="notif-proactive-item is-briefing"
+                      onClick={openActivityModal}
+                    >
+                      <div className="notif-meta">
+                        <span className="notif-meta-left">
+                          <span className="notif-level-tag">BRIEFING</span>
+                          <span className="notif-source">Attività del giorno</span>
+                        </span>
+                        <span>Apri &rarr;</span>
+                      </div>
+                      <div className="notif-msg">
+                        {briefingSummary.weather_summary ||
+                          briefingSummary.highlights[0] ||
+                          briefingSummary.greeting}
+                      </div>
+                    </button>
+                  )}
+                  {proactiveAlerts.map((alert) => (
+                    <div
+                      key={alert.id}
+                      className={`notif-proactive-item${alert.severity === "warning" || alert.severity === "critical" ? " is-warning" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className="notif-proactive-body-btn"
+                        onClick={openActivityModal}
+                      >
+                        <div className="notif-meta">
+                          <span className="notif-meta-left">
+                            <span className="notif-level-tag">
+                              {alert.severity === "warning" || alert.severity === "critical" ? "AVVISO" : "ATTIVITÀ"}
+                            </span>
+                            <span className="notif-source">{alert.title}</span>
+                          </span>
+                        </div>
+                        <div className="notif-msg">{alert.body}</div>
+                      </button>
+                      <button
+                        type="button"
+                        className="small-btn notif-dismiss-btn"
+                        title="Rimuovi notifica"
+                        aria-label={`Rimuovi ${alert.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDismissProactiveAlert(alert.id);
+                        }}
+                      >
+                        &times;
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="notif-section-title">LOG DI SISTEMA</div>
+              <ul className="notif-list" id="notif-list">
+                {displayNotifications.length === 0 ? (
+                  <li className="notif-empty">
+                    {notifDigest?.shield_active
+                      ? "Nessun avviso urgente (Scudo Focus attivo)."
+                      : "Nessun errore o avviso nei log."}
+                  </li>
+                ) : (
+                  displayNotifications.map((item, idx) => (
+                    <li
+                      key={`${item.id}-${item.timestamp}-${idx}`}
+                      className={`notif-item ${item.livello === "error" ? "error" : "warning"}`}
+                    >
+                      <div className="notif-meta">
+                        <span className="notif-meta-left">
+                          <span className="notif-level-tag">{item.livello === "error" ? "ERRORE" : "AVVISO"}</span>
+                          <span className="notif-source">{item.sorgente || "Sistema"}</span>
+                        </span>
+                        <span>{item.ora || ""}</span>
+                      </div>
+                      <div className="notif-msg">{item.messaggio}</div>
+                    </li>
+                  ))
+                )}
+              </ul>
+
+              {notifDigest && notifDigest.filtered_count > 0 && (
+                <div className="notif-digest-dropdown">
+                  <div className="notif-section-title">
+                    RIEPILOGO RAGGRUPPATO ({notifDigest.filtered_count})
+                  </div>
+                  <div className="notif-digest-list">
+                    {notifDigest.digest_groups.map((g) => (
+                      <div key={g.source} className="notif-digest-row">
+                        <span>
+                          <strong>{g.source}</strong> ({g.count})
+                        </span>
+                        <span className="notif-digest-msg">{g.latest_message}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="small-btn"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      onOpenPlugin("routines");
+                    }}
+                  >
+                    Impostazioni Filtro
+                  </button>
                 </div>
               )}
             </div>

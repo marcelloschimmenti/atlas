@@ -183,7 +183,8 @@ body {
 .top-menu-dropdown {
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
+  left: 0;
+  right: auto;
   min-width: 220px;
   max-width: calc(100vw - 24px);
   max-height: min(76vh, 520px);
@@ -279,7 +280,7 @@ body.mode-light .top-menu-dropdown {
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
 }
 
-/* Pulsante e menu notifiche ancorato nell'angolo superiore sinistro */
+/* Pulsante e menu notifiche ancorato nell'angolo superiore destro */
 .notif-menu-wrap {
   position: relative;
 }
@@ -343,8 +344,8 @@ body.mode-light .top-menu-dropdown {
 .notif-dropdown {
   position: absolute;
   top: calc(100% + 8px);
-  left: 0;
-  right: auto;
+  left: auto;
+  right: 0;
   width: 360px;
   max-width: calc(100vw - 24px);
   max-height: min(76vh, 460px);
