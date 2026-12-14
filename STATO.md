@@ -410,6 +410,10 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Uniformazione Pulsante Microfono (`static/style.css`):** rimossi gli override di `.mic-inline` così il tasto microfono eredita lo stile graduato `.send-btn` di Fotocamera e Invio in entrambi i temi (risolvendo anche l'icona invisibile in modalità chiara) e mantiene uno stato `.listening` ad alto contrasto.
 - **Fix Pipeline `Build iOS Tauri 2` (`.github/workflows/release.yml`):** precompilata la staticlib Rust `aarch64-apple-ios` in `--release` prima di `xcodebuild archive`, neutralizzata la build phase `xcode-script` (che cercava `cli-options-server.json` assente senza `tauri ios build`) e corretto `-configuration Release` → `-configuration release`.
 
+## 3.46 Patch `v4.0.2` — Fix `sysinfo` iOS & Cache Cargo/Gradle su Tag (14/12/2026)
+- **Fix Compilazione `sysinfo` su iOS (`atlas-core/Cargo.toml`, `ops_automation.rs`):** disabilitata la feature `network` di `sysinfo` su `target_os = "ios"` (`default-features = false, features = ["system", "disk"]`) e protetti con `#[cfg(not(target_os = "ios"))]` l'import e la lettura delle interfacce di rete (`Networks`), evitando l'errore di compilazione `libc::RTM_IFINFO2` su `aarch64-apple-ios`.
+- **Ottimizzazione Cache CI sui Tag (`.github/workflows/release.yml`):** assegnate `shared-key` dedicate a tutti i job `Swatinem/rust-cache@v2` con `save-if` abilitato anche su `refs/tags/v*` e aggiunta la cache Gradle (`~/.gradle/caches`, `~/.gradle/wrapper`) via `actions/cache@v4` in `build-android`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -437,7 +441,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
     - Pannello **Centro Ops** con scansione duplicati/file pesanti e pulizia confermata (`scan_pc_maintenance`, `delete_maintenance_file`), rilevamento interfacce VPN/processi pesanti (`get_network_security_snapshot`), controllo repository Git/script (`check_dev_target`), monitoraggio modifiche web e profili Bookmarklet moduli.
 - **File di tracciamento progetto:** d'ora in avanti gli avanzamenti, l'architettura e i changelog vengono tracciati in **`STATO.md`** (lasciando `README.md` vuoto fino alla stesura della documentazione pubblica). Il file **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix segnalati dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v4.0.1`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v4.0.2`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `69` unit test Rust (`67` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:

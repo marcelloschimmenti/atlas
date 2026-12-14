@@ -9,10 +9,12 @@
 use crate::device_control::{validate_path_in_allowed_dirs, DeviceControlService};
 use crate::notifications::RegistroNotifiche;
 use crate::storage::MemoriaStore;
+#[cfg(not(target_os = "ios"))]
+use crate::types::NetworkInterfaceInfo;
 use crate::types::{
     AtlasError, AtlasResult, AutomationOverview, DevWatchCheckResult, DevWatchTarget,
     DuplicateFileGroup, FormAutofillProfile, LargeFileItem, MaintenanceDeleteResult,
-    NetworkInterfaceInfo, NetworkMonitorConfig, NetworkSecuritySnapshot, PcMaintenanceReport,
+    NetworkMonitorConfig, NetworkSecuritySnapshot, PcMaintenanceReport,
     ProcessResourceInfo, WebPageWatch,
 };
 use chrono::{DateTime, Local};
@@ -23,7 +25,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use sysinfo::{Networks, ProcessesToUpdate, System};
+#[cfg(not(target_os = "ios"))]
+use sysinfo::Networks;
+use sysinfo::{ProcessesToUpdate, System};
 use uuid::Uuid;
 
 // ============================================================================
@@ -433,30 +437,35 @@ impl OpsAutomationService {
         notifiche: &RegistroNotifiche,
     ) -> NetworkSecuritySnapshot {
         let cfg = self.get_net_config(store);
-        let networks = Networks::new_with_refreshed_list();
+        #[allow(unused_mut)]
         let mut interfaces = Vec::new();
+        #[allow(unused_mut)]
         let mut vpn_interfaces = Vec::new();
 
-        for (name, data) in &networks {
-            let is_vpn = is_vpn_interface_name(name);
-            let rx_mb = bytes_to_mb(data.total_received());
-            let tx_mb = bytes_to_mb(data.total_transmitted());
-            if is_vpn {
-                vpn_interfaces.push(name.to_string());
+        #[cfg(not(target_os = "ios"))]
+        {
+            let networks = Networks::new_with_refreshed_list();
+            for (name, data) in &networks {
+                let is_vpn = is_vpn_interface_name(name);
+                let rx_mb = bytes_to_mb(data.total_received());
+                let tx_mb = bytes_to_mb(data.total_transmitted());
+                if is_vpn {
+                    vpn_interfaces.push(name.to_string());
+                }
+                interfaces.push(NetworkInterfaceInfo {
+                    name: name.to_string(),
+                    rx_mb,
+                    tx_mb,
+                    is_vpn,
+                });
             }
-            interfaces.push(NetworkInterfaceInfo {
-                name: name.to_string(),
-                rx_mb,
-                tx_mb,
-                is_vpn,
+            interfaces.sort_by(|a, b| {
+                (b.rx_mb + b.tx_mb)
+                    .partial_cmp(&(a.rx_mb + a.tx_mb))
+                    .unwrap_or(std::cmp::Ordering::Equal)
             });
+            interfaces.truncate(12);
         }
-        interfaces.sort_by(|a, b| {
-            (b.rx_mb + b.tx_mb)
-                .partial_cmp(&(a.rx_mb + a.tx_mb))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        interfaces.truncate(12);
 
         let vpn_detected = !vpn_interfaces.is_empty();
         let was_vpn = store

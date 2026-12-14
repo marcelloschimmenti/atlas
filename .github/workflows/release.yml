@@ -51,8 +51,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: "atlas-rust-lint"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Dipendenze Linux per check workspace
         run: |
@@ -115,8 +115,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: "atlas-rust-windows"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -190,8 +190,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: "atlas-rust-linux"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Installa dipendenze Tauri & packaging Linux
         run: |
@@ -269,8 +269,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: "atlas-rust-macos"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -374,8 +374,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: "atlas-rust-android"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: Cache Gradle Android
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('src-tauri/Cargo.lock', 'frontend/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -470,8 +480,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: "atlas-rust-vega"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Installa cross-compilatore ARM64
         run: |
@@ -552,8 +562,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: "atlas-rust-ios"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver

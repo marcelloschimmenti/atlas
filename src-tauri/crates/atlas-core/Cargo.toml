@@ -5,7 +5,7 @@
 
 [package]
 name = "atlas-core"
-version = "4.0.1"
+version = "4.0.2"
 edition = "2021"
 description = "Core unificato di ATLAS (AI multi-provider, memoria persistente, meteo, TTS e telemetria)"
 
@@ -23,7 +23,6 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
-sysinfo = "0.33"
 chrono = "0.4"
 regex = "1"
 base64 = "0.22"
@@ -36,3 +35,9 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha2 = "0.10"
 rand = "0.8"
 keyring = { version = "3", optional = true, features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+sysinfo = "0.33"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
