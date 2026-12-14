@@ -564,6 +564,7 @@ jobs:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-ios"
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+          cache-on-failure: true
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -605,18 +606,27 @@ jobs:
           cp src-tauri/target/aarch64-apple-ios/release/libatlas_tauri_lib.a src-tauri/gen/apple/Externals/arm64/release/libapp.a
 
           PBXPROJ="${XCODE_PROJ}/project.pbxproj"
-          node -e "
-            const fs = require('fs');
-            const p = process.argv[1];
-            let s = fs.readFileSync(p, 'utf8');
-            const scriptRe = /shellScript = \"[^\"]*xcode-script[^\"]*\";/g;
-            if (!scriptRe.test(s)) {
-              throw new Error('Build phase xcode-script non trovata in project.pbxproj');
+          node - "$PBXPROJ" <<'EOF'
+          const fs = require('fs');
+          const p = process.argv[1];
+          let s = fs.readFileSync(p, 'utf8');
+          let replaced = 0;
+          s = s.replace(/(shellScript\s*=\s*")((?:\\.|[^"\\])*)(";)/g, (full, pre, body, post) => {
+            if (body.includes('xcode-script')) {
+              replaced++;
+              console.log('Build phase neutralizzata:', body.slice(0, 160));
+              return `${pre}echo Rust staticlib precompilata per iOS arm64;\\n${post}`;
             }
-            s = s.replace(scriptRe, 'shellScript = \"echo Rust staticlib precompilata per iOS arm64;\\\\n\";');
-            s = s.replace(/[ \\t]*\"[^\"]*x86_64[^\"]*libapp\\.a\",?\\r?\\n/g, '');
-            fs.writeFileSync(p, s);
-          " "$PBXPROJ"
+            return full;
+          });
+          if (replaced === 0) {
+            const allScripts = [...s.matchAll(/shellScript\s*=\s*"(?:\\.|[^"\\])*";/g)].map((m) => m[0]);
+            console.error('shellScript trovati in project.pbxproj:', allScripts);
+            throw new Error('Build phase xcode-script non trovata in project.pbxproj');
+          }
+          s = s.replace(/[ \t]*"[^"]*x86_64[^"]*libapp\.a",?\r?\n/g, '');
+          fs.writeFileSync(p, s);
+          EOF
 
           SCHEME="$(xcodebuild -list -project "$XCODE_PROJ" | awk '/Schemes:/{f=1;next} f && NF{gsub(/^[ \t]+|[ \t]+$/,""); print; exit}')"
           SCHEME="${SCHEME:-ATLAS_iOS}"
