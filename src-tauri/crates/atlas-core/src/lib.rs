@@ -6,6 +6,7 @@
 pub mod ai;
 pub mod cloud_sync;
 pub mod device_control;
+pub mod knowledge_comms;
 pub mod models;
 pub mod notifications;
 pub mod proactive;
@@ -22,6 +23,7 @@ pub mod workspace;
 use crate::ai::AiService;
 use crate::cloud_sync::CloudSyncService;
 use crate::device_control::DeviceControlService;
+use crate::knowledge_comms::{extract_meeting_structure_offline, KnowledgeCommsService};
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
@@ -33,21 +35,22 @@ use crate::storage::{
 };
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasResult, AutoSyncResponse, BackupExportResponse, BackupImportResponse, CarCardItem,
+    AtlasError, AtlasResult, AutoSyncResponse, BackupExportResponse, BackupImportResponse, CarCardItem,
     CarCardsPayload, CatalogoModelliAi, ClipboardProcessResult, ClipboardTextResult,
     CloudDocumentReadResult, CloudDocumentSearchResult, CloudSyncActionResponse, CloudSyncStatus,
     ContinuityState, DeleteChatResponse, DeviceContextOverride, DeviceControlResult,
     DeviceControlState, DeviceProfile, FattoMemoria, FocusSessionState, GoogleAuthStartResponse,
     HandoffActionResponse, ImageAnalysisResult, ImpostazioniComplete, ImpostazioniRisolte,
-    LaunchAppResponse, LocalFileReadResult, LocalFileSearchResult, MemoriaPayload,
-    MemorySearchResult, NewChatResponse, NotifichePayload, NotificationFilterConfig,
+    LaunchAppResponse, LocalFileReadResult, LocalFileSearchResult, MeetingExportResult,
+    MeetingRecord, MemoriaPayload, MemorySearchResult, MessagingConfigPatch, MessagingContact,
+    MessagingState, NewChatResponse, NotifichePayload, NotificationFilterConfig,
     OpenSavedChatResponse, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
     ProactiveState, ProvidersFlag, QuickAskResponse, RoutineRule, RoutineRunResult,
     RoutinesFocusOverview, SavedChatsResponse, ScreenshotResult, SelectVoiceResponse,
-    SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice,
-    SmartHomeScene, SmartHomeState, SnippetGenerateResult, SnippetTemplate, StorageStatus,
-    StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion,
-    WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
+    SemanticQueryResult, SendMessageResult, SmartHomeCommandResult, SmartHomeConfig,
+    SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState, SnippetGenerateResult,
+    SnippetTemplate, StorageStatus, StreamEvent, SystemStats, VoicesPayload, WeatherData,
+    WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -72,6 +75,7 @@ pub struct AtlasCore {
     proactive: ProactiveService,
     productivity: ProductivityService,
     routines: RoutinesFocusService,
+    knowledge_comms: KnowledgeCommsService,
     smarthome: SmartHomeService,
 }
 
@@ -92,6 +96,7 @@ impl AtlasCore {
             ai: AiService::new(client.clone()),
             cloud_sync: CloudSyncService::new(client.clone()),
             smarthome: SmartHomeService::new(client.clone()),
+            knowledge_comms: KnowledgeCommsService::new(client.clone()),
             workspace: WorkspaceService::new(client),
             proactive: ProactiveService::new(),
             productivity: ProductivityService::new(),
@@ -1492,6 +1497,297 @@ impl AtlasCore {
     ) -> AtlasResult<NotificationFilterConfig> {
         self.routines.save_notif_filter(&self.store, config)
     }
+
+    // ------------------------------------------------------------------------
+    // Memoria Semantica Trasversale, Riunioni & Messaggistica (Fase 13)
+    // ------------------------------------------------------------------------
+
+    /** Esegue ricerca trasversale su appunti, chat, riunioni, file locali ed email Workspace con eventuale sintesi AI. */
+    pub async fn query_semantic_memory(
+        &self,
+        query: &str,
+        include_workspace: bool,
+        use_ai: bool,
+    ) -> SemanticQueryResult {
+        let q = query.trim();
+        if q.is_empty() {
+            return SemanticQueryResult {
+                ok: false,
+                query: String::new(),
+                hits: Vec::new(),
+                sources_scanned: Vec::new(),
+                synthesized_answer: String::new(),
+                used_ai: false,
+                message: "Inserisci una domanda o parole chiave per interrogare la memoria.".to_string(),
+            };
+        }
+
+        let emails = if include_workspace {
+            self.workspace
+                .get_overview(&self.store, &self.cloud_sync)
+                .await
+                .recent_emails
+        } else {
+            Vec::new()
+        };
+
+        let (hits, sources_scanned) = self.knowledge_comms.search_cross_memory(
+            &self.store,
+            &self.device_control,
+            &emails,
+            q,
+            15,
+        );
+
+        if hits.is_empty() {
+            return SemanticQueryResult {
+                ok: true,
+                query: q.to_string(),
+                hits,
+                sources_scanned,
+                synthesized_answer:
+                    "Nessuna corrispondenza trovata tra appunti, chat, riunioni, file o email per questa richiesta."
+                        .to_string(),
+                used_ai: false,
+                message: "Ricerca completata senza risultati rilevanti.".to_string(),
+            };
+        }
+
+        if !use_ai || !self.store.has_any_provider_key() {
+            let lines: Vec<String> = hits
+                .iter()
+                .take(4)
+                .map(|h| format!("• [{}] {} — {}", h.source_kind, h.title, h.snippet))
+                .collect();
+            return SemanticQueryResult {
+                ok: true,
+                query: q.to_string(),
+                hits,
+                sources_scanned,
+                synthesized_answer: lines.join("\n"),
+                used_ai: false,
+                message: "Ricerca semantica locale completata.".to_string(),
+            };
+        }
+
+        let prompt = self.knowledge_comms.build_semantic_ai_prompt(q, &hits);
+        match self
+            .ai
+            .completa_prompt_breve(
+                &self.store,
+                &self.modelli,
+                &self.notifiche,
+                "Sei ATLAS: rispondi in italiano sintetizzando con precisione i dati provenienti da fonti personali multiple.",
+                &prompt,
+            )
+            .await
+        {
+            Ok(ans) => SemanticQueryResult {
+                ok: true,
+                query: q.to_string(),
+                hits,
+                sources_scanned,
+                synthesized_answer: ans,
+                used_ai: true,
+                message: "Sintesi semantica trasversale completata.".to_string(),
+            },
+            Err(_) => {
+                let fallback: Vec<String> = hits
+                    .iter()
+                    .take(4)
+                    .map(|h| format!("• [{}] {} — {}", h.source_kind, h.title, h.snippet))
+                    .collect();
+                SemanticQueryResult {
+                    ok: true,
+                    query: q.to_string(),
+                    hits,
+                    sources_scanned,
+                    synthesized_answer: fallback.join("\n"),
+                    used_ai: false,
+                    message: "Sintesi AI non disponibile: mostrati i risultati locali più rilevanti."
+                        .to_string(),
+                }
+            }
+        }
+    }
+
+    /** Elenca tutte le riunioni e note vocali sintetizzate salvate in SQLite. */
+    pub fn list_meetings(&self) -> Vec<MeetingRecord> {
+        self.knowledge_comms.list_meetings(&self.store)
+    }
+
+    /** Trascrive/sintetizza una riunione estraendo decisioni e punti d'azione esportabili. */
+    pub async fn analyze_meeting_transcript(
+        &self,
+        title: &str,
+        transcript: &str,
+        duration_sec: u64,
+        use_ai: bool,
+    ) -> AtlasResult<MeetingRecord> {
+        if transcript.trim().is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Inserisci o detta il testo della riunione prima di analizzare.".to_string(),
+            ));
+        }
+
+        let mut parsed = None;
+        if use_ai && self.store.has_any_provider_key() {
+            let prompt = self
+                .knowledge_comms
+                .build_meeting_ai_prompt(title, transcript);
+            if let Ok(raw) = self
+                .ai
+                .completa_prompt_breve(
+                    &self.store,
+                    &self.modelli,
+                    &self.notifiche,
+                    "Sei ATLAS: estrai verbali strutturati di riunioni esclusivamente in formato JSON valido.",
+                    &prompt,
+                )
+                .await
+            {
+                parsed = self.knowledge_comms.parse_meeting_ai_json(&raw);
+            }
+        }
+
+        let (summary, decisions, actions) = parsed
+            .unwrap_or_else(|| extract_meeting_structure_offline(title, transcript));
+
+        self.knowledge_comms.save_meeting_record(
+            &self.store,
+            title,
+            transcript,
+            duration_sec,
+            summary,
+            decisions,
+            actions,
+        )
+    }
+
+    /** Rimuove un verbale di riunione salvato per ID. */
+    pub fn delete_meeting(&self, id: &str) -> AtlasResult<Vec<MeetingRecord>> {
+        self.knowledge_comms.delete_meeting(&self.store, id)
+    }
+
+    /** Esporta un punto d'azione di una riunione negli Appunti ATLAS o come Task Workspace. */
+    pub async fn export_meeting_action(
+        &self,
+        meeting_id: &str,
+        action_id: &str,
+        target: &str,
+    ) -> MeetingExportResult {
+        let Some((mtg, act)) = self
+            .knowledge_comms
+            .find_meeting_action(&self.store, meeting_id, action_id)
+        else {
+            return MeetingExportResult {
+                ok: false,
+                meeting_id: meeting_id.to_string(),
+                action_id: action_id.to_string(),
+                target: target.to_string(),
+                message: "Punto d'azione o riunione non trovati.".to_string(),
+            };
+        };
+
+        if target == "workspace_task" {
+            let pending = PendingAction {
+                id: format!("mtg-task-{action_id}"),
+                kind: "task_create".to_string(),
+                title: format!("Task da riunione: {}", mtg.title),
+                summary: act.text.clone(),
+                payload: json!({
+                    "provider": "auto",
+                    "title": act.text,
+                    "notes": format!("Estratto da '{}' ({})", mtg.title, mtg.created_at),
+                }),
+            };
+            return match self.execute_workspace_action(&pending).await {
+                Ok(res) => {
+                    let _ = self.knowledge_comms.mark_action_exported(
+                        &self.store,
+                        meeting_id,
+                        action_id,
+                        "workspace_task",
+                    );
+                    MeetingExportResult {
+                        ok: res.ok,
+                        meeting_id: meeting_id.to_string(),
+                        action_id: action_id.to_string(),
+                        target: "workspace_task".to_string(),
+                        message: res.message,
+                    }
+                }
+                Err(e) => MeetingExportResult {
+                    ok: false,
+                    meeting_id: meeting_id.to_string(),
+                    action_id: action_id.to_string(),
+                    target: "workspace_task".to_string(),
+                    message: format!("Esportazione Workspace non riuscita: {e}"),
+                },
+            };
+        }
+
+        let due = if act.due_hint.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", act.due_hint)
+        };
+        let _ = self
+            .store
+            .aggiungi_fatto(&format!("[Azione · {}] {}{}", mtg.title, act.text, due));
+        let _ = self
+            .knowledge_comms
+            .mark_action_exported(&self.store, meeting_id, action_id, "note");
+        MeetingExportResult {
+            ok: true,
+            meeting_id: meeting_id.to_string(),
+            action_id: action_id.to_string(),
+            target: "note".to_string(),
+            message: "Punto d'azione salvato negli Appunti ATLAS.".to_string(),
+        }
+    }
+
+    /** Restituisce stato pubblico di configurazione, contatti e inbox messaggistica. */
+    pub fn get_messaging_state(&self) -> MessagingState {
+        self.knowledge_comms.get_messaging_state(&self.store)
+    }
+
+    /** Salva impostazioni Telegram/WhatsApp (token Bot cifrato nel Vault). */
+    pub fn save_messaging_config(&self, patch: MessagingConfigPatch) -> AtlasResult<MessagingState> {
+        self.knowledge_comms
+            .update_messaging_config(&self.store, patch)
+    }
+
+    /** Crea o aggiorna un contatto rapido Telegram/WhatsApp. */
+    pub fn upsert_messaging_contact(
+        &self,
+        contact: MessagingContact,
+    ) -> AtlasResult<Vec<MessagingContact>> {
+        self.knowledge_comms.upsert_contact(&self.store, contact)
+    }
+
+    /** Elimina un contatto rapido per ID. */
+    pub fn delete_messaging_contact(&self, id: &str) -> AtlasResult<Vec<MessagingContact>> {
+        self.knowledge_comms.delete_contact(&self.store, id)
+    }
+
+    /** Sincronizza l'inbox Telegram tramite Bot API gratuita `getUpdates`. */
+    pub async fn sync_telegram_inbox(&self) -> AtlasResult<MessagingState> {
+        self.knowledge_comms.sync_telegram_inbox(&self.store).await
+    }
+
+    /** Prepara o invia un messaggio rapido Telegram/WhatsApp con conferma esplicita. */
+    pub async fn send_quick_message(
+        &self,
+        channel: &str,
+        recipient: &str,
+        text: &str,
+        confirmed: bool,
+    ) -> SendMessageResult {
+        self.knowledge_comms
+            .send_quick_message(&self.store, channel, recipient, text, confirmed)
+            .await
+    }
 }
 
 // ============================================================================
@@ -1638,6 +1934,41 @@ mod tests {
             })
             .unwrap();
         assert_eq!(saved_cfg.mode, "all");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_knowledge_comms_facade_offline() {
+        let dir = temp_core_dir();
+        let core = AtlasCore::new(&dir);
+
+        let mtg = core
+            .analyze_meeting_transcript(
+                "Piano Atlas",
+                "Abbiamo deciso di integrare i moduli fase 13. Verificare i test locali domani.",
+                95,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(core.list_meetings().len(), 1);
+        assert!(!mtg.action_items.is_empty());
+
+        let exp = core
+            .export_meeting_action(&mtg.id, &mtg.action_items[0].id, "note")
+            .await;
+        assert!(exp.ok);
+
+        let sem = core.query_semantic_memory("Piano Atlas", false, false).await;
+        assert!(sem.ok);
+        assert!(sem.hits.iter().any(|h| h.source_kind == "meeting"));
+        assert!(sem.hits.iter().any(|h| h.source_kind == "note"));
+
+        let blocked = core
+            .send_quick_message("whatsapp", "3339876543", "Ciao dal test", false)
+            .await;
+        assert!(blocked.requires_confirmation);
 
         let _ = fs::remove_dir_all(&dir);
     }

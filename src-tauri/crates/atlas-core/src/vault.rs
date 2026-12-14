@@ -72,6 +72,9 @@ pub struct VaultSecrets {
     pub home_assistant_token: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub hue_api_key: String,
+    // Token bot Telegram cifrato localmente nel Vault (Fase 13)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub telegram_bot_token: String,
 }
 
 impl VaultSecrets {

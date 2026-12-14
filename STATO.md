@@ -392,6 +392,13 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
   - Creato e registrato `routinesPlugin` con le 3 schede **Routine Contestuali** (editor multi-step, GPS, verifica contesto), **Focus & Report** (countdown MM:SS, preset 25/50/15m, KPI e barre 7gg) e **Notifiche Intelligenti** (scudo Focus, parole chiave urgenti, sorgenti silenziate e anteprima Digest).
   - Integrati in `HudControls` il pill live `FOCUS MM:SS` nell'angolo superiore destro, badge `SCUDO ATTIVO`, sezione `RIEPILOGO RAGGRUPPATO` nel centro notifiche e soppressione dei toast non critici durante lo Scudo Focus in `App.tsx`.
 
+## 3.43 Fase 13 — Memoria Semantica Trasversale, Riunioni & Messaggistica Istantanea (14/12/2026)
+- **Backend Conoscenza & Messaggistica (`src-tauri/crates/atlas-core/src/{knowledge_comms.rs,vault.rs,types.rs,lib.rs}`, `src-tauri/src/lib.rs`):**
+  - Esteso `VaultSecrets` con `telegram_bot_token` cifrato AES-256-GCM e introdotto `KnowledgeCommsService`: ricerca semantica trasversale (`tokenize_semantic` / `compute_semantic_score`) su appunti, chat salvate, verbali riunioni, file locali in whitelist ed email Workspace recenti + sintesi AI incrociata.
+  - Aggiunta gestione verbali riunioni/note vocali (`analyze_meeting_transcript`, `list_meetings`, `delete_meeting`, `export_meeting_action` verso Appunti o Google Tasks/Microsoft To Do) e integrazione gratuita **Telegram Bot API** (`getUpdates` + `sendMessage`) + **WhatsApp** (`https://wa.me/...`) con conferma esplicita obbligatoria (`require_confirm_send`), esposta tramite `11` nuovi comandi Tauri IPC e `4` nuovi unit test offline (totale suite Rust: `65` test — `63` in `atlas-core` + `2` in `atlas-ffi`).
+- **Widget `Hub Conoscenza` (`frontend/src/core/{types,transport,tauriTransport,vegaTransport}.ts`, `frontend/src/ui/{icons.tsx,plugins/knowledgePlugin.tsx,plugins/index.ts}`, `static/style.css`):**
+  - Creato e registrato `knowledgePlugin` con le 3 schede **Memoria Semantica** (filtri, badge sorgente e punteggio `%`), **Riunioni & Note Vocali** (dettatura continua Web Speech API con timer, decisioni ed esportazione 1-click) e **Telegram & WhatsApp** (Vault token, rubrica contatti, sync inbox e invio protetto da conferma a 2 passaggi).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -413,15 +420,15 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
     - Ascolto continuo e attivazione fluida a parola chiave (**Wake Word** `"Hey ATLAS"` con pausa automatica e auto-TTS), widget **Studio** con visione webcam/fotocamera/schermo (OCR, debug errori e tabelle), clipboard intelligente e generatore rapido di snippet/template salvati in SQLite.
   - **Fase 12 — Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Completata):**
     - Pannello **Routine & Focus** con routine multi-step basate su orario, geofence GPS (`Haversine`) ed eventi, **Modalità Focus** (timer Pomodoro/Deep Work/custom, pill live HUD e report settimanale 7 giorni) e **Notifiche Intelligenti** (`Scudo Focus`, filtro parole chiave urgenti e riepilogo raggruppato Digest).
-  - **Fase 13 — Memoria Semantica Trasversale, Riunioni & Messaggistica:**
-    - **Memoria semantica trasversale** capace di incrociare email, file locali, chat e appunti per rispondere a domande articolate sui progetti; **trascrizione e sintesi automatica di note vocali o riunioni** con estrazione diretta dei punti d'azione nelle liste attività; **integrazione messaggistica istantanea** (WhatsApp / Telegram) per leggere messaggi e inviare risposte rapide (100% gratuita e protetta da conferma).
+  - **Fase 13 — Memoria Semantica Trasversale, Riunioni & Messaggistica (Completata):**
+    - Pannello **Hub Conoscenza** con ricerca trasversale su email, file locali, chat, appunti e riunioni (`query_semantic_memory`), dettatura/sintesi riunioni con esportazione azioni 1-click (`analyze_meeting_transcript`, `export_meeting_action`) e messaggistica **Telegram Bot API / WhatsApp** protetta da Vault e conferma esplicita.
   - **Fase 14 — Manutenzione Proattiva PC, Rete/VPN, Monitoraggio Dev & Browser:**
     - **Manutenzione proattiva del PC** (rilevamento file duplicati o pesanti nelle cartelle monitorate e suggerimenti di pulizia/ottimizzazione); **monitoraggio rete e sicurezza locale** (avvisi su consumi anomali di banda/risorse o disconnessioni VPN improvvise); **monitoraggio script locali e repository Git**; **automazione intelligente del browser** (compilazione moduli ripetitivi e monitoraggio pagine web con avvisi su cambiamenti rilevanti).
 - **File di tracciamento progetto:** d'ora in avanti gli avanzamenti, l'architettura e i changelog vengono tracciati in **`STATO.md`** (lasciando `README.md` vuoto fino alla stesura della documentazione pubblica). Il file **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix segnalati dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
 - **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.11.0`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
-  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `61` unit test Rust (`59` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
+  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `65` unit test Rust (`63` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
     - **Desktop Windows (Tauri 2):** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS) e `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX).
     - **Desktop Linux (Tauri 2):** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm` e `Atlas-Linux-vX.Y.Z-x86_64.AppImage`.

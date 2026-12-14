@@ -7,6 +7,7 @@
 
 import { pluginRegistry } from "../../core/pluginRegistry";
 import { annotationsPlugin } from "./annotationsPlugin";
+import { knowledgePlugin } from "./knowledgePlugin";
 import { proactivePlugin } from "./proactivePlugin";
 import { productivityPlugin } from "./productivityPlugin";
 import { routinesPlugin } from "./routinesPlugin";
@@ -25,6 +26,7 @@ export function registerBuiltinPlugins(): void {
   pluginRegistry.register(proactivePlugin);
   pluginRegistry.register(routinesPlugin);
   pluginRegistry.register(productivityPlugin);
+  pluginRegistry.register(knowledgePlugin);
   pluginRegistry.register(smarthomePlugin);
   pluginRegistry.register(systemPlugin);
   pluginRegistry.register(weatherPlugin);

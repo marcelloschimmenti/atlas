@@ -1545,6 +1545,125 @@ fn save_notification_filter(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn query_semantic_memory(
+    state: State<'_, AppState>,
+    query: String,
+    include_workspace: Option<bool>,
+    use_ai: Option<bool>,
+) -> Result<atlas_core::types::SemanticQueryResult, String> {
+    Ok(state
+        .core
+        .query_semantic_memory(&query, include_workspace.unwrap_or(false), use_ai.unwrap_or(true))
+        .await)
+}
+
+#[tauri::command]
+fn list_meetings(state: State<'_, AppState>) -> Result<Vec<atlas_core::types::MeetingRecord>, String> {
+    Ok(state.core.list_meetings())
+}
+
+#[tauri::command]
+async fn analyze_meeting_transcript(
+    state: State<'_, AppState>,
+    title: String,
+    transcript: String,
+    duration_sec: Option<u64>,
+    use_ai: Option<bool>,
+) -> Result<atlas_core::types::MeetingRecord, String> {
+    state
+        .core
+        .analyze_meeting_transcript(&title, &transcript, duration_sec.unwrap_or(0), use_ai.unwrap_or(true))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_meeting(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::MeetingRecord>, String> {
+    state.core.delete_meeting(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn export_meeting_action(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    action_id: String,
+    target: String,
+) -> Result<atlas_core::types::MeetingExportResult, String> {
+    Ok(state
+        .core
+        .export_meeting_action(&meeting_id, &action_id, &target)
+        .await)
+}
+
+#[tauri::command]
+fn get_messaging_state(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::MessagingState, String> {
+    Ok(state.core.get_messaging_state())
+}
+
+#[tauri::command]
+fn save_messaging_config(
+    state: State<'_, AppState>,
+    patch: atlas_core::types::MessagingConfigPatch,
+) -> Result<atlas_core::types::MessagingState, String> {
+    state
+        .core
+        .save_messaging_config(patch)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn upsert_messaging_contact(
+    state: State<'_, AppState>,
+    contact: atlas_core::types::MessagingContact,
+) -> Result<Vec<atlas_core::types::MessagingContact>, String> {
+    state
+        .core
+        .upsert_messaging_contact(contact)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_messaging_contact(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::MessagingContact>, String> {
+    state
+        .core
+        .delete_messaging_contact(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_telegram_inbox(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::MessagingState, String> {
+    state
+        .core
+        .sync_telegram_inbox()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn send_quick_message(
+    state: State<'_, AppState>,
+    channel: String,
+    recipient: String,
+    text: String,
+    confirmed: bool,
+) -> Result<atlas_core::types::SendMessageResult, String> {
+    Ok(state
+        .core
+        .send_quick_message(&channel, &recipient, &text, confirmed)
+        .await)
+}
+
 // ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
@@ -1710,6 +1829,17 @@ pub fn run() {
             start_focus_session,
             stop_focus_session,
             save_notification_filter,
+            query_semantic_memory,
+            list_meetings,
+            analyze_meeting_transcript,
+            delete_meeting,
+            export_meeting_action,
+            get_messaging_state,
+            save_messaging_config,
+            upsert_messaging_contact,
+            delete_messaging_contact,
+            sync_telegram_inbox,
+            send_quick_message,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

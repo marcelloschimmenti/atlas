@@ -6829,3 +6829,77 @@ body.mode-light .hud-focus-pill {
     font-size: 1.65rem;
   }
 }
+
+/* ========================================================================== */
+/* 19. Fase 13: Hub Conoscenza (Memoria Semantica, Riunioni & Messaggi)       */
+/* ========================================================================== */
+
+.knowledge-hits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.knowledge-hit-card {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--hud-border);
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.knowledge-src-badge {
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent);
+}
+
+.knowledge-src-badge.src-meeting {
+  background: rgba(168, 85, 247, 0.18);
+  color: #c084fc;
+}
+
+.knowledge-src-badge.src-email {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+.knowledge-src-badge.src-local_file {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.knowledge-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.knowledge-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(10, 18, 32, 0.48);
+}
+
+body.mode-light .knowledge-hit-card,
+body.mode-light .knowledge-action-row {
+  background: #ffffff;
+}
+
+@media (max-width: 680px) {
+  .knowledge-action-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

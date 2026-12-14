@@ -7,7 +7,7 @@
 - [x] (Completato in `v3.11.0` — Fase 9) Integrazione con la domotica per controllare luci e dispositivi di casa _(modulo `smarthome.rs` + parità Node/Express, Home Assistant REST API con token nel Vault, connettori LAN Shelly/Philips Hue/WLED/Tasmota/Webhook, scene multi-step, widget HUD "Casa & Domotica" con schedulazione periodica configurabile, conferma esplicita per serrature/allarmi e tag `[AZIONE:DOMOTICA]` / `[AZIONE:DOMOTICA_SCENA]`)_
 - [x] (Completato in `v3.10.0` — Fase 8) Accesso diretto a Google Drive e OneDrive per cercare, leggere e riassumere documenti al volo _(ricerca e lettura documenti `.docx`/`.pdf`/Google Docs/Sheets, tab Documenti in Workspace, riassunto AI, salvataggio negli Appunti e tag `[AZIONE:CLOUD_CERCA]`/`[AZIONE:CLOUD_LEGGI]`)_
 - [x] (Completato — Fase 11) Interazione vocale fluida con attivazione a parola chiave, così da non dover necessariamente usare la tastiera per interpellare ATLAS.
-- Integrazione con la messaggistica istantanea, come WhatsApp o Telegram, per consentire ad ATLAS di leggere e inviare risposte rapide.
+- [x] (Completato — Fase 13) Integrazione con la messaggistica istantanea, come WhatsApp o Telegram, per consentire ad ATLAS di leggere e inviare risposte rapide.
 - [x] (Completato — Fase 12) Aggiunta di routine automatiche basate su orari o posizione.
 - [x] (Completato — Fase 11) Possibilità di analizzare documenti cartacei o oggetti tramite la webcam del PC o la fotocamera dello smartphone
 - [x] (Completato — Fase 12) Routine automatiche contestuali configurabili con apposito pannello di gestione che consentano di segiure una o più azioni in modo automatico al verificarsi di determinati eventi o condizioni (es. "Modalità Lavoro" che con un solo comando apre le app che più utilizzate, silenzi le notifiche e prepari l'ambiente)
@@ -15,10 +15,10 @@
 - [x] (Completato — Fase 11) Aggiunta di una modalità di ascolto continuo con parola di attivazione
 - Monitoraggio di script locali o repository Git
 - [x] (Completato — Fase 11) Analisi visiva contestuale dello schermo: lettura al volo di messaggi d'errore nel codice o tabelle complesse e proposizione di soluzioni
-- Memoria semantica trasversale capace di incrociare email, file locali e appunti per rispondere a domande articolate sui progetti
+- [x] (Completato — Fase 13) Memoria semantica trasversale capace di incrociare email, file locali e appunti per rispondere a domande articolate sui progetti
 - [x] (Completato — Fase 12) Modalità "Focus" con timer intelligenti e report settimanali sulle abitudini
 - Automazione intelligente del browser: compilazione moduli ripetitivi, monitoraggio pagine web specifiche con avviso quando cambia qualcosa di importante
-- Trascrizione e sintesi automatica di note vocali o riunioni, con estrazione diretta dei punti d'azione verso le liste attività
+- [x] (Completato — Fase 13) Trascrizione e sintesi automatica di note vocali o riunioni, con estrazione diretta dei punti d'azione verso le liste attività
 - Modulo di manutenzione proattiva del PC con segnalazione file duplicati o pesanti in cartelle poste sotto monitoraggio e suggerimenti di ottimizzazione e pulizia
 - [x] (Completato — Fase 12) Sistema di notifiche intelligenti e filtrate: intercettazione di avvisi in arrivo con eventuale filtraggio solo per quelli davvero urgenti e raggruppamento del resto in un comodo riepilogo
 - Integrazione monitoraggio rete e sicurezza locale, per avvisare se un processo consuma troppa banda o risorse o se la VPN si disconnette all'improvviso durante il lavoro

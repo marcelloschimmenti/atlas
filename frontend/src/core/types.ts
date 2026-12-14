@@ -955,3 +955,109 @@ export interface RoutinesFocusOverview {
   notif_filter: NotificationFilterConfig;
   notif_digest: NotificationDigestSummary;
 }
+
+// ============================================================================
+// 13. Tipi Memoria Semantica, Riunioni & Messaggistica Istantanea (Fase 13)
+// ============================================================================
+
+export type SemanticSourceKind = "note" | "chat" | "local_file" | "email" | "meeting";
+
+export interface SemanticMemoryHit {
+  source_kind: SemanticSourceKind | string;
+  id: string;
+  title: string;
+  snippet: string;
+  date: string;
+  score: number;
+  origin_detail: string;
+}
+
+export interface SemanticQueryResult {
+  ok: boolean;
+  query: string;
+  hits: SemanticMemoryHit[];
+  sources_scanned: string[];
+  synthesized_answer: string;
+  used_ai: boolean;
+  message: string;
+}
+
+export interface MeetingActionItem {
+  id: string;
+  text: string;
+  owner: string;
+  due_hint: string;
+  exported_to_task: boolean;
+  saved_as_note: boolean;
+}
+
+export interface MeetingRecord {
+  id: string;
+  title: string;
+  created_at: string;
+  duration_sec: number;
+  transcript: string;
+  summary: string;
+  decisions: string[];
+  action_items: MeetingActionItem[];
+}
+
+export interface MeetingExportResult {
+  ok: boolean;
+  meeting_id: string;
+  action_id: string;
+  target: string;
+  message: string;
+}
+
+export interface MessagingConfig {
+  telegram_enabled: boolean;
+  telegram_token_saved: boolean;
+  telegram_default_chat_id: string;
+  whatsapp_default_country_code: string;
+  require_confirm_send: boolean;
+}
+
+export interface MessagingConfigPatch {
+  telegram_enabled?: boolean;
+  telegram_bot_token?: string;
+  telegram_default_chat_id?: string;
+  whatsapp_default_country_code?: string;
+  require_confirm_send?: boolean;
+}
+
+export interface MessagingContact {
+  id: string;
+  name: string;
+  channel: "telegram" | "whatsapp" | string;
+  handle: string;
+  notes: string;
+}
+
+export interface IncomingMessageItem {
+  id: string;
+  channel: string;
+  sender_name: string;
+  chat_id: string;
+  text: string;
+  timestamp: string;
+  reply_draft?: string | null;
+}
+
+export interface MessagingState {
+  config: MessagingConfig;
+  contacts: MessagingContact[];
+  inbox: IncomingMessageItem[];
+  last_sync?: string | null;
+  status_message: string;
+}
+
+export interface SendMessageResult {
+  ok: boolean;
+  requires_confirmation: boolean;
+  channel: string;
+  recipient: string;
+  preview_text: string;
+  external_url?: string | null;
+  message: string;
+}

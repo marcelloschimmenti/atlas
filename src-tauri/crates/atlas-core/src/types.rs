@@ -1422,3 +1422,151 @@ pub struct RoutinesFocusOverview {
     pub notif_filter: NotificationFilterConfig,
     pub notif_digest: NotificationDigestSummary,
 }
+
+// ============================================================================
+// 14. Tipi Memoria Semantica, Riunioni & Messaggistica Istantanea (Fase 13)
+// ============================================================================
+
+/// Singola corrispondenza trovata dalla ricerca semantica trasversale sulle fonti di ATLAS.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SemanticMemoryHit {
+    /// Sorgente: `note` | `chat` | `local_file` | `email` | `meeting`
+    pub source_kind: String,
+    pub id: String,
+    pub title: String,
+    pub snippet: String,
+    pub date: String,
+    pub score: f64,
+    pub origin_detail: String,
+}
+
+/// Esito completo della query semantica trasversale (con eventuale sintesi AI).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SemanticQueryResult {
+    pub ok: bool,
+    pub query: String,
+    #[serde(default)]
+    pub hits: Vec<SemanticMemoryHit>,
+    #[serde(default)]
+    pub sources_scanned: Vec<String>,
+    pub synthesized_answer: String,
+    pub used_ai: bool,
+    pub message: String,
+}
+
+/// Punto d'azione estratto da una riunione o nota vocale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeetingActionItem {
+    pub id: String,
+    pub text: String,
+    pub owner: String,
+    pub due_hint: String,
+    pub exported_to_task: bool,
+    pub saved_as_note: bool,
+}
+
+/// Verbale persistito di una riunione o nota vocale trascritta e sintetizzata.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeetingRecord {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub duration_sec: u64,
+    pub transcript: String,
+    pub summary: String,
+    #[serde(default)]
+    pub decisions: Vec<String>,
+    #[serde(default)]
+    pub action_items: Vec<MeetingActionItem>,
+}
+
+/// Risultato dell'esportazione di un punto d'azione verso Appunti o Task Workspace.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeetingExportResult {
+    pub ok: bool,
+    pub meeting_id: String,
+    pub action_id: String,
+    pub target: String,
+    pub message: String,
+}
+
+/// Configurazione pubblica dei canali di messaggistica Telegram/WhatsApp (token cifrato nel Vault).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MessagingConfig {
+    pub telegram_enabled: bool,
+    pub telegram_token_saved: bool,
+    pub telegram_default_chat_id: String,
+    pub whatsapp_default_country_code: String,
+    pub require_confirm_send: bool,
+}
+
+/// Patch parziale per configurazione messaggistica e token Telegram.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MessagingConfigPatch {
+    pub telegram_enabled: Option<bool>,
+    pub telegram_bot_token: Option<String>,
+    pub telegram_default_chat_id: Option<String>,
+    pub whatsapp_default_country_code: Option<String>,
+    pub require_confirm_send: Option<bool>,
+}
+
+/// Contatto rapido Telegram o WhatsApp salvato localmente.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MessagingContact {
+    pub id: String,
+    pub name: String,
+    /// Canale: `telegram` | `whatsapp`
+    pub channel: String,
+    pub handle: String,
+    pub notes: String,
+}
+
+/// Messaggio in ingresso sincronizzato da Telegram Bot API.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct IncomingMessageItem {
+    pub id: String,
+    pub channel: String,
+    pub sender_name: String,
+    pub chat_id: String,
+    pub text: String,
+    pub timestamp: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_draft: Option<String>,
+}
+
+/// Stato completo messaggistica per la UI Hub Conoscenza.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MessagingState {
+    pub config: MessagingConfig,
+    #[serde(default)]
+    pub contacts: Vec<MessagingContact>,
+    #[serde(default)]
+    pub inbox: Vec<IncomingMessageItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<String>,
+    pub status_message: String,
+}
+
+/// Esito dell'invio di un messaggio rapido (con guardrail di conferma).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SendMessageResult {
+    pub ok: bool,
+    pub requires_confirmation: bool,
+    pub channel: String,
+    pub recipient: String,
+    pub preview_text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
+    pub message: String,
+}

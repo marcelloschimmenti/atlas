@@ -35,8 +35,12 @@ import type {
   LaunchAppResponse,
   LocalFileReadResult,
   LocalFileSearchResult,
+  MeetingExportResult,
+  MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MessagingContact,
+  MessagingState,
   NotifichePayload,
   NotificationFilterConfig,
   PendingAction,
@@ -47,6 +51,8 @@ import type {
   RoutineRunResult,
   RoutinesFocusOverview,
   ScreenshotResult,
+  SemanticQueryResult,
+  SendMessageResult,
   SmartHomeCommandResult,
   SmartHomeConfig,
   SmartHomeConfigPatch,
@@ -868,6 +874,101 @@ export class VegaTransport implements AtlasTransport {
     config: NotificationFilterConfig,
   ): Promise<NotificationFilterConfig> {
     return config;
+  }
+
+  async querySemanticMemory(query: string): Promise<SemanticQueryResult> {
+    return {
+      ok: false,
+      query,
+      hits: [],
+      sources_scanned: [],
+      synthesized_answer: "",
+      used_ai: false,
+      message: "Memoria semantica trasversale non disponibile su runtime TV.",
+    };
+  }
+
+  async listMeetings(): Promise<MeetingRecord[]> {
+    return [];
+  }
+
+  async analyzeMeetingTranscript(title: string, transcript: string): Promise<MeetingRecord> {
+    return {
+      id: "vega-unsupported",
+      title,
+      created_at: "",
+      duration_sec: 0,
+      transcript,
+      summary: "Riunioni non disponibili su runtime TV.",
+      decisions: [],
+      action_items: [],
+    };
+  }
+
+  async deleteMeeting(): Promise<MeetingRecord[]> {
+    return [];
+  }
+
+  async exportMeetingAction(
+    meetingId: string,
+    actionId: string,
+    target: "note" | "workspace_task",
+  ): Promise<MeetingExportResult> {
+    return {
+      ok: false,
+      meeting_id: meetingId,
+      action_id: actionId,
+      target,
+      message: "Esportazione non disponibile su runtime TV.",
+    };
+  }
+
+  async getMessagingState(): Promise<MessagingState> {
+    return {
+      config: {
+        telegram_enabled: false,
+        telegram_token_saved: false,
+        telegram_default_chat_id: "",
+        whatsapp_default_country_code: "+39",
+        require_confirm_send: true,
+      },
+      contacts: [],
+      inbox: [],
+      last_sync: null,
+      status_message: "Messaggistica non attiva su runtime TV.",
+    };
+  }
+
+  async saveMessagingConfig(): Promise<MessagingState> {
+    return this.getMessagingState();
+  }
+
+  async upsertMessagingContact(): Promise<MessagingContact[]> {
+    return [];
+  }
+
+  async deleteMessagingContact(): Promise<MessagingContact[]> {
+    return [];
+  }
+
+  async syncTelegramInbox(): Promise<MessagingState> {
+    return this.getMessagingState();
+  }
+
+  async sendQuickMessage(
+    channel: "telegram" | "whatsapp",
+    recipient: string,
+    text: string,
+  ): Promise<SendMessageResult> {
+    return {
+      ok: false,
+      requires_confirmation: false,
+      channel,
+      recipient,
+      preview_text: text,
+      external_url: null,
+      message: "Messaggistica non attiva su runtime TV.",
+    };
   }
 
   async restartServer(): Promise<void> {

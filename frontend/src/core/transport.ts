@@ -35,8 +35,13 @@ import type {
   LaunchAppResponse,
   LocalFileReadResult,
   LocalFileSearchResult,
+  MeetingExportResult,
+  MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MessagingConfigPatch,
+  MessagingContact,
+  MessagingState,
   NotifichePayload,
   NotificationFilterConfig,
   PendingAction,
@@ -47,6 +52,8 @@ import type {
   RoutineRunResult,
   RoutinesFocusOverview,
   ScreenshotResult,
+  SemanticQueryResult,
+  SendMessageResult,
   SmartHomeCommandResult,
   SmartHomeConfig,
   SmartHomeConfigPatch,
@@ -250,6 +257,35 @@ export interface AtlasTransport {
   ): Promise<FocusSessionState>;
   stopFocusSession(completed: boolean): Promise<FocusSessionState>;
   saveNotificationFilter(config: NotificationFilterConfig): Promise<NotificationFilterConfig>;
+  querySemanticMemory(
+    query: string,
+    includeWorkspace?: boolean,
+    useAi?: boolean,
+  ): Promise<SemanticQueryResult>;
+  listMeetings(): Promise<MeetingRecord[]>;
+  analyzeMeetingTranscript(
+    title: string,
+    transcript: string,
+    durationSec?: number,
+    useAi?: boolean,
+  ): Promise<MeetingRecord>;
+  deleteMeeting(id: string): Promise<MeetingRecord[]>;
+  exportMeetingAction(
+    meetingId: string,
+    actionId: string,
+    target: "note" | "workspace_task",
+  ): Promise<MeetingExportResult>;
+  getMessagingState(): Promise<MessagingState>;
+  saveMessagingConfig(patch: MessagingConfigPatch): Promise<MessagingState>;
+  upsertMessagingContact(contact: MessagingContact): Promise<MessagingContact[]>;
+  deleteMessagingContact(id: string): Promise<MessagingContact[]>;
+  syncTelegramInbox(): Promise<MessagingState>;
+  sendQuickMessage(
+    channel: "telegram" | "whatsapp",
+    recipient: string,
+    text: string,
+    confirmed: boolean,
+  ): Promise<SendMessageResult>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   restartServer(): Promise<void>;
   shutdownServer(): Promise<void>;

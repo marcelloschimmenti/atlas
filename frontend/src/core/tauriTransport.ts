@@ -37,8 +37,13 @@ import type {
   LaunchAppResponse,
   LocalFileReadResult,
   LocalFileSearchResult,
+  MeetingExportResult,
+  MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MessagingConfigPatch,
+  MessagingContact,
+  MessagingState,
   NotifichePayload,
   NotificationFilterConfig,
   PendingAction,
@@ -49,6 +54,8 @@ import type {
   RoutineRunResult,
   RoutinesFocusOverview,
   ScreenshotResult,
+  SemanticQueryResult,
+  SendMessageResult,
   SmartHomeCommandResult,
   SmartHomeConfig,
   SmartHomeConfigPatch,
@@ -634,6 +641,73 @@ export class TauriTransport implements AtlasTransport {
     config: NotificationFilterConfig,
   ): Promise<NotificationFilterConfig> {
     return invoke("save_notification_filter", { config });
+  }
+
+  async querySemanticMemory(
+    query: string,
+    includeWorkspace = false,
+    useAi = true,
+  ): Promise<SemanticQueryResult> {
+    return invoke("query_semantic_memory", { query, includeWorkspace, useAi });
+  }
+
+  async listMeetings(): Promise<MeetingRecord[]> {
+    return invoke("list_meetings");
+  }
+
+  async analyzeMeetingTranscript(
+    title: string,
+    transcript: string,
+    durationSec = 0,
+    useAi = true,
+  ): Promise<MeetingRecord> {
+    return invoke("analyze_meeting_transcript", {
+      title,
+      transcript,
+      durationSec,
+      useAi,
+    });
+  }
+
+  async deleteMeeting(id: string): Promise<MeetingRecord[]> {
+    return invoke("delete_meeting", { id });
+  }
+
+  async exportMeetingAction(
+    meetingId: string,
+    actionId: string,
+    target: "note" | "workspace_task",
+  ): Promise<MeetingExportResult> {
+    return invoke("export_meeting_action", { meetingId, actionId, target });
+  }
+
+  async getMessagingState(): Promise<MessagingState> {
+    return invoke("get_messaging_state");
+  }
+
+  async saveMessagingConfig(patch: MessagingConfigPatch): Promise<MessagingState> {
+    return invoke("save_messaging_config", { patch });
+  }
+
+  async upsertMessagingContact(contact: MessagingContact): Promise<MessagingContact[]> {
+    return invoke("upsert_messaging_contact", { contact });
+  }
+
+  async deleteMessagingContact(id: string): Promise<MessagingContact[]> {
+    return invoke("delete_messaging_contact", { id });
+  }
+
+  async syncTelegramInbox(): Promise<MessagingState> {
+    return invoke("sync_telegram_inbox");
+  }
+
+  async sendQuickMessage(
+    channel: "telegram" | "whatsapp",
+    recipient: string,
+    text: string,
+    confirmed: boolean,
+  ): Promise<SendMessageResult> {
+    return invoke("send_quick_message", { channel, recipient, text, confirmed });
   }
 
   async sendNativeNotification(title: string, body: string): Promise<boolean> {
