@@ -10,16 +10,30 @@
 - Integrazione con la messaggistica istantanea, come WhatsApp o Telegram, per consentire ad ATLAS di leggere e inviare risposte rapide.
 - Aggiunta di routine automatiche basate su orari o posizione.
 - Possibilità di analizzare documenti cartacei o oggetti tramite la webcam del PC o la fotocamera dello smartphone
+- Routine automatiche contestuali configurabili con apposito pannello di gestione che consentano di segiure una o più azioni in modo automatico al verificarsi di determinati eventi o condizioni (es. "Modalità Lavoro" che con un solo comando apre le app che più utilizzate, silenzi le notifiche e prepari l'ambiente)
+- Gestione intelligente degli appunti che permetta di riassumere, tradurre o estrarre dati al volo da qualsiasi testo o codice che si è appena copiato
+- Aggiunta di una modalità di ascolto continuo con parola di attivazione
+- Monitoraggio di script locali o repository Git
+- Analisi visiva contestuale dello schermo: lettura al volo di messaggi d'errore nel codice o tabelle complesse e proposizione di soluzioni
+- Memoria semantica trasversale capace di incrociare email, file locali e appunti per rispondere a domande articolate sui progetti
+- Modalità "Focus" con timer intelligenti e report settimanali sulle abitudini
+- Automazione intelligente del browser: compilazione moduli ripetitivi, monitoraggio pagine web specifiche con avviso quando cambia qualcosa di importante
+- Trascrizione e sintesi automatica di note vocali o riunioni, con estrazione diretta dei punti d'azione verso le liste attività
+- Modulo di manutenzione proattiva del PC con segnalazione file duplicati o pesanti in cartelle poste sotto monitoraggio e suggerimenti di ottimizzazione e pulizia
+- Sistema di notifiche intelligenti e filtrate: intercettazione di avvisi in arrivo con eventuale filtraggio solo per quelli davvero urgenti e raggruppamento del resto in un comodo riepilogo
+- Integrazione monitoraggio rete e sicurezza locale, per avvisare se un processo consuma troppa banda o risorse o se la VPN si disconnette all'improvviso durante il lavoro
+- Generatore rapido di snippet e template personalizzati per creare al volo email ricorrenti, documenti o blocchi di codice semplicemente dettando poche parole chiave
 
 # 2. Miglioramenti e modifiche
 
 - [x] (Completato in `v3.8.0` — Fase 6) Scheduling della sincronizzazione automatica periodica sui cloud connessi _(frequenza configurabile, backup giornaliero, pausa batteria scarica, background/tray, sync multi-provider su `"auto"` e storico ultimi 10 sync)_
 - Aumentare la fluidità dell'App su dispositivi mobili: funziona bene ma si potrebbe migliorare l'esperienza rendendo l'interfaccia un po' più reattiva e meno "scattosa" specialmente nella visualizzazione delle modali più o meno complesse
-- Il bnner relativo al brefing del giorno posizionato in alto nel widget chat risulta troppo invadente sopratutto su mobile dove occupa una porzione considerevole dell'area visibile. Potrebbe esere traasformto in una notitifica pop-up che scompare dopo qualche secondo o che può essere chiusa con un click che apre la modale del briefing. Quando si chiude la modale la notifica del briefing può rimanere visibile nell'apposito menu da dedicargli.
+- Il banner relativo al brefing del giorno posizionato in alto nel widget chat risulta troppo invadente sopratutto su mobile dove occupa una porzione considerevole dell'area visibile. Potrebbe esere traasformto in una notitifica pop-up che scompare dopo qualche secondo o che può essere chiusa con un click che apre la modale del briefing. Quando si chiude la modale la notifica del briefing può rimanere visibile nell'apposito menu da dedicargli.
 - Il banner relativo al "Continua da..." un altro dispsitivo posizionato in alto nel widget chat risulta troppo invadente e in ogni caso non c'è, secondo me necessità di intervento da parte dell'utente: allienamento, sincronizzaizone, ripresa e continuità delle attività devono avvenire automaticamente ed in modo assolutamente trasparente per l'utente.
 - Le opzioni "Riavvia server" e "Spegni ATLAS" devono essere rimosse dal toast menu perché non sono più necessarie: ATLAS dovrà essere spento tramite l'opzione "Esci ds ATLAS" già presente nel menu contestuale accessibile dall'icona di ATLAS presente nel System Tray. Valuteremo in seguito se inserire nel menu constestuale del System Yray anche l'opzione di riavvio del server
 - Il menu "Sistema" e la relativa modale "Sistema & Dispositivo" devono essere rinominati in "Info"
-- Nll menu dei widget deve essere creata una nuova Opzione "sistema" che apre un sottomenu contenente l'opzione "Info" (ex menu Sistema già rinominato) e tutte le opzioni presenti nel toast menu. A questo punto il toast menu dovrebbe essere rimasto vuoto e può essere eliminato
+- Nella modale "Info" i grafici a barre orizzontali di utilizzo della CPU e RAM devono essere uniformati alla visualizzazione a caselle come Disco e Batteria: utilizza una visualizzazione a lancette (tipo tachimentro) per rappresentare l'utilizzo di CPU, RAM, Disco e Batteria.
+- Nell menu dei widget deve essere creata una nuova Opzione "sistema" che apre un sottomenu contenente l'opzione "Info" (ex menu Sistema già rinominato) e tutte le opzioni presenti nel toast menu. A questo punto il toast menu dovrebbe essere rimasto vuoto e può essere eliminato
 - La modale "Workspace & Account" deve essere rinominata in "Workspace" esttamente come la voce di menu che la richiama
 - Il menu "Casa & Domotica" e la relativa modale richiamata devono essere rinominati in "Domotica"
 - Il menu "Memoria & Backup" e la relativa modale richiamata devono essere rinominati in "Backup"
