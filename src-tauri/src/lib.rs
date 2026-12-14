@@ -1354,6 +1354,117 @@ fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
     }
 }
 
+#[tauri::command]
+async fn analyze_image(
+    state: State<'_, AppState>,
+    image_b64: String,
+    mime_type: String,
+    mode: Option<String>,
+    prompt: Option<String>,
+    save_as_note: Option<bool>,
+) -> Result<atlas_core::types::ImageAnalysisResult, String> {
+    Ok(state
+        .core
+        .analyze_image(
+            &image_b64,
+            &mime_type,
+            mode.as_deref().unwrap_or("general"),
+            prompt.as_deref(),
+            save_as_note.unwrap_or(false),
+        )
+        .await)
+}
+
+#[tauri::command]
+async fn analyze_screen_context(
+    state: State<'_, AppState>,
+    mode: Option<String>,
+    prompt: Option<String>,
+    save_as_note: Option<bool>,
+) -> Result<atlas_core::types::ImageAnalysisResult, String> {
+    Ok(state
+        .core
+        .analyze_screen_context(
+            mode.as_deref().unwrap_or("error_debug"),
+            prompt.as_deref(),
+            save_as_note.unwrap_or(false),
+        )
+        .await)
+}
+
+#[tauri::command]
+fn read_clipboard(state: State<'_, AppState>) -> Result<atlas_core::types::ClipboardTextResult, String> {
+    Ok(state.core.read_clipboard())
+}
+
+#[tauri::command]
+async fn process_clipboard(
+    state: State<'_, AppState>,
+    text: String,
+    action: String,
+    custom_prompt: Option<String>,
+    save_as_note: Option<bool>,
+) -> Result<atlas_core::types::ClipboardProcessResult, String> {
+    Ok(state
+        .core
+        .process_clipboard(
+            &text,
+            &action,
+            custom_prompt.as_deref(),
+            save_as_note.unwrap_or(false),
+        )
+        .await)
+}
+
+#[tauri::command]
+fn list_snippets(
+    state: State<'_, AppState>,
+) -> Result<Vec<atlas_core::types::SnippetTemplate>, String> {
+    Ok(state.core.list_snippets())
+}
+
+#[tauri::command]
+fn upsert_snippet(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    title: String,
+    category: String,
+    trigger: String,
+    body: String,
+) -> Result<Vec<atlas_core::types::SnippetTemplate>, String> {
+    state
+        .core
+        .upsert_snippet(id.as_deref(), &title, &category, &trigger, &body)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_snippet(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::SnippetTemplate>, String> {
+    state.core.delete_snippet(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn generate_snippet(
+    state: State<'_, AppState>,
+    template_id: String,
+    notes: String,
+    subject: Option<String>,
+    use_ai: Option<bool>,
+) -> Result<atlas_core::types::SnippetGenerateResult, String> {
+    Ok(state
+        .core
+        .generate_snippet(
+            &template_id,
+            &notes,
+            subject.as_deref(),
+            use_ai.unwrap_or(false),
+        )
+        .await)
+}
+
 // ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
@@ -1503,6 +1614,14 @@ pub fn run() {
             set_global_shortcut,
             get_autostart_status,
             set_autostart,
+            analyze_image,
+            analyze_screen_context,
+            read_clipboard,
+            process_clipboard,
+            list_snippets,
+            upsert_snippet,
+            delete_snippet,
+            generate_snippet,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

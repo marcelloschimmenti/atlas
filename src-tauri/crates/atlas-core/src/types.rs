@@ -1172,3 +1172,72 @@ pub struct SmartHomeCommandResult {
     pub device: Option<SmartHomeDevice>,
     pub executed_steps: usize,
 }
+
+// ============================================================================
+// 12. Tipi Produttività, Visione Webcam/Schermo, Clipboard & Snippet (Fase 11)
+// ============================================================================
+
+/// Esito dell'analisi visiva di un fotogramma webcam, immagine caricata o contesto schermo.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ImageAnalysisResult {
+    pub ok: bool,
+    pub mode: String,
+    pub mime_type: String,
+    pub analysis: String,
+    pub saved_as_note: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot_preview: Option<String>,
+    pub message: String,
+}
+
+/// Esito della lettura nativa degli appunti di sistema (clipboard).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ClipboardTextResult {
+    pub ok: bool,
+    pub supported: bool,
+    pub text: String,
+    pub chars: usize,
+    pub message: String,
+}
+
+/// Esito dell'elaborazione rapida del testo negli appunti (riassunto, traduzione, correzione, codice).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ClipboardProcessResult {
+    pub ok: bool,
+    pub action: String,
+    pub source_chars: usize,
+    pub output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_note_id: Option<u64>,
+    pub message: String,
+}
+
+/// Modello o snippet di risposta riutilizzabile salvato in SQLite.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SnippetTemplate {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub trigger: String,
+    pub body: String,
+    pub is_builtin: bool,
+    pub updated_at: String,
+}
+
+/// Risultato della compilazione (deterministica o con rifinitura AI) di uno snippet/template.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SnippetGenerateResult {
+    pub ok: bool,
+    pub template_id: String,
+    pub template_title: String,
+    pub rendered: String,
+    pub used_ai: bool,
+    pub message: String,
+}

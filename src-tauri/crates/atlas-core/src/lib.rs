@@ -9,6 +9,7 @@ pub mod device_control;
 pub mod models;
 pub mod notifications;
 pub mod proactive;
+pub mod productivity;
 pub mod smarthome;
 pub mod storage;
 pub mod system;
@@ -23,6 +24,7 @@ use crate::device_control::DeviceControlService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
+use crate::productivity::{sanitize_image_base64, truncate_chars, ProductivityService};
 use crate::smarthome::SmartHomeService;
 use crate::storage::{
     chiave_valida, normalize_voice_id, ottieni_voci_disponibili, valida_nodo_meteo, MemoriaStore,
@@ -30,18 +32,19 @@ use crate::storage::{
 use crate::system::SistemaService;
 use crate::types::{
     AtlasResult, AutoSyncResponse, BackupExportResponse, BackupImportResponse, CarCardItem,
-    CarCardsPayload, CatalogoModelliAi, CloudDocumentReadResult, CloudDocumentSearchResult,
-    CloudSyncActionResponse, CloudSyncStatus, ContinuityState,
-    DeleteChatResponse, DeviceContextOverride, DeviceControlResult, DeviceControlState,
-    DeviceProfile, FattoMemoria, GoogleAuthStartResponse, HandoffActionResponse,
-    ImpostazioniComplete, ImpostazioniRisolte, LaunchAppResponse, LocalFileReadResult,
-    LocalFileSearchResult, MemoriaPayload, MemorySearchResult, NewChatResponse, NotifichePayload,
-    OpenSavedChatResponse, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
-    ProactiveState, ProvidersFlag, QuickAskResponse, SavedChatsResponse, ScreenshotResult,
-    SelectVoiceResponse, SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch,
-    SmartHomeDevice, SmartHomeScene, SmartHomeState, StorageStatus, StreamEvent, SystemStats,
-    VoicesPayload, WeatherData, WeatherSuggestion, WorkspaceActionResult, WorkspaceOverview,
-    DEFAULT_GEMINI_MODEL,
+    CarCardsPayload, CatalogoModelliAi, ClipboardProcessResult, ClipboardTextResult,
+    CloudDocumentReadResult, CloudDocumentSearchResult, CloudSyncActionResponse, CloudSyncStatus,
+    ContinuityState, DeleteChatResponse, DeviceContextOverride, DeviceControlResult,
+    DeviceControlState, DeviceProfile, FattoMemoria, GoogleAuthStartResponse,
+    HandoffActionResponse, ImageAnalysisResult, ImpostazioniComplete, ImpostazioniRisolte,
+    LaunchAppResponse, LocalFileReadResult, LocalFileSearchResult, MemoriaPayload,
+    MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, PendingAction,
+    ProactiveEvaluateResponse, ProactivePreferences, ProactiveState, ProvidersFlag,
+    QuickAskResponse, SavedChatsResponse, ScreenshotResult, SelectVoiceResponse,
+    SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice,
+    SmartHomeScene, SmartHomeState, SnippetGenerateResult, SnippetTemplate, StorageStatus,
+    StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion,
+    WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -64,6 +67,7 @@ pub struct AtlasCore {
     cloud_sync: CloudSyncService,
     workspace: WorkspaceService,
     proactive: ProactiveService,
+    productivity: ProductivityService,
     smarthome: SmartHomeService,
 }
 
@@ -86,6 +90,7 @@ impl AtlasCore {
             smarthome: SmartHomeService::new(client.clone()),
             workspace: WorkspaceService::new(client),
             proactive: ProactiveService::new(),
+            productivity: ProductivityService::new(),
         }
     }
 
@@ -963,6 +968,353 @@ impl AtlasCore {
             cards,
         }
     }
+
+    // ------------------------------------------------------------------------
+    // Produttività: Visione Webcam/Schermo, Clipboard Intelligente & Snippet
+    // ------------------------------------------------------------------------
+
+    async fn run_vision_analysis(
+        &self,
+        raw_b64: &str,
+        fallback_mime: &str,
+        mode: &str,
+        prompt: Option<&str>,
+        save_as_note: bool,
+        screenshot_preview: Option<String>,
+    ) -> ImageAnalysisResult {
+        let (clean_b64, mime_type) = sanitize_image_base64(raw_b64, fallback_mime);
+        let clean_mode = if mode.trim().is_empty() {
+            "general".to_string()
+        } else {
+            mode.trim().to_string()
+        };
+
+        if clean_b64.is_empty() {
+            return ImageAnalysisResult {
+                ok: false,
+                mode: clean_mode,
+                mime_type,
+                analysis: String::new(),
+                saved_as_note: false,
+                note_id: None,
+                screenshot_preview,
+                message: "Nessuna immagine valida ricevuta per l'analisi.".to_string(),
+            };
+        }
+
+        if !self.store.has_any_provider_key() {
+            return ImageAnalysisResult {
+                ok: false,
+                mode: clean_mode,
+                mime_type,
+                analysis: String::new(),
+                saved_as_note: false,
+                note_id: None,
+                screenshot_preview,
+                message: "Configura almeno una API Key Vision in ☰ → Chiavi AI.".to_string(),
+            };
+        }
+
+        let full_prompt = self.productivity.vision_prompt_for_mode(&clean_mode, prompt);
+        match self
+            .ai
+            .analizza_immagine(
+                &self.store,
+                &self.modelli,
+                &self.notifiche,
+                &clean_b64,
+                &mime_type,
+                &full_prompt,
+            )
+            .await
+        {
+            Ok(analysis) => {
+                let mut note_id = None;
+                let mut saved = false;
+                if save_as_note && !analysis.trim().is_empty() {
+                    let snippet = truncate_chars(analysis.trim(), 900);
+                    let fact = self
+                        .store
+                        .aggiungi_fatto(&format!("[Visione {clean_mode}] {snippet}"));
+                    note_id = Some(fact.id);
+                    saved = true;
+                }
+                ImageAnalysisResult {
+                    ok: true,
+                    mode: clean_mode,
+                    mime_type,
+                    analysis,
+                    saved_as_note: saved,
+                    note_id,
+                    screenshot_preview,
+                    message: "Analisi visiva completata.".to_string(),
+                }
+            }
+            Err(e) => ImageAnalysisResult {
+                ok: false,
+                mode: clean_mode,
+                mime_type,
+                analysis: String::new(),
+                saved_as_note: false,
+                note_id: None,
+                screenshot_preview,
+                message: format!("Analisi visiva non riuscita: {e}"),
+            },
+        }
+    }
+
+    /** Analizza un fotogramma webcam o un'immagine base64 tramite il provider AI Vision attivo. */
+    pub async fn analyze_image(
+        &self,
+        image_b64: &str,
+        mime_type: &str,
+        mode: &str,
+        prompt: Option<&str>,
+        save_as_note: bool,
+    ) -> ImageAnalysisResult {
+        self.run_vision_analysis(image_b64, mime_type, mode, prompt, save_as_note, None)
+            .await
+    }
+
+    /** Cattura lo schermo corrente e lo analizza con modalità OCR, debug errori o estrazione tabelle. */
+    pub async fn analyze_screen_context(
+        &self,
+        mode: &str,
+        prompt: Option<&str>,
+        save_as_note: bool,
+    ) -> ImageAnalysisResult {
+        match self.device_control.capture_screenshot(&self.store) {
+            Ok((shot, Some(b64))) => {
+                self.run_vision_analysis(
+                    &b64,
+                    "image/png",
+                    mode,
+                    prompt,
+                    save_as_note,
+                    shot.data_url_preview,
+                )
+                .await
+            }
+            Ok((shot, None)) => ImageAnalysisResult {
+                ok: false,
+                mode: mode.trim().to_string(),
+                mime_type: "image/png".to_string(),
+                analysis: String::new(),
+                saved_as_note: false,
+                note_id: None,
+                screenshot_preview: shot.data_url_preview,
+                message: shot.message,
+            },
+            Err(e) => ImageAnalysisResult {
+                ok: false,
+                mode: mode.trim().to_string(),
+                mime_type: "image/png".to_string(),
+                analysis: String::new(),
+                saved_as_note: false,
+                note_id: None,
+                screenshot_preview: None,
+                message: format!("Cattura schermo non riuscita: {e}"),
+            },
+        }
+    }
+
+    /** Legge in modo sicuro il testo attualmente presente negli appunti di sistema. */
+    pub fn read_clipboard(&self) -> ClipboardTextResult {
+        self.productivity.read_system_clipboard()
+    }
+
+    /** Elabora il testo copiato (riassunto, traduzione, correzione, codice) o lo salva come appunto. */
+    pub async fn process_clipboard(
+        &self,
+        text: &str,
+        action: &str,
+        custom_prompt: Option<&str>,
+        save_as_note: bool,
+    ) -> ClipboardProcessResult {
+        let trimmed = text.trim();
+        let clean_action = if action.trim().is_empty() {
+            "summarize".to_string()
+        } else {
+            action.trim().to_lowercase()
+        };
+        let source_chars = trimmed.chars().count();
+        if trimmed.is_empty() {
+            return ClipboardProcessResult {
+                ok: false,
+                action: clean_action,
+                source_chars: 0,
+                output: String::new(),
+                saved_note_id: None,
+                message: "Inserisci o leggi un testo dagli appunti prima di elaborarlo.".to_string(),
+            };
+        }
+
+        if clean_action == "save_note" {
+            let clipped = truncate_chars(trimmed, 1200);
+            let fact = self.store.aggiungi_fatto(&format!("[Appunti] {clipped}"));
+            return ClipboardProcessResult {
+                ok: true,
+                action: clean_action,
+                source_chars,
+                output: clipped,
+                saved_note_id: Some(fact.id),
+                message: "Testo salvato direttamente negli appunti ATLAS.".to_string(),
+            };
+        }
+
+        if !self.store.has_any_provider_key() {
+            return ClipboardProcessResult {
+                ok: false,
+                action: clean_action,
+                source_chars,
+                output: String::new(),
+                saved_note_id: None,
+                message: "Configura almeno una API Key in ☰ → Chiavi AI per elaborare gli appunti."
+                    .to_string(),
+            };
+        }
+
+        let prompt = self
+            .productivity
+            .build_clipboard_prompt(trimmed, &clean_action, custom_prompt);
+        match self
+            .ai
+            .completa_prompt_breve(
+                &self.store,
+                &self.modelli,
+                &self.notifiche,
+                "Sei ATLAS, assistente di produttività personale. Esegui in modo preciso e conciso l'operazione richiesta sugli appunti.",
+                &prompt,
+            )
+            .await
+        {
+            Ok(output) => {
+                let mut saved_note_id = None;
+                if save_as_note && !output.trim().is_empty() {
+                    let fact = self.store.aggiungi_fatto(&format!(
+                        "[Clipboard {clean_action}] {}",
+                        truncate_chars(output.trim(), 900)
+                    ));
+                    saved_note_id = Some(fact.id);
+                }
+                ClipboardProcessResult {
+                    ok: true,
+                    action: clean_action,
+                    source_chars,
+                    output,
+                    saved_note_id,
+                    message: "Appunti elaborati con successo.".to_string(),
+                }
+            }
+            Err(e) => ClipboardProcessResult {
+                ok: false,
+                action: clean_action,
+                source_chars,
+                output: String::new(),
+                saved_note_id: None,
+                message: format!("Elaborazione appunti fallita: {e}"),
+            },
+        }
+    }
+
+    /** Elenca tutti gli snippet e template riutilizzabili salvati in SQLite. */
+    pub fn list_snippets(&self) -> Vec<SnippetTemplate> {
+        self.productivity.list_snippets(&self.store)
+    }
+
+    /** Crea o aggiorna uno snippet personalizzato nel catalogo locale. */
+    pub fn upsert_snippet(
+        &self,
+        id: Option<&str>,
+        title: &str,
+        category: &str,
+        trigger: &str,
+        body: &str,
+    ) -> AtlasResult<Vec<SnippetTemplate>> {
+        self.productivity
+            .upsert_snippet(&self.store, id, title, category, trigger, body)
+    }
+
+    /** Rimuove uno snippet dal catalogo locale per ID. */
+    pub fn delete_snippet(&self, id: &str) -> AtlasResult<Vec<SnippetTemplate>> {
+        self.productivity.delete_snippet(&self.store, id)
+    }
+
+    /** Compila un template tramite segnaposto deterministici e, se richiesto, lo rifinisce con l'AI. */
+    pub async fn generate_snippet(
+        &self,
+        template_id_or_trigger: &str,
+        notes: &str,
+        subject: Option<&str>,
+        use_ai: bool,
+    ) -> SnippetGenerateResult {
+        let Some(tpl) = self
+            .productivity
+            .find_snippet(&self.store, template_id_or_trigger)
+        else {
+            return SnippetGenerateResult {
+                ok: false,
+                template_id: template_id_or_trigger.to_string(),
+                template_title: String::new(),
+                rendered: String::new(),
+                used_ai: false,
+                message: "Template o keyword non trovati.".to_string(),
+            };
+        };
+
+        let deterministic = self
+            .productivity
+            .render_template_deterministic(&tpl, notes, subject);
+
+        if !use_ai || !self.store.has_any_provider_key() {
+            let msg = if use_ai {
+                "Nessuna API Key AI configurata: compilazione deterministica completata.".to_string()
+            } else {
+                "Snippet compilato istantaneamente.".to_string()
+            };
+            return SnippetGenerateResult {
+                ok: true,
+                template_id: tpl.id,
+                template_title: tpl.title,
+                rendered: deterministic,
+                used_ai: false,
+                message: msg,
+            };
+        }
+
+        let ai_prompt =
+            self.productivity
+                .build_snippet_ai_prompt(&tpl, notes, subject, &deterministic);
+        match self
+            .ai
+            .completa_prompt_breve(
+                &self.store,
+                &self.modelli,
+                &self.notifiche,
+                "Sei ATLAS: redigi risposte rapide, email e documenti tecnici chiari in italiano basandoti esclusivamente sui dati forniti.",
+                &ai_prompt,
+            )
+            .await
+        {
+            Ok(ai_text) => SnippetGenerateResult {
+                ok: true,
+                template_id: tpl.id,
+                template_title: tpl.title,
+                rendered: ai_text,
+                used_ai: true,
+                message: "Snippet generato e rifinito con l'AI.".to_string(),
+            },
+            Err(_) => SnippetGenerateResult {
+                ok: true,
+                template_id: tpl.id,
+                template_title: tpl.title,
+                rendered: deterministic,
+                used_ai: false,
+                message: "Provider AI non raggiungibile: usata la compilazione rapida locale."
+                    .to_string(),
+            },
+        }
+    }
 }
 
 // ============================================================================
@@ -1047,6 +1399,34 @@ mod tests {
         assert!(car.cards[0].id.starts_with("proactive-"));
         assert!(car.cards[0].titolo.contains("Pioggia prima di Riunione"));
         assert_eq!(car.cards[1].id, "car-briefing-oggi");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_productivity_facade_snippet_e_clipboard_offline() {
+        let dir = temp_core_dir();
+        let core = AtlasCore::new(&dir);
+
+        let snippets = core.list_snippets();
+        assert!(snippets.len() >= 5);
+
+        let gen = core
+            .generate_snippet("bug", "Crash avvio offline", Some("Sync SQLite"), false)
+            .await;
+        assert!(gen.ok);
+        assert!(!gen.used_ai);
+        assert!(gen.rendered.contains("Sync SQLite"));
+        assert!(gen.rendered.contains("Crash avvio offline"));
+
+        let clip = core
+            .process_clipboard("Ricorda di verificare la release domani", "save_note", None, true)
+            .await;
+        assert!(clip.ok);
+        assert!(clip.saved_note_id.is_some());
+
+        let img_empty = core.analyze_image("", "image/png", "ocr", None, false).await;
+        assert!(!img_empty.ok);
 
         let _ = fs::remove_dir_all(&dir);
     }

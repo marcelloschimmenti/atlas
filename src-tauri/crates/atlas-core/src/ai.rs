@@ -1510,6 +1510,36 @@ impl AiService {
         ))
     }
 
+    /** Esegue una generazione AI testuale breve e isolata senza alterare la cronologia chat attiva. */
+    pub async fn completa_prompt_breve(
+        &self,
+        store: &MemoriaStore,
+        modelli: &ModelliService,
+        notifiche: &Arc<RegistroNotifiche>,
+        system_prompt: &str,
+        user_prompt: &str,
+    ) -> AtlasResult<String> {
+        let mut acc = String::new();
+        self.stream_with_fallback(
+            store,
+            modelli,
+            notifiche,
+            system_prompt,
+            &[TurnoAi {
+                role: "user".to_string(),
+                text: user_prompt.to_string(),
+            }],
+            |delta| acc.push_str(delta),
+        )
+        .await?;
+        let trimmed = acc.trim().to_string();
+        if trimmed.is_empty() {
+            Err(AtlasError::Messaggio("Risposta AI vuota".to_string()))
+        } else {
+            Ok(trimmed)
+        }
+    }
+
     pub async fn riassumi_testo_breve(
         &self,
         store: &MemoriaStore,
@@ -1518,29 +1548,18 @@ impl AiService {
         nome_file: &str,
         contenuto: &str,
     ) -> AtlasResult<String> {
-        let mut acc = String::new();
         let prompt = format!(
             "Riassumi in italiano in 3-6 punti sintetici e chiari il contenuto del file locali '{nome_file}':\n\n{}",
             contenuto.chars().take(6000).collect::<String>()
         );
-        self.stream_with_fallback(
+        self.completa_prompt_breve(
             store,
             modelli,
             notifiche,
             "Sei ATLAS: riassumi file locali in italiano in modo preciso, diretto e leggibile senza inventare dati.",
-            &[TurnoAi {
-                role: "user".to_string(),
-                text: prompt,
-            }],
-            |delta| acc.push_str(delta),
+            &prompt,
         )
-        .await?;
-        let trimmed = acc.trim().to_string();
-        if trimmed.is_empty() {
-            Err(AtlasError::Messaggio("Riassunto vuoto".to_string()))
-        } else {
-            Ok(trimmed)
-        }
+        .await
     }
 
     /** Esegue la conversazione AI in streaming emettendo eventi `meta`, `delta` e `done`. */

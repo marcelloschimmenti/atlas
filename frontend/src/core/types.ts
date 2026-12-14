@@ -772,3 +772,66 @@ export interface SmartHomeCommandResult {
   device?: SmartHomeDevice | null;
   executed_steps: number;
 }
+
+// ============================================================================
+// 11. Tipi Produttività, Visione Webcam/Schermo, Clipboard & Snippet (Fase 11)
+// ============================================================================
+
+export type VisionAnalysisMode = "general" | "ocr" | "error_debug" | "table_extract" | "custom";
+
+export interface ImageAnalysisResult {
+  ok: boolean;
+  mode: string;
+  mime_type: string;
+  analysis: string;
+  saved_as_note: boolean;
+  note_id?: number | null;
+  screenshot_preview?: string | null;
+  message: string;
+}
+
+export interface ClipboardTextResult {
+  ok: boolean;
+  supported: boolean;
+  text: string;
+  chars: number;
+  message: string;
+}
+
+export type ClipboardActionKind =
+  | "summarize"
+  | "translate_it"
+  | "translate_en"
+  | "fix_grammar"
+  | "extract_actions"
+  | "explain_code"
+  | "save_note"
+  | "custom";
+
+export interface ClipboardProcessResult {
+  ok: boolean;
+  action: string;
+  source_chars: number;
+  output: string;
+  saved_note_id?: number | null;
+  message: string;
+}
+
+export interface SnippetTemplate {
+  id: string;
+  title: string;
+  category: string;
+  trigger: string;
+  body: string;
+  is_builtin: boolean;
+  updated_at: string;
+}
+
+export interface SnippetGenerateResult {
+  ok: boolean;
+  template_id: string;
+  template_title: string;
+  rendered: string;
+  used_ai: boolean;
+  message: string;
+}

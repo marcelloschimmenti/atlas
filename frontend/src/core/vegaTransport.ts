@@ -13,6 +13,9 @@ import type {
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  ClipboardActionKind,
+  ClipboardProcessResult,
+  ClipboardTextResult,
   CloudDocumentReadResult,
   CloudDocumentSearchResult,
   CloudSyncActionResponse,
@@ -26,6 +29,7 @@ import type {
   FonteWeb,
   GoogleAuthStartResponse,
   HandoffActionResponse,
+  ImageAnalysisResult,
   ImpostazioniComplete,
   LaunchAppResponse,
   LocalFileReadResult,
@@ -44,9 +48,12 @@ import type {
   SmartHomeDevice,
   SmartHomeScene,
   SmartHomeState,
+  SnippetGenerateResult,
+  SnippetTemplate,
   StorageStatus,
   StreamEvent,
   SystemStats,
+  VisionAnalysisMode,
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
@@ -673,6 +680,83 @@ export class VegaTransport implements AtlasTransport {
       message: "Controllo domotica non attivo su runtime TV.",
       device: null,
       executed_steps: 0,
+    };
+  }
+
+  async analyzeImage(
+    _imageB64: string,
+    mimeType: string,
+    mode: VisionAnalysisMode = "general",
+  ): Promise<ImageAnalysisResult> {
+    return {
+      ok: false,
+      mode,
+      mime_type: mimeType,
+      analysis: "",
+      saved_as_note: false,
+      note_id: null,
+      screenshot_preview: null,
+      message: "Analisi immagini e fotocamera non disponibile su runtime TV.",
+    };
+  }
+
+  async analyzeScreenContext(mode: VisionAnalysisMode = "error_debug"): Promise<ImageAnalysisResult> {
+    return {
+      ok: false,
+      mode,
+      mime_type: "image/png",
+      analysis: "",
+      saved_as_note: false,
+      note_id: null,
+      screenshot_preview: null,
+      message: "Analisi schermo non disponibile su runtime TV.",
+    };
+  }
+
+  async readClipboard(): Promise<ClipboardTextResult> {
+    return {
+      ok: false,
+      supported: false,
+      text: "",
+      chars: 0,
+      message: "Clipboard di sistema non disponibile su runtime TV.",
+    };
+  }
+
+  async processClipboard(
+    text: string,
+    action: ClipboardActionKind,
+  ): Promise<ClipboardProcessResult> {
+    return {
+      ok: false,
+      action,
+      source_chars: text.length,
+      output: "",
+      saved_note_id: null,
+      message: "Elaborazione appunti non disponibile su runtime TV.",
+    };
+  }
+
+  async listSnippets(): Promise<SnippetTemplate[]> {
+    return [];
+  }
+
+  async upsertSnippet(): Promise<SnippetTemplate[]> {
+    return [];
+  }
+
+  async deleteSnippet(): Promise<SnippetTemplate[]> {
+    return [];
+  }
+
+  async generateSnippet(templateId: string): Promise<SnippetGenerateResult> {
+    return {
+      ok: false,
+      template_id: templateId,
+      template_title: "",
+      rendered: "",
+      used_ai: false,
+      message: "Generatore snippet non attivo su runtime TV.",
     };
   }
 

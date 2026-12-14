@@ -8,8 +8,10 @@
 
 import { memo, useEffect, useRef, useState, type FormEvent } from "react";
 import type { FonteWeb, MessaggioChat } from "../../core/types";
+import type { WakeWordStatus } from "../../core/voiceWakeWord";
 import {
   IconBranch,
+  IconCamera,
   IconCheck,
   IconCopy,
   IconDownload,
@@ -48,6 +50,10 @@ export interface ChatPanelProps {
   onConfirmPendingAction?: (msgIndex: number) => Promise<void> | void;
   onCancelPendingAction?: (msgIndex: number) => void;
   autoSyncActive?: boolean;
+  wakeWordEnabled?: boolean;
+  wakeWordStatus?: WakeWordStatus;
+  onToggleWakeWord?: () => void;
+  onOpenStudioVision?: () => void;
   onVoiceStatus: (state: "idle" | "active", label: string) => void;
 }
 
@@ -141,6 +147,10 @@ export const ChatPanel = memo(function ChatPanel({
   onConfirmPendingAction,
   onCancelPendingAction,
   autoSyncActive = false,
+  wakeWordEnabled = false,
+  wakeWordStatus = "idle",
+  onToggleWakeWord,
+  onOpenStudioVision,
   onVoiceStatus,
 }: ChatPanelProps) {
   const [inputVal, setInputVal] = useState("");
@@ -245,6 +255,22 @@ export const ChatPanel = memo(function ChatPanel({
               >
                 E2EE
               </span>
+            )}
+            {onToggleWakeWord && (
+              <button
+                type="button"
+                className={`chat-wakeword-pill${wakeWordEnabled ? " active" : ""}`}
+                id="btn-wakeword-toggle"
+                title={
+                  wakeWordEnabled
+                    ? `Wake Word "Hey ATLAS" attiva (${wakeWordStatus}) — clicca per disattivare`
+                    : 'Attiva ascolto vocale continuo "Hey ATLAS"'
+                }
+                onClick={onToggleWakeWord}
+              >
+                <span className="wakeword-dot" aria-hidden="true" />
+                <span>{wakeWordEnabled ? "HEY ATLAS" : "VOCE AUTO"}</span>
+              </button>
             )}
           </span>
           <div className="chat-header-actions">
@@ -630,6 +656,17 @@ export const ChatPanel = memo(function ChatPanel({
             autoComplete="off"
             disabled={!aiControlsEnabled}
           />
+          {onOpenStudioVision && (
+            <button
+              type="button"
+              className="send-btn studio-inline-btn"
+              id="btn-studio-vision-inline"
+              title="Apri Studio (Fotocamera, Schermo OCR, Clipboard & Snippet)"
+              onClick={onOpenStudioVision}
+            >
+              <IconCamera />
+            </button>
+          )}
           <button
             type="button"
             className={`send-btn mic-inline${listening ? " listening" : ""}`}

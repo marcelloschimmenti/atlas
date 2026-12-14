@@ -12,6 +12,14 @@ import { dispatchNativeNotification } from "../core/nativeNotifications";
 import { pluginRegistry } from "../core/pluginRegistry";
 import { getTransport } from "../core/transport";
 import { applyTvMode, detectTvEnvironment, getSavedTvMode, installTvNavigation } from "../core/tvNavigation";
+import {
+  WAKEWORD_EVENT_NAME,
+  WakeWordEngine,
+  loadWakeWordConfig,
+  saveWakeWordConfig,
+  type WakeWordConfig,
+  type WakeWordStatus,
+} from "../core/voiceWakeWord";
 import type {
   CatalogoModelliAi,
   ContinuityState,
@@ -208,6 +216,12 @@ export function App() {
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const [orbLabel, setOrbLabel] = useState("Pronto!");
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [wakeWordCfg, setWakeWordCfg] = useState<WakeWordConfig>(() => loadWakeWordConfig());
+  const [wakeWordStatus, setWakeWordStatus] = useState<WakeWordStatus>("idle");
+  const wakeEngineRef = useRef<WakeWordEngine | null>(null);
+  const speakNextReplyRef = useRef(false);
+  const aiControlsEnabledRef = useRef(false);
+  aiControlsEnabledRef.current = aiControlsEnabled;
 
   // Stato Notifiche & Log
   const [serverNotifs, setServerNotifs] = useState<NotificaSistema[]>([]);
@@ -1159,11 +1173,16 @@ export function App() {
             setOrbLabel("Pronto!");
             scheduleAutoSyncPush();
             void loadProactiveState();
+            if (speakNextReplyRef.current && fullReply.trim()) {
+              speakNextReplyRef.current = false;
+              void speakText(fullReply);
+            }
           } else if (evt.type === "error") {
             throw new Error(evt.message || "Errore risposta AI");
           }
         });
       } catch (err) {
+        speakNextReplyRef.current = false;
         const msg = err instanceof Error ? err.message : "Errore di connessione con il server di ATLAS.";
         setMessages((prev) =>
           prev.map((m) =>
@@ -1178,8 +1197,67 @@ export function App() {
         setOrbLabel("Pronto!");
       }
     },
-    [aiControlsEnabled, isStreaming, weather, loadMemory, addClientNotification],
+    [aiControlsEnabled, isStreaming, weather, loadMemory, addClientNotification, speakText],
   );
+  const sendMessageRef = useRef(sendMessage);
+  sendMessageRef.current = sendMessage;
+
+  // Sincronizza configurazione Wake Word ed eventi aggiornamento memoria da modali/plugin
+  useEffect(() => {
+    const onWakeCfgChanged = (evt: Event) => {
+      const detail = (evt as CustomEvent<WakeWordConfig>).detail;
+      if (detail) setWakeWordCfg(detail);
+    };
+    const onMemoryUpdated = () => {
+      void loadMemory(false);
+    };
+    window.addEventListener(WAKEWORD_EVENT_NAME, onWakeCfgChanged);
+    window.addEventListener("atlas:memory-updated", onMemoryUpdated);
+    return () => {
+      window.removeEventListener(WAKEWORD_EVENT_NAME, onWakeCfgChanged);
+      window.removeEventListener("atlas:memory-updated", onMemoryUpdated);
+    };
+  }, [loadMemory]);
+
+  // Ciclo di vita motore Wake Word ("Hey ATLAS") con pausa automatica durante streaming/TTS
+  useEffect(() => {
+    const engine = new WakeWordEngine(wakeWordCfg, {
+      onWakeWord: (command) => {
+        if (!aiControlsEnabledRef.current) return;
+        if (command) {
+          speakNextReplyRef.current = wakeWordCfg.autoSpeakReply;
+          setOrbLabel("Comando vocale ricevuto...");
+          void sendMessageRef.current(command);
+        } else {
+          setOrbState("active");
+          setOrbLabel("Dimmi pure, ti ascolto...");
+          const inputEl = document.getElementById("chat-input") as HTMLInputElement | null;
+          inputEl?.focus();
+        }
+      },
+      onStatusChange: (status, errMsg) => {
+        setWakeWordStatus(status);
+        if (errMsg && (status === "blocked" || status === "unsupported")) {
+          addClientNotification("warning", "Wake Word", errMsg);
+        }
+      },
+    });
+    wakeEngineRef.current = engine;
+    if (wakeWordCfg.enabled) engine.start();
+    return () => {
+      engine.stop();
+      wakeEngineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    wakeEngineRef.current?.updateConfig(wakeWordCfg);
+  }, [wakeWordCfg]);
+
+  useEffect(() => {
+    wakeEngineRef.current?.setPaused(isStreaming || orbState === "active" || voicesOpen);
+  }, [isStreaming, orbState, voicesOpen]);
 
   const openSavedChatById = useCallback(async (chatId: string) => {
     const data = await getTransport().openSavedChat(chatId);
@@ -1464,6 +1542,13 @@ export function App() {
           }}
           onSpeakText={(t) => speakText(t)}
           autoSyncActive={Boolean(continuity?.auto_sync_ready)}
+          wakeWordEnabled={wakeWordCfg.enabled}
+          wakeWordStatus={wakeWordStatus}
+          onToggleWakeWord={() => {
+            const next = saveWakeWordConfig({ ...wakeWordCfg, enabled: !wakeWordCfg.enabled });
+            setWakeWordCfg(next);
+          }}
+          onOpenStudioVision={() => setActivePluginModal("studio")}
           onConfirmPendingAction={async (idx) => {
             const targetMsg = messages[idx];
             const action = targetMsg?.pending_action;

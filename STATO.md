@@ -376,6 +376,14 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
   - Sostituite le barre orizzontali CPU/RAM e i box Disco/Batteria con la griglia uniforme 2×2 di quadranti a lancetta `TelemetryGauge` SVG.
   - Applicato mount condizionale delle modali chiuse, `React.memo` sui pannelli principali, pausa animazioni orb dietro modali (`has-open-modal`), debounce ricerca file locali (`180ms`) e rimozione di `backdrop-filter` pesanti su mobile (`<= 1024px`).
 
+## 3.41 Fase 11 — Voce Hands-Free (Wake Word), Visione Webcam/Schermo, Clipboard Intelligente & Snippet (14/12/2026)
+- **Backend Produttività & Visione (`src-tauri/crates/atlas-core/src/{productivity.rs,types.rs,ai.rs,lib.rs}`, `src-tauri/src/lib.rs`):**
+  - Introdotto `ProductivityService` con `5` template seed in SQLite (`email_follow_up`, `bug_report`, `riunione_verbale`, `spiegazione_tecnica`, `risposta_rapida`), CRUD completo, match su `/trigger`, compilazione deterministica `{{note}}`/`{{data}}`/`{{ora}}`/`{{oggetto}}` e helper AI `completa_prompt_breve` che non altera la cronologia chat attiva.
+  - Esposti e registrati `8` comandi Tauri IPC (`analyze_image`, `analyze_screen_context`, `read_clipboard`, `process_clipboard`, `list_snippets`, `upsert_snippet`, `delete_snippet`, `generate_snippet`), lettore clipboard multipiattaforma (PowerShell/pbpaste/wl-paste/xclip/xsel + fallback mobile) e `3` nuovi unit test offline (totale suite Rust: `57` test — `55` in `atlas-core` + `2` in `atlas-ffi`).
+- **Motore Wake Word `"Hey ATLAS"` & Plugin `Studio` (`frontend/src/core/{voiceWakeWord.ts,types.ts,transport.ts,tauriTransport.ts,vegaTransport.ts}`, `frontend/src/ui/{App.tsx,icons.tsx,modals/VoicesModal.tsx,components/ChatPanel.tsx,plugins/productivityPlugin.tsx,plugins/index.ts}`, `static/style.css`):**
+  - Creato `WakeWordEngine` su Web Speech API con ascolto continuo, pausa automatica durante streaming/TTS, toggle rapido `HEY ATLAS` nella chat, lettura automatica della risposta e impostazioni dedicate in `VoicesModal`.
+  - Creato e registrato il plugin **Studio** (`Fotocamera & Schermo` con preview live/upload/OCR/debug errori/estrazione tabelle, `Appunti Rapidi` su clipboard e `Snippet & Template`) più shortcut fotocamera nella barra input chat.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -393,8 +401,8 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Nuova Roadmap Evolutiva (da `TODO.md`, 100% gratuita — Da implementare):**
   - **Fase 10 — Restyling HUD, Continuità Trasparente & Fluidità Mobile (Completata — `TODO.md §2`):**
     - Completati salvataggio automatico chat ogni `30s` e alla chiusura, auto-sync E2EE ad avvio e chiusura con continuità cross-device trasparente senza banner, eliminazione Topbar e toast menu `☰` con spostamento Notifiche/Widget negli angoli HUD + sottomenu `Sistema`, pop-up temporaneo `.briefing-toast` persistente nel menu Notifiche, rinominazioni (`Info`, `Workspace`, `Domotica`, `Backup`, `Attività`, workflow `Release ATLAS`), griglia 2×2 di tachimetri SVG in `Info` e ottimizzazioni fluidità mobile.
-  - **Fase 11 — Voce Hands-Free, Visione Live & Produttività Rapida:**
-    - Ascolto continuo e attivazione fluida a parola chiave (**Wake Word**) per interpellare ATLAS senza usare la tastiera; acquisizione e analisi AI di documenti cartacei/oggetti tramite **webcam del PC o fotocamera smartphone**; **analisi visiva contestuale dello schermo** (lettura errori di codice o tabelle complesse con proposta di soluzioni); **gestione intelligente degli appunti/clipboard** (riassunto, traduzione o estrazione dati al volo da testo/codice copiato); **generatore rapido di snippet e template** personalizzati da poche parole chiave dettate o digitate.
+  - **Fase 11 — Voce Hands-Free, Visione Live & Produttività Rapida (Completata):**
+    - Ascolto continuo e attivazione fluida a parola chiave (**Wake Word** `"Hey ATLAS"` con pausa automatica e auto-TTS), widget **Studio** con visione webcam/fotocamera/schermo (OCR, debug errori e tabelle), clipboard intelligente e generatore rapido di snippet/template salvati in SQLite.
   - **Fase 12 — Routine Contestuali, Modalità Focus & Notifiche Intelligenti:**
     - Pannello di gestione **routine automatiche contestuali** basate su orari, posizione (geofencing) o eventi/condizioni (es. *"Modalità Lavoro"* che apre le app più usate, silenzia notifiche e prepara l'ambiente); **Modalità "Focus"** con timer intelligenti e report settimanali sulle abitudini; **notifiche intelligenti e filtrate** (evidenza solo per avvisi urgenti e riepilogo raggruppato del resto).
   - **Fase 13 — Memoria Semantica Trasversale, Riunioni & Messaggistica:**
@@ -405,7 +413,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
 - **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.11.0`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
-  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `53` unit test Rust (`51` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
+  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `57` unit test Rust (`55` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
     - **Desktop Windows (Tauri 2):** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS) e `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX).
     - **Desktop Linux (Tauri 2):** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm` e `Atlas-Linux-vX.Y.Z-x86_64.AppImage`.

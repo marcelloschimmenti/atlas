@@ -16,6 +16,9 @@ import type {
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  ClipboardActionKind,
+  ClipboardProcessResult,
+  ClipboardTextResult,
   CloudDocumentReadResult,
   CloudDocumentSearchResult,
   CloudSyncActionResponse,
@@ -28,6 +31,7 @@ import type {
   FattoMemoria,
   GoogleAuthStartResponse,
   HandoffActionResponse,
+  ImageAnalysisResult,
   ImpostazioniComplete,
   LaunchAppResponse,
   LocalFileReadResult,
@@ -46,9 +50,12 @@ import type {
   SmartHomeDevice,
   SmartHomeScene,
   SmartHomeState,
+  SnippetGenerateResult,
+  SnippetTemplate,
   StorageStatus,
   StreamEvent,
   SystemStats,
+  VisionAnalysisMode,
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
@@ -492,6 +499,84 @@ export class TauriTransport implements AtlasTransport {
     confirmed = false,
   ): Promise<SmartHomeCommandResult> {
     return invoke("run_smarthome_scene", { sceneId, confirmed });
+  }
+
+  async analyzeImage(
+    imageB64: string,
+    mimeType: string,
+    mode: VisionAnalysisMode = "general",
+    prompt?: string,
+    saveAsNote = false,
+  ): Promise<ImageAnalysisResult> {
+    return invoke("analyze_image", {
+      imageB64,
+      mimeType,
+      mode,
+      prompt: prompt ?? null,
+      saveAsNote,
+    });
+  }
+
+  async analyzeScreenContext(
+    mode: VisionAnalysisMode = "error_debug",
+    prompt?: string,
+    saveAsNote = false,
+  ): Promise<ImageAnalysisResult> {
+    return invoke("analyze_screen_context", {
+      mode,
+      prompt: prompt ?? null,
+      saveAsNote,
+    });
+  }
+
+  async readClipboard(): Promise<ClipboardTextResult> {
+    return invoke("read_clipboard");
+  }
+
+  async processClipboard(
+    text: string,
+    action: ClipboardActionKind,
+    customPrompt?: string,
+    saveAsNote = false,
+  ): Promise<ClipboardProcessResult> {
+    return invoke("process_clipboard", {
+      text,
+      action,
+      customPrompt: customPrompt ?? null,
+      saveAsNote,
+    });
+  }
+
+  async listSnippets(): Promise<SnippetTemplate[]> {
+    return invoke("list_snippets");
+  }
+
+  async upsertSnippet(
+    id: string | null,
+    title: string,
+    category: string,
+    trigger: string,
+    body: string,
+  ): Promise<SnippetTemplate[]> {
+    return invoke("upsert_snippet", { id, title, category, trigger, body });
+  }
+
+  async deleteSnippet(id: string): Promise<SnippetTemplate[]> {
+    return invoke("delete_snippet", { id });
+  }
+
+  async generateSnippet(
+    templateId: string,
+    notes: string,
+    subject?: string,
+    useAi = false,
+  ): Promise<SnippetGenerateResult> {
+    return invoke("generate_snippet", {
+      templateId,
+      notes,
+      subject: subject ?? null,
+      useAi,
+    });
   }
 
   async sendNativeNotification(title: string, body: string): Promise<boolean> {

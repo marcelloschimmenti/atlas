@@ -8,6 +8,12 @@
 import { useEffect, useState } from "react";
 import { getTransport } from "../../core/transport";
 import type { VoiceItem } from "../../core/types";
+import {
+  isWakeWordSupported,
+  loadWakeWordConfig,
+  saveWakeWordConfig,
+  type WakeWordConfig,
+} from "../../core/voiceWakeWord";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconMic } from "../icons";
 
@@ -31,6 +37,12 @@ export function VoicesModal({ isOpen, onClose, onPreviewVoice }: VoicesModalProp
   const [error, setError] = useState("");
   const [voices, setVoices] = useState<VoiceItem[]>([]);
   const [current, setCurrent] = useState("");
+  const [wakeCfg, setWakeCfg] = useState<WakeWordConfig>(() => loadWakeWordConfig());
+  const wakeSupported = isWakeWordSupported();
+
+  const updateWakeCfg = (patch: Partial<WakeWordConfig>) => {
+    setWakeCfg((prev) => saveWakeWordConfig({ ...prev, ...patch }));
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -98,6 +110,43 @@ export function VoicesModal({ isOpen, onClose, onPreviewVoice }: VoicesModalProp
             );
           })}
       </ul>
+
+      <div className="wakeword-settings-box">
+        <div className="wakeword-settings-title">ATTIVAZIONE VOCALE CONTINUA (WAKE WORD)</div>
+        {!wakeSupported && (
+          <div className="wakeword-hint warn">
+            Web Speech API non rilevata su questa WebView: l&apos;ascolto automatico potrebbe non avviarsi.
+          </div>
+        )}
+        <label className="wakeword-toggle-row">
+          <input
+            type="checkbox"
+            checked={wakeCfg.enabled}
+            onChange={(e) => updateWakeCfg({ enabled: e.target.checked })}
+          />
+          <span>Attiva ascolto continuo (&quot;Hey ATLAS&quot;, pausa automatica mentre parla)</span>
+        </label>
+        <div className="wakeword-fields-row">
+          <label className="wakeword-field">
+            <span>Parola chiave</span>
+            <input
+              type="text"
+              className="studio-input"
+              value={wakeCfg.keyword}
+              placeholder="atlas"
+              onChange={(e) => updateWakeCfg({ keyword: e.target.value })}
+            />
+          </label>
+          <label className="wakeword-toggle-row">
+            <input
+              type="checkbox"
+              checked={wakeCfg.autoSpeakReply}
+              onChange={(e) => updateWakeCfg({ autoSpeakReply: e.target.checked })}
+            />
+            <span>Leggi automaticamente la risposta dopo comando vocale</span>
+          </label>
+        </div>
+      </div>
     </DraggableModal>
   );
 }

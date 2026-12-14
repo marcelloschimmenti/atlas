@@ -13,6 +13,9 @@ import type {
   BackupImportResponse,
   CatalogoModelliAi,
   ChatSalvataMeta,
+  ClipboardActionKind,
+  ClipboardProcessResult,
+  ClipboardTextResult,
   CloudDocumentReadResult,
   CloudDocumentSearchResult,
   CloudProviderId,
@@ -26,6 +29,7 @@ import type {
   FattoMemoria,
   GoogleAuthStartResponse,
   HandoffActionResponse,
+  ImageAnalysisResult,
   ImpostazioniComplete,
   LaunchAppResponse,
   LocalFileReadResult,
@@ -44,9 +48,12 @@ import type {
   SmartHomeDevice,
   SmartHomeScene,
   SmartHomeState,
+  SnippetGenerateResult,
+  SnippetTemplate,
   StorageStatus,
   StreamEvent,
   SystemStats,
+  VisionAnalysisMode,
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
@@ -187,6 +194,40 @@ export interface AtlasTransport {
     confirmed?: boolean,
   ): Promise<SmartHomeCommandResult>;
   runSmartHomeScene(sceneId: string, confirmed?: boolean): Promise<SmartHomeCommandResult>;
+  analyzeImage(
+    imageB64: string,
+    mimeType: string,
+    mode?: VisionAnalysisMode,
+    prompt?: string,
+    saveAsNote?: boolean,
+  ): Promise<ImageAnalysisResult>;
+  analyzeScreenContext(
+    mode?: VisionAnalysisMode,
+    prompt?: string,
+    saveAsNote?: boolean,
+  ): Promise<ImageAnalysisResult>;
+  readClipboard(): Promise<ClipboardTextResult>;
+  processClipboard(
+    text: string,
+    action: ClipboardActionKind,
+    customPrompt?: string,
+    saveAsNote?: boolean,
+  ): Promise<ClipboardProcessResult>;
+  listSnippets(): Promise<SnippetTemplate[]>;
+  upsertSnippet(
+    id: string | null,
+    title: string,
+    category: string,
+    trigger: string,
+    body: string,
+  ): Promise<SnippetTemplate[]>;
+  deleteSnippet(id: string): Promise<SnippetTemplate[]>;
+  generateSnippet(
+    templateId: string,
+    notes: string,
+    subject?: string,
+    useAi?: boolean,
+  ): Promise<SnippetGenerateResult>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   restartServer(): Promise<void>;
   shutdownServer(): Promise<void>;
