@@ -10,6 +10,7 @@ pub mod models;
 pub mod notifications;
 pub mod proactive;
 pub mod productivity;
+pub mod routines;
 pub mod smarthome;
 pub mod storage;
 pub mod system;
@@ -25,6 +26,7 @@ use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
 use crate::productivity::{sanitize_image_base64, truncate_chars, ProductivityService};
+use crate::routines::RoutinesFocusService;
 use crate::smarthome::SmartHomeService;
 use crate::storage::{
     chiave_valida, normalize_voice_id, ottieni_voci_disponibili, valida_nodo_meteo, MemoriaStore,
@@ -35,12 +37,13 @@ use crate::types::{
     CarCardsPayload, CatalogoModelliAi, ClipboardProcessResult, ClipboardTextResult,
     CloudDocumentReadResult, CloudDocumentSearchResult, CloudSyncActionResponse, CloudSyncStatus,
     ContinuityState, DeleteChatResponse, DeviceContextOverride, DeviceControlResult,
-    DeviceControlState, DeviceProfile, FattoMemoria, GoogleAuthStartResponse,
+    DeviceControlState, DeviceProfile, FattoMemoria, FocusSessionState, GoogleAuthStartResponse,
     HandoffActionResponse, ImageAnalysisResult, ImpostazioniComplete, ImpostazioniRisolte,
     LaunchAppResponse, LocalFileReadResult, LocalFileSearchResult, MemoriaPayload,
-    MemorySearchResult, NewChatResponse, NotifichePayload, OpenSavedChatResponse, PendingAction,
-    ProactiveEvaluateResponse, ProactivePreferences, ProactiveState, ProvidersFlag,
-    QuickAskResponse, SavedChatsResponse, ScreenshotResult, SelectVoiceResponse,
+    MemorySearchResult, NewChatResponse, NotifichePayload, NotificationFilterConfig,
+    OpenSavedChatResponse, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
+    ProactiveState, ProvidersFlag, QuickAskResponse, RoutineRule, RoutineRunResult,
+    RoutinesFocusOverview, SavedChatsResponse, ScreenshotResult, SelectVoiceResponse,
     SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice,
     SmartHomeScene, SmartHomeState, SnippetGenerateResult, SnippetTemplate, StorageStatus,
     StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion,
@@ -68,6 +71,7 @@ pub struct AtlasCore {
     workspace: WorkspaceService,
     proactive: ProactiveService,
     productivity: ProductivityService,
+    routines: RoutinesFocusService,
     smarthome: SmartHomeService,
 }
 
@@ -91,6 +95,7 @@ impl AtlasCore {
             workspace: WorkspaceService::new(client),
             proactive: ProactiveService::new(),
             productivity: ProductivityService::new(),
+            routines: RoutinesFocusService::new(),
         }
     }
 
@@ -1315,6 +1320,178 @@ impl AtlasCore {
             },
         }
     }
+
+    // ------------------------------------------------------------------------
+    // Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Fase 12)
+    // ------------------------------------------------------------------------
+
+    /** Restituisce la panoramica unificata di routine, Focus, report 7gg e digest notifiche. */
+    pub fn get_routines_focus_overview(&self) -> RoutinesFocusOverview {
+        let notifs = self.get_notifications();
+        let top_topics = self.proactive.get_state(&self.store).habits.top_topics;
+        RoutinesFocusOverview {
+            routines: self.routines.list_routines(&self.store),
+            focus: self.routines.get_focus_state(&self.store),
+            weekly_report: self.routines.build_weekly_report(&self.store, top_topics),
+            notif_filter: self.routines.get_notif_filter(&self.store),
+            notif_digest: self
+                .routines
+                .build_notification_digest(&self.store, &notifs.items),
+        }
+    }
+
+    /** Crea o aggiorna una routine contestuale e restituisce la lista aggiornata. */
+    pub fn upsert_routine(&self, rule: RoutineRule) -> AtlasResult<Vec<RoutineRule>> {
+        self.routines.upsert_routine(&self.store, rule)
+    }
+
+    /** Elimina una routine per ID e restituisce la lista aggiornata. */
+    pub fn delete_routine(&self, id: &str) -> AtlasResult<Vec<RoutineRule>> {
+        self.routines.delete_routine(&self.store, id)
+    }
+
+    /** Esegue in sequenza tutte le azioni di una routine contestuale per ID. */
+    pub async fn run_routine(&self, id: &str) -> RoutineRunResult {
+        let items = self.routines.list_routines(&self.store);
+        let Some(rule) = items.into_iter().find(|r| r.id == id.trim()) else {
+            return RoutineRunResult {
+                ok: false,
+                routine_id: id.to_string(),
+                routine_name: String::new(),
+                executed_steps: Vec::new(),
+                pending_prompts: Vec::new(),
+                delegated_apps: Vec::new(),
+                message: "Routine non trovata.".to_string(),
+            };
+        };
+
+        let mut executed_steps = Vec::new();
+        let mut pending_prompts = Vec::new();
+        let mut delegated_apps = Vec::new();
+
+        for action in &rule.actions {
+            match action.kind.trim().to_lowercase().as_str() {
+                "set_focus" => {
+                    if action.target.eq_ignore_ascii_case("stop") {
+                        let completed = action.value.as_deref() == Some("true");
+                        if self.routines.stop_focus_session(&self.store, completed).is_ok() {
+                            executed_steps.push("Sessione Focus terminata.".to_string());
+                        }
+                    } else {
+                        let mins = action
+                            .value
+                            .as_deref()
+                            .and_then(|v| v.trim().parse::<u32>().ok())
+                            .unwrap_or(25);
+                        if self
+                            .routines
+                            .start_focus_session(&self.store, &action.target, &rule.name, mins, true)
+                            .is_ok()
+                        {
+                            executed_steps.push(format!("Focus avviato ({mins} min)."));
+                        }
+                    }
+                }
+                "set_notif_mode" => {
+                    let mut cfg = self.routines.get_notif_filter(&self.store);
+                    cfg.mode = action.target.clone();
+                    if let Ok(saved) = self.routines.save_notif_filter(&self.store, cfg) {
+                        executed_steps.push(format!("Filtro notifiche -> {}.", saved.mode));
+                    }
+                }
+                "launch_app" => {
+                    let launch = self.launch_app(&action.target);
+                    if launch.delegated_to_client {
+                        delegated_apps.push(launch.app_name.clone());
+                        executed_steps.push(format!("Richiesta apertura app client: {}.", launch.app_name));
+                    } else {
+                        executed_steps.push(launch.message);
+                    }
+                }
+                "smarthome_scene" => {
+                    match self.run_smarthome_scene(&action.target, true).await {
+                        Ok(res) => executed_steps.push(res.message),
+                        Err(e) => executed_steps.push(format!("Scena domotica: {e}")),
+                    }
+                }
+                "set_brightness" => {
+                    let lvl = action
+                        .value
+                        .as_deref()
+                        .unwrap_or(&action.target)
+                        .trim()
+                        .parse::<u8>()
+                        .unwrap_or(70);
+                    match self.set_screen_brightness(lvl) {
+                        Ok(res) => executed_steps.push(res.message),
+                        Err(e) => executed_steps.push(format!("Luminosità: {e}")),
+                    }
+                }
+                "chat_prompt" => {
+                    let p = action.target.trim();
+                    if !p.is_empty() {
+                        pending_prompts.push(p.to_string());
+                        executed_steps.push("Prompt operativo inviato alla chat.".to_string());
+                    }
+                }
+                other => {
+                    executed_steps.push(format!("Azione '{other}' ignorata."));
+                }
+            }
+        }
+
+        let _ = self.routines.mark_routine_triggered(&self.store, &rule.id);
+
+        RoutineRunResult {
+            ok: true,
+            routine_id: rule.id,
+            routine_name: rule.name.clone(),
+            executed_steps,
+            pending_prompts,
+            delegated_apps,
+            message: format!("Routine '{}' eseguita con successo.", rule.name),
+        }
+    }
+
+    /** Valuta ed esegue le routine automatiche corrispondenti a orario, geofence o evento corrente. */
+    pub async fn evaluate_context_routines(
+        &self,
+        lat: Option<f64>,
+        lon: Option<f64>,
+        event_kind: Option<&str>,
+    ) -> Vec<RoutineRunResult> {
+        let due = self.routines.find_due_routines(&self.store, lat, lon, event_kind);
+        let mut results = Vec::new();
+        for rule in due {
+            results.push(self.run_routine(&rule.id).await);
+        }
+        results
+    }
+
+    /** Avvia manualmente una sessione Focus con durata personalizzata. */
+    pub fn start_focus_session(
+        &self,
+        mode: &str,
+        label: &str,
+        duration_minutes: u32,
+        silence_notifications: bool,
+    ) -> AtlasResult<FocusSessionState> {
+        self.routines
+            .start_focus_session(&self.store, mode, label, duration_minutes, silence_notifications)
+    }
+
+    /** Completa o interrompe la sessione Focus attiva. */
+    pub fn stop_focus_session(&self, completed: bool) -> AtlasResult<FocusSessionState> {
+        self.routines.stop_focus_session(&self.store, completed)
+    }
+
+    /** Salva le impostazioni del filtro notifiche intelligenti. */
+    pub fn save_notification_filter(
+        &self,
+        config: NotificationFilterConfig,
+    ) -> AtlasResult<NotificationFilterConfig> {
+        self.routines.save_notif_filter(&self.store, config)
+    }
 }
 
 // ============================================================================
@@ -1427,6 +1604,40 @@ mod tests {
 
         let img_empty = core.analyze_image("", "image/png", "ocr", None, false).await;
         assert!(!img_empty.ok);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_routines_focus_facade_offline() {
+        let dir = temp_core_dir();
+        let core = AtlasCore::new(&dir);
+
+        let initial = core.get_routines_focus_overview();
+        assert!(initial.routines.len() >= 3);
+        assert!(!initial.focus.active);
+
+        let run = core.run_routine("deep_focus_25").await;
+        assert!(run.ok);
+        assert!(!run.executed_steps.is_empty());
+
+        let during = core.get_routines_focus_overview();
+        assert!(during.focus.active);
+        assert!(during.notif_digest.shield_active);
+
+        let stopped = core.stop_focus_session(true).unwrap();
+        assert!(!stopped.active);
+
+        let saved_cfg = core
+            .save_notification_filter(NotificationFilterConfig {
+                mode: "all".to_string(),
+                auto_shield_in_focus: true,
+                urgent_keywords: vec!["urgente".to_string()],
+                muted_sources: Vec::new(),
+                digest_enabled: true,
+            })
+            .unwrap();
+        assert_eq!(saved_cfg.mode, "all");
 
         let _ = fs::remove_dir_all(&dir);
     }

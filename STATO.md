@@ -384,6 +384,14 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
   - Creato `WakeWordEngine` su Web Speech API con ascolto continuo, pausa automatica durante streaming/TTS, toggle rapido `HEY ATLAS` nella chat, lettura automatica della risposta e impostazioni dedicate in `VoicesModal`.
   - Creato e registrato il plugin **Studio** (`Fotocamera & Schermo` con preview live/upload/OCR/debug errori/estrazione tabelle, `Appunti Rapidi` su clipboard e `Snippet & Template`) più shortcut fotocamera nella barra input chat.
 
+## 3.42 Fase 12 — Routine Contestuali, Modalità Focus con Report Settimanale & Notifiche Intelligenti (14/12/2026)
+- **Backend Routine, Focus & Filtro Notifiche (`src-tauri/crates/atlas-core/src/{routines.rs,types.rs,lib.rs}`, `src-tauri/src/lib.rs`):**
+  - Introdotto `RoutinesFocusService` persistito in SQLite (`kv_meta`): `3` routine predefinite (`work_mode`, `deep_focus_25`, `relax_mode`), valutazione contestuale orari/giorni, geofence geodetica (`haversine_meters`) ed eventi con cooldown anti-duplicazione, timer Focus auto-completante con storico sessioni, report abitudini 7 giorni (`daily_minutes`, streak, fascia oraria top) e classificatore Digest notifiche (`all` / `urgent_only` / `focus_shield`).
+  - Esposti e registrati `8` comandi Tauri IPC (`get_routines_focus_overview`, `upsert_routine`, `delete_routine`, `run_routine`, `evaluate_context_routines`, `start_focus_session`, `stop_focus_session`, `save_notification_filter`) con `4` nuovi unit test offline (`test_haversine_e_valutazione_routine_orario_geofence`, `test_ciclo_vita_focus_e_report_settimanale`, `test_filtro_notifiche_intelligenti_e_digest`, `test_routines_focus_facade_offline`; totale suite Rust: `61` test — `59` in `atlas-core` + `2` in `atlas-ffi`).
+- **Widget `Routine & Focus` & Integrazione Live HUD (`frontend/src/core/{types,transport,tauriTransport,vegaTransport}.ts`, `frontend/src/ui/{App.tsx,icons.tsx,components/HudControls.tsx,plugins/routinesPlugin.tsx,plugins/index.ts}`, `static/style.css`):**
+  - Creato e registrato `routinesPlugin` con le 3 schede **Routine Contestuali** (editor multi-step, GPS, verifica contesto), **Focus & Report** (countdown MM:SS, preset 25/50/15m, KPI e barre 7gg) e **Notifiche Intelligenti** (scudo Focus, parole chiave urgenti, sorgenti silenziate e anteprima Digest).
+  - Integrati in `HudControls` il pill live `FOCUS MM:SS` nell'angolo superiore destro, badge `SCUDO ATTIVO`, sezione `RIEPILOGO RAGGRUPPATO` nel centro notifiche e soppressione dei toast non critici durante lo Scudo Focus in `App.tsx`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -403,8 +411,8 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
     - Completati salvataggio automatico chat ogni `30s` e alla chiusura, auto-sync E2EE ad avvio e chiusura con continuità cross-device trasparente senza banner, eliminazione Topbar e toast menu `☰` con spostamento Notifiche/Widget negli angoli HUD + sottomenu `Sistema`, pop-up temporaneo `.briefing-toast` persistente nel menu Notifiche, rinominazioni (`Info`, `Workspace`, `Domotica`, `Backup`, `Attività`, workflow `Release ATLAS`), griglia 2×2 di tachimetri SVG in `Info` e ottimizzazioni fluidità mobile.
   - **Fase 11 — Voce Hands-Free, Visione Live & Produttività Rapida (Completata):**
     - Ascolto continuo e attivazione fluida a parola chiave (**Wake Word** `"Hey ATLAS"` con pausa automatica e auto-TTS), widget **Studio** con visione webcam/fotocamera/schermo (OCR, debug errori e tabelle), clipboard intelligente e generatore rapido di snippet/template salvati in SQLite.
-  - **Fase 12 — Routine Contestuali, Modalità Focus & Notifiche Intelligenti:**
-    - Pannello di gestione **routine automatiche contestuali** basate su orari, posizione (geofencing) o eventi/condizioni (es. *"Modalità Lavoro"* che apre le app più usate, silenzia notifiche e prepara l'ambiente); **Modalità "Focus"** con timer intelligenti e report settimanali sulle abitudini; **notifiche intelligenti e filtrate** (evidenza solo per avvisi urgenti e riepilogo raggruppato del resto).
+  - **Fase 12 — Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Completata):**
+    - Pannello **Routine & Focus** con routine multi-step basate su orario, geofence GPS (`Haversine`) ed eventi, **Modalità Focus** (timer Pomodoro/Deep Work/custom, pill live HUD e report settimanale 7 giorni) e **Notifiche Intelligenti** (`Scudo Focus`, filtro parole chiave urgenti e riepilogo raggruppato Digest).
   - **Fase 13 — Memoria Semantica Trasversale, Riunioni & Messaggistica:**
     - **Memoria semantica trasversale** capace di incrociare email, file locali, chat e appunti per rispondere a domande articolate sui progetti; **trascrizione e sintesi automatica di note vocali o riunioni** con estrazione diretta dei punti d'azione nelle liste attività; **integrazione messaggistica istantanea** (WhatsApp / Telegram) per leggere messaggi e inviare risposte rapide (100% gratuita e protetta da conferma).
   - **Fase 14 — Manutenzione Proattiva PC, Rete/VPN, Monitoraggio Dev & Browser:**
@@ -413,7 +421,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
 - **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v3.11.0`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
-  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `57` unit test Rust (`55` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
+  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `61` unit test Rust (`59` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
     - **Desktop Windows (Tauri 2):** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS) e `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX).
     - **Desktop Linux (Tauri 2):** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm` e `Atlas-Linux-vX.Y.Z-x86_64.AppImage`.

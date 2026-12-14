@@ -1465,6 +1465,86 @@ async fn generate_snippet(
         .await)
 }
 
+#[tauri::command]
+fn get_routines_focus_overview(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::RoutinesFocusOverview, String> {
+    Ok(state.core.get_routines_focus_overview())
+}
+
+#[tauri::command]
+fn upsert_routine(
+    state: State<'_, AppState>,
+    rule: atlas_core::types::RoutineRule,
+) -> Result<Vec<atlas_core::types::RoutineRule>, String> {
+    state.core.upsert_routine(rule).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_routine(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::RoutineRule>, String> {
+    state.core.delete_routine(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_routine(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<atlas_core::types::RoutineRunResult, String> {
+    Ok(state.core.run_routine(&id).await)
+}
+
+#[tauri::command]
+async fn evaluate_context_routines(
+    state: State<'_, AppState>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    event_kind: Option<String>,
+) -> Result<Vec<atlas_core::types::RoutineRunResult>, String> {
+    Ok(state
+        .core
+        .evaluate_context_routines(lat, lon, event_kind.as_deref())
+        .await)
+}
+
+#[tauri::command]
+fn start_focus_session(
+    state: State<'_, AppState>,
+    mode: String,
+    label: String,
+    duration_minutes: u32,
+    silence_notifications: bool,
+) -> Result<atlas_core::types::FocusSessionState, String> {
+    state
+        .core
+        .start_focus_session(&mode, &label, duration_minutes, silence_notifications)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stop_focus_session(
+    state: State<'_, AppState>,
+    completed: bool,
+) -> Result<atlas_core::types::FocusSessionState, String> {
+    state
+        .core
+        .stop_focus_session(completed)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_notification_filter(
+    state: State<'_, AppState>,
+    config: atlas_core::types::NotificationFilterConfig,
+) -> Result<atlas_core::types::NotificationFilterConfig, String> {
+    state
+        .core
+        .save_notification_filter(config)
+        .map_err(|e| e.to_string())
+}
+
 // ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
@@ -1622,6 +1702,14 @@ pub fn run() {
             upsert_snippet,
             delete_snippet,
             generate_snippet,
+            get_routines_focus_overview,
+            upsert_routine,
+            delete_routine,
+            run_routine,
+            evaluate_context_routines,
+            start_focus_session,
+            stop_focus_session,
+            save_notification_filter,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

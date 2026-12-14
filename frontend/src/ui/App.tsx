@@ -37,6 +37,7 @@ import type {
   OrbState,
   ProactivePreferences,
   ProactiveState,
+  RoutinesFocusOverview,
   SystemStats,
   WeatherData,
   WeatherSuggestion,
@@ -260,6 +261,7 @@ export function App() {
   const lastShutdownFlushTsRef = useRef(0);
   const [proactiveState, setProactiveState] = useState<ProactiveState | null>(null);
   const [proactiveBusy, setProactiveBusy] = useState(false);
+  const [routinesOverview, setRoutinesOverview] = useState<RoutinesFocusOverview | null>(null);
   const [briefingToast, setBriefingToast] = useState<BriefingToastData | null>(null);
   const shownToastIdsRef = useRef<Set<string>>(new Set());
   const weatherRef = useRef<WeatherData | null>(null);
@@ -1053,7 +1055,7 @@ export function App() {
     };
   }, [triggerAutoSync]);
 
-  // Pop-up temporaneo non invasivo per nuovo Briefing o alert Attività
+  // Pop-up temporaneo non invasivo per nuovo Briefing o alert Attività (rispetta Scudo Focus)
   useEffect(() => {
     const topAlert = proactiveState?.alerts?.[0] ?? null;
     const briefing = proactiveState?.briefing ?? null;
@@ -1075,9 +1077,71 @@ export function App() {
       };
     }
     if (!candidate || shownToastIdsRef.current.has(candidate.id)) return;
+    if (routinesOverview?.notif_digest?.shield_active && candidate.severity !== "critical") {
+      return;
+    }
     shownToastIdsRef.current.add(candidate.id);
     setBriefingToast(candidate);
-  }, [proactiveState]);
+  }, [proactiveState, routinesOverview?.notif_digest?.shield_active]);
+
+  // Routine Contestuali, Modalità Focus live & Notifiche Intelligenti (Fase 12)
+  const refreshRoutinesOverview = useCallback(async () => {
+    try {
+      const data = await getTransport().getRoutinesFocusOverview();
+      setRoutinesOverview(data);
+    } catch {
+      // Ignora su trasporti senza modulo routine
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRoutinesOverview();
+    const onUpdated = () => {
+      void refreshRoutinesOverview();
+    };
+    window.addEventListener("atlas:routines-updated", onUpdated);
+
+    const evalTimer = window.setInterval(() => {
+      if (isStreamingRef.current) return;
+      void getTransport()
+        .evaluateContextRoutines()
+        .then((runs) => {
+          for (const run of runs) {
+            for (const p of run.pending_prompts) {
+              if (p.trim()) void sendMessageRef.current(p);
+            }
+          }
+          return refreshRoutinesOverview();
+        })
+        .catch(() => {});
+    }, 60_000);
+
+    return () => {
+      window.removeEventListener("atlas:routines-updated", onUpdated);
+      window.clearInterval(evalTimer);
+    };
+  }, [refreshRoutinesOverview]);
+
+  useEffect(() => {
+    if (!routinesOverview?.focus.active) return;
+    const tick = window.setInterval(() => {
+      setRoutinesOverview((prev) => {
+        if (!prev || !prev.focus.active) return prev;
+        const nextRem = Math.max(0, (prev.focus.remaining_seconds || 0) - 1);
+        if (nextRem === 0) {
+          void refreshRoutinesOverview();
+        }
+        return {
+          ...prev,
+          focus: {
+            ...prev.focus,
+            remaining_seconds: nextRem,
+          },
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [routinesOverview?.focus.active, refreshRoutinesOverview]);
 
   useEffect(() => {
     if (!briefingToast) return;
@@ -1395,6 +1459,8 @@ export function App() {
           isDesktopNative={isDesktopNative}
           autostartEnabled={autostartEnabled}
           hotkeyEnabled={hotkeyEnabled}
+          focusState={routinesOverview?.focus ?? null}
+          notifDigest={routinesOverview?.notif_digest ?? null}
           onRefreshNotifications={refreshNotifications}
           onClearNotifications={clearAllNotifications}
           onDismissProactiveAlert={(id) => {

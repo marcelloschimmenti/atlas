@@ -835,3 +835,123 @@ export interface SnippetGenerateResult {
   used_ai: boolean;
   message: string;
 }
+
+// ============================================================================
+// 12. Tipi Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Fase 12)
+// ============================================================================
+
+export type RoutineTriggerKind = "manual" | "schedule" | "geofence" | "event";
+
+export interface RoutineTrigger {
+  kind: RoutineTriggerKind | string;
+  time_hhmm?: string | null;
+  days_of_week: number[];
+  geo_label?: string | null;
+  geo_lat?: number | null;
+  geo_lon?: number | null;
+  geo_radius_m?: number | null;
+  event_kind?: string | null;
+}
+
+export type RoutineActionKind =
+  | "launch_app"
+  | "set_focus"
+  | "set_notif_mode"
+  | "smarthome_scene"
+  | "chat_prompt"
+  | "set_brightness";
+
+export interface RoutineAction {
+  kind: RoutineActionKind | string;
+  target: string;
+  value?: string | null;
+}
+
+export interface RoutineRule {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  trigger: RoutineTrigger;
+  actions: RoutineAction[];
+  last_triggered_at?: string | null;
+  run_count: number;
+  is_builtin: boolean;
+}
+
+export interface RoutineRunResult {
+  ok: boolean;
+  routine_id: string;
+  routine_name: string;
+  executed_steps: string[];
+  pending_prompts: string[];
+  delegated_apps: string[];
+  message: string;
+}
+
+export interface FocusSessionState {
+  active: boolean;
+  mode: string;
+  label: string;
+  started_at?: string | null;
+  ends_at?: string | null;
+  duration_minutes: number;
+  remaining_seconds: number;
+  silence_notifications: boolean;
+}
+
+export interface DailyFocusStat {
+  date: string;
+  day_label: string;
+  minutes: number;
+  sessions: number;
+}
+
+export interface WeeklyHabitsReport {
+  week_start: string;
+  week_end: string;
+  total_focus_minutes: number;
+  sessions_completed: number;
+  sessions_total: number;
+  active_days: number;
+  current_streak_days: number;
+  best_hour?: number | null;
+  daily_minutes: DailyFocusStat[];
+  top_topics: string[];
+  summary_text: string;
+}
+
+export type NotificationFilterMode = "all" | "urgent_only" | "focus_shield";
+
+export interface NotificationFilterConfig {
+  mode: NotificationFilterMode | string;
+  auto_shield_in_focus: boolean;
+  urgent_keywords: string[];
+  muted_sources: string[];
+  digest_enabled: boolean;
+}
+
+export interface NotificationDigestGroup {
+  source: string;
+  count: number;
+  latest_ora: string;
+  latest_message: string;
+  level: string;
+}
+
+export interface NotificationDigestSummary {
+  effective_mode: string;
+  shield_active: boolean;
+  urgent_count: number;
+  filtered_count: number;
+  urgent_items: NotificaSistema[];
+  digest_groups: NotificationDigestGroup[];
+}
+
+export interface RoutinesFocusOverview {
+  routines: RoutineRule[];
+  focus: FocusSessionState;
+  weekly_report: WeeklyHabitsReport;
+  notif_filter: NotificationFilterConfig;
+  notif_digest: NotificationDigestSummary;
+}

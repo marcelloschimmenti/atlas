@@ -27,6 +27,7 @@ import type {
   DeviceControlState,
   DeviceProfile,
   FattoMemoria,
+  FocusSessionState,
   GoogleAuthStartResponse,
   HandoffActionResponse,
   ImageAnalysisResult,
@@ -37,10 +38,14 @@ import type {
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
+  NotificationFilterConfig,
   PendingAction,
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  RoutineRule,
+  RoutineRunResult,
+  RoutinesFocusOverview,
   ScreenshotResult,
   SmartHomeCommandResult,
   SmartHomeConfig,
@@ -228,6 +233,23 @@ export interface AtlasTransport {
     subject?: string,
     useAi?: boolean,
   ): Promise<SnippetGenerateResult>;
+  getRoutinesFocusOverview(): Promise<RoutinesFocusOverview>;
+  upsertRoutine(rule: RoutineRule): Promise<RoutineRule[]>;
+  deleteRoutine(id: string): Promise<RoutineRule[]>;
+  runRoutine(id: string): Promise<RoutineRunResult>;
+  evaluateContextRoutines(
+    lat?: number,
+    lon?: number,
+    eventKind?: string,
+  ): Promise<RoutineRunResult[]>;
+  startFocusSession(
+    mode: string,
+    label: string,
+    durationMinutes: number,
+    silenceNotifications: boolean,
+  ): Promise<FocusSessionState>;
+  stopFocusSession(completed: boolean): Promise<FocusSessionState>;
+  saveNotificationFilter(config: NotificationFilterConfig): Promise<NotificationFilterConfig>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   restartServer(): Promise<void>;
   shutdownServer(): Promise<void>;

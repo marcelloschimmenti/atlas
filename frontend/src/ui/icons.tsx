@@ -613,3 +613,14 @@ export function IconClipboard({ className = "ui-ico" }: { className?: string }) 
     </svg>
   );
 }
+
+export function IconTimer({ className = "ui-ico" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="13" r="8" />
+      <path d="M12 9v4l2.5 2.5" />
+      <path d="M9 2h6" />
+      <line x1="12" y1="2" x2="12" y2="5" />
+    </svg>
+  );
+}

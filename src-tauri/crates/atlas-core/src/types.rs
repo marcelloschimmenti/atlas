@@ -1241,3 +1241,184 @@ pub struct SnippetGenerateResult {
     pub used_ai: bool,
     pub message: String,
 }
+
+// ============================================================================
+// 13. Tipi Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Fase 12)
+// ============================================================================
+
+/// Condizione di attivazione per una routine contestuale automatica.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RoutineTrigger {
+    /// Tipo trigger: `manual` | `schedule` | `geofence` | `event`
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_hhmm: Option<String>,
+    /// Giorni settimana 0=Lunedì .. 6=Domenica (vuoto = tutti i giorni).
+    #[serde(default)]
+    pub days_of_week: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geo_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geo_lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geo_lon: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geo_radius_m: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_kind: Option<String>,
+}
+
+/// Singola azione eseguita in sequenza da una routine contestuale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RoutineAction {
+    /// Azione: `launch_app` | `set_focus` | `set_notif_mode` | `smarthome_scene` | `chat_prompt` | `set_brightness`
+    pub kind: String,
+    pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+/// Regola completa di una routine contestuale salvata in SQLite.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RoutineRule {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub trigger: RoutineTrigger,
+    pub actions: Vec<RoutineAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_triggered_at: Option<String>,
+    pub run_count: u32,
+    pub is_builtin: bool,
+}
+
+/// Risultato dell'esecuzione di una routine contestuale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RoutineRunResult {
+    pub ok: bool,
+    pub routine_id: String,
+    pub routine_name: String,
+    #[serde(default)]
+    pub executed_steps: Vec<String>,
+    #[serde(default)]
+    pub pending_prompts: Vec<String>,
+    #[serde(default)]
+    pub delegated_apps: Vec<String>,
+    pub message: String,
+}
+
+/// Stato live della sessione Focus attiva o dell'ultimo timer.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FocusSessionState {
+    pub active: bool,
+    pub mode: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+    pub duration_minutes: u32,
+    pub remaining_seconds: u64,
+    pub silence_notifications: bool,
+}
+
+/// Storico persistito di una sessione Focus conclusa.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FocusSessionRecord {
+    pub id: String,
+    pub date: String,
+    pub hour: u8,
+    pub mode: String,
+    pub label: String,
+    pub planned_minutes: u32,
+    pub completed_minutes: u32,
+    pub completed: bool,
+}
+
+/// Statistica giornaliera per il grafico settimanale delle sessioni Focus.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DailyFocusStat {
+    pub date: String,
+    pub day_label: String,
+    pub minutes: u32,
+    pub sessions: usize,
+}
+
+/// Report settimanale delle abitudini Focus (100% locale).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WeeklyHabitsReport {
+    pub week_start: String,
+    pub week_end: String,
+    pub total_focus_minutes: u32,
+    pub sessions_completed: usize,
+    pub sessions_total: usize,
+    pub active_days: usize,
+    pub current_streak_days: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_hour: Option<u8>,
+    #[serde(default)]
+    pub daily_minutes: Vec<DailyFocusStat>,
+    #[serde(default)]
+    pub top_topics: Vec<String>,
+    pub summary_text: String,
+}
+
+/// Configurazione del filtro notifiche intelligenti e raggruppamento Digest.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NotificationFilterConfig {
+    /// Modalità: `all` | `urgent_only` | `focus_shield`
+    pub mode: String,
+    pub auto_shield_in_focus: bool,
+    #[serde(default)]
+    pub urgent_keywords: Vec<String>,
+    #[serde(default)]
+    pub muted_sources: Vec<String>,
+    pub digest_enabled: bool,
+}
+
+/// Gruppo compatto di notifiche filtrate raggruppate per sorgente.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NotificationDigestGroup {
+    pub source: String,
+    pub count: usize,
+    pub latest_ora: String,
+    pub latest_message: String,
+    pub level: String,
+}
+
+/// Riepilogo notifiche filtrate e urgenti calcolato in tempo reale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NotificationDigestSummary {
+    pub effective_mode: String,
+    pub shield_active: bool,
+    pub urgent_count: usize,
+    pub filtered_count: usize,
+    #[serde(default)]
+    pub urgent_items: Vec<NotificaSistema>,
+    #[serde(default)]
+    pub digest_groups: Vec<NotificationDigestGroup>,
+}
+
+/// Snapshot unificato esposto a UI e trasporto per Routine, Focus e Notifiche.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RoutinesFocusOverview {
+    #[serde(default)]
+    pub routines: Vec<RoutineRule>,
+    pub focus: FocusSessionState,
+    pub weekly_report: WeeklyHabitsReport,
+    pub notif_filter: NotificationFilterConfig,
+    pub notif_digest: NotificationDigestSummary,
+}

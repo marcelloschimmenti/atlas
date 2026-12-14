@@ -29,6 +29,7 @@ import type {
   DeviceControlState,
   DeviceProfile,
   FattoMemoria,
+  FocusSessionState,
   GoogleAuthStartResponse,
   HandoffActionResponse,
   ImageAnalysisResult,
@@ -39,10 +40,14 @@ import type {
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
+  NotificationFilterConfig,
   PendingAction,
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  RoutineRule,
+  RoutineRunResult,
+  RoutinesFocusOverview,
   ScreenshotResult,
   SmartHomeCommandResult,
   SmartHomeConfig,
@@ -577,6 +582,58 @@ export class TauriTransport implements AtlasTransport {
       subject: subject ?? null,
       useAi,
     });
+  }
+
+  async getRoutinesFocusOverview(): Promise<RoutinesFocusOverview> {
+    return invoke("get_routines_focus_overview");
+  }
+
+  async upsertRoutine(rule: RoutineRule): Promise<RoutineRule[]> {
+    return invoke("upsert_routine", { rule });
+  }
+
+  async deleteRoutine(id: string): Promise<RoutineRule[]> {
+    return invoke("delete_routine", { id });
+  }
+
+  async runRoutine(id: string): Promise<RoutineRunResult> {
+    return invoke("run_routine", { id });
+  }
+
+  async evaluateContextRoutines(
+    lat?: number,
+    lon?: number,
+    eventKind?: string,
+  ): Promise<RoutineRunResult[]> {
+    return invoke("evaluate_context_routines", {
+      lat: lat ?? null,
+      lon: lon ?? null,
+      eventKind: eventKind ?? null,
+    });
+  }
+
+  async startFocusSession(
+    mode: string,
+    label: string,
+    durationMinutes: number,
+    silenceNotifications: boolean,
+  ): Promise<FocusSessionState> {
+    return invoke("start_focus_session", {
+      mode,
+      label,
+      durationMinutes,
+      silenceNotifications,
+    });
+  }
+
+  async stopFocusSession(completed: boolean): Promise<FocusSessionState> {
+    return invoke("stop_focus_session", { completed });
+  }
+
+  async saveNotificationFilter(
+    config: NotificationFilterConfig,
+  ): Promise<NotificationFilterConfig> {
+    return invoke("save_notification_filter", { config });
   }
 
   async sendNativeNotification(title: string, body: string): Promise<boolean> {

@@ -26,6 +26,7 @@ import type {
   DeviceControlState,
   DeviceProfile,
   FattoMemoria,
+  FocusSessionState,
   FonteWeb,
   GoogleAuthStartResponse,
   HandoffActionResponse,
@@ -37,10 +38,14 @@ import type {
   MemoriaPayload,
   MemorySearchResult,
   NotifichePayload,
+  NotificationFilterConfig,
   PendingAction,
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  RoutineRule,
+  RoutineRunResult,
+  RoutinesFocusOverview,
   ScreenshotResult,
   SmartHomeCommandResult,
   SmartHomeConfig,
@@ -758,6 +763,111 @@ export class VegaTransport implements AtlasTransport {
       used_ai: false,
       message: "Generatore snippet non attivo su runtime TV.",
     };
+  }
+
+  async getRoutinesFocusOverview(): Promise<RoutinesFocusOverview> {
+    return {
+      routines: [],
+      focus: {
+        active: false,
+        mode: "",
+        label: "",
+        started_at: null,
+        ends_at: null,
+        duration_minutes: 0,
+        remaining_seconds: 0,
+        silence_notifications: false,
+      },
+      weekly_report: {
+        week_start: "",
+        week_end: "",
+        total_focus_minutes: 0,
+        sessions_completed: 0,
+        sessions_total: 0,
+        active_days: 0,
+        current_streak_days: 0,
+        best_hour: null,
+        daily_minutes: [],
+        top_topics: [],
+        summary_text: "Routine & Focus disponibili su Desktop e Mobile.",
+      },
+      notif_filter: {
+        mode: "all",
+        auto_shield_in_focus: true,
+        urgent_keywords: [],
+        muted_sources: [],
+        digest_enabled: true,
+      },
+      notif_digest: {
+        effective_mode: "all",
+        shield_active: false,
+        urgent_count: 0,
+        filtered_count: 0,
+        urgent_items: [],
+        digest_groups: [],
+      },
+    };
+  }
+
+  async upsertRoutine(): Promise<RoutineRule[]> {
+    return [];
+  }
+
+  async deleteRoutine(): Promise<RoutineRule[]> {
+    return [];
+  }
+
+  async runRoutine(id: string): Promise<RoutineRunResult> {
+    return {
+      ok: false,
+      routine_id: id,
+      routine_name: "",
+      executed_steps: [],
+      pending_prompts: [],
+      delegated_apps: [],
+      message: "Routine non disponibili su runtime TV.",
+    };
+  }
+
+  async evaluateContextRoutines(): Promise<RoutineRunResult[]> {
+    return [];
+  }
+
+  async startFocusSession(
+    mode: string,
+    label: string,
+    durationMinutes: number,
+    silenceNotifications: boolean,
+  ): Promise<FocusSessionState> {
+    return {
+      active: false,
+      mode,
+      label,
+      started_at: null,
+      ends_at: null,
+      duration_minutes: durationMinutes,
+      remaining_seconds: 0,
+      silence_notifications: silenceNotifications,
+    };
+  }
+
+  async stopFocusSession(): Promise<FocusSessionState> {
+    return {
+      active: false,
+      mode: "",
+      label: "",
+      started_at: null,
+      ends_at: null,
+      duration_minutes: 0,
+      remaining_seconds: 0,
+      silence_notifications: false,
+    };
+  }
+
+  async saveNotificationFilter(
+    config: NotificationFilterConfig,
+  ): Promise<NotificationFilterConfig> {
+    return config;
   }
 
   async restartServer(): Promise<void> {

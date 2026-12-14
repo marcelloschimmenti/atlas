@@ -9,7 +9,13 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import type { AtlasPluginDefinition } from "../../core/pluginRegistry";
-import type { MorningBriefingSnapshot, NotificaSistema, ProactiveAlert } from "../../core/types";
+import type {
+  FocusSessionState,
+  MorningBriefingSnapshot,
+  NotificaSistema,
+  NotificationDigestSummary,
+  ProactiveAlert,
+} from "../../core/types";
 import {
   IconBell,
   IconChevronRight,
@@ -23,6 +29,7 @@ import {
   IconRefresh,
   IconSettings,
   IconSparkles,
+  IconTimer,
   IconTrash,
   IconTv,
   IconWidgetsGrid,
@@ -49,6 +56,8 @@ export interface HudControlsProps {
   isDesktopNative?: boolean;
   autostartEnabled?: boolean;
   hotkeyEnabled?: boolean;
+  focusState?: FocusSessionState | null;
+  notifDigest?: NotificationDigestSummary | null;
   onRefreshNotifications: () => void;
   onClearNotifications: () => void;
   onDismissProactiveAlert: (alertId: string) => void;
@@ -81,6 +90,8 @@ export const HudControls = memo(function HudControls({
   isDesktopNative = false,
   autostartEnabled = false,
   hotkeyEnabled = false,
+  focusState = null,
+  notifDigest = null,
   onRefreshNotifications,
   onClearNotifications,
   onDismissProactiveAlert,
@@ -124,10 +135,17 @@ export const HudControls = memo(function HudControls({
     };
   }, []);
 
-  const errCount = notifications.filter((n) => n.livello === "error").length;
-  const warnCount = notifications.filter((n) => n.livello !== "error").length;
+  const displayNotifications =
+    notifDigest?.shield_active && notifDigest.urgent_items
+      ? notifDigest.urgent_items
+      : notifications;
+  const errCount = displayNotifications.filter((n) => n.livello === "error").length;
+  const warnCount = displayNotifications.filter((n) => n.livello !== "error").length;
   const proactiveCount = proactiveAlerts.length + (briefingSummary ? 1 : 0);
-  const totalCount = notifications.length + proactiveCount;
+  const totalCount = displayNotifications.length + proactiveCount;
+  const focusMM = focusState?.active ? Math.floor((focusState.remaining_seconds || 0) / 60) : 0;
+  const focusSS = focusState?.active ? Math.floor((focusState.remaining_seconds || 0) % 60) : 0;
+  const focusClock = `${String(focusMM).padStart(2, "0")}:${String(focusSS).padStart(2, "0")}`;
 
   const toggleMenu = (target: OpenDropdown) => {
     setOpenMenu((prev) => {
@@ -174,17 +192,35 @@ export const HudControls = memo(function HudControls({
           {openMenu === "notif" && (
             <div className="notif-dropdown" id="notif-dropdown" role="region" aria-label="Notifiche, attività e log di sistema">
               <div className="notif-header">
-                <span className="notif-title">NOTIFICHE</span>
-                <button
-                  type="button"
-                  className="small-btn notif-clear-btn"
-                  id="btn-clear-notifications"
-                  title="Svuota log di sistema"
-                  onClick={onClearNotifications}
-                >
-                  <IconTrash />
-                  <span>Svuota</span>
-                </button>
+                <span className="notif-title">
+                  NOTIFICHE
+                  {notifDigest?.shield_active && (
+                    <span className="notif-shield-badge">SCUDO ATTIVO</span>
+                  )}
+                </span>
+                <div className="notif-header-btns">
+                  <button
+                    type="button"
+                    className="small-btn"
+                    title="Configura filtro notifiche e Focus"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      onOpenPlugin("routines");
+                    }}
+                  >
+                    Filtro
+                  </button>
+                  <button
+                    type="button"
+                    className="small-btn notif-clear-btn"
+                    id="btn-clear-notifications"
+                    title="Svuota log di sistema"
+                    onClick={onClearNotifications}
+                  >
+                    <IconTrash />
+                    <span>Svuota</span>
+                  </button>
+                </div>
               </div>
 
               {(briefingSummary || proactiveAlerts.length > 0) && (
@@ -249,10 +285,14 @@ export const HudControls = memo(function HudControls({
 
               <div className="notif-section-title">LOG DI SISTEMA</div>
               <ul className="notif-list" id="notif-list">
-                {notifications.length === 0 ? (
-                  <li className="notif-empty">Nessun errore o avviso nei log.</li>
+                {displayNotifications.length === 0 ? (
+                  <li className="notif-empty">
+                    {notifDigest?.shield_active
+                      ? "Nessun avviso urgente (Scudo Focus attivo)."
+                      : "Nessun errore o avviso nei log."}
+                  </li>
                 ) : (
-                  notifications.map((item, idx) => (
+                  displayNotifications.map((item, idx) => (
                     <li
                       key={`${item.id}-${item.timestamp}-${idx}`}
                       className={`notif-item ${item.livello === "error" ? "error" : "warning"}`}
@@ -269,6 +309,34 @@ export const HudControls = memo(function HudControls({
                   ))
                 )}
               </ul>
+
+              {notifDigest && notifDigest.filtered_count > 0 && (
+                <div className="notif-digest-dropdown">
+                  <div className="notif-section-title">
+                    RIEPILOGO RAGGRUPPATO ({notifDigest.filtered_count})
+                  </div>
+                  <div className="notif-digest-list">
+                    {notifDigest.digest_groups.map((g) => (
+                      <div key={g.source} className="notif-digest-row">
+                        <span>
+                          <strong>{g.source}</strong> ({g.count})
+                        </span>
+                        <span className="notif-digest-msg">{g.latest_message}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="small-btn"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      onOpenPlugin("routines");
+                    }}
+                  >
+                    Impostazioni Filtro
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -310,8 +378,20 @@ export const HudControls = memo(function HudControls({
         </div>
       )}
 
-      {/* Angolo In Alto a Destra: Menu Widget + Sottomenu Sistema */}
+      {/* Angolo In Alto a Destra: Pill Focus + Menu Widget + Sottomenu Sistema */}
       <div className="hud-corner-right" ref={rightCornerRef}>
+        {focusState?.active && (
+          <button
+            type="button"
+            className="hud-focus-pill"
+            id="btn-hud-focus-pill"
+            title={`Focus attivo: ${focusState.label} — clicca per gestire`}
+            onClick={() => onOpenPlugin("routines")}
+          >
+            <IconTimer />
+            <span>FOCUS {focusClock}</span>
+          </button>
+        )}
         <div className="top-menu-wrap widgets-menu-wrap" id="widgets-menu-wrap">
           <button
             type="button"

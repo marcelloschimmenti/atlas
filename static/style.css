@@ -6540,3 +6540,292 @@ body.mode-light .chat-wakeword-pill.active {
     grid-template-columns: 1fr;
   }
 }
+
+/* ========================================================================== */
+/* 18. Fase 12: Routine Contestuali, Focus & Notifiche Intelligenti           */
+/* ========================================================================== */
+
+.hud-focus-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  margin-right: 8px;
+}
+
+.notif-header-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notif-shield-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: var(--accent);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.notif-digest-dropdown,
+.notif-digest-box {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hud-border);
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notif-digest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.notif-digest-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.78rem;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.notif-digest-msg {
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.routines-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.routine-card {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--hud-border);
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.routine-card.disabled {
+  opacity: 0.65;
+}
+
+.routine-card-main {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.routine-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.routine-trigger-badge {
+  font-size: 0.7rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hud-border);
+  color: var(--accent);
+}
+
+.routine-card-desc {
+  font-size: 0.8rem;
+  color: var(--text-main);
+}
+
+.routine-card-meta {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+
+.routine-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.routine-days-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.routine-actions-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.routine-field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.focus-timer-card,
+.focus-report-card {
+  border: 1px solid var(--hud-border);
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(15, 23, 42, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.focus-timer-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.focus-countdown {
+  font-size: 2rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.focus-timer-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.focus-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.focus-kpi-box {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--hud-border);
+  background: rgba(10, 18, 32, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.focus-kpi-val {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.focus-kpi-lbl {
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.focus-week-bars {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+  align-items: end;
+  padding-top: 6px;
+}
+
+.focus-day-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.focus-bar-track {
+  width: 100%;
+  max-width: 28px;
+  height: 76px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.16);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.focus-bar-fill {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 6px;
+  transition: height 0.25s ease;
+}
+
+.focus-day-mins {
+  font-size: 0.68rem;
+  color: var(--text-dim);
+}
+
+.focus-day-lbl {
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.focus-report-summary {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+body.mode-light .routine-card,
+body.mode-light .focus-timer-card,
+body.mode-light .focus-report-card,
+body.mode-light .focus-kpi-box,
+body.mode-light .notif-digest-dropdown,
+body.mode-light .notif-digest-box,
+body.mode-light .notif-digest-row {
+  background: #ffffff;
+}
+
+body.mode-light .hud-focus-pill {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+@media (max-width: 680px) {
+  .hud-focus-pill {
+    padding: 5px 8px;
+    font-size: 0.66rem;
+    margin-right: 4px;
+  }
+
+  .focus-countdown {
+    font-size: 1.65rem;
+  }
+}
