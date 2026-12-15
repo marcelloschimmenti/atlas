@@ -68,13 +68,27 @@ export const HoloOrb = memo(function HoloOrb({
           className={`orb-wrapper${orbState === "active" ? " active" : orbState === "thinking" ? " thinking active" : ""}`}
           id="orb-wrapper"
         >
-          <div className="ring ring-outer" />
-          <div className="ring ring-mid" />
-          <div className="ring ring-amber" />
-          <div className="ring ring-inner" />
+          <div className="orb-glow-aura" aria-hidden="true" />
+          <div className="orb-glow-ring orb-glow-ring-1" aria-hidden="true" />
+          <div className="orb-glow-ring orb-glow-ring-2" aria-hidden="true" />
+          <div className="orb-glow-ring orb-glow-ring-3" aria-hidden="true" />
+          <div className="orb-stardust orb-stardust-far" aria-hidden="true" />
+          <div className="orb-stardust orb-stardust-near" aria-hidden="true" />
+          <div className="orb-sparks" aria-hidden="true">
+            <span className="orb-spark orb-spark-1" />
+            <span className="orb-spark orb-spark-2" />
+            <span className="orb-spark orb-spark-3" />
+            <span className="orb-spark orb-spark-4" />
+            <span className="orb-spark orb-spark-5" />
+            <span className="orb-spark orb-spark-6" />
+          </div>
+          <div className="gas-shell gas-shell-outer" aria-hidden="true" />
+          <div className="gas-shell gas-shell-mid" aria-hidden="true" />
+          <div className="gas-shell gas-shell-inner" aria-hidden="true" />
           <div className="orb-core" id="orb-core">
             <div className="plasma-swirl" />
             <div className="plasma-swirl plasma-swirl-2" />
+            <div className="orb-heart-glow" aria-hidden="true" />
             <div className="wave-bars">
               <span /><span /><span /><span /><span />
             </div>

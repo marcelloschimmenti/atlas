@@ -1,12 +1,12 @@
 /**
- * ATLAS HUD Modal - Personalizzazione Aspetto (Tema, Layout, Colori, Font)
+ * ATLAS HUD Modal - Personalizzazione Aspetto (Tema, Colori, Font)
  *
  * Applica in tempo reale l'anteprima delle combinazioni estetiche selezionate
  * e ripristina i valori precedenti in caso di annullamento.
  */
 
 import { useEffect, useState } from "react";
-import { COLORI_HUD, FONT_HUD, LAYOUTS_HUD, MODI_TEMA_HUD } from "../../core/constants";
+import { COLORI_HUD, FONT_HUD, MODI_TEMA_HUD } from "../../core/constants";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconPalette } from "../icons";
 
@@ -16,7 +16,6 @@ import { IconPalette } from "../icons";
 
 export interface AppearanceConfig {
   modeId: string;
-  layoutId: string;
   colorId: string;
   fontId: string;
 }
@@ -59,11 +58,7 @@ export function AppearanceModal({ isOpen, saved, onPreview, onCancel, onSave }: 
     onPreview(next);
   };
 
-  const activeColor = COLORI_HUD.find((c) => c.id === draft.colorId) || COLORI_HUD[0];
   const isLight = isLightModeActive(draft.modeId);
-  const previewBg = isLight ? activeColor.lightBg : activeColor.bg;
-  const previewAccent = isLight ? activeColor.lightAccent : activeColor.accent;
-  const previewSecondary = isLight ? activeColor.lightSecondary : activeColor.secondary;
   const previewBorder = isLight ? "rgba(15, 23, 42, 0.16)" : "rgba(255, 255, 255, 0.14)";
 
   return (
@@ -97,46 +92,7 @@ export function AppearanceModal({ isOpen, saved, onPreview, onCancel, onSave }: 
           ))}
         </div>
 
-        <div className="customizer-section-title">2. DISPOSIZIONE WIDGET (LAYOUT)</div>
-        <div className="theme-grid" id="layout-grid">
-          {LAYOUTS_HUD.map((l) => (
-            <div
-              key={l.id}
-              className={`theme-card${l.id === draft.layoutId ? " active" : ""}`}
-              onClick={() => updateDraft({ layoutId: l.id })}
-            >
-              <div
-                className={`theme-preview-box ${l.wfClass}`}
-                style={{ background: previewBg, borderColor: previewBorder }}
-              >
-                {l.blocks.map((b, idx) =>
-                  b.isCore ? (
-                    <div key={idx} style={{ gridArea: "core", display: "flex", alignItems: "center" }}>
-                      <div className="wf-core" style={{ color: previewAccent }} />
-                    </div>
-                  ) : (
-                    <div
-                      key={idx}
-                      className="wf-block"
-                      style={{
-                        gridArea: b.area,
-                        color: b.area === "chat" ? previewSecondary : previewAccent,
-                      }}
-                    >
-                      {b.label}
-                    </div>
-                  ),
-                )}
-              </div>
-              <div className="theme-info">
-                <strong>{l.nome}</strong>
-                <small>{l.desc}</small>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="customizer-section-title">3. COMBINAZIONE COLORI</div>
+        <div className="customizer-section-title">2. COMBINAZIONE COLORI</div>
         <div className="color-grid" id="color-grid">
           {COLORI_HUD.map((c) => {
             const swBg = isLight ? c.lightBg : c.bg;
@@ -162,7 +118,7 @@ export function AppearanceModal({ isOpen, saved, onPreview, onCancel, onSave }: 
           })}
         </div>
 
-        <div className="customizer-section-title">4. FONT DI VISUALIZZAZIONE</div>
+        <div className="customizer-section-title">3. FONT DI VISUALIZZAZIONE</div>
         <div className="font-grid" id="font-grid">
           {FONT_HUD.map((f) => (
             <div

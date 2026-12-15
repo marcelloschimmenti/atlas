@@ -8,7 +8,6 @@
 
 import { memo, useEffect, useRef, useState, type FormEvent } from "react";
 import type { FonteWeb, MessaggioChat } from "../../core/types";
-import type { WakeWordStatus } from "../../core/voiceWakeWord";
 import {
   IconBranch,
   IconCamera,
@@ -50,9 +49,6 @@ export interface ChatPanelProps {
   onConfirmPendingAction?: (msgIndex: number) => Promise<void> | void;
   onCancelPendingAction?: (msgIndex: number) => void;
   autoSyncActive?: boolean;
-  wakeWordEnabled?: boolean;
-  wakeWordStatus?: WakeWordStatus;
-  onToggleWakeWord?: () => void;
   onOpenStudioVision?: () => void;
   onVoiceStatus: (state: "idle" | "active", label: string) => void;
 }
@@ -146,9 +142,6 @@ export const ChatPanel = memo(function ChatPanel({
   onConfirmPendingAction,
   onCancelPendingAction,
   autoSyncActive = false,
-  wakeWordEnabled = false,
-  wakeWordStatus = "idle",
-  onToggleWakeWord,
   onOpenStudioVision,
   onVoiceStatus,
 }: ChatPanelProps) {
@@ -264,22 +257,6 @@ export const ChatPanel = memo(function ChatPanel({
                   >
                     E2EE
                   </span>
-                )}
-                {onToggleWakeWord && (
-                  <button
-                    type="button"
-                    className={`chat-wakeword-pill${wakeWordEnabled ? " active" : ""}`}
-                    id="btn-wakeword-toggle"
-                    title={
-                      wakeWordEnabled
-                        ? `Wake Word "Hey ATLAS" attiva (${wakeWordStatus}) — clicca per disattivare`
-                        : 'Attiva ascolto vocale continuo "Hey ATLAS"'
-                    }
-                    onClick={onToggleWakeWord}
-                  >
-                    <span className="wakeword-dot" aria-hidden="true" />
-                    <span>{wakeWordEnabled ? "HEY ATLAS" : "VOCE AUTO"}</span>
-                  </button>
                 )}
               </span>
 

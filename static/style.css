@@ -141,12 +141,12 @@ body {
 
 .hud-corner-left {
   left: calc(16px + env(safe-area-inset-left, 0px));
-  max-width: calc(100vw - 230px);
+  max-width: calc(45vw - 20px);
 }
 
 .hud-corner-right {
   right: calc(16px + env(safe-area-inset-right, 0px));
-  max-width: calc(50vw - 20px);
+  max-width: calc(100vw - 120px);
 }
 
 .hud-model-controls {
@@ -155,23 +155,76 @@ body {
   gap: 8px;
   min-width: 0;
   max-width: 100%;
+  flex: 0 1 auto;
 }
 
-.hud-corner-left .model-picker {
-  width: clamp(150px, 22vw, 240px);
+.hud-corner-right .model-picker {
+  width: clamp(140px, 22vw, 240px);
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
 }
 
-.hud-corner-left .model-picker-trigger {
-  min-height: 36px;
+.hud-corner-left .top-menu-trigger,
+.hud-corner-left .notif-trigger {
+  width: 36px;
+  min-width: 36px;
   height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--cyan-dim);
+  color: var(--text);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s, color 0.2s, transform 0.15s;
 }
 
-.hud-corner-left .thinking-toggle-btn {
+.hud-corner-left .top-menu-trigger .ui-ico,
+.hud-corner-left .notif-trigger .ui-ico {
+  width: 16px;
+  height: 16px;
+  color: currentColor;
+}
+
+.hud-corner-left .top-menu-trigger:hover,
+.hud-corner-left .top-menu-trigger:focus-visible,
+.hud-corner-left .notif-trigger:hover,
+.hud-corner-left .notif-trigger:focus-visible {
+  border-color: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan-dim);
+}
+
+.hud-corner-left .top-menu-trigger[aria-expanded="true"],
+.hud-corner-left .notif-trigger[aria-expanded="true"] {
+  border-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 16%, var(--bg-panel));
+  color: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan-dim);
+}
+
+.hud-corner-right .model-picker-trigger {
   min-height: 36px;
   height: 36px;
+  border-radius: 10px;
+}
+
+.hud-corner-right .thinking-toggle-btn {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.hud-corner-right .weather-mini,
+.hud-corner-left .hud-focus-pill {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  margin-right: 0;
   flex-shrink: 0;
 }
 
@@ -227,8 +280,10 @@ body {
   right: auto;
   min-width: 220px;
   max-width: calc(100vw - 24px);
-  max-height: min(76vh, 520px);
+  height: auto;
+  max-height: calc(100dvh - 68px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border-radius: 12px;
   background: rgba(6, 15, 28, 0.96);
@@ -237,7 +292,7 @@ body {
   backdrop-filter: blur(14px);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   z-index: 90;
 }
 
@@ -249,10 +304,6 @@ body {
   flex-shrink: 0;
 }
 
-.top-menu-panels > #widgets-menu-dropdown {
-  max-height: min(50vh, 430px);
-}
-
 .top-menu-dropdown.hidden {
   display: none;
 }
@@ -262,7 +313,7 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
@@ -318,18 +369,20 @@ body {
 
 .top-menu-panels > .top-menu-dropdown.widget-submenu-flyout {
   position: absolute;
-  top: calc(100% - 6px);
+  top: calc(100% - 4px);
   left: 44px;
   right: auto;
+  width: max-content;
   min-width: 235px;
   max-width: calc(100vw - 68px);
-  max-height: min(40vh, 360px);
+  height: auto;
+  max-height: calc(100dvh - 68px);
   z-index: 95;
   animation: submenuDropIn 0.14s ease-out;
 }
 
 .top-menu-panels > .top-menu-dropdown.widget-submenu-flyout.widget-submenu-flyout--top {
-  top: 42px;
+  top: 40px;
 }
 
 @keyframes submenuDropIn {
@@ -363,21 +416,6 @@ body.mode-light .top-menu-dropdown {
 .notif-trigger {
   position: relative;
   min-width: 38px;
-}
-
-.notif-trigger.has-proactive {
-  border-color: rgba(0, 229, 255, 0.65);
-  color: var(--cyan);
-}
-
-.notif-trigger.has-warning {
-  border-color: rgba(245, 158, 11, 0.65);
-  color: #f59e0b;
-}
-
-.notif-trigger.has-error {
-  border-color: rgba(239, 68, 68, 0.72);
-  color: #f87171;
 }
 
 .notif-badge {
@@ -419,10 +457,10 @@ body.mode-light .top-menu-dropdown {
 .notif-dropdown {
   position: absolute;
   top: calc(100% + 8px);
-  left: auto;
-  right: 0;
+  left: 0;
+  right: auto;
   width: 360px;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100vw - 76px);
   max-height: min(76vh, 460px);
   padding: 8px;
   border-radius: 12px;
@@ -607,8 +645,14 @@ body.mode-light .notif-proactive-item {
   border-color: rgba(2, 132, 199, 0.28);
 }
 
-body.has-open-modal .ring,
+body.has-open-modal .orb-glow-aura,
+body.has-open-modal .orb-glow-ring,
+body.has-open-modal .orb-stardust,
+body.has-open-modal .orb-spark,
+body.has-open-modal .gas-shell,
 body.has-open-modal .plasma-swirl,
+body.has-open-modal .orb-core,
+body.has-open-modal .orb-heart-glow,
 body.has-open-modal .orb-wrapper {
   animation-play-state: paused !important;
 }
@@ -730,14 +774,6 @@ body.has-open-modal .orb-wrapper {
 body.mode-light .notif-dropdown {
   background: rgba(248, 250, 252, 0.97);
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
-}
-
-body.mode-light .notif-trigger.has-warning {
-  color: #d97706;
-}
-
-body.mode-light .notif-trigger.has-error {
-  color: #dc2626;
 }
 
 body.mode-light .notif-item.error .notif-level-tag {
@@ -1595,8 +1631,8 @@ body.mode-light .model-option.selected {
 
 .orb-wrapper {
   position: relative;
-  width: 240px;
-  height: 240px;
+  width: 210px;
+  height: 210px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1604,208 +1640,588 @@ body.mode-light .model-option.selected {
   transform-style: preserve-3d;
 }
 
-/* Fascio di proiezione olografica dal basso */
+/* Bagliore circolare centrato in tutte le direzioni attorno al nucleo */
 .orb-wrapper::after {
   content: "";
   position: absolute;
-  bottom: -18px;
-  left: 50%;
-  width: 170px;
-  height: 95px;
-  transform: translateX(-50%);
-  background: linear-gradient(
-    to top,
-    rgba(0, 229, 255, 0.22) 0%,
-    rgba(0, 229, 255, 0.06) 55%,
-    transparent 100%
+  inset: -35px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(0, 229, 255, 0.24) 0%,
+    rgba(14, 165, 233, 0.14) 36%,
+    rgba(168, 85, 247, 0.08) 56%,
+    transparent 74%
   );
-  clip-path: polygon(34% 100%, 66% 100%, 96% 0%, 4% 0%);
-  filter: blur(5px);
+  filter: blur(22px);
   pointer-events: none;
   z-index: 0;
-  animation: holo-flicker 5s ease-in-out infinite;
+  animation: core-breathe 4.6s ease-in-out infinite;
 }
 
-.ring {
+/* Corona di bagliori circolari radiali disposti a 360 gradi attorno al nucleo */
+.orb-glow-aura {
+  position: absolute;
+  width: 280px;
+  height: 280px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  mix-blend-mode: screen;
+  background:
+    radial-gradient(circle at 50% 18%, rgba(0, 229, 255, 0.42) 0%, transparent 24%),
+    radial-gradient(circle at 78% 28%, rgba(168, 85, 247, 0.34) 0%, transparent 23%),
+    radial-gradient(circle at 84% 56%, rgba(14, 165, 233, 0.38) 0%, transparent 24%),
+    radial-gradient(circle at 72% 80%, rgba(245, 158, 11, 0.32) 0%, transparent 23%),
+    radial-gradient(circle at 48% 84%, rgba(0, 229, 255, 0.38) 0%, transparent 24%),
+    radial-gradient(circle at 22% 74%, rgba(99, 102, 241, 0.34) 0%, transparent 23%),
+    radial-gradient(circle at 16% 46%, rgba(56, 189, 248, 0.38) 0%, transparent 24%),
+    radial-gradient(circle at 26% 24%, rgba(245, 158, 11, 0.28) 0%, transparent 22%);
+  filter: blur(18px);
+  animation: orb-aura-breathe 5.5s ease-in-out infinite, spin 28s linear infinite;
+}
+
+/* Bagliori luminosi circolari concentrici in espansione omnidirezionale */
+.orb-glow-ring {
+  position: absolute;
+  width: 196px;
+  height: 196px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  mix-blend-mode: screen;
+  border: none;
+  box-shadow:
+    0 0 22px 2px rgba(0, 229, 255, 0.36),
+    inset 0 0 18px 2px rgba(14, 165, 233, 0.26);
+  filter: blur(2.5px);
+  opacity: 0;
+  animation: orb-glow-ripple 5.4s ease-out infinite;
+}
+
+.orb-glow-ring-1 {
+  animation-delay: 0s;
+}
+
+.orb-glow-ring-2 {
+  animation-delay: 1.8s;
+  box-shadow:
+    0 0 24px 2px rgba(168, 85, 247, 0.3),
+    inset 0 0 18px 2px rgba(0, 229, 255, 0.26);
+}
+
+.orb-glow-ring-3 {
+  animation-delay: 3.6s;
+  box-shadow:
+    0 0 22px 2px rgba(245, 158, 11, 0.28),
+    inset 0 0 16px 2px rgba(56, 189, 248, 0.24);
+}
+
+/* Pulviscolo stellare orbitante a 360 gradi attorno al nucleo */
+.orb-stardust {
   position: absolute;
   border-radius: 50%;
-  border: none;
   pointer-events: none;
+  z-index: 2;
   mix-blend-mode: screen;
+  will-change: transform, opacity;
 }
 
-/* Nebulosa esterna ciano-viola-blu diffusa */
-.ring-outer {
-  width: 245px;
-  height: 245px;
-  border-radius: 42% 58% 49% 51% / 55% 43% 57% 45%;
+.orb-stardust-far {
+  width: 272px;
+  height: 272px;
   background:
-    radial-gradient(circle at 28% 30%, rgba(0, 229, 255, 0.48) 0%, transparent 52%),
-    radial-gradient(circle at 74% 66%, rgba(168, 85, 247, 0.42) 0%, transparent 54%),
-    radial-gradient(circle at 60% 24%, rgba(14, 165, 233, 0.38) 0%, transparent 48%),
-    radial-gradient(circle at 35% 75%, rgba(245, 158, 11, 0.25) 0%, transparent 45%);
-  filter: blur(18px);
+    radial-gradient(circle at 50% 8%, rgba(255, 255, 255, 0.92) 0 1.2px, transparent 2.8px),
+    radial-gradient(circle at 76% 16%, rgba(0, 229, 255, 0.95) 0 1.4px, transparent 3px),
+    radial-gradient(circle at 90% 38%, rgba(251, 191, 36, 0.88) 0 1.2px, transparent 2.8px),
+    radial-gradient(circle at 92% 64%, rgba(186, 230, 253, 0.9) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 78% 84%, rgba(192, 132, 252, 0.92) 0 1.4px, transparent 3px),
+    radial-gradient(circle at 54% 93%, rgba(255, 255, 255, 0.9) 0 1.2px, transparent 2.8px),
+    radial-gradient(circle at 26% 86%, rgba(0, 229, 255, 0.9) 0 1.3px, transparent 2.9px),
+    radial-gradient(circle at 10% 66%, rgba(251, 191, 36, 0.86) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 8% 40%, rgba(224, 242, 254, 0.9) 0 1.3px, transparent 2.9px),
+    radial-gradient(circle at 20% 18%, rgba(168, 85, 247, 0.88) 0 1.2px, transparent 2.8px),
+    radial-gradient(circle at 36% 11%, rgba(56, 189, 248, 0.85) 0 1px, transparent 2.5px),
+    radial-gradient(circle at 64% 89%, rgba(253, 224, 71, 0.82) 0 1px, transparent 2.5px);
+  animation: spin-rev 48s linear infinite, stardust-shimmer 5.6s ease-in-out infinite;
+}
+
+.orb-stardust-near {
+  width: 218px;
+  height: 218px;
+  background:
+    radial-gradient(circle at 46% 12%, rgba(0, 229, 255, 0.95) 0 1.3px, transparent 2.8px),
+    radial-gradient(circle at 79% 25%, rgba(255, 255, 255, 0.95) 0 1.2px, transparent 2.7px),
+    radial-gradient(circle at 88% 53%, rgba(186, 230, 253, 0.9) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 76% 79%, rgba(251, 191, 36, 0.92) 0 1.3px, transparent 2.8px),
+    radial-gradient(circle at 48% 89%, rgba(192, 132, 252, 0.9) 0 1.2px, transparent 2.7px),
+    radial-gradient(circle at 21% 77%, rgba(255, 255, 255, 0.92) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 11% 50%, rgba(0, 229, 255, 0.94) 0 1.4px, transparent 3px),
+    radial-gradient(circle at 22% 22%, rgba(253, 224, 71, 0.88) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 65% 15%, rgba(125, 211, 252, 0.85) 0 1px, transparent 2.4px),
+    radial-gradient(circle at 32% 85%, rgba(224, 242, 254, 0.85) 0 1px, transparent 2.4px);
+  animation: spin 34s linear infinite, stardust-shimmer 4.2s ease-in-out infinite reverse;
+}
+
+/* Scintille stellari asincrone intorno al perimetro della sfera */
+.orb-sparks {
+  position: absolute;
+  width: 264px;
+  height: 264px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.orb-spark {
+  position: absolute;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 8px 2px rgba(0, 229, 255, 0.85), 0 0 3px #ffffff;
+  opacity: 0.2;
+  animation: spark-twinkle 3.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.orb-spark::before,
+.orb-spark::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.orb-spark::before {
+  width: 13px;
+  height: 1.2px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.95), transparent);
+}
+
+.orb-spark::after {
+  width: 1.2px;
+  height: 13px;
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.95), transparent);
+}
+
+.orb-spark-1 {
+  top: 9%;
+  left: 52%;
+  animation-delay: 0s;
+}
+
+.orb-spark-2 {
+  top: 23%;
+  right: 11%;
+  animation-delay: 0.7s;
+  box-shadow: 0 0 8px 2px rgba(192, 132, 252, 0.85), 0 0 3px #ffffff;
+}
+
+.orb-spark-3 {
+  top: 55%;
+  right: 7%;
+  animation-delay: 1.4s;
+}
+
+.orb-spark-4 {
+  bottom: 12%;
+  right: 24%;
+  animation-delay: 2.1s;
+  box-shadow: 0 0 8px 2px rgba(251, 191, 36, 0.85), 0 0 3px #ffffff;
+}
+
+.orb-spark-5 {
+  bottom: 16%;
+  left: 16%;
+  animation-delay: 2.8s;
+}
+
+.orb-spark-6 {
+  top: 26%;
+  left: 10%;
+  animation-delay: 3.3s;
+  box-shadow: 0 0 8px 2px rgba(251, 191, 36, 0.8), 0 0 3px #ffffff;
+}
+
+/* Membrane sferiche di gas ondeggiante (effetto Fresnel morbido senza bordi rigidi) */
+.gas-shell {
+  position: absolute;
+  pointer-events: none;
+  border: none;
+  mix-blend-mode: screen;
+  will-change: transform, border-radius;
+}
+
+/* Corona atmosferica stretta attorno alla sfera */
+.gas-shell-outer {
+  width: 178px;
+  height: 178px;
+  border-radius: 47% 53% 49% 51% / 52% 46% 54% 48%;
+  background:
+    radial-gradient(circle at 36% 34%, rgba(0, 229, 255, 0.36) 0%, transparent 60%),
+    radial-gradient(circle at 68% 66%, rgba(99, 102, 241, 0.3) 0%, transparent 62%),
+    radial-gradient(circle at 50% 50%, rgba(14, 165, 233, 0.22) 38%, transparent 74%);
+  filter: blur(13px);
   opacity: 0.92;
-  animation: nebula-drift-1 16s ease-in-out infinite, morph-shell 11s ease-in-out infinite;
+  animation: gas-wave-outer 8.5s ease-in-out infinite, spin 24s linear infinite;
 }
 
-/* Nube intermedia di gas luminosi e scie ciano/ambra */
-.ring-mid {
-  width: 205px;
-  height: 205px;
-  border-radius: 54% 46% 52% 48% / 47% 55% 45% 53%;
-  background:
-    radial-gradient(ellipse at 32% 38%, rgba(0, 229, 255, 0.52) 0%, transparent 58%),
-    radial-gradient(ellipse at 68% 62%, rgba(245, 158, 11, 0.4) 0%, transparent 52%),
-    radial-gradient(circle at 50% 50%, rgba(14, 165, 233, 0.22) 20%, transparent 72%);
-  filter: blur(14px);
-  opacity: 0.88;
-  animation: nebula-drift-2 13s ease-in-out infinite, morph-shell 8s ease-in-out infinite reverse;
+/* Guscio principale Fresnel di gas ondeggiante (cavo al centro, luminoso sul perimetro morbido) */
+.gas-shell-mid {
+  width: 158px;
+  height: 158px;
+  border-radius: 44% 56% 47% 53% / 54% 45% 55% 46%;
+  background: radial-gradient(
+    circle,
+    transparent 42%,
+    rgba(0, 229, 255, 0.22) 54%,
+    rgba(125, 211, 252, 0.56) 63%,
+    rgba(0, 229, 255, 0.36) 70%,
+    transparent 76%
+  );
+  filter: blur(5.5px);
+  opacity: 0.94;
+  animation: gas-wave-mid 6.2s ease-in-out infinite, spin-rev 16s linear infinite;
 }
 
-/* Sacca di polvere stellare ambra-oro */
-.ring-amber {
-  width: 175px;
-  height: 175px;
-  border-radius: 48% 52% 44% 56% / 56% 44% 52% 48%;
-  background:
-    radial-gradient(circle at 26% 68%, rgba(245, 158, 11, 0.55) 0%, transparent 50%),
-    radial-gradient(circle at 72% 32%, rgba(0, 229, 255, 0.45) 0%, transparent 50%);
-  filter: blur(12px);
-  opacity: 0.85;
-  animation: nebula-pulse 7s ease-in-out infinite;
-}
-
-/* Alone interno denso + pulviscolo stellare */
-.ring-inner {
+/* Seconda membrana gassosa in controfase con onde ciano, indaco e ambra */
+.gas-shell-inner {
   width: 148px;
   height: 148px;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 20% 25%, rgba(255, 255, 255, 0.85) 0 1px, transparent 2px),
-    radial-gradient(circle at 80% 30%, rgba(0, 229, 255, 0.9) 0 1.2px, transparent 2.5px),
-    radial-gradient(circle at 75% 78%, rgba(245, 158, 11, 0.85) 0 1px, transparent 2px),
-    radial-gradient(circle at 26% 74%, rgba(255, 255, 255, 0.75) 0 1px, transparent 2px),
-    radial-gradient(circle at 50% 50%, rgba(0, 229, 255, 0.45) 0%, rgba(168, 85, 247, 0.18) 45%, transparent 72%);
-  filter: blur(2px);
-  animation: spin-rev 24s linear infinite, morph-core 7s ease-in-out infinite;
+  border-radius: 53% 47% 54% 46% / 46% 54% 45% 55%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(0, 229, 255, 0.68) 0deg,
+    rgba(186, 230, 253, 0.45) 70deg,
+    rgba(56, 189, 248, 0.22) 130deg,
+    rgba(245, 158, 11, 0.48) 195deg,
+    rgba(168, 85, 247, 0.34) 265deg,
+    rgba(0, 229, 255, 0.68) 360deg
+  );
+  filter: blur(4px);
+  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.14) 38%, rgba(0, 0, 0, 0.92) 60%, rgba(0, 0, 0, 0.45) 69%, transparent 74%);
+  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.14) 38%, rgba(0, 0, 0, 0.92) 60%, rgba(0, 0, 0, 0.45) 69%, transparent 74%);
+  opacity: 0.9;
+  animation: gas-wave-inner 5.2s ease-in-out infinite, spin 12s linear infinite;
 }
 
-/* Nucleo olografico organico con scanlines e filamenti */
+/* Corpo volumetrico della sfera di gas (morbido, senza contorno rigido) */
 .orb-core {
   position: relative;
-  z-index: 1;
-  width: 108px;
-  height: 108px;
-  overflow: hidden;
-  border-radius: 47% 53% 51% 49% / 52% 46% 54% 48%;
-  background:
-    radial-gradient(circle at 35% 35%, rgba(255, 255, 255, 0.9) 0%, rgba(0, 229, 255, 0.65) 26%, rgba(14, 165, 233, 0.26) 58%, rgba(4, 9, 15, 0.35) 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.62);
-  backdrop-filter: blur(4px);
-  box-shadow:
-    inset -8px -8px 20px rgba(245, 158, 11, 0.5),
-    inset 8px 8px 22px rgba(0, 229, 255, 0.72),
-    -3px 0 22px rgba(0, 229, 255, 0.55),
-    3px 0 20px rgba(245, 158, 11, 0.32),
-    0 0 42px rgba(0, 229, 255, 0.55);
+  z-index: 3;
+  width: 140px;
+  height: 140px;
+  overflow: visible;
+  border-radius: 48% 52% 49% 51% / 51% 48% 52% 49%;
+  border: none;
+  background: radial-gradient(
+    circle at 36% 32%,
+    rgba(255, 255, 255, 0.82) 0%,
+    rgba(165, 243, 252, 0.54) 22%,
+    rgba(0, 229, 255, 0.34) 44%,
+    rgba(14, 165, 233, 0.16) 62%,
+    transparent 74%
+  );
+  box-shadow: 0 0 34px rgba(0, 229, 255, 0.36);
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: morph-core 6.5s ease-in-out infinite, core-breathe 4s ease-in-out infinite;
-  transition: transform 0.28s ease, box-shadow 0.28s ease;
+  animation: gas-core-wave 6.8s ease-in-out infinite, core-breathe 4.4s ease-in-out infinite;
+  transition: transform 0.28s ease, box-shadow 0.28s ease, filter 0.28s ease;
 }
 
-/* Scanlines olografiche e riflesso mobile sul nucleo */
-.orb-core::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background:
-    repeating-linear-gradient(
-      0deg,
-      rgba(255, 255, 255, 0.14) 0px 1px,
-      transparent 1px 3.5px
-    ),
-    linear-gradient(
-      180deg,
-      transparent 0%,
-      rgba(0, 229, 255, 0.28) 48%,
-      rgba(255, 255, 255, 0.35) 50%,
-      rgba(0, 229, 255, 0.28) 52%,
-      transparent 100%
-    );
-  background-size: 100% 100%, 100% 220%;
-  mix-blend-mode: screen;
-  pointer-events: none;
-  z-index: 1;
-  animation: holo-scan 3.8s linear infinite;
-}
-
+/* Correnti gassose interne in rotazione contrapposta */
 .plasma-swirl {
   position: absolute;
-  inset: -22%;
-  border-radius: 42% 58% 49% 51% / 55% 43% 57% 45%;
+  inset: -4%;
+  border-radius: 46% 54% 48% 52% / 52% 46% 54% 48%;
   background: conic-gradient(
     from 0deg,
     transparent 0deg,
-    rgba(0, 229, 255, 0.62) 70deg,
-    rgba(255, 255, 255, 0.48) 120deg,
-    rgba(168, 85, 247, 0.35) 165deg,
-    transparent 200deg,
-    rgba(245, 158, 11, 0.5) 265deg,
-    transparent 335deg
+    rgba(0, 229, 255, 0.56) 72deg,
+    rgba(255, 255, 255, 0.4) 124deg,
+    rgba(99, 102, 241, 0.28) 178deg,
+    transparent 225deg,
+    rgba(245, 158, 11, 0.38) 280deg,
+    transparent 345deg
   );
-  filter: blur(7px);
+  filter: blur(8px);
   mix-blend-mode: screen;
-  animation: spin 7s linear infinite;
+  -webkit-mask-image: radial-gradient(circle, #000 30%, rgba(0, 0, 0, 0.68) 55%, transparent 72%);
+  mask-image: radial-gradient(circle, #000 30%, rgba(0, 0, 0, 0.68) 55%, transparent 72%);
+  animation: spin 8s linear infinite;
 }
 
 .plasma-swirl-2 {
-  inset: -16%;
-  border-radius: 56% 44% 53% 47% / 45% 56% 44% 55%;
+  inset: -8%;
+  border-radius: 54% 46% 52% 48% / 46% 54% 46% 54%;
   background: conic-gradient(
     from 140deg,
     transparent 0deg,
-    rgba(14, 165, 233, 0.62) 90deg,
-    transparent 190deg,
-    rgba(255, 255, 255, 0.4) 275deg,
+    rgba(56, 189, 248, 0.52) 95deg,
+    transparent 195deg,
+    rgba(251, 191, 36, 0.32) 280deg,
     transparent 360deg
   );
-  animation: spin-rev 5.5s linear infinite;
+  animation: spin-rev 6.4s linear infinite;
+}
+
+/* Cuore luminoso morbido al centro della sfera */
+.orb-heart-glow {
+  position: absolute;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(224, 250, 255, 0.68) 32%,
+    rgba(0, 229, 255, 0.28) 62%,
+    transparent 80%
+  );
+  filter: blur(8px);
+  animation: core-breathe 4s ease-in-out infinite;
 }
 
 .orb-wrapper.active .orb-core {
-  transform: scale(1.1);
-  box-shadow:
-    inset -10px -10px 24px rgba(245, 158, 11, 0.68),
-    inset 10px 10px 26px rgba(0, 229, 255, 0.9),
-    -4px 0 28px rgba(0, 229, 255, 0.8),
-    4px 0 24px rgba(245, 158, 11, 0.45),
-    0 0 65px rgba(0, 229, 255, 0.85);
+  transform: scale(1.07);
+  box-shadow: 0 0 46px rgba(0, 229, 255, 0.56);
 }
 
-.orb-wrapper.active .ring-outer {
+.orb-wrapper.active .orb-heart-glow {
+  transform: scale(1.14);
+  filter: blur(7px) brightness(1.18);
+}
+
+.orb-wrapper.active .gas-shell-outer {
   opacity: 1;
   transform: scale(1.08);
-  animation-duration: 7s, 5s;
+  animation-duration: 4.5s, 12s;
 }
 
-.orb-wrapper.active .ring-mid {
+.orb-wrapper.active .gas-shell-mid {
   opacity: 1;
-  animation-duration: 6s, 4s;
+  transform: scale(1.06);
+  animation-duration: 3.4s, 8s;
+}
+
+.orb-wrapper.active .gas-shell-inner {
+  opacity: 1;
+  animation-duration: 2.8s, 6.5s;
 }
 
 .orb-wrapper.active .plasma-swirl {
-  animation-duration: 3s;
+  animation-duration: 3.4s;
 }
 
-.orb-wrapper.thinking .ring-amber {
-  animation-duration: 2s;
+.orb-wrapper.thinking .gas-shell-mid {
+  animation-duration: 2.8s, 6s;
+}
+
+.orb-wrapper.thinking .gas-shell-inner {
+  animation-duration: 2.4s, 5s;
 }
 
 .orb-wrapper.thinking .plasma-swirl {
-  animation-duration: 2.2s;
+  animation-duration: 2.4s;
+}
+
+.orb-wrapper.active .orb-glow-aura {
+  animation-duration: 3s, 14s;
+}
+
+.orb-wrapper.active .orb-glow-ring,
+.orb-wrapper.thinking .orb-glow-ring {
+  animation-duration: 3.2s;
+}
+
+.orb-wrapper.active .orb-stardust-far {
+  animation-duration: 24s, 3.2s;
+}
+
+.orb-wrapper.active .orb-stardust-near {
+  animation-duration: 17s, 2.5s;
+}
+
+.orb-wrapper.active .orb-spark,
+.orb-wrapper.thinking .orb-spark {
+  animation-duration: 2s;
+}
+
+/* Tema Chiaro: sfera compatta dal guscio gassoso ceruleo/ciano/ambra definito su sfondo chiaro */
+body.mode-light .orb-glow-aura,
+body.mode-light .orb-glow-ring,
+body.mode-light .orb-stardust,
+body.mode-light .gas-shell,
+body.mode-light .plasma-swirl {
+  mix-blend-mode: normal;
+}
+
+body.mode-light .orb-stardust-far {
+  background:
+    radial-gradient(circle at 50% 8%, rgba(2, 132, 199, 0.82) 0 1.2px, transparent 2.8px),
+    radial-gradient(circle at 76% 16%, rgba(14, 165, 233, 0.85) 0 1.4px, transparent 3px),
+    radial-gradient(circle at 90% 38%, rgba(217, 119, 6, 0.78) 0 1.2px, transparent 2.8px),
+    radial-gradient(circle at 92% 64%, rgba(2, 132, 199, 0.78) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 78% 84%, rgba(124, 58, 237, 0.8) 0 1.4px, transparent 3px),
+    radial-gradient(circle at 54% 93%, rgba(14, 165, 233, 0.82) 0 1.2px, transparent 2.8px),
+    radial-gradient(circle at 26% 86%, rgba(2, 132, 199, 0.82) 0 1.3px, transparent 2.9px),
+    radial-gradient(circle at 10% 66%, rgba(217, 119, 6, 0.76) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 8% 40%, rgba(14, 165, 233, 0.8) 0 1.3px, transparent 2.9px),
+    radial-gradient(circle at 20% 18%, rgba(124, 58, 237, 0.78) 0 1.2px, transparent 2.8px),
+    radial-gradient(circle at 36% 11%, rgba(2, 132, 199, 0.75) 0 1px, transparent 2.5px),
+    radial-gradient(circle at 64% 89%, rgba(217, 119, 6, 0.72) 0 1px, transparent 2.5px);
+}
+
+body.mode-light .orb-stardust-near {
+  background:
+    radial-gradient(circle at 46% 12%, rgba(2, 132, 199, 0.85) 0 1.3px, transparent 2.8px),
+    radial-gradient(circle at 79% 25%, rgba(14, 165, 233, 0.85) 0 1.2px, transparent 2.7px),
+    radial-gradient(circle at 88% 53%, rgba(2, 132, 199, 0.8) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 76% 79%, rgba(217, 119, 6, 0.82) 0 1.3px, transparent 2.8px),
+    radial-gradient(circle at 48% 89%, rgba(124, 58, 237, 0.8) 0 1.2px, transparent 2.7px),
+    radial-gradient(circle at 21% 77%, rgba(14, 165, 233, 0.82) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 11% 50%, rgba(2, 132, 199, 0.85) 0 1.4px, transparent 3px),
+    radial-gradient(circle at 22% 22%, rgba(217, 119, 6, 0.78) 0 1.1px, transparent 2.6px),
+    radial-gradient(circle at 65% 15%, rgba(2, 132, 199, 0.75) 0 1px, transparent 2.4px),
+    radial-gradient(circle at 32% 85%, rgba(124, 58, 237, 0.75) 0 1px, transparent 2.4px);
+}
+
+body.mode-light .orb-spark {
+  background: #0ea5e9;
+  box-shadow: 0 0 7px 2px rgba(2, 132, 199, 0.45), 0 0 2px #0284c7;
+}
+
+body.mode-light .orb-spark-2 {
+  background: #7c3aed;
+  box-shadow: 0 0 7px 2px rgba(124, 58, 237, 0.42), 0 0 2px #6d28d9;
+}
+
+body.mode-light .orb-spark-4,
+body.mode-light .orb-spark-6 {
+  background: #d97706;
+  box-shadow: 0 0 7px 2px rgba(217, 119, 6, 0.42), 0 0 2px #b45309;
+}
+
+body.mode-light .orb-spark::before {
+  background: linear-gradient(90deg, transparent, rgba(2, 132, 199, 0.75), transparent);
+}
+
+body.mode-light .orb-spark::after {
+  background: linear-gradient(180deg, transparent, rgba(2, 132, 199, 0.75), transparent);
+}
+
+body.mode-light .orb-wrapper::after {
+  background: radial-gradient(
+    circle,
+    rgba(2, 132, 199, 0.2) 0%,
+    rgba(14, 165, 233, 0.12) 38%,
+    rgba(99, 102, 241, 0.07) 58%,
+    transparent 74%
+  );
+}
+
+body.mode-light .orb-glow-aura {
+  background:
+    radial-gradient(circle at 50% 18%, rgba(2, 132, 199, 0.28) 0%, transparent 25%),
+    radial-gradient(circle at 78% 28%, rgba(99, 102, 241, 0.24) 0%, transparent 24%),
+    radial-gradient(circle at 84% 56%, rgba(14, 165, 233, 0.26) 0%, transparent 25%),
+    radial-gradient(circle at 72% 80%, rgba(245, 158, 11, 0.22) 0%, transparent 24%),
+    radial-gradient(circle at 48% 84%, rgba(2, 132, 199, 0.26) 0%, transparent 25%),
+    radial-gradient(circle at 22% 74%, rgba(99, 102, 241, 0.24) 0%, transparent 24%),
+    radial-gradient(circle at 16% 46%, rgba(14, 165, 233, 0.26) 0%, transparent 25%),
+    radial-gradient(circle at 26% 24%, rgba(245, 158, 11, 0.2) 0%, transparent 23%);
+}
+
+body.mode-light .orb-glow-ring {
+  box-shadow:
+    0 0 18px 2px rgba(2, 132, 199, 0.28),
+    inset 0 0 14px 2px rgba(14, 165, 233, 0.22);
+}
+
+body.mode-light .orb-glow-ring-2 {
+  box-shadow:
+    0 0 18px 2px rgba(99, 102, 241, 0.24),
+    inset 0 0 14px 2px rgba(2, 132, 199, 0.2);
+}
+
+body.mode-light .orb-glow-ring-3 {
+  box-shadow:
+    0 0 16px 2px rgba(245, 158, 11, 0.22),
+    inset 0 0 12px 2px rgba(14, 165, 233, 0.18);
+}
+
+body.mode-light .gas-shell-outer {
+  background:
+    radial-gradient(circle at 36% 34%, rgba(14, 165, 233, 0.28) 0%, transparent 60%),
+    radial-gradient(circle at 68% 66%, rgba(99, 102, 241, 0.24) 0%, transparent 62%),
+    radial-gradient(circle at 50% 50%, rgba(2, 132, 199, 0.16) 38%, transparent 74%);
+}
+
+body.mode-light .gas-shell-mid {
+  background: radial-gradient(
+    circle,
+    transparent 42%,
+    rgba(2, 132, 199, 0.2) 54%,
+    rgba(14, 165, 233, 0.44) 63%,
+    rgba(2, 132, 199, 0.28) 70%,
+    transparent 76%
+  );
+}
+
+body.mode-light .gas-shell-inner {
+  background: conic-gradient(
+    from 0deg,
+    rgba(2, 132, 199, 0.44) 0deg,
+    rgba(56, 189, 248, 0.34) 75deg,
+    rgba(14, 165, 233, 0.18) 135deg,
+    rgba(245, 158, 11, 0.3) 200deg,
+    rgba(99, 102, 241, 0.28) 270deg,
+    rgba(2, 132, 199, 0.44) 360deg
+  );
+}
+
+body.mode-light .orb-core {
+  background: radial-gradient(
+    circle at 36% 32%,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(125, 211, 252, 0.68) 24%,
+    rgba(14, 165, 233, 0.42) 48%,
+    rgba(2, 132, 199, 0.22) 64%,
+    transparent 74%
+  );
+  box-shadow: 0 0 28px rgba(2, 132, 199, 0.24);
+}
+
+body.mode-light .plasma-swirl {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(2, 132, 199, 0.4) 74deg,
+    rgba(255, 255, 255, 0.56) 124deg,
+    rgba(99, 102, 241, 0.28) 180deg,
+    transparent 225deg,
+    rgba(245, 158, 11, 0.28) 280deg,
+    transparent 345deg
+  );
+}
+
+body.mode-light .orb-heart-glow {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(186, 230, 253, 0.72) 34%,
+    rgba(2, 132, 199, 0.28) 64%,
+    transparent 80%
+  );
+}
+
+body.mode-light .wave-bars span {
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(2, 132, 199, 0.75), 0 0 3px rgba(3, 105, 161, 0.65);
 }
 
 .wave-bars {
@@ -1938,6 +2354,107 @@ body.mode-light .model-option.selected {
 @keyframes spin-rev {
   to {
     transform: rotate(-360deg);
+  }
+}
+
+@keyframes nebula-filaments-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes nebula-twinkle {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes orb-aura-breathe {
+  0%, 100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes orb-glow-ripple {
+  0% {
+    transform: scale(0.72);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes stardust-shimmer {
+  0%, 100% {
+    opacity: 0.52;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes spark-twinkle {
+  0%, 100% {
+    opacity: 0.16;
+    transform: scale(0.45);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  65% {
+    opacity: 0.72;
+    transform: scale(0.88);
+  }
+}
+
+@keyframes gas-wave-outer {
+  0%, 100% {
+    border-radius: 47% 53% 49% 51% / 52% 46% 54% 48%;
+  }
+  50% {
+    border-radius: 53% 47% 52% 48% / 46% 54% 47% 53%;
+  }
+}
+
+@keyframes gas-wave-mid {
+  0%, 100% {
+    border-radius: 44% 56% 47% 53% / 54% 45% 55% 46%;
+  }
+  33% {
+    border-radius: 54% 46% 52% 48% / 46% 55% 45% 54%;
+  }
+  66% {
+    border-radius: 48% 52% 44% 56% / 52% 48% 56% 44%;
+  }
+}
+
+@keyframes gas-wave-inner {
+  0%, 100% {
+    border-radius: 53% 47% 54% 46% / 46% 54% 45% 55%;
+  }
+  50% {
+    border-radius: 45% 55% 46% 54% / 55% 46% 54% 46%;
+  }
+}
+
+@keyframes gas-core-wave {
+  0%, 100% {
+    border-radius: 48% 52% 49% 51% / 51% 48% 52% 49%;
+  }
+  50% {
+    border-radius: 52% 48% 51% 49% / 48% 52% 49% 51%;
   }
 }
 
@@ -3093,7 +3610,7 @@ body.mode-light .settings-status.err {
     overflow: hidden;
   }
 
-  /* 1. Classic: 3 colonne (Annotazioni, Nucleo, Chat) */
+  /* 1. Disposizione standard fallback per pannelli opzionali */
   .hud-grid {
     grid-template-columns: 310px 1fr 390px;
     grid-template-rows: minmax(0, 1fr);
@@ -3106,160 +3623,11 @@ body.mode-light .settings-status.err {
     overflow: hidden;
   }
 
-  /* 2. Command: Plancia Orizzontale (Nucleo + Chat sopra, Annotazioni sotto) */
-  body.layout-command .hud-grid {
-    grid-template-columns: 1fr 1.6fr;
-    grid-template-rows: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "core chat"
-      "memory memory";
-  }
-
-  body.layout-command .card-memory {
-    height: auto;
-  }
-
-  body.layout-command .memory-list {
-    max-height: 120px;
-  }
-
-  /* 3. Terminal: Chat al centro, Nucleo a sinistra, Annotazioni a destra */
-  body.layout-terminal .hud-grid {
-    grid-template-columns: 300px 1fr 300px;
-    grid-template-rows: minmax(0, 1fr);
-    grid-template-areas: "core chat memory";
-  }
-
-  body.layout-terminal .orb-wrapper {
-    width: 170px;
-    height: 170px;
-  }
-
-  body.layout-terminal .ring-outer {
-    width: 165px;
-    height: 165px;
-  }
-
-  body.layout-terminal .ring-mid {
-    width: 138px;
-    height: 138px;
-  }
-
-  body.layout-terminal .ring-amber {
-    width: 116px;
-    height: 116px;
-  }
-
-  body.layout-terminal .ring-inner {
-    width: 96px;
-    height: 96px;
-  }
-
-  body.layout-terminal .orb-core {
-    width: 74px;
-    height: 74px;
-  }
-
-  /* 4. Tower: Torre Bicolonna (Core+Chat a sinistra, Annotazioni a destra) */
-  body.layout-tower .hud-grid {
-    grid-template-columns: 1.45fr 340px;
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-areas:
-      "core memory"
-      "chat memory";
-  }
-
-  body.layout-tower .center-col {
-    flex-direction: row;
-    justify-content: flex-start;
-    align-items: center;
-    gap: 20px;
-    padding: 10px 18px;
-    background: var(--bg-panel);
-    border: 1px solid var(--cyan-dim);
-    border-radius: 10px;
-  }
-
-  body.layout-tower .orb-brand-group {
-    gap: 6px;
-    padding-left: 24px;
-  }
-
-  body.layout-tower .orb-title {
-    font-size: 1.15rem;
-    letter-spacing: 4px;
-  }
-
-  body.layout-tower .core-model-wrap {
-    margin-top: 0;
-    width: auto;
-    padding: 0;
-    justify-content: flex-start;
-  }
-
-  body.layout-tower .orb-wrapper {
-    width: 110px;
-    height: 110px;
-  }
-
-  body.layout-tower .ring-outer {
-    width: 108px;
-    height: 108px;
-  }
-
-  body.layout-tower .ring-mid {
-    width: 90px;
-    height: 90px;
-  }
-
-  body.layout-tower .ring-amber {
-    width: 76px;
-    height: 76px;
-  }
-
-  body.layout-tower .ring-inner {
-    width: 64px;
-    height: 64px;
-  }
-
-  body.layout-tower .orb-core {
-    width: 50px;
-    height: 50px;
-  }
-
-  /* 5. Overview: Dashboard Panoramica (Annotazioni in alto, Core + Chat in basso) */
-  body.layout-overview .hud-grid {
-    grid-template-columns: 1fr 1.6fr;
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-areas:
-      "memory memory"
-      "core chat";
-  }
-
-  body.layout-overview .card-memory {
-    height: auto;
-  }
-
-  body.layout-overview .memory-list {
-    max-height: 120px;
-  }
-
-  /* Layout senza sidebar laterale (Appunti spostati in modale chat) */
-  .hud-grid.no-sidebar,
-  body.layout-terminal .hud-grid.no-sidebar,
-  body.layout-command .hud-grid.no-sidebar,
-  body.layout-overview .hud-grid.no-sidebar {
+  /* Layout senza sidebar laterale */
+  .hud-grid.no-sidebar {
     grid-template-columns: minmax(320px, 0.95fr) minmax(420px, 1.35fr);
     grid-template-rows: minmax(0, 1fr);
     grid-template-areas: "core chat";
-  }
-
-  body.layout-tower .hud-grid.no-sidebar {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    grid-template-areas:
-      "core"
-      "chat";
   }
 }
 
@@ -3420,7 +3788,6 @@ body.mode-light .memory-item,
 body.mode-light .voice-item,
 body.mode-light .msg.atlas,
 body.mode-light .font-sample,
-body.mode-light .theme-card,
 body.mode-light .color-card,
 body.mode-light .mode-card,
 body.mode-light .font-card {
@@ -3428,7 +3795,6 @@ body.mode-light .font-card {
   border-color: rgba(15, 23, 42, 0.12);
 }
 
-body.mode-light .theme-card.active,
 body.mode-light .color-card.active,
 body.mode-light .mode-card.active,
 body.mode-light .font-card.active {
@@ -3542,20 +3908,12 @@ body.mode-light .weather-suggestions {
   line-height: 1;
 }
 
-.theme-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
 .color-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
   gap: 10px;
 }
 
-.theme-card,
 .color-card {
   background: rgba(4, 12, 22, 0.85);
   border: 1px solid var(--cyan-dim);
@@ -3568,13 +3926,11 @@ body.mode-light .weather-suggestions {
   transition: transform 0.15s, border-color 0.15s;
 }
 
-.theme-card:hover,
 .color-card:hover {
   transform: translateY(-2px);
   border-color: var(--cyan);
 }
 
-.theme-card.active,
 .color-card.active {
   border-color: var(--amber);
   box-shadow: 0 0 16px rgba(245, 158, 11, 0.28);
@@ -3649,68 +4005,6 @@ body.mode-light .weather-suggestions {
   margin-top: 14px;
   padding-top: 10px;
   border-top: 1px solid var(--cyan-dim);
-}
-
-.theme-preview-box {
-  height: 100px;
-  border-radius: 8px;
-  padding: 7px;
-  display: grid;
-  gap: 5px;
-  position: relative;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-}
-
-.wf-block {
-  border-radius: 4px;
-  border: 1px solid currentColor;
-  background: rgba(255, 255, 255, 0.04);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.62rem;
-  letter-spacing: 0.5px;
-  opacity: 0.9;
-}
-
-.wf-core {
-  border-radius: 50%;
-  width: 28px;
-  height: 28px;
-  margin: auto;
-  border: 2px solid currentColor;
-  box-shadow: 0 0 8px currentColor;
-}
-
-.wf-classic {
-  grid-template-columns: 0.9fr 1fr 1.2fr;
-  grid-template-rows: 1fr;
-  grid-template-areas: "w1 core chat";
-}
-
-.wf-gold {
-  grid-template-columns: 1fr 1.4fr;
-  grid-template-rows: 1.4fr 0.7fr;
-  grid-template-areas: "core chat" "w1 w1";
-}
-
-.wf-quantum {
-  grid-template-columns: 0.9fr 1.4fr 0.9fr;
-  grid-template-rows: 1fr;
-  grid-template-areas: "core chat w1";
-}
-
-.wf-ultron {
-  grid-template-columns: 1.4fr 0.9fr;
-  grid-template-rows: 0.8fr 1fr;
-  grid-template-areas: "core w1" "chat w1";
-}
-
-.wf-aether {
-  grid-template-columns: 1fr 1.4fr;
-  grid-template-rows: 0.7fr 1.4fr;
-  grid-template-areas: "w1 w1" "core chat";
 }
 
 .theme-info strong {
@@ -3822,33 +4116,58 @@ body.mode-light .weather-suggestions {
   }
 
   .orb-wrapper {
-    width: 160px;
-    height: 160px;
+    width: 168px;
+    height: 168px;
   }
 
-  .ring-outer {
-    width: 156px;
-    height: 156px;
+  .orb-glow-aura {
+    width: 220px;
+    height: 220px;
   }
 
-  .ring-mid {
-    width: 130px;
-    height: 130px;
+  .orb-glow-ring {
+    width: 148px;
+    height: 148px;
   }
 
-  .ring-amber {
-    width: 108px;
-    height: 108px;
+  .orb-stardust-far {
+    width: 216px;
+    height: 216px;
   }
 
-  .ring-inner {
-    width: 90px;
-    height: 90px;
+  .orb-stardust-near {
+    width: 174px;
+    height: 174px;
+  }
+
+  .orb-sparks {
+    width: 208px;
+    height: 208px;
+  }
+
+  .gas-shell-outer {
+    width: 142px;
+    height: 142px;
+  }
+
+  .gas-shell-mid {
+    width: 126px;
+    height: 126px;
+  }
+
+  .gas-shell-inner {
+    width: 118px;
+    height: 118px;
   }
 
   .orb-core {
-    width: 70px;
-    height: 70px;
+    width: 110px;
+    height: 110px;
+  }
+
+  .orb-heart-glow {
+    width: 52px;
+    height: 52px;
   }
 
   .orb-title {
@@ -3893,48 +4212,63 @@ body.mode-light .weather-suggestions {
 
   .hud-corner-left {
     left: calc(10px + env(safe-area-inset-left, 0px));
-    max-width: calc(100vw - 134px);
+    max-width: none;
   }
 
   .hud-corner-right {
     right: calc(10px + env(safe-area-inset-right, 0px));
-    max-width: none;
+    max-width: calc(100vw - 98px);
   }
 
-  .hud-corner-left .hud-model-controls {
+  .hud-corner-right .hud-model-controls {
     gap: 6px;
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     min-width: 0;
   }
 
-  .hud-corner-left .model-picker {
+  .hud-corner-right .model-picker {
     flex: 1 1 auto;
     width: auto;
     min-width: 0;
-    max-width: 175px;
+    max-width: 165px;
   }
 
-  .hud-corner-left .model-picker-trigger {
+  .hud-corner-left .top-menu-trigger,
+  .hud-corner-left .notif-trigger {
+    width: 34px;
+    min-width: 34px;
+    height: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 10px;
+  }
+
+  .hud-corner-right .model-picker-trigger {
     min-height: 34px;
     height: 34px;
     padding: 4px 8px;
+    border-radius: 10px;
     font-size: 0.78rem;
     gap: 5px;
   }
 
-  .hud-corner-left .thinking-toggle-btn {
+  .hud-corner-right .thinking-toggle-btn {
     min-height: 34px;
     height: 34px;
-    padding: 4px 8px;
+    padding: 0 9px;
+    border-radius: 10px;
     font-size: 0.76rem;
   }
 
-  .hud-corner-right .weather-mini {
+  .hud-corner-right .weather-mini,
+  .hud-corner-left .hud-focus-pill {
     min-height: 34px;
     height: 34px;
-    padding: 0 8px;
+    padding: 0 9px;
     gap: 4px;
+    border-radius: 10px;
     font-size: 0.78rem;
+    margin-right: 0;
   }
 
   .hud-corner-right .weather-mini-city {
@@ -3942,8 +4276,25 @@ body.mode-light .weather-suggestions {
   }
 
   .briefing-toast {
-    top: calc(52px + env(safe-area-inset-top, 0px));
+    top: calc(88px + env(safe-area-inset-top, 0px));
     width: calc(100vw - 20px);
+  }
+
+  .hud-live-btn {
+    top: calc(48px + env(safe-area-inset-top, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    right: auto;
+    min-width: 74px;
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px;
+    gap: 5px;
+    font-size: 0.78rem;
+  }
+
+  .hud-live-btn .ui-ico {
+    width: 15px;
+    height: 15px;
   }
 
   .brand-title {
@@ -3959,7 +4310,6 @@ body.mode-light .weather-suggestions {
     left: calc(100% + 10px);
   }
 
-  .theme-grid,
   .color-grid {
     grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   }
@@ -3980,18 +4330,17 @@ body.mode-light .weather-suggestions {
   .top-menu-panels > .top-menu-dropdown.widget-submenu-flyout {
     min-width: 215px;
     width: min(250px, calc(100vw - 64px));
-    max-height: min(40vh, 340px);
   }
 }
 
 @media (max-width: 480px) {
-  .hud-corner-left .thinking-toggle-btn {
+  .hud-corner-right .thinking-toggle-btn {
     width: 34px;
     padding: 0;
     justify-content: center;
   }
 
-  .hud-corner-left .thinking-toggle-btn .btn-label {
+  .hud-corner-right .thinking-toggle-btn .btn-label {
     display: none;
   }
 }
@@ -6295,39 +6644,72 @@ body.mode-light .smarthome-err-inline {
 /* 17. Fase 11: Studio Produttività, Wake Word & Visione                      */
 /* ========================================================================== */
 
-.chat-wakeword-pill {
+/* Pulsante vocale Live ("Hey ATLAS") in alto a sinistra sotto Widget e Notifiche */
+.hud-live-btn {
+  position: fixed;
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  right: auto;
+  z-index: 35;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  margin-left: 6px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  background: rgba(15, 23, 42, 0.45);
-  color: var(--text-dim);
-  font-size: 0.65rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  justify-content: center;
+  gap: 6px;
+  min-width: 80px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--cyan-dim);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  transition: all 0.2s ease;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s, color 0.2s, transform 0.15s;
 }
 
-.chat-wakeword-pill .wakeword-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: rgba(148, 163, 184, 0.65);
+.hud-live-btn .ui-ico {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: currentColor;
+  opacity: 1;
+  transition: opacity 0.2s, transform 0.2s;
 }
 
-.chat-wakeword-pill.active {
-  border-color: rgba(16, 185, 129, 0.6);
-  background: rgba(16, 185, 129, 0.14);
-  color: #34d399;
+.hud-live-btn:hover,
+.hud-live-btn:focus-visible {
+  border-color: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan-dim);
 }
 
-.chat-wakeword-pill.active .wakeword-dot {
-  background: #34d399;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+.hud-live-btn.active {
+  border-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 16%, var(--bg-panel));
+  color: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan-dim);
+}
+
+.hud-live-btn.active .ui-ico {
+  opacity: 1;
+  animation: hudLivePulse 1.8s ease-in-out infinite;
+}
+
+@keyframes hudLivePulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.72;
+  }
 }
 
 .wakeword-settings-box {
@@ -6629,14 +7011,22 @@ body.mode-light .wakeword-settings-box {
   background: #ffffff;
 }
 
-body.mode-light .chat-wakeword-pill {
-  background: #f1f5f9;
-  color: #475569;
+body.mode-light .hud-corner-left .top-menu-trigger,
+body.mode-light .hud-corner-left .notif-trigger,
+body.mode-light .hud-live-btn {
+  background: var(--bg-panel);
+  color: var(--text);
+  border-color: var(--cyan-dim);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
 }
 
-body.mode-light .chat-wakeword-pill.active {
-  background: rgba(16, 185, 129, 0.14);
-  color: #047857;
+body.mode-light .hud-corner-left .top-menu-trigger[aria-expanded="true"],
+body.mode-light .hud-corner-left .notif-trigger[aria-expanded="true"],
+body.mode-light .hud-live-btn.active {
+  background: color-mix(in srgb, var(--cyan) 14%, var(--bg-panel));
+  color: var(--cyan);
+  border-color: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan-dim);
 }
 
 @media (max-width: 680px) {
@@ -6654,7 +7044,7 @@ body.mode-light .chat-wakeword-pill.active {
   align-items: center;
   gap: 6px;
   padding: 6px 11px;
-  border-radius: 999px;
+  border-radius: 10px;
   border: 1px solid rgba(16, 185, 129, 0.55);
   background: rgba(16, 185, 129, 0.16);
   color: #34d399;
@@ -6662,7 +7052,6 @@ body.mode-light .chat-wakeword-pill.active {
   font-weight: 700;
   letter-spacing: 0.05em;
   cursor: pointer;
-  margin-right: 8px;
 }
 
 .notif-header-btns {
@@ -6924,9 +7313,8 @@ body.mode-light .hud-focus-pill {
 
 @media (max-width: 680px) {
   .hud-focus-pill {
-    padding: 5px 8px;
+    padding: 0 8px;
     font-size: 0.66rem;
-    margin-right: 4px;
   }
 
   .hud-corner-right .weather-mini {
@@ -7152,11 +7540,7 @@ body.mode-light .web-auth-card {
 /* 22. Stage HUD Full-Screen, Saluto Idle & Chat Semitrasparente              */
 /* ========================================================================== */
 
-.hud-grid.hud-stage,
-body.layout-command .hud-grid.hud-stage,
-body.layout-terminal .hud-grid.hud-stage,
-body.layout-tower .hud-grid.hud-stage,
-body.layout-overview .hud-grid.hud-stage {
+.hud-grid.hud-stage {
   display: block;
   position: relative;
   width: 100%;
@@ -7168,8 +7552,7 @@ body.layout-overview .hud-grid.hud-stage {
   overflow: hidden;
 }
 
-.hud-stage .center-col,
-body.layout-tower .hud-stage .center-col {
+.hud-stage .center-col {
   position: fixed;
   inset: 0;
   z-index: 5;
@@ -7181,46 +7564,6 @@ body.layout-tower .hud-stage .center-col {
   background: transparent;
   border: none;
   border-radius: 0;
-}
-
-body.layout-tower .hud-stage .orb-brand-group {
-  gap: 16px;
-  padding-left: 0;
-}
-
-body.layout-tower .hud-stage .orb-title {
-  font-size: 1.6rem;
-  letter-spacing: 5px;
-}
-
-body.layout-tower .hud-stage .orb-wrapper {
-  width: 240px;
-  height: 240px;
-}
-
-body.layout-tower .hud-stage .ring-outer {
-  width: 230px;
-  height: 230px;
-}
-
-body.layout-tower .hud-stage .ring-mid {
-  width: 194px;
-  height: 194px;
-}
-
-body.layout-tower .hud-stage .ring-amber {
-  width: 162px;
-  height: 162px;
-}
-
-body.layout-tower .hud-stage .ring-inner {
-  width: 132px;
-  height: 132px;
-}
-
-body.layout-tower .hud-stage .orb-core {
-  width: 102px;
-  height: 102px;
 }
 
 .orb-greeting {
@@ -7328,7 +7671,7 @@ body.mode-light .chat-card.chat-dock-only .chat-input-bar input {
 
 .hud-stage .chat-stage.is-active {
   position: fixed;
-  top: calc(58px + env(safe-area-inset-top, 0px));
+  top: calc(100px + env(safe-area-inset-top, 0px));
   right: calc(16px + env(safe-area-inset-right, 0px));
   bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   left: calc(16px + env(safe-area-inset-left, 0px));
@@ -7361,8 +7704,7 @@ body.mode-light .chat-card.chat-fullscreen {
 }
 
 @media (max-width: 1024px) {
-  .hud-stage .center-col,
-  body.layout-tower .hud-stage .center-col {
+  .hud-stage .center-col {
     padding: calc(52px + env(safe-area-inset-top, 0px)) 12px calc(84px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -7388,7 +7730,7 @@ body.mode-light .chat-card.chat-fullscreen {
   }
 
   .hud-stage .chat-stage.is-active {
-    top: calc(50px + env(safe-area-inset-top, 0px));
+    top: calc(100px + env(safe-area-inset-top, 0px));
     right: calc(10px + env(safe-area-inset-right, 0px));
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     left: calc(10px + env(safe-area-inset-left, 0px));
@@ -7404,6 +7746,12 @@ body.mode-light .chat-card.chat-fullscreen {
 
   .chat-card.chat-fullscreen .msg {
     max-width: 92%;
+  }
+}
+
+@media (max-width: 600px) {
+  .hud-stage .chat-stage.is-active {
+    top: calc(90px + env(safe-area-inset-top, 0px));
   }
 }
 

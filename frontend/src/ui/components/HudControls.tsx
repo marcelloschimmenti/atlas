@@ -3,15 +3,16 @@
  *
  * Gestisce i controlli superiori agli angoli e il banner temporaneo:
  * - Menu Widget (sottomenu "Chat", widget Meteo/Attività/Workspace/Domotica +
- *   sottomenu "Sistema"), selettore modelli linguistici & toggle ragionamento
- *   in alto a sinistra
- * - Pill Focus, indicatore Meteo cliccabile e Menu Notifiche + "Attività & Briefing"
- *   in alto a destra
+ *   sottomenu "Sistema"), Centro Notifiche & "Attività & Briefing", eventuale
+ *   pill Focus e pulsante vocale Live ("Hey ATLAS") sotto di essi in alto a sinistra
+ * - Indicatore Meteo cliccabile, selettore modelli linguistici & toggle
+ *   ragionamento in alto a destra
  * - Notifica pop-up temporanea Briefing/Attività al centro in alto dell'HUD
  */
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AtlasPluginDefinition } from "../../core/pluginRegistry";
+import type { WakeWordStatus } from "../../core/voiceWakeWord";
 import type {
   FocusSessionState,
   ModelloAi,
@@ -32,6 +33,7 @@ import {
   IconInfo,
   IconKey,
   IconKeyboard,
+  IconLive,
   IconMic,
   IconNotes,
   IconPalette,
@@ -95,6 +97,9 @@ export interface HudControlsProps {
   onToggleTvMode: () => void;
   onToggleAutostart?: () => void;
   onToggleHotkey?: () => void;
+  wakeWordEnabled?: boolean;
+  wakeWordStatus?: WakeWordStatus;
+  onToggleWakeWord?: () => void;
 }
 
 type OpenDropdown = "none" | "notif" | "widgets" | "models";
@@ -144,6 +149,9 @@ export const HudControls = memo(function HudControls({
   onToggleTvMode,
   onToggleAutostart,
   onToggleHotkey,
+  wakeWordEnabled = false,
+  wakeWordStatus = "idle",
+  onToggleWakeWord,
 }: HudControlsProps) {
   const [openMenu, setOpenMenu] = useState<OpenDropdown>("none");
   const [openSubmenu, setOpenSubmenu] = useState<"none" | "chat" | "system">("none");
@@ -151,6 +159,8 @@ export const HudControls = memo(function HudControls({
   const leftCornerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const rightCornerRef = useRef<HTMLDivElement | null>(null);
+  const widgetsMenuRef = useRef<HTMLDivElement | null>(null);
+  const submenuRef = useRef<HTMLDivElement | null>(null);
 
   const canEnablePicker = aiControlsEnabled && models.length > 0;
 
@@ -234,6 +244,26 @@ export const HudControls = memo(function HudControls({
     };
   }, [openMenu]);
 
+  // Limita l'altezza dei menu/sottomenu solo se eccedono il bordo inferiore della finestra
+  useLayoutEffect(() => {
+    if (openMenu !== "widgets") return;
+    const fitToViewport = (el: HTMLDivElement | null) => {
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const avail = Math.max(120, Math.floor(window.innerHeight - rect.top - 12));
+      el.style.maxHeight = `${avail}px`;
+    };
+    const updateHeights = () => {
+      fitToViewport(widgetsMenuRef.current);
+      fitToViewport(submenuRef.current);
+    };
+    updateHeights();
+    window.addEventListener("resize", updateHeights);
+    return () => {
+      window.removeEventListener("resize", updateHeights);
+    };
+  }, [openMenu, openSubmenu]);
+
   const displayNotifications =
     notifDigest?.shield_active && notifDigest.urgent_items
       ? notifDigest.urgent_items
@@ -268,7 +298,7 @@ export const HudControls = memo(function HudControls({
 
   return (
     <>
-      {/* Angolo In Alto a Sinistra: Menu Widget + Sottomenu Sistema + Selettore Modelli & Ragionamento */}
+      {/* Angolo In Alto a Sinistra: Menu Widget + Sottomenu Sistema + Notifiche + Pill Focus */}
       <div className="hud-corner-left" ref={leftCornerRef}>
         <div className="top-menu-wrap widgets-menu-wrap" id="widgets-menu-wrap">
           <button
@@ -288,7 +318,13 @@ export const HudControls = memo(function HudControls({
 
           {openMenu === "widgets" && (
             <div className="top-menu-panels">
-              <div className="top-menu-dropdown" id="widgets-menu-dropdown" role="menu" aria-label="Widget e impostazioni di sistema">
+              <div
+                className="top-menu-dropdown"
+                id="widgets-menu-dropdown"
+                ref={widgetsMenuRef}
+                role="menu"
+                aria-label="Widget e impostazioni di sistema"
+              >
                 <button
                   type="button"
                   className={`top-menu-item widget-submenu-trigger${openSubmenu === "chat" ? " is-open" : ""}`}
@@ -359,6 +395,7 @@ export const HudControls = memo(function HudControls({
                 <div
                   className="top-menu-dropdown widget-submenu-flyout widget-submenu-flyout--top"
                   id="chat-submenu-dropdown"
+                  ref={submenuRef}
                   role="menu"
                   aria-label="Sottomenu Chat"
                 >
@@ -448,6 +485,7 @@ export const HudControls = memo(function HudControls({
                 <div
                   className="top-menu-dropdown widget-submenu-flyout"
                   id="system-submenu-dropdown"
+                  ref={submenuRef}
                   role="menu"
                   aria-label="Sottomenu Sistema"
                 >
@@ -596,182 +634,6 @@ export const HudControls = memo(function HudControls({
           )}
         </div>
 
-        <div className="hud-model-controls">
-          <div className={`model-picker${!canEnablePicker ? " is-disabled" : ""}${openMenu === "models" ? " open" : ""}`} id="model-picker">
-            <button
-              ref={triggerRef}
-              type="button"
-              className="model-picker-trigger"
-              id="model-picker-trigger"
-              aria-haspopup="listbox"
-              aria-expanded={openMenu === "models"}
-              aria-controls="model-picker-menu"
-              title={modelsTitle}
-              disabled={!canEnablePicker}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!canEnablePicker) return;
-                if (openMenu !== "models") updateMenuPosition();
-                toggleMenu("models");
-              }}
-            >
-              <span className="model-picker-label" id="model-picker-label">{selectedLabel}</span>
-              <svg className="ui-ico model-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <polyline points="6 9 12 15 18 9" />
-              </svg>
-            </button>
-
-            {openMenu === "models" && canEnablePicker && (
-              <div
-                className="model-picker-menu"
-                id="model-picker-menu"
-                role="listbox"
-                aria-label="Modelli linguistici disponibili"
-                style={menuStyle}
-              >
-                {groupedModels.map(([prov, group]) => (
-                  <div key={prov} className="model-group" role="group" aria-label={group.label}>
-                    <div className="model-group-header">{group.label}</div>
-                    {group.items.map((m) => {
-                      const displayName = m.label && m.label !== m.id ? m.label : m.id;
-                      const isSel = m.uid === (activeModel?.uid || "");
-                      return (
-                        <button
-                          key={m.uid}
-                          type="button"
-                          className={`model-option${isSel ? " selected" : ""}`}
-                          role="option"
-                          aria-selected={isSel}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setOpenMenu("none");
-                            onSelectModel(m.uid);
-                          }}
-                        >
-                          <span className="model-option-info">
-                            <span className="model-option-name">{displayName}</span>
-                            {m.label && m.label !== m.id && (
-                              <span className="model-option-id">{m.id}</span>
-                            )}
-                          </span>
-                          <svg className="model-option-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <polyline points="20 6 9 17 4 12" />
-                          </svg>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            className={`small-btn thinking-toggle-btn${fastThinking ? "" : " deep-mode"}`}
-            id="btn-thinking-mode"
-            disabled={!aiControlsEnabled}
-            title={
-              !aiControlsEnabled
-                ? "Inserisci almeno una chiave API per selezionare la modalità di ragionamento"
-                : fastThinking
-                  ? "Risposta rapida (clicca per passare a ragionamento profondo)"
-                  : "Ragionamento profondo (clicca per passare a risposta rapida)"
-            }
-            aria-label="Alterna modalità risposta rapida o ragionamento profondo"
-            onClick={onToggleThinking}
-          >
-            {fastThinking ? (
-              <>
-                <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                </svg>
-                <span className="btn-label">Rapido</span>
-              </>
-            ) : (
-              <>
-                <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 4.5a2.5 2.5 0 0 0-4.96-.46 2.5 2.5 0 0 0-1.98 3 2.5 2.5 0 0 0-1.32 4.24 3 3 0 0 0 .34 5.58 2.5 2.5 0 0 0 2.96 3.08A2.5 2.5 0 0 0 12 19.5V4.5Z" />
-                  <path d="M12 4.5a2.5 2.5 0 0 1 4.96-.46 2.5 2.5 0 0 1 1.98 3 2.5 2.5 0 0 1 1.32 4.24 3 3 0 0 1-.34 5.58 2.5 2.5 0 0 1-2.96 3.08A2.5 2.5 0 0 1 12 19.5V4.5Z" />
-                </svg>
-                <span className="btn-label">Profondo</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Notifica Pop-up Temporanea Briefing / Attività */}
-      {briefingToast && (
-        <div
-          className={`briefing-toast${briefingToast.severity === "warning" || briefingToast.severity === "critical" ? " is-warning" : ""}`}
-          role="status"
-          aria-live="polite"
-        >
-          <button
-            type="button"
-            className="briefing-toast-main"
-            title="Apri Attività e Briefing"
-            onClick={openActivityModal}
-          >
-            <span className="briefing-toast-ico" aria-hidden="true">
-              <IconSparkles />
-            </span>
-            <span className="briefing-toast-copy">
-              <span className="briefing-toast-title">{briefingToast.title}</span>
-              <span className="briefing-toast-body">{briefingToast.body}</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="small-btn briefing-toast-close"
-            title="Chiudi notifica"
-            aria-label="Chiudi notifica"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDismissBriefingToast();
-            }}
-          >
-            <IconClose />
-          </button>
-        </div>
-      )}
-
-      {/* Angolo In Alto a Destra: Pill Focus + Indicatore Meteo + Centro Notifiche & Attività/Briefing */}
-      <div className="hud-corner-right" ref={rightCornerRef}>
-        {focusState?.active && (
-          <button
-            type="button"
-            className="hud-focus-pill"
-            id="btn-hud-focus-pill"
-            title={`Focus attivo: ${focusState.label} — clicca per gestire`}
-            onClick={() => onOpenPlugin("routines")}
-          >
-            <IconTimer />
-            <span>FOCUS {focusClock}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          className="weather-mini hud-weather-pill"
-          id="weather-mini"
-          title={
-            weather && weather.citta
-              ? `${weather.citta}: ${weather.temp_c}°C — apri dettagli meteo e previsioni`
-              : "Apri dettagli meteo e previsioni"
-          }
-          onClick={onOpenWeather}
-        >
-          <span className="weather-mini-ico" aria-hidden="true">
-            {weather && weather.citta ? miniEmoji : "🌡️"}
-          </span>
-          <span className="weather-mini-temp">
-            {weather && weather.citta ? `${weather.temp_c}°C` : "--°C"}
-          </span>
-          {weather && weather.citta && (
-            <span className="weather-mini-city">{weather.citta}</span>
-          )}
-        </button>
         <div className="notif-menu-wrap" id="notif-menu-wrap">
           <button
             type="button"
@@ -945,7 +807,204 @@ export const HudControls = memo(function HudControls({
             </div>
           )}
         </div>
+
+        {focusState?.active && (
+          <button
+            type="button"
+            className="hud-focus-pill"
+            id="btn-hud-focus-pill"
+            title={`Focus attivo: ${focusState.label} — clicca per gestire`}
+            onClick={() => onOpenPlugin("routines")}
+          >
+            <IconTimer />
+            <span>FOCUS {focusClock}</span>
+          </button>
+        )}
       </div>
+
+      {/* Notifica Pop-up Temporanea Briefing / Attività */}
+      {briefingToast && (
+        <div
+          className={`briefing-toast${briefingToast.severity === "warning" || briefingToast.severity === "critical" ? " is-warning" : ""}`}
+          role="status"
+          aria-live="polite"
+        >
+          <button
+            type="button"
+            className="briefing-toast-main"
+            title="Apri Attività e Briefing"
+            onClick={openActivityModal}
+          >
+            <span className="briefing-toast-ico" aria-hidden="true">
+              <IconSparkles />
+            </span>
+            <span className="briefing-toast-copy">
+              <span className="briefing-toast-title">{briefingToast.title}</span>
+              <span className="briefing-toast-body">{briefingToast.body}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="small-btn briefing-toast-close"
+            title="Chiudi notifica"
+            aria-label="Chiudi notifica"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDismissBriefingToast();
+            }}
+          >
+            <IconClose />
+          </button>
+        </div>
+      )}
+
+      {/* Angolo In Alto a Destra: Indicatore Meteo + Selettore Modelli & Ragionamento */}
+      <div className="hud-corner-right" ref={rightCornerRef}>
+        <button
+          type="button"
+          className="weather-mini hud-weather-pill"
+          id="weather-mini"
+          title={
+            weather && weather.citta
+              ? `${weather.citta}: ${weather.temp_c}°C — apri dettagli meteo e previsioni`
+              : "Apri dettagli meteo e previsioni"
+          }
+          onClick={onOpenWeather}
+        >
+          <span className="weather-mini-ico" aria-hidden="true">
+            {weather && weather.citta ? miniEmoji : "🌡️"}
+          </span>
+          <span className="weather-mini-temp">
+            {weather && weather.citta ? `${weather.temp_c}°C` : "--°C"}
+          </span>
+          {weather && weather.citta && (
+            <span className="weather-mini-city">{weather.citta}</span>
+          )}
+        </button>
+
+        <div className="hud-model-controls">
+          <div className={`model-picker${!canEnablePicker ? " is-disabled" : ""}${openMenu === "models" ? " open" : ""}`} id="model-picker">
+            <button
+              ref={triggerRef}
+              type="button"
+              className="model-picker-trigger"
+              id="model-picker-trigger"
+              aria-haspopup="listbox"
+              aria-expanded={openMenu === "models"}
+              aria-controls="model-picker-menu"
+              title={modelsTitle}
+              disabled={!canEnablePicker}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!canEnablePicker) return;
+                if (openMenu !== "models") updateMenuPosition();
+                toggleMenu("models");
+              }}
+            >
+              <span className="model-picker-label" id="model-picker-label">{selectedLabel}</span>
+              <svg className="ui-ico model-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+
+            {openMenu === "models" && canEnablePicker && (
+              <div
+                className="model-picker-menu"
+                id="model-picker-menu"
+                role="listbox"
+                aria-label="Modelli linguistici disponibili"
+                style={menuStyle}
+              >
+                {groupedModels.map(([prov, group]) => (
+                  <div key={prov} className="model-group" role="group" aria-label={group.label}>
+                    <div className="model-group-header">{group.label}</div>
+                    {group.items.map((m) => {
+                      const displayName = m.label && m.label !== m.id ? m.label : m.id;
+                      const isSel = m.uid === (activeModel?.uid || "");
+                      return (
+                        <button
+                          key={m.uid}
+                          type="button"
+                          className={`model-option${isSel ? " selected" : ""}`}
+                          role="option"
+                          aria-selected={isSel}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenu("none");
+                            onSelectModel(m.uid);
+                          }}
+                        >
+                          <span className="model-option-info">
+                            <span className="model-option-name">{displayName}</span>
+                            {m.label && m.label !== m.id && (
+                              <span className="model-option-id">{m.id}</span>
+                            )}
+                          </span>
+                          <svg className="model-option-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <polyline points="20 6 9 17 4 12" />
+                          </svg>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`small-btn thinking-toggle-btn${fastThinking ? "" : " deep-mode"}`}
+            id="btn-thinking-mode"
+            disabled={!aiControlsEnabled}
+            title={
+              !aiControlsEnabled
+                ? "Inserisci almeno una chiave API per selezionare la modalità di ragionamento"
+                : fastThinking
+                  ? "Risposta rapida (clicca per passare a ragionamento profondo)"
+                  : "Ragionamento profondo (clicca per passare a risposta rapida)"
+            }
+            aria-label="Alterna modalità risposta rapida o ragionamento profondo"
+            onClick={onToggleThinking}
+          >
+            {fastThinking ? (
+              <>
+                <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                </svg>
+                <span className="btn-label">Rapido</span>
+              </>
+            ) : (
+              <>
+                <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 4.5a2.5 2.5 0 0 0-4.96-.46 2.5 2.5 0 0 0-1.98 3 2.5 2.5 0 0 0-1.32 4.24 3 3 0 0 0 .34 5.58 2.5 2.5 0 0 0 2.96 3.08A2.5 2.5 0 0 0 12 19.5V4.5Z" />
+                  <path d="M12 4.5a2.5 2.5 0 0 1 4.96-.46 2.5 2.5 0 0 1 1.98 3 2.5 2.5 0 0 1 1.32 4.24 3 3 0 0 1-.34 5.58 2.5 2.5 0 0 1-2.96 3.08A2.5 2.5 0 0 1 12 19.5V4.5Z" />
+                </svg>
+                <span className="btn-label">Profondo</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Pulsante Modalità Vocale Live in alto a sinistra, sotto Widget e Notifiche */}
+      {onToggleWakeWord && (
+        <button
+          type="button"
+          className={`hud-live-btn${wakeWordEnabled ? " active" : ""}`}
+          id="btn-wakeword-toggle"
+          aria-pressed={wakeWordEnabled}
+          title={
+            wakeWordEnabled
+              ? `Modalità Live ("Hey ATLAS") attiva (${wakeWordStatus}) — clicca per disattivare`
+              : 'Attiva modalità vocale Live ("Hey ATLAS")'
+          }
+          onClick={onToggleWakeWord}
+        >
+          <IconLive />
+          <span>Live</span>
+        </button>
+      )}
     </>
   );
 });

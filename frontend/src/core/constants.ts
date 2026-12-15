@@ -1,7 +1,7 @@
 /**
  * ATLAS HUD Frontend - Costanti Estetiche, Chiavi API & Configurazione
  *
- * Centralizza cataloghi temi, layout wireframe, palette colori, font,
+ * Centralizza cataloghi temi, palette colori, font,
  * e regole di validazione per le chiavi API dei provider supportati.
  */
 
@@ -16,20 +16,6 @@ export const DEFAULT_AI_UID = "gemini::gemini-4-hydrogen";
 // ============================================================================
 // 2. Cataloghi Personalizzazione Aspetto HUD
 // ============================================================================
-
-export interface LayoutBlockSpec {
-  area: string;
-  label?: string;
-  isCore?: boolean;
-}
-
-export interface LayoutHudOption {
-  id: string;
-  nome: string;
-  desc: string;
-  wfClass: string;
-  blocks: LayoutBlockSpec[];
-}
 
 export interface ColoreHudOption {
   id: string;
@@ -57,59 +43,6 @@ export interface ModoTemaOption {
   desc: string;
   icon: string;
 }
-
-export const LAYOUTS_HUD: LayoutHudOption[] = [
-  {
-    id: "classic",
-    nome: "Classico Bicolonna",
-    desc: "Nucleo a sinistra, Chat a destra",
-    wfClass: "wf-classic",
-    blocks: [
-      { area: "core", isCore: true },
-      { area: "chat", label: "CHAT" },
-    ],
-  },
-  {
-    id: "command",
-    nome: "Plancia Orizzontale",
-    desc: "Nucleo e Chat affiancati",
-    wfClass: "wf-gold",
-    blocks: [
-      { area: "core", isCore: true },
-      { area: "chat", label: "CHAT" },
-    ],
-  },
-  {
-    id: "terminal",
-    nome: "Terminale Espanso",
-    desc: "Nucleo compatto a sinistra, Chat estesa",
-    wfClass: "wf-quantum",
-    blocks: [
-      { area: "core", isCore: true },
-      { area: "chat", label: "CHAT" },
-    ],
-  },
-  {
-    id: "tower",
-    nome: "Torre Verticale",
-    desc: "Nucleo compatto sopra, Chat sotto",
-    wfClass: "wf-ultron",
-    blocks: [
-      { area: "core", isCore: true },
-      { area: "chat", label: "CHAT" },
-    ],
-  },
-  {
-    id: "overview",
-    nome: "Dashboard Panoramica",
-    desc: "Nucleo a sinistra, Chat panoramica a destra",
-    wfClass: "wf-aether",
-    blocks: [
-      { area: "core", isCore: true },
-      { area: "chat", label: "CHAT" },
-    ],
-  },
-];
 
 export const COLORI_HUD: ColoreHudOption[] = [
   {

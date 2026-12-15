@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtlasPluginContext, type AtlasPluginDataContext } from "../core/atlasContext";
-import { COLORI_HUD, DEFAULT_AI_UID, FONT_HUD, LAYOUTS_HUD } from "../core/constants";
+import { COLORI_HUD, DEFAULT_AI_UID, FONT_HUD } from "../core/constants";
 import { dispatchNativeNotification } from "../core/nativeNotifications";
 import { pluginRegistry } from "../core/pluginRegistry";
 import { getTransport } from "../core/transport";
@@ -203,12 +203,8 @@ function nowTimeHHMMSS(): string {
 function applyAppearanceToDom(cfg: AppearanceConfig): void {
   const isLight = isLightModeActive(cfg.modeId);
   document.body.classList.toggle("mode-light", isLight);
-  LAYOUTS_HUD.forEach((l) => document.body.classList.remove(`layout-${l.id}`));
   COLORI_HUD.forEach((c) => document.body.classList.remove(`color-${c.id}`));
   FONT_HUD.forEach((f) => document.body.classList.remove(`font-${f.id}`));
-  if (cfg.layoutId && cfg.layoutId !== "classic") {
-    document.body.classList.add(`layout-${cfg.layoutId}`);
-  }
   if (cfg.colorId && cfg.colorId !== "holo-cyan") {
     document.body.classList.add(`color-${cfg.colorId}`);
   }
@@ -307,7 +303,6 @@ export function App() {
   // Aspetto & Modalita' TV D-pad
   const [savedAppearance, setSavedAppearance] = useState<AppearanceConfig>({
     modeId: "scuro",
-    layoutId: "classic",
     colorId: "holo-cyan",
     fontId: "holo-hud",
   });
@@ -906,7 +901,6 @@ export function App() {
         if (imp.hotkey_combo) setHotkeyCombo(imp.hotkey_combo);
         const appCfg: AppearanceConfig = {
           modeId: imp.modo_tema || "scuro",
-          layoutId: imp.layout || "classic",
           colorId: imp.colore || imp.tema || "holo-cyan",
           fontId: imp.font || "holo-hud",
         };
@@ -1582,6 +1576,12 @@ export function App() {
           }}
           onToggleAutostart={toggleAutostart}
           onToggleHotkey={toggleHotkey}
+          wakeWordEnabled={wakeWordCfg.enabled}
+          wakeWordStatus={wakeWordStatus}
+          onToggleWakeWord={() => {
+            const next = saveWakeWordConfig({ ...wakeWordCfg, enabled: !wakeWordCfg.enabled });
+            setWakeWordCfg(next);
+          }}
         />
         {sidebarPlugins.length > 0 && (
           <section className="panel-col left-col" id="left-col">
@@ -1663,12 +1663,6 @@ export function App() {
           }}
           onSpeakText={(t) => speakText(t)}
           autoSyncActive={Boolean(continuity?.auto_sync_ready)}
-          wakeWordEnabled={wakeWordCfg.enabled}
-          wakeWordStatus={wakeWordStatus}
-          onToggleWakeWord={() => {
-            const next = saveWakeWordConfig({ ...wakeWordCfg, enabled: !wakeWordCfg.enabled });
-            setWakeWordCfg(next);
-          }}
           onOpenStudioVision={() => setActivePluginModal("studio")}
           onConfirmPendingAction={async (idx) => {
             const targetMsg = messages[idx];
@@ -1749,7 +1743,6 @@ export function App() {
             applyAppearanceToDom(cfg);
             await getTransport().saveSettings({
               modo_tema: cfg.modeId,
-              layout: cfg.layoutId,
               colore: cfg.colorId,
               font: cfg.fontId,
             });
