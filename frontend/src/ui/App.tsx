@@ -46,7 +46,13 @@ import { ChatPanel } from "./components/ChatPanel";
 import { HoloOrb } from "./components/HoloOrb";
 import { HudControls, type BriefingToastData } from "./components/HudControls";
 import { ApiKeysModal } from "./modals/ApiKeysModal";
-import { AppearanceModal, isLightModeActive, type AppearanceConfig } from "./modals/AppearanceModal";
+import {
+  AppearanceModal,
+  isLightModeActive,
+  normalizeThemeModeId,
+  type AppearanceConfig,
+  type SunSchedule,
+} from "./modals/AppearanceModal";
 import { QuickOverlayModal } from "./modals/QuickOverlayModal";
 import { SavedChatsModal } from "./modals/SavedChatsModal";
 import { StorageModal } from "./modals/StorageModal";
@@ -200,8 +206,8 @@ function nowTimeHHMMSS(): string {
   return new Date().toTimeString().slice(0, 8);
 }
 
-function applyAppearanceToDom(cfg: AppearanceConfig): void {
-  const isLight = isLightModeActive(cfg.modeId);
+function applyAppearanceToDom(cfg: AppearanceConfig, sun?: SunSchedule | null): void {
+  const isLight = isLightModeActive(cfg.modeId, sun);
   document.body.classList.toggle("mode-light", isLight);
   COLORI_HUD.forEach((c) => document.body.classList.remove(`color-${c.id}`));
   FONT_HUD.forEach((f) => document.body.classList.remove(`font-${f.id}`));
@@ -219,6 +225,7 @@ function applyAppearanceToDom(cfg: AppearanceConfig): void {
     AtlasAndroid?: { setSystemBarsTheme?: (light: boolean, bg: string) => void };
   }).AtlasAndroid;
   androidBridge?.setSystemBarsTheme?.(isLight, bgHex);
+  void getTransport().setWindowTheme?.(isLight, bgHex)?.catch(() => {});
 }
 
 // ============================================================================
@@ -900,12 +907,15 @@ export function App() {
         setHotkeyEnabled(Boolean(imp.hotkey_attiva));
         if (imp.hotkey_combo) setHotkeyCombo(imp.hotkey_combo);
         const appCfg: AppearanceConfig = {
-          modeId: imp.modo_tema || "scuro",
+          modeId: normalizeThemeModeId(imp.modo_tema),
           colorId: imp.colore || imp.tema || "holo-cyan",
           fontId: imp.font || "holo-hud",
         };
         setSavedAppearance(appCfg);
-        applyAppearanceToDom(appCfg);
+        applyAppearanceToDom(
+          appCfg,
+          weatherRef.current ? { sunrise: weatherRef.current.sunrise, sunset: weatherRef.current.sunset } : null,
+        );
         loadWeatherFromSettings(imp.meteo || null);
 
         const hasKey = Boolean(imp.resolved?.has_api_key);
@@ -993,6 +1003,21 @@ export function App() {
       window.clearInterval(timer);
     };
   }, [proactiveState?.prefs?.enabled, proactiveState?.prefs?.briefing_refresh_minutes, refreshProactive]);
+
+  // Modalità Auto: sincronizza Chiaro/Scuro in tempo reale agli orari di alba e tramonto
+  useEffect(() => {
+    if (savedAppearance.modeId !== "auto" || themesOpen) return;
+    const sun: SunSchedule | null = weather?.sunrise || weather?.sunset
+      ? { sunrise: weather.sunrise, sunset: weather.sunset }
+      : null;
+    applyAppearanceToDom(savedAppearance, sun);
+    const timer = window.setInterval(() => {
+      applyAppearanceToDom(savedAppearance, sun);
+    }, 60_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [savedAppearance, themesOpen, weather?.sunrise, weather?.sunset]);
 
   // Scheduler auto-sync configurabile (intervallo personalizzabile, pausa background/Tray, backup giornaliero)
   useEffect(() => {
@@ -1733,14 +1758,26 @@ export function App() {
         <AppearanceModal
           isOpen={true}
           saved={savedAppearance}
-          onPreview={(cfg) => applyAppearanceToDom(cfg)}
+          sunSchedule={weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null}
+          onPreview={(cfg) =>
+            applyAppearanceToDom(
+              cfg,
+              weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
+            )
+          }
           onCancel={() => {
-            applyAppearanceToDom(savedAppearance);
+            applyAppearanceToDom(
+              savedAppearance,
+              weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
+            );
             setThemesOpen(false);
           }}
           onSave={async (cfg) => {
             setSavedAppearance(cfg);
-            applyAppearanceToDom(cfg);
+            applyAppearanceToDom(
+              cfg,
+              weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
+            );
             await getTransport().saveSettings({
               modo_tema: cfg.modeId,
               colore: cfg.colorId,

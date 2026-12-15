@@ -38,7 +38,7 @@ export interface FontHudOption {
 }
 
 export interface ModoTemaOption {
-  id: "chiaro" | "scuro" | "sistema";
+  id: "chiaro" | "scuro" | "auto";
   nome: string;
   desc: string;
   icon: string;
@@ -143,7 +143,7 @@ export const FONT_HUD: FontHudOption[] = [
 export const MODI_TEMA_HUD: ModoTemaOption[] = [
   { id: "chiaro", nome: "Chiaro", desc: "Interfaccia luminosa diurna", icon: "☀️" },
   { id: "scuro", nome: "Scuro", desc: "HUD notturno ad alto contrasto", icon: "🌙" },
-  { id: "sistema", nome: "Sistema", desc: "Segue il tema del dispositivo", icon: "💻" },
+  { id: "auto", nome: "Auto", desc: "Chiaro all'alba, scuro al tramonto", icon: "🌅" },
 ];
 
 // ============================================================================

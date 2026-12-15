@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ATLAS",
-  "version": "4.1.1",
+  "version": "4.2.0",
   "identifier": "com.atlas.assistant",
   "build": {
     "beforeDevCommand": "npm --prefix frontend run dev",
@@ -21,7 +21,9 @@
         "minHeight": 600,
         "center": true,
         "resizable": true,
-        "backgroundColor": "#04090f"
+        "decorations": false,
+        "backgroundColor": "#04090f",
+        "theme": "Dark"
       }
     ],
     "security": {

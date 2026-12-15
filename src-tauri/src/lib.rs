@@ -129,6 +129,90 @@ fn toggle_main_window(app: &AppHandle, source: &str) {
     }
 }
 
+/// Converte un colore esadecimale CSS (`#RRGGBB` o `#RGB`) nel formato Windows `COLORREF` (`0x00BBGGRR`).
+#[cfg(target_os = "windows")]
+fn parse_hex_colorref(hex: &str) -> Option<u32> {
+    let raw = hex.trim().trim_start_matches('#');
+    let expanded = match raw.len() {
+        3 => {
+            let mut out = String::with_capacity(6);
+            for ch in raw.chars() {
+                out.push(ch);
+                out.push(ch);
+            }
+            out
+        }
+        6 => raw.to_string(),
+        _ => return None,
+    };
+    let r = u32::from_str_radix(&expanded[0..2], 16).ok()?;
+    let g = u32::from_str_radix(&expanded[2..4], 16).ok()?;
+    let b = u32::from_str_radix(&expanded[4..6], 16).ok()?;
+    Some((b << 16) | (g << 8) | r)
+}
+
+/// Sincronizza tema (chiaro/scuro) e colore della barra del titolo nativa desktop con l'HUD di ATLAS.
+#[cfg(desktop)]
+fn apply_desktop_window_theme(app: &AppHandle, light: bool, bg_hex: Option<&str>) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let theme = if light {
+        tauri::Theme::Light
+    } else {
+        tauri::Theme::Dark
+    };
+    let _ = win.set_theme(Some(theme));
+
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = win.hwnd() {
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_CAPTION_COLOR: u32 = 35;
+        const DWMWA_TEXT_COLOR: u32 = 36;
+
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmSetWindowAttribute(
+                hwnd: isize,
+                dw_attribute: u32,
+                pv_attribute: *const std::ffi::c_void,
+                cb_attribute: u32,
+            ) -> i32;
+        }
+
+        let dark_mode: i32 = if light { 0 } else { 1 };
+        let caption_color: u32 = bg_hex
+            .and_then(parse_hex_colorref)
+            .unwrap_or(if light { 0x00fbf4ee } else { 0x000f0904 });
+        let text_color: u32 = if light { 0x002a170f } else { 0x00f8e8d8 };
+
+        unsafe {
+            let hwnd_val = hwnd.0 as isize;
+            let _ = DwmSetWindowAttribute(
+                hwnd_val,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_mode as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd_val,
+                DWMWA_CAPTION_COLOR,
+                (&caption_color as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd_val,
+                DWMWA_TEXT_COLOR,
+                (&text_color as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    let _ = bg_hex;
+}
+
 #[cfg(target_os = "windows")]
 fn read_autostart_enabled() -> bool {
     use std::os::windows::process::CommandExt;
@@ -1400,6 +1484,21 @@ async fn flush_and_sync_before_exit(core: Arc<AtlasCore>) {
     .await;
 }
 
+/// Aggiorna tema e colore della barra del titolo nativa della finestra desktop.
+#[tauri::command]
+fn set_window_theme(app: AppHandle, light: bool, bg_hex: Option<String>) -> bool {
+    #[cfg(desktop)]
+    {
+        apply_desktop_window_theme(&app, light, bg_hex.as_deref());
+        true
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, light, bg_hex);
+        false
+    }
+}
+
 #[tauri::command]
 fn save_current_chat(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.core.save_current_chat())
@@ -2024,6 +2123,7 @@ pub fn run() {
                 });
 
                 setup_tray_icon(app)?;
+                apply_desktop_window_theme(app.handle(), false, Some("#04090f"));
                 #[cfg(target_os = "windows")]
                 ensure_windows_toast_aumid(app.handle());
                 // Registra la scorciatoia solo se abilitata esplicitamente dall'utente
@@ -2135,6 +2235,7 @@ pub fn run() {
             dismiss_proactive_alert,
             reset_proactive_habits,
             send_native_notification,
+            set_window_theme,
             save_current_chat,
             restart_app,
             shutdown_app,

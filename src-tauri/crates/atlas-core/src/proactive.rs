@@ -1196,6 +1196,8 @@ mod tests {
             weather_code: Some("296".to_string()),
             gps: true,
             manual: Some(false),
+            sunrise: None,
+            sunset: None,
             forecast: vec![WeatherForecastDay {
                 date: Local::now().format("%Y-%m-%d").to_string(),
                 min_c: ValoreMetrico::Intero(13),

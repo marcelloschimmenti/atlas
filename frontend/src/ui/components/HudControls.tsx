@@ -5,12 +5,13 @@
  * - Menu Widget (sottomenu "Chat", widget Meteo/Attività/Workspace/Domotica +
  *   sottomenu "Sistema"), Centro Notifiche & "Attività & Briefing", eventuale
  *   pill Focus e pulsante vocale Live ("Hey ATLAS") sotto di essi in alto a sinistra
- * - Indicatore Meteo cliccabile, selettore modelli linguistici & toggle
- *   ragionamento in alto a destra
+ * - Selettore modelli linguistici, toggle ragionamento, controlli finestra
+ *   Desktop e indicatore Meteo cliccabile sotto di essi in alto a destra
  * - Notifica pop-up temporanea Briefing/Attività al centro in alto dell'HUD
  */
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { AtlasPluginDefinition } from "../../core/pluginRegistry";
 import type { WakeWordStatus } from "../../core/voiceWakeWord";
 import type {
@@ -156,6 +157,7 @@ export const HudControls = memo(function HudControls({
   const [openMenu, setOpenMenu] = useState<OpenDropdown>("none");
   const [openSubmenu, setOpenSubmenu] = useState<"none" | "chat" | "system">("none");
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+  const [winMaximized, setWinMaximized] = useState(false);
   const leftCornerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const rightCornerRef = useRef<HTMLDivElement | null>(null);
@@ -264,6 +266,38 @@ export const HudControls = memo(function HudControls({
     };
   }, [openMenu, openSubmenu]);
 
+  // Sincronizza lo stato massimizzato della finestra borderless su Desktop nativo
+  useEffect(() => {
+    if (!isDesktopNative) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    try {
+      const appWindow = getCurrentWindow();
+      const syncMaximized = () => {
+        void appWindow
+          .isMaximized()
+          .then((max) => {
+            if (active) setWinMaximized(max);
+          })
+          .catch(() => {});
+      };
+      syncMaximized();
+      void appWindow
+        .onResized(() => {
+          syncMaximized();
+        })
+        .then((fn) => {
+          if (active) unlisten = fn;
+          else fn();
+        })
+        .catch(() => {});
+    } catch { }
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [isDesktopNative]);
+
   const displayNotifications =
     notifDigest?.shield_active && notifDigest.urgent_items
       ? notifDigest.urgent_items
@@ -298,6 +332,15 @@ export const HudControls = memo(function HudControls({
 
   return (
     <>
+      {/* Area superiore trasparente trascinabile della finestra borderless Desktop */}
+      {isDesktopNative && (
+        <div
+          className="hud-window-drag-strip"
+          data-tauri-drag-region
+          aria-hidden="true"
+        />
+      )}
+
       {/* Angolo In Alto a Sinistra: Menu Widget + Sottomenu Sistema + Notifiche + Pill Focus */}
       <div className="hud-corner-left" ref={leftCornerRef}>
         <div className="top-menu-wrap widgets-menu-wrap" id="widgets-menu-wrap">
@@ -858,30 +901,8 @@ export const HudControls = memo(function HudControls({
         </div>
       )}
 
-      {/* Angolo In Alto a Destra: Indicatore Meteo + Selettore Modelli & Ragionamento */}
+      {/* Angolo In Alto a Destra: Selettore Modelli, Ragionamento & Controlli Finestra */}
       <div className="hud-corner-right" ref={rightCornerRef}>
-        <button
-          type="button"
-          className="weather-mini hud-weather-pill"
-          id="weather-mini"
-          title={
-            weather && weather.citta
-              ? `${weather.citta}: ${weather.temp_c}°C — apri dettagli meteo e previsioni`
-              : "Apri dettagli meteo e previsioni"
-          }
-          onClick={onOpenWeather}
-        >
-          <span className="weather-mini-ico" aria-hidden="true">
-            {weather && weather.citta ? miniEmoji : "🌡️"}
-          </span>
-          <span className="weather-mini-temp">
-            {weather && weather.citta ? `${weather.temp_c}°C` : "--°C"}
-          </span>
-          {weather && weather.citta && (
-            <span className="weather-mini-city">{weather.citta}</span>
-          )}
-        </button>
-
         <div className="hud-model-controls">
           <div className={`model-picker${!canEnablePicker ? " is-disabled" : ""}${openMenu === "models" ? " open" : ""}`} id="model-picker">
             <button
@@ -985,6 +1006,72 @@ export const HudControls = memo(function HudControls({
             )}
           </button>
         </div>
+
+        {isDesktopNative && (
+          <>
+            <span className="hud-win-divider" aria-hidden="true" />
+            <div className="hud-win-controls" role="group" aria-label="Controlli finestra">
+              <button
+                type="button"
+                className="hud-win-btn"
+                id="btn-win-minimize"
+                title="Riduci a icona"
+                aria-label="Riduci a icona"
+                onClick={() => {
+                  try {
+                    void getCurrentWindow().minimize().catch(() => {});
+                  } catch { }
+                }}
+              >
+                <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden="true">
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="hud-win-btn"
+                id="btn-win-maximize"
+                title={winMaximized ? "Ripristina finestra" : "Ingrandisci finestra"}
+                aria-label={winMaximized ? "Ripristina finestra" : "Ingrandisci finestra"}
+                onClick={() => {
+                  try {
+                    const win = getCurrentWindow();
+                    void win
+                      .toggleMaximize()
+                      .then(() => win.isMaximized())
+                      .then((max) => setWinMaximized(max))
+                      .catch(() => {});
+                  } catch { }
+                }}
+              >
+                {winMaximized ? (
+                  <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="4" y="8" width="11" height="11" rx="1.5" />
+                    <path d="M9 8V5.5A1.5 1.5 0 0 1 10.5 4H18.5A1.5 1.5 0 0 1 20 5.5V13.5A1.5 1.5 0 0 1 18.5 15H15" />
+                  </svg>
+                ) : (
+                  <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="5" y="5" width="14" height="14" rx="2" />
+                  </svg>
+                )}
+              </button>
+              <button
+                type="button"
+                className="hud-win-btn is-close"
+                id="btn-win-close"
+                title="Nascondi nella barra di sistema"
+                aria-label="Nascondi nella barra di sistema"
+                onClick={() => {
+                  try {
+                    void getCurrentWindow().close().catch(() => {});
+                  } catch { }
+                }}
+              >
+                <IconClose />
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Pulsante Modalità Vocale Live in alto a sinistra, sotto Widget e Notifiche */}
@@ -1005,6 +1092,29 @@ export const HudControls = memo(function HudControls({
           <span>Live</span>
         </button>
       )}
+
+      {/* Indicatore Meteo in alto a destra, sotto i controlli finestra */}
+      <button
+        type="button"
+        className="weather-mini hud-weather-pill"
+        id="weather-mini"
+        title={
+          weather && weather.citta
+            ? `${weather.citta}: ${weather.temp_c}°C — apri dettagli meteo e previsioni`
+            : "Apri dettagli meteo e previsioni"
+        }
+        onClick={onOpenWeather}
+      >
+        <span className="weather-mini-ico" aria-hidden="true">
+          {weather && weather.citta ? miniEmoji : "🌡️"}
+        </span>
+        <span className="weather-mini-temp">
+          {weather && weather.citta ? `${weather.temp_c}°C` : "--°C"}
+        </span>
+        {weather && weather.citta && (
+          <span className="weather-mini-city">{weather.citta}</span>
+        )}
+      </button>
     </>
   );
 });

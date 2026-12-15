@@ -326,6 +326,10 @@ pub struct WeatherData {
     pub gps: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sunrise: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sunset: Option<String>,
     #[serde(default)]
     pub forecast: Vec<WeatherForecastDay>,
     pub ok: bool,

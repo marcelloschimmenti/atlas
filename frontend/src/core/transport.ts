@@ -318,6 +318,7 @@ export interface AtlasTransport {
   upsertFormProfile(profile: FormAutofillProfile): Promise<FormAutofillProfile[]>;
   deleteFormProfile(id: string): Promise<FormAutofillProfile[]>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
+  setWindowTheme?(light: boolean, bgHex?: string): Promise<boolean>;
   restartServer(): Promise<void>;
   shutdownServer(): Promise<void>;
   isDesktopNative?(): boolean;

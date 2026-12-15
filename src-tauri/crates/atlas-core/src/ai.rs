@@ -2000,6 +2000,8 @@ mod tests {
             weather_code: Some("113".to_string()),
             gps: true,
             manual: None,
+            sunrise: None,
+            sunset: None,
             forecast: Vec::new(),
             ok: true,
         };

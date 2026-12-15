@@ -118,6 +118,8 @@ export interface WeatherData {
   weather_code?: string;
   gps: boolean;
   manual?: boolean;
+  sunrise?: string;
+  sunset?: string;
   forecast: WeatherForecastDay[];
   ok: boolean;
 }

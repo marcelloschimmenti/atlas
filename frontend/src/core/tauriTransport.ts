@@ -779,6 +779,10 @@ export class TauriTransport implements AtlasTransport {
     return invoke("send_native_notification", { title, body });
   }
 
+  async setWindowTheme(light: boolean, bgHex?: string): Promise<boolean> {
+    return invoke("set_window_theme", { light, bgHex: bgHex ?? null });
+  }
+
   async restartServer(): Promise<void> {
     await invoke("restart_app");
   }

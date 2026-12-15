@@ -326,7 +326,7 @@ impl MeteoService {
 
         if let (Some(lat), Some(lon)) = (target_lat, target_lon) {
             let url = format!(
-                "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max&timezone=auto&forecast_days=4"
+                "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset&timezone=auto&forecast_days=4"
             );
 
             match self.client.get(&url).timeout(Duration::from_secs(8)).send().await {
@@ -359,6 +359,18 @@ impl MeteoService {
                         let d_codes = daily.get("weather_code").and_then(|v| v.as_array());
                         let d_rain = daily.get("precipitation_probability_max").and_then(|v| v.as_array());
                         let d_wind = daily.get("wind_speed_10m_max").and_then(|v| v.as_array());
+                        let sunrise = daily
+                            .get("sunrise")
+                            .and_then(|v| v.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        let sunset = daily
+                            .get("sunset")
+                            .and_then(|v| v.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
 
                         let mut forecast = Vec::new();
                         if let Some(days) = times {
@@ -400,6 +412,8 @@ impl MeteoService {
                             weather_code: Some(wwo_code.to_string()),
                             gps: has_coords || used_cached_gps,
                             manual: None,
+                            sunrise,
+                            sunset,
                             forecast,
                             ok: true,
                         };
@@ -437,6 +451,8 @@ impl MeteoService {
             weather_code: None,
             gps: false,
             manual: None,
+            sunrise: None,
+            sunset: None,
             forecast: Vec::new(),
             ok: false,
         }
