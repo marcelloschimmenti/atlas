@@ -78,11 +78,18 @@ import type {
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WebBridgeStatus,
   WebPageWatch,
   WorkspaceActionResult,
   WorkspaceOverview,
 } from "./types";
 import { BrowserPreviewTransport } from "./browserPreviewTransport";
+import {
+  getStoredWebToken,
+  HttpTransport,
+  probeHttpBridge,
+  verifyHttpBridgeToken,
+} from "./httpTransport";
 import { isTauriRuntime, TauriTransport } from "./tauriTransport";
 import { isVegaRuntime, VegaTransport } from "./vegaTransport";
 
@@ -320,12 +327,24 @@ export interface AtlasTransport {
   ): Promise<{ ok: boolean; enabled: boolean; shortcut: string; error?: string }>;
   getAutostartStatus?(): Promise<AutostartStatus>;
   setAutostart?(enabled: boolean): Promise<AutostartStatus>;
+  getWebBridgeStatus?(): Promise<WebBridgeStatus>;
+  configureWebBridge?(
+    enabled: boolean,
+    lanEnabled: boolean,
+    port?: number | null,
+  ): Promise<WebBridgeStatus>;
+  regenerateWebBridgeToken?(): Promise<WebBridgeStatus>;
   listenQuickOverlay?(cb: (source: string) => void): Promise<() => void>;
 }
 
 // ============================================================================
-// 2. Registro Trasporto Attivo
+// 2. Registro Trasporto Attivo & Auto-Rilevamento
 // ============================================================================
+
+export interface TransportInitResult {
+  mode: "tauri" | "vega" | "http" | "preview";
+  authRequired: boolean;
+}
 
 let activeTransport: AtlasTransport = isTauriRuntime()
   ? new TauriTransport()
@@ -333,12 +352,47 @@ let activeTransport: AtlasTransport = isTauriRuntime()
     ? new VegaTransport()
     : new BrowserPreviewTransport();
 
-/** Restituisce l'istanza corrente di AtlasTransport (Tauri IPC, Bridge Vega OS o Browser Preview). */
+/** Restituisce l'istanza corrente di AtlasTransport (Tauri IPC, Bridge Vega OS, HTTP o Preview). */
 export function getTransport(): AtlasTransport {
   return activeTransport;
 }
 
-/** Sostituisce il trasporto attivo (usato da Tauri 2 o dal runtime Vega OS). */
+/** Sostituisce il trasporto attivo (usato da Tauri 2, HTTP Bridge o Vega OS). */
 export function setTransport(transport: AtlasTransport): void {
   activeTransport = transport;
+}
+
+/**
+ * Rileva il miglior canale disponibile all'avvio browser:
+ * se il Bridge HTTP/SSE Rust risponde su `/api/health`, attiva `HttpTransport`,
+ * altrimenti mantiene `BrowserPreviewTransport` mock in `localStorage`.
+ */
+export async function initTransport(): Promise<TransportInitResult> {
+  if (isTauriRuntime()) {
+    activeTransport = new TauriTransport();
+    return { mode: "tauri", authRequired: false };
+  }
+  if (isVegaRuntime()) {
+    activeTransport = new VegaTransport();
+    return { mode: "vega", authRequired: false };
+  }
+
+  const health = await probeHttpBridge();
+  if (!health) {
+    activeTransport = new BrowserPreviewTransport();
+    return { mode: "preview", authRequired: false };
+  }
+
+  activeTransport = new HttpTransport();
+  if (!health.auth_required) {
+    return { mode: "http", authRequired: false };
+  }
+
+  const token = getStoredWebToken();
+  if (!token) {
+    return { mode: "http", authRequired: true };
+  }
+
+  const check = await verifyHttpBridgeToken(token);
+  return { mode: "http", authRequired: !check.ok };
 }

@@ -1,14 +1,12 @@
 /**
- * ATLAS HUD Frontend - Nucleo Olografico, Indicatori Stato & Meteo
+ * ATLAS HUD Frontend - Nucleo Olografico & Indicatori di Stato
  *
- * Mostra l'orb centrale animato, gli indicatori espandibili Online/Offline e
- * Pronto!/Attenzione!/Errore ai lati del titolo ATLAS e il banner meteo
- * cliccabile.
+ * Mostra l'orb centrale animato e gli indicatori espandibili Online/Offline e
+ * Pronto!/Attenzione!/Errore ai lati del titolo ATLAS.
  */
 
 import { memo, useEffect, useState } from "react";
-import type { OrbState, WeatherData } from "../../core/types";
-import { classifyWeatherCondition, getWeatherMiniEmoji, getWeatherPhase } from "../icons";
+import type { OrbState } from "../../core/types";
 
 // ============================================================================
 // 1. Tipi Props HoloOrb
@@ -19,22 +17,22 @@ export interface HoloOrbProps {
   orbLabel: string;
   aiOnline: boolean;
   healthLevel: "ok" | "warning" | "error";
-  weather: WeatherData | null;
-  onOpenWeather: () => void;
+  greeting?: string;
+  showGreeting?: boolean;
 }
 
 // ============================================================================
 // 2. Componente HoloOrb
 // ============================================================================
 
-/** Renderizza la colonna centrale dell'HUD con nucleo, stato e meteo. */
+/** Renderizza la colonna centrale dell'HUD con nucleo, indicatori di stato e saluto iniziale. */
 export const HoloOrb = memo(function HoloOrb({
   orbState,
   orbLabel,
   aiOnline,
   healthLevel,
-  weather,
-  onOpenWeather,
+  greeting = "",
+  showGreeting = false,
 }: HoloOrbProps) {
   const [expandedSide, setExpandedSide] = useState<"none" | "left" | "right">("none");
 
@@ -62,13 +60,6 @@ export const HoloOrb = memo(function HoloOrb({
   const statusText = orbState === "idle" ? idleHealthText : orbLabel;
   const healthClass =
     effectiveHealth === "error" ? "health-error" : effectiveHealth === "warning" ? "health-warning" : "health-ok";
-
-  const weatherPhase = getWeatherPhase();
-  const weatherCond = classifyWeatherCondition(weather?.weather_code, weather?.desc || "");
-  const miniEmoji = getWeatherMiniEmoji(weatherCond, weatherPhase.isNight);
-  const weatherMiniText = weather && weather.citta
-    ? `${miniEmoji} ${weather.temp_c}°C ${weather.citta}`
-    : "🌡️ --°C";
 
   return (
     <section className="center-col">
@@ -128,18 +119,16 @@ export const HoloOrb = memo(function HoloOrb({
             <span className="orb-indicator-text" id="orb-status-text">{statusText}</span>
           </button>
         </div>
-      </div>
 
-      <div className="core-info-group">
-        <button
-          type="button"
-          className="weather-mini"
-          id="weather-mini"
-          title="Apri dettagli meteo e previsioni"
-          onClick={onOpenWeather}
-        >
-          {weatherMiniText}
-        </button>
+        {greeting && (
+          <p
+            className={`orb-greeting${showGreeting ? " is-visible" : " is-hidden"}`}
+            id="orb-greeting"
+            aria-hidden={!showGreeting}
+          >
+            {greeting}
+          </p>
+        )}
       </div>
     </section>
   );

@@ -79,6 +79,7 @@ import type {
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WebBridgeStatus,
   WebPageWatch,
   WorkspaceActionResult,
   WorkspaceOverview,
@@ -799,6 +800,26 @@ export class TauriTransport implements AtlasTransport {
 
   async setAutostart(enabled: boolean): Promise<AutostartStatus> {
     return invoke("set_autostart", { enabled });
+  }
+
+  async getWebBridgeStatus(): Promise<WebBridgeStatus> {
+    return invoke("get_web_bridge_status");
+  }
+
+  async configureWebBridge(
+    enabled: boolean,
+    lanEnabled: boolean,
+    port?: number | null,
+  ): Promise<WebBridgeStatus> {
+    return invoke("configure_web_bridge", {
+      enabled,
+      lanEnabled,
+      port: port ?? null,
+    });
+  }
+
+  async regenerateWebBridgeToken(): Promise<WebBridgeStatus> {
+    return invoke("regenerate_web_bridge_token");
   }
 
   async listenQuickOverlay(cb: (source: string) => void): Promise<() => void> {

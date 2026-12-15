@@ -13,6 +13,8 @@ import react from "@vitejs/plugin-react";
 // ============================================================================
 
 const STATIC_ROOT = path.resolve(__dirname, "../static");
+const TAURI_ICO_PATH = path.resolve(__dirname, "../src-tauri/icons/icon.ico");
+const DIST_ROOT = path.resolve(__dirname, "dist");
 
 const MIME_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
@@ -26,8 +28,8 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 /**
- * Serve `/manifest.json` e `/static/*` direttamente da disco in Vite dev,
- * bloccando eventuali chiamate legacy `/api/*` verso il server Express rimosso.
+ * Serve `/manifest.json`, `/sw.js`, `/favicon.ico` e `/static/*` direttamente da disco in Vite dev,
+ * e copia gli asset statici/PWA essenziali in `frontend/dist/` al termine della build di produzione.
  */
 function serveLocalStaticAssets(): Plugin {
   return {
@@ -36,20 +38,22 @@ function serveLocalStaticAssets(): Plugin {
       server.middlewares.use((req, res, next) => {
         const rawPath = (req.url || "/").split("?")[0];
 
-        if (rawPath.startsWith("/api/")) {
-          res.statusCode = 503;
-          res.setHeader("Content-Type", "application/json; charset=utf-8");
-          res.end(
-            JSON.stringify({
-              errore: "Modalità nativa Tauri 2 attiva: avvia ATLAS tramite finestra nativa (`npm run tauri:dev`).",
-            }),
-          );
+        if (rawPath === "/favicon.ico") {
+          if (fs.existsSync(TAURI_ICO_PATH) && !fs.statSync(TAURI_ICO_PATH).isDirectory()) {
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "image/x-icon");
+            fs.createReadStream(TAURI_ICO_PATH).pipe(res);
+            return;
+          }
+          next();
           return;
         }
 
         let targetRel: string | null = null;
         if (rawPath === "/manifest.json") {
           targetRel = "manifest.json";
+        } else if (rawPath === "/sw.js") {
+          targetRel = "sw.js";
         } else if (rawPath.startsWith("/static/")) {
           targetRel = rawPath.slice("/static/".length);
         }
@@ -91,6 +95,29 @@ function serveLocalStaticAssets(): Plugin {
         fs.createReadStream(resolved).pipe(res);
       });
     },
+    closeBundle() {
+      // Copia favicon, icone e file PWA in `dist/` per allineare produzione e Bridge HTTP a Vite dev
+      if (!fs.existsSync(DIST_ROOT)) {
+        return;
+      }
+      const distStatic = path.join(DIST_ROOT, "static");
+      fs.mkdirSync(distStatic, { recursive: true });
+
+      const copies: Array<[string, string]> = [
+        [path.join(STATIC_ROOT, "manifest.json"), path.join(DIST_ROOT, "manifest.json")],
+        [path.join(STATIC_ROOT, "sw.js"), path.join(DIST_ROOT, "sw.js")],
+        [path.join(STATIC_ROOT, "icon.svg"), path.join(distStatic, "icon.svg")],
+        [path.join(STATIC_ROOT, "icon-192.png"), path.join(distStatic, "icon-192.png")],
+        [path.join(STATIC_ROOT, "icon-512.png"), path.join(distStatic, "icon-512.png")],
+        [TAURI_ICO_PATH, path.join(DIST_ROOT, "favicon.ico")],
+      ];
+
+      for (const [src, dst] of copies) {
+        if (fs.existsSync(src) && !fs.statSync(src).isDirectory()) {
+          fs.copyFileSync(src, dst);
+        }
+      }
+    },
   };
 }
 
@@ -110,6 +137,12 @@ export default defineConfig(() => {
     server: {
       port: 5173,
       strictPort: true,
+      proxy: {
+        "/api": {
+          target: process.env.ATLAS_WEB_BRIDGE_URL || "http://127.0.0.1:47821",
+          changeOrigin: false,
+        },
+      },
       fs: {
         allow: [".."],
       },

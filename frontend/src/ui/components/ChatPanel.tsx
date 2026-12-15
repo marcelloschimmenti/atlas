@@ -13,6 +13,7 @@ import {
   IconBranch,
   IconCamera,
   IconCheck,
+  IconClose,
   IconCopy,
   IconDownload,
   IconEdit,
@@ -36,12 +37,11 @@ export interface ChatPanelProps {
   aiControlsEnabled: boolean;
   isStreaming: boolean;
   streamStatus?: string;
+  isMinimized?: boolean;
+  onMinimizeChat?: () => void;
+  onRestoreChat?: () => void;
+  onCloseChat?: () => void;
   onSendMessage: (text: string) => Promise<void> | void;
-  onNewChat: () => void;
-  onOpenSavedChats: () => void;
-  onOpenNotes: () => void;
-  notesCount: number;
-  onClearChat: () => void;
   onEditMessage: (msgIndex: number, newText: string) => void;
   onRegenerateMessage: (msgIndex: number) => void;
   onForkFromMessage: (msgIndex: number) => void;
@@ -133,12 +133,11 @@ export const ChatPanel = memo(function ChatPanel({
   aiControlsEnabled,
   isStreaming,
   streamStatus,
+  isMinimized = false,
+  onMinimizeChat,
+  onRestoreChat,
+  onCloseChat,
   onSendMessage,
-  onNewChat,
-  onOpenSavedChats,
-  onOpenNotes,
-  notesCount,
-  onClearChat,
   onEditMessage,
   onRegenerateMessage,
   onForkFromMessage,
@@ -239,97 +238,83 @@ export const ChatPanel = memo(function ChatPanel({
     recognition.start();
   };
 
-  return (
-    <section className="panel-col right-col">
-      <div className={`hud-card chat-card${!aiControlsEnabled ? " chat-disabled" : ""}`} id="chat-card">
-        <div className="card-header">
-          <span className="chat-title card-title-ico">
-            <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            </svg>
-            CHAT
-            {autoSyncActive && (
-              <span
-                className="chat-autosync-pill"
-                title="Continuità cross-device E2EE attiva"
-              >
-                E2EE
-              </span>
-            )}
-            {onToggleWakeWord && (
-              <button
-                type="button"
-                className={`chat-wakeword-pill${wakeWordEnabled ? " active" : ""}`}
-                id="btn-wakeword-toggle"
-                title={
-                  wakeWordEnabled
-                    ? `Wake Word "Hey ATLAS" attiva (${wakeWordStatus}) — clicca per disattivare`
-                    : 'Attiva ascolto vocale continuo "Hey ATLAS"'
-                }
-                onClick={onToggleWakeWord}
-              >
-                <span className="wakeword-dot" aria-hidden="true" />
-                <span>{wakeWordEnabled ? "HEY ATLAS" : "VOCE AUTO"}</span>
-              </button>
-            )}
-          </span>
-          <div className="chat-header-actions">
-            <button
-              type="button"
-              className="small-btn"
-              id="btn-new-chat"
-              title="Salva la chat corrente e avvia una nuova chat"
-              disabled={!aiControlsEnabled}
-              onClick={onNewChat}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-              <span className="btn-label">Nuova</span>
-            </button>
-            <button
-              type="button"
-              className="small-btn"
-              id="btn-saved-chats"
-              title="Apri elenco chat salvate"
-              disabled={!aiControlsEnabled}
-              onClick={onOpenSavedChats}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-              </svg>
-              <span className="btn-label">Salvate</span>
-            </button>
-            <button
-              type="button"
-              className="small-btn"
-              id="btn-chat-notes"
-              title="Appunti di questa chat"
-              onClick={onOpenNotes}
-            >
-              <IconNotes />
-              <span className="btn-label">Appunti</span>
-              {notesCount > 0 && <span className="chat-notes-badge">{notesCount}</span>}
-            </button>
-            <button
-              type="button"
-              className="small-btn"
-              id="btn-clear-chat-widget"
-              title="Azzera chat corrente"
-              disabled={!aiControlsEnabled}
-              onClick={onClearChat}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="3 6 5 6 21 6" />
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-              </svg>
-              <span className="btn-label">Azzera</span>
-            </button>
-          </div>
-        </div>
+  const hasMessages = messages.length > 0;
+  const isConversationOpen = hasMessages && !isMinimized;
 
-        <div className="chat-messages" id="chat-messages" ref={listRef}>
+  return (
+    <section className={`panel-col right-col chat-stage${isConversationOpen ? " is-active" : " is-idle"}`}>
+      <div
+        className={`hud-card chat-card${isConversationOpen ? " chat-fullscreen" : " chat-dock-only"}${
+          !aiControlsEnabled ? " chat-disabled" : ""
+        }`}
+        id="chat-card"
+      >
+        {isConversationOpen && (
+          <>
+            <div className="card-header">
+              <span className="chat-title card-title-ico">
+                <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+                CHAT
+                {autoSyncActive && (
+                  <span
+                    className="chat-autosync-pill"
+                    title="Continuità cross-device E2EE attiva"
+                  >
+                    E2EE
+                  </span>
+                )}
+                {onToggleWakeWord && (
+                  <button
+                    type="button"
+                    className={`chat-wakeword-pill${wakeWordEnabled ? " active" : ""}`}
+                    id="btn-wakeword-toggle"
+                    title={
+                      wakeWordEnabled
+                        ? `Wake Word "Hey ATLAS" attiva (${wakeWordStatus}) — clicca per disattivare`
+                        : 'Attiva ascolto vocale continuo "Hey ATLAS"'
+                    }
+                    onClick={onToggleWakeWord}
+                  >
+                    <span className="wakeword-dot" aria-hidden="true" />
+                    <span>{wakeWordEnabled ? "HEY ATLAS" : "VOCE AUTO"}</span>
+                  </button>
+                )}
+              </span>
+
+              <div className="chat-window-controls">
+                {onMinimizeChat && (
+                  <button
+                    type="button"
+                    className="chat-win-btn"
+                    id="btn-minimize-chat"
+                    title="Riduci a icona la chat"
+                    aria-label="Riduci a icona la chat"
+                    onClick={onMinimizeChat}
+                  >
+                    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+                      <line x1="5" y1="12" x2="19" y2="12" />
+                    </svg>
+                  </button>
+                )}
+                {onCloseChat && (
+                  <button
+                    type="button"
+                    className="chat-win-btn is-close"
+                    id="btn-close-chat"
+                    title="Salva e chiudi la chat corrente"
+                    aria-label="Chiudi chat"
+                    disabled={isStreaming}
+                    onClick={onCloseChat}
+                  >
+                    <IconClose />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="chat-messages" id="chat-messages" ref={listRef}>
           {messages.map((m, idx) => {
             const isUser = m.role === "user";
             const fonti = m.fonti || [];
@@ -640,7 +625,28 @@ export const ChatPanel = memo(function ChatPanel({
               </div>
             );
           })}
-        </div>
+            </div>
+          </>
+        )}
+
+        {hasMessages && isMinimized && onRestoreChat && (
+          <div className="chat-minimized-dock">
+            <button
+              type="button"
+              className="chat-restore-pill"
+              id="btn-restore-chat"
+              title="Ripristina la conversazione a tutto schermo"
+              onClick={onRestoreChat}
+            >
+              <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              </svg>
+              <span>Riprendi chat</span>
+              <span className="chat-restore-count">{messages.length}</span>
+              {isStreaming && <span className="chat-restore-live" aria-label="Risposta in corso" />}
+            </button>
+          </div>
+        )}
 
         <form className="chat-input-bar" id="chat-form" onSubmit={handleSubmit}>
           <input

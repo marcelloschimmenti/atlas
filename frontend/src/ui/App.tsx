@@ -155,12 +155,41 @@ function readAndroidDeviceStats(): { battery_percent?: number; battery_plugged?:
   return null;
 }
 
-function getSalutoIniziale(nomeUtente: string): string {
+const GREETING_TIME_TEMPLATES = {
+  morning: [
+    "Buongiorno! Come posso aiutarti?",
+    "Buongiorno! Da dove iniziamo?",
+    "Buongiorno! Su cosa lavoriamo oggi?",
+  ],
+  afternoon: [
+    "Buon pomeriggio! Come posso aiutarti?",
+    "Buon pomeriggio! Da dove iniziamo?",
+    "Buon pomeriggio! Su cosa lavoriamo oggi?",
+  ],
+  evening: [
+    "Buonasera! Come posso aiutarti?",
+    "Buonasera! Da dove iniziamo?",
+    "Buonasera! Cosa vuoi fare stasera?",
+  ],
+  anytime: [
+    "Ciao! Cosa vogliamo fare oggi?",
+    "Ciao! Come posso darti una mano?",
+    "Ehi! Chiedimi pure qualsiasi cosa.",
+  ],
+};
+
+/** Seleziona un saluto breve e casuale per la schermata iniziale in sovraimpressione. */
+function pickRandomGreeting(prev?: string): string {
   const ora = new Date().getHours();
-  const saluto = ora >= 5 && ora < 13 ? "Buongiorno" : ora >= 13 && ora < 18 ? "Buon pomeriggio" : "Buonasera";
-  return nomeUtente
-    ? `${saluto} ${nomeUtente}. I miei sistemi sono operativi e pronti ad assisterti.`
-    : "Ciao, sono Atlas, il tuo assistente digitale personale! Non ho ancora il piacere di conoscere il tuo nome: come posso chiamarti?";
+  const timeList =
+    ora >= 5 && ora < 13
+      ? GREETING_TIME_TEMPLATES.morning
+      : ora >= 13 && ora < 18
+        ? GREETING_TIME_TEMPLATES.afternoon
+        : GREETING_TIME_TEMPLATES.evening;
+  const pool = [...timeList, ...GREETING_TIME_TEMPLATES.anytime];
+  const candidates = prev && pool.length > 1 ? pool.filter((g) => g !== prev) : pool;
+  return candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
 }
 
 function nowTimeHHMM(): string {
@@ -233,6 +262,8 @@ export function App() {
 
   // Stato Chat & Annotazioni
   const [messages, setMessages] = useState<MessaggioChat[]>([]);
+  const [chatMinimized, setChatMinimized] = useState(false);
+  const [idleGreeting, setIdleGreeting] = useState<string>(() => pickRandomGreeting());
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamStatus, setStreamStatus] = useState("");
   const [facts, setFacts] = useState<FattoMemoria[]>([]);
@@ -505,12 +536,7 @@ export function App() {
       setFacts(data.fatti || []);
       if (renderChat) {
         const conv = data.conversazione || [];
-        if (conv.length === 0) {
-          const winNome = String((window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE || "").trim();
-          setMessages([{ role: "model", text: getSalutoIniziale(winNome), time: nowTimeHHMM() }]);
-        } else {
-          setMessages(conv);
-        }
+        setMessages(conv);
       }
     } catch { }
   }, []);
@@ -668,13 +694,13 @@ export function App() {
                 setFacts(handoff.memory.fatti || []);
                 if (handoff.memory.conversazione && handoff.memory.conversazione.length > 0) {
                   setMessages(handoff.memory.conversazione);
+                  setChatMinimized(false);
                 }
               }
             } catch { }
           } else if (res.facts_imported > 0 || res.chats_imported > 0) {
-            const hasOnlyGreeting =
-              messagesRef.current.length <= 1 && !messagesRef.current.some((m) => m.role === "user");
-            await loadMemory(hasOnlyGreeting);
+            const isIdleConversation = messagesRef.current.length === 0;
+            await loadMemory(isIdleConversation);
           }
           if (res.keys_imported > 0) {
             setOfflineNotifDismissed(false);
@@ -920,6 +946,9 @@ export function App() {
           }
         } catch { }
       }
+      try {
+        await getTransport().newChat();
+      } catch { }
       await loadMemory(true);
       refreshNotifications();
       await refreshContinuity();
@@ -1168,6 +1197,7 @@ export function App() {
       if (!text || !aiControlsEnabled || isStreaming) return;
       const userMsg: MessaggioChat = { role: "user", text, time: nowTimeHHMM() };
       const streamId = `stream-${Date.now()}`;
+      setChatMinimized(false);
       setMessages((prev) => [
         ...prev,
         userMsg,
@@ -1327,11 +1357,24 @@ export function App() {
     const data = await getTransport().openSavedChat(chatId);
     const conv = data.chat?.messaggi || [];
     setMessages(conv.length > 0 ? conv : [{ role: "model", text: "Chat caricata. Come posso aiutarti?", time: nowTimeHHMM() }]);
+    setChatMinimized(false);
     if (data.chat?.appunti) {
       setFacts(data.chat.appunti);
     }
     await loadMemory(false);
     scheduleAutoSyncPush();
+  }, [loadMemory, scheduleAutoSyncPush]);
+
+  const startNewChat = useCallback(async () => {
+    try {
+      await getTransport().newChat();
+      setFacts([]);
+      await loadMemory(false);
+      setMessages([]);
+      setChatMinimized(false);
+      setIdleGreeting((prev) => pickRandomGreeting(prev));
+      scheduleAutoSyncPush();
+    } catch { }
   }, [loadMemory, scheduleAutoSyncPush]);
 
   // Context dati condivisi per tutti i plugin modulari
@@ -1448,7 +1491,11 @@ export function App() {
     <AtlasPluginContext.Provider value={pluginDataContext}>
       <div className="hud-bg-grid" />
 
-      <main className={`hud-grid${sidebarPlugins.length === 0 ? " no-sidebar" : ""}`}>
+      <main
+        className={`hud-grid hud-stage${sidebarPlugins.length === 0 ? " no-sidebar" : ""}${
+          messages.length > 0 && !chatMinimized ? " has-active-chat" : " is-idle-stage"
+        }`}
+      >
         <HudControls
           notifications={mergedNotifications}
           proactiveAlerts={proactiveState?.alerts ?? []}
@@ -1466,6 +1513,35 @@ export function App() {
           selectedUid={selectedModelUid}
           aiControlsEnabled={aiControlsEnabled}
           fastThinking={fastThinking}
+          weather={weather}
+          notesCount={facts.length}
+          canSaveChat={messages.some((m) => !m.isSystem && m.role === "user") || facts.length > 0}
+          onNewChat={startNewChat}
+          onOpenSavedChats={() => setChatsOpen(true)}
+          onSaveChat={async () => {
+            try {
+              const saved = await getTransport().saveCurrentChat();
+              if (saved) {
+                scheduleAutoSyncPush();
+                setMessages((prev) => [
+                  ...prev,
+                  { role: "model", text: "Chat corrente salvata.", time: nowTimeHHMM(), isSystem: true },
+                ]);
+              } else {
+                setMessages((prev) => [
+                  ...prev,
+                  { role: "model", text: "Nessun contenuto da salvare nella chat corrente.", time: nowTimeHHMM(), isSystem: true },
+                ]);
+              }
+            } catch (err) {
+              addClientNotification(
+                "error",
+                "Chat",
+                err instanceof Error ? err.message : "Errore durante il salvataggio della chat.",
+              );
+            }
+          }}
+          onOpenNotes={() => setActivePluginModal("annotations")}
           onSelectModel={async (uid) => {
             setSelectedModelUid(uid);
             const sep = uid.indexOf("::");
@@ -1483,6 +1559,7 @@ export function App() {
               await getTransport().saveSettings({ ragionamento_rapido: next });
             } catch { }
           }}
+          onOpenWeather={() => setActivePluginModal("weather")}
           onRefreshNotifications={refreshNotifications}
           onClearNotifications={clearAllNotifications}
           onDismissProactiveAlert={(id) => {
@@ -1527,8 +1604,8 @@ export function App() {
           orbLabel={orbLabel}
           aiOnline={aiOnline}
           healthLevel={healthLevel}
-          weather={weather}
-          onOpenWeather={() => setActivePluginModal("weather")}
+          greeting={idleGreeting}
+          showGreeting={messages.length === 0}
         />
 
         <ChatPanel
@@ -1536,33 +1613,11 @@ export function App() {
           aiControlsEnabled={aiControlsEnabled}
           isStreaming={isStreaming}
           streamStatus={streamStatus}
+          isMinimized={chatMinimized}
+          onMinimizeChat={() => setChatMinimized(true)}
+          onRestoreChat={() => setChatMinimized(false)}
+          onCloseChat={startNewChat}
           onSendMessage={sendMessage}
-          onNewChat={async () => {
-            try {
-              await getTransport().newChat();
-              setFacts([]);
-              await loadMemory(false);
-              setMessages([{ role: "model", text: "Nuova chat avviata. Come posso aiutarti?", time: nowTimeHHMM(), isSystem: true }]);
-              scheduleAutoSyncPush();
-            } catch { }
-          }}
-          onOpenSavedChats={() => setChatsOpen(true)}
-          onOpenNotes={() => setActivePluginModal("annotations")}
-          notesCount={facts.length}
-          onClearChat={async () => {
-            try {
-              await getTransport().clearChat();
-              setMessages([
-                {
-                  role: "model",
-                  text: "Cronologia conversazione azzerata.",
-                  time: nowTimeHHMM(),
-                  isSystem: true,
-                },
-              ]);
-              scheduleAutoSyncPush();
-            } catch { }
-          }}
           onEditMessage={async (idx, newText) => {
             const keepCount = messages.slice(0, idx).filter((m) => !m.isSystem).length;
             setMessages((prev) => prev.slice(0, idx));

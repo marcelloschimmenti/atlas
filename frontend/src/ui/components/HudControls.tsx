@@ -1,10 +1,12 @@
 /**
  * ATLAS HUD Frontend - Controlli HUD Superiori & Notifica Pop-up Attività
  *
- * Sostituisce la Topbar e il toast menu con:
- * - Menu Widget (Meteo, Attività, Workspace, Domotica + sottomenu "Sistema") in alto a sinistra
- * - Selettore modelli linguistici & toggle ragionamento centrati in alto nell'HUD
- * - Menu Notifiche + sezione "Attività & Briefing" ancorato in alto a destra
+ * Gestisce i controlli superiori agli angoli e il banner temporaneo:
+ * - Menu Widget (sottomenu "Chat", widget Meteo/Attività/Workspace/Domotica +
+ *   sottomenu "Sistema"), selettore modelli linguistici & toggle ragionamento
+ *   in alto a sinistra
+ * - Pill Focus, indicatore Meteo cliccabile e Menu Notifiche + "Attività & Briefing"
+ *   in alto a destra
  * - Notifica pop-up temporanea Briefing/Attività al centro in alto dell'HUD
  */
 
@@ -17,8 +19,12 @@ import type {
   NotificaSistema,
   NotificationDigestSummary,
   ProactiveAlert,
+  WeatherData,
 } from "../../core/types";
 import {
+  classifyWeatherCondition,
+  getWeatherMiniEmoji,
+  getWeatherPhase,
   IconBell,
   IconChevronRight,
   IconClose,
@@ -27,6 +33,7 @@ import {
   IconKey,
   IconKeyboard,
   IconMic,
+  IconNotes,
   IconPalette,
   IconRefresh,
   IconSettings,
@@ -65,8 +72,16 @@ export interface HudControlsProps {
   selectedUid: string;
   aiControlsEnabled: boolean;
   fastThinking: boolean;
+  weather: WeatherData | null;
+  notesCount: number;
+  canSaveChat: boolean;
+  onNewChat: () => void;
+  onOpenSavedChats: () => void;
+  onSaveChat: () => void;
+  onOpenNotes: () => void;
   onSelectModel: (uid: string) => void;
   onToggleThinking: () => void;
+  onOpenWeather: () => void;
   onRefreshNotifications: () => void;
   onClearNotifications: () => void;
   onDismissProactiveAlert: (alertId: string) => void;
@@ -106,8 +121,16 @@ export const HudControls = memo(function HudControls({
   selectedUid,
   aiControlsEnabled,
   fastThinking,
+  weather,
+  notesCount,
+  canSaveChat,
+  onNewChat,
+  onOpenSavedChats,
+  onSaveChat,
+  onOpenNotes,
   onSelectModel,
   onToggleThinking,
+  onOpenWeather,
   onRefreshNotifications,
   onClearNotifications,
   onDismissProactiveAlert,
@@ -123,10 +146,9 @@ export const HudControls = memo(function HudControls({
   onToggleHotkey,
 }: HudControlsProps) {
   const [openMenu, setOpenMenu] = useState<OpenDropdown>("none");
-  const [systemSubmenuOpen, setSystemSubmenuOpen] = useState(false);
+  const [openSubmenu, setOpenSubmenu] = useState<"none" | "chat" | "system">("none");
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
   const leftCornerRef = useRef<HTMLDivElement | null>(null);
-  const topCenterRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const rightCornerRef = useRef<HTMLDivElement | null>(null);
 
@@ -163,7 +185,7 @@ export const HudControls = memo(function HudControls({
     const spaceAbove = Math.max(0, rect.top - margin);
     const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
     const maxHeight = Math.max(120, Math.min(340, openUpward ? spaceAbove : spaceBelow));
-    const idealLeft = rect.left + (rect.width - width) / 2;
+    const idealLeft = rect.left;
     const left = Math.min(Math.max(margin, idealLeft), Math.max(margin, window.innerWidth - width - margin));
 
     setMenuStyle({
@@ -185,17 +207,16 @@ export const HudControls = memo(function HudControls({
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as Node | null;
       const inLeft = leftCornerRef.current && target ? leftCornerRef.current.contains(target) : false;
-      const inCenter = topCenterRef.current && target ? topCenterRef.current.contains(target) : false;
       const inRight = rightCornerRef.current && target ? rightCornerRef.current.contains(target) : false;
-      if (!inLeft && !inCenter && !inRight) {
+      if (!inLeft && !inRight) {
         setOpenMenu("none");
-        setSystemSubmenuOpen(false);
+        setOpenSubmenu("none");
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOpenMenu("none");
-        setSystemSubmenuOpen(false);
+        setOpenSubmenu("none");
       }
     };
     const onViewportChange = () => {
@@ -225,25 +246,29 @@ export const HudControls = memo(function HudControls({
   const focusSS = focusState?.active ? Math.floor((focusState.remaining_seconds || 0) % 60) : 0;
   const focusClock = `${String(focusMM).padStart(2, "0")}:${String(focusSS).padStart(2, "0")}`;
 
+  const weatherPhase = getWeatherPhase();
+  const weatherCond = classifyWeatherCondition(weather?.weather_code, weather?.desc || "");
+  const miniEmoji = getWeatherMiniEmoji(weatherCond, weatherPhase.isNight);
+
   const toggleMenu = (target: OpenDropdown) => {
     setOpenMenu((prev) => {
       const next = prev === target ? "none" : target;
       if (next === "notif") onRefreshNotifications();
-      if (next !== "widgets") setSystemSubmenuOpen(false);
+      if (next !== "widgets") setOpenSubmenu("none");
       return next;
     });
   };
 
   const openActivityModal = () => {
     setOpenMenu("none");
-    setSystemSubmenuOpen(false);
+    setOpenSubmenu("none");
     onDismissBriefingToast();
     onOpenPlugin("proactive");
   };
 
   return (
     <>
-      {/* Angolo In Alto a Sinistra: Menu Widget + Sottomenu Sistema */}
+      {/* Angolo In Alto a Sinistra: Menu Widget + Sottomenu Sistema + Selettore Modelli & Ragionamento */}
       <div className="hud-corner-left" ref={leftCornerRef}>
         <div className="top-menu-wrap widgets-menu-wrap" id="widgets-menu-wrap">
           <button
@@ -264,6 +289,32 @@ export const HudControls = memo(function HudControls({
           {openMenu === "widgets" && (
             <div className="top-menu-panels">
               <div className="top-menu-dropdown" id="widgets-menu-dropdown" role="menu" aria-label="Widget e impostazioni di sistema">
+                <button
+                  type="button"
+                  className={`top-menu-item widget-submenu-trigger${openSubmenu === "chat" ? " is-open" : ""}`}
+                  id="btn-chat-submenu"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-controls="chat-submenu-dropdown"
+                  aria-expanded={openSubmenu === "chat"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenSubmenu((prev) => (prev === "chat" ? "none" : "chat"));
+                  }}
+                >
+                  <span className="menu-icon">
+                    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                  </span>
+                  <span className="menu-label">Chat</span>
+                  <span className="submenu-chevron" aria-hidden="true">
+                    <IconChevronRight />
+                  </span>
+                </button>
+
+                <div className="top-menu-divider" />
+
                 {menuPlugins.map((plugin) => (
                   <button
                     key={plugin.id}
@@ -272,7 +323,7 @@ export const HudControls = memo(function HudControls({
                     role="menuitem"
                     onClick={() => {
                       setOpenMenu("none");
-                      setSystemSubmenuOpen(false);
+                      setOpenSubmenu("none");
                       onOpenPlugin(plugin.id);
                     }}
                   >
@@ -285,15 +336,15 @@ export const HudControls = memo(function HudControls({
 
                 <button
                   type="button"
-                  className={`top-menu-item widget-submenu-trigger${systemSubmenuOpen ? " is-open" : ""}`}
+                  className={`top-menu-item widget-submenu-trigger${openSubmenu === "system" ? " is-open" : ""}`}
                   id="btn-system-submenu"
                   role="menuitem"
                   aria-haspopup="menu"
                   aria-controls="system-submenu-dropdown"
-                  aria-expanded={systemSubmenuOpen}
+                  aria-expanded={openSubmenu === "system"}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setSystemSubmenuOpen((prev) => !prev);
+                    setOpenSubmenu((prev) => (prev === "system" ? "none" : "system"));
                   }}
                 >
                   <span className="menu-icon"><IconSettings /></span>
@@ -304,7 +355,96 @@ export const HudControls = memo(function HudControls({
                 </button>
               </div>
 
-              {systemSubmenuOpen && (
+              {openSubmenu === "chat" && (
+                <div
+                  className="top-menu-dropdown widget-submenu-flyout widget-submenu-flyout--top"
+                  id="chat-submenu-dropdown"
+                  role="menu"
+                  aria-label="Sottomenu Chat"
+                >
+                  <button
+                    type="button"
+                    className="top-menu-item"
+                    id="btn-new-chat"
+                    title="Salva la chat corrente e avvia una nuova chat"
+                    disabled={!aiControlsEnabled}
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      setOpenSubmenu("none");
+                      onNewChat();
+                    }}
+                  >
+                    <span className="menu-icon">
+                      <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="12" y1="5" x2="12" y2="19" />
+                        <line x1="5" y1="12" x2="19" y2="12" />
+                      </svg>
+                    </span>
+                    <span className="menu-label">Nuova</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="top-menu-item"
+                    id="btn-saved-chats"
+                    title="Apri elenco chat salvate"
+                    disabled={!aiControlsEnabled}
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      setOpenSubmenu("none");
+                      onOpenSavedChats();
+                    }}
+                  >
+                    <span className="menu-icon">
+                      <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                      </svg>
+                    </span>
+                    <span className="menu-label">Apri...</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="top-menu-item"
+                    id="btn-save-chat"
+                    title={canSaveChat ? "Salva manualmente la chat corrente" : "Nessun messaggio o appunto da salvare"}
+                    disabled={!aiControlsEnabled || !canSaveChat}
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      setOpenSubmenu("none");
+                      onSaveChat();
+                    }}
+                  >
+                    <span className="menu-icon">
+                      <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                        <polyline points="17 21 17 13 7 13 7 21" />
+                        <polyline points="7 3 7 8 15 8" />
+                      </svg>
+                    </span>
+                    <span className="menu-label">Salva</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="top-menu-item"
+                    id="btn-chat-notes"
+                    title="Appunti di questa chat"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu("none");
+                      setOpenSubmenu("none");
+                      onOpenNotes();
+                    }}
+                  >
+                    <span className="menu-icon"><IconNotes /></span>
+                    <span className="menu-label">Appunti</span>
+                    {notesCount > 0 && <span className="chat-notes-badge">{notesCount}</span>}
+                  </button>
+                </div>
+              )}
+
+              {openSubmenu === "system" && (
                 <div
                   className="top-menu-dropdown widget-submenu-flyout"
                   id="system-submenu-dropdown"
@@ -318,7 +458,7 @@ export const HudControls = memo(function HudControls({
                     role="menuitem"
                     onClick={() => {
                       setOpenMenu("none");
-                      setSystemSubmenuOpen(false);
+                      setOpenSubmenu("none");
                       onOpenPlugin("system");
                     }}
                   >
@@ -332,7 +472,7 @@ export const HudControls = memo(function HudControls({
                     role="menuitem"
                     onClick={() => {
                       setOpenMenu("none");
-                      setSystemSubmenuOpen(false);
+                      setOpenSubmenu("none");
                       onOpenThemes();
                     }}
                   >
@@ -346,7 +486,7 @@ export const HudControls = memo(function HudControls({
                     role="menuitem"
                     onClick={() => {
                       setOpenMenu("none");
-                      setSystemSubmenuOpen(false);
+                      setOpenSubmenu("none");
                       onOpenVoices();
                     }}
                   >
@@ -360,7 +500,7 @@ export const HudControls = memo(function HudControls({
                     role="menuitem"
                     onClick={() => {
                       setOpenMenu("none");
-                      setSystemSubmenuOpen(false);
+                      setOpenSubmenu("none");
                       onOpenSettings();
                     }}
                   >
@@ -374,7 +514,7 @@ export const HudControls = memo(function HudControls({
                     role="menuitem"
                     onClick={() => {
                       setOpenMenu("none");
-                      setSystemSubmenuOpen(false);
+                      setOpenSubmenu("none");
                       onOpenStorage();
                     }}
                   >
@@ -388,7 +528,7 @@ export const HudControls = memo(function HudControls({
                     role="menuitem"
                     onClick={() => {
                       setOpenMenu("none");
-                      setSystemSubmenuOpen(false);
+                      setOpenSubmenu("none");
                       onToggleTvMode();
                     }}
                   >
@@ -404,7 +544,7 @@ export const HudControls = memo(function HudControls({
                       title="Apri il pannello rapido ATLAS (Ctrl+K)"
                       onClick={() => {
                         setOpenMenu("none");
-                        setSystemSubmenuOpen(false);
+                        setOpenSubmenu("none");
                         onOpenQuickOverlay();
                       }}
                     >
@@ -421,7 +561,7 @@ export const HudControls = memo(function HudControls({
                       title="Avvia ATLAS automaticamente in background all'accensione del PC"
                       onClick={() => {
                         setOpenMenu("none");
-                        setSystemSubmenuOpen(false);
+                        setOpenSubmenu("none");
                         onToggleAutostart();
                       }}
                     >
@@ -440,7 +580,7 @@ export const HudControls = memo(function HudControls({
                       title="Attiva o disattiva la scorciatoia globale da tastiera (Ctrl+Shift+Spazio)"
                       onClick={() => {
                         setOpenMenu("none");
-                        setSystemSubmenuOpen(false);
+                        setOpenSubmenu("none");
                         onToggleHotkey();
                       }}
                     >
@@ -455,10 +595,7 @@ export const HudControls = memo(function HudControls({
             </div>
           )}
         </div>
-      </div>
 
-      {/* Controlli Superiori Centrali: Selettore Modelli Linguistici & Livello Ragionamento */}
-      <div className="hud-top-center" id="hud-top-center" ref={topCenterRef}>
         <div className="hud-model-controls">
           <div className={`model-picker${!canEnablePicker ? " is-disabled" : ""}${openMenu === "models" ? " open" : ""}`} id="model-picker">
             <button
@@ -600,7 +737,7 @@ export const HudControls = memo(function HudControls({
         </div>
       )}
 
-      {/* Angolo In Alto a Destra: Pill Focus + Centro Notifiche & Attività/Briefing */}
+      {/* Angolo In Alto a Destra: Pill Focus + Indicatore Meteo + Centro Notifiche & Attività/Briefing */}
       <div className="hud-corner-right" ref={rightCornerRef}>
         {focusState?.active && (
           <button
@@ -614,6 +751,27 @@ export const HudControls = memo(function HudControls({
             <span>FOCUS {focusClock}</span>
           </button>
         )}
+        <button
+          type="button"
+          className="weather-mini hud-weather-pill"
+          id="weather-mini"
+          title={
+            weather && weather.citta
+              ? `${weather.citta}: ${weather.temp_c}°C — apri dettagli meteo e previsioni`
+              : "Apri dettagli meteo e previsioni"
+          }
+          onClick={onOpenWeather}
+        >
+          <span className="weather-mini-ico" aria-hidden="true">
+            {weather && weather.citta ? miniEmoji : "🌡️"}
+          </span>
+          <span className="weather-mini-temp">
+            {weather && weather.citta ? `${weather.temp_c}°C` : "--°C"}
+          </span>
+          {weather && weather.citta && (
+            <span className="weather-mini-city">{weather.citta}</span>
+          )}
+        </button>
         <div className="notif-menu-wrap" id="notif-menu-wrap">
           <button
             type="button"

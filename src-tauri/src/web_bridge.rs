@@ -1,0 +1,1443 @@
+//! ATLAS Bridge HTTP/SSE Desktop & Web Companion LAN
+//!
+//! Espone `AtlasCore` su HTTP/SSE locale (`127.0.0.1:47821` di default) per consentire
+//! l'esecuzione reale di ATLAS anche via browser (sviluppo Vite `localhost:5173` o
+//! accesso opt-in da dispositivi sulla rete LAN protetto da PIN/Token).
+
+use atlas_core::types::{
+    CloudDocumentReadResult, CloudDocumentSearchResult, DeviceContextOverride, PendingAction,
+    ProactivePreferences, SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, WeatherData,
+};
+use atlas_core::AtlasCore;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::stream;
+use rand::Rng;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
+use tauri::AppHandle;
+use tokio::sync::{mpsc, oneshot};
+
+// ============================================================================
+// 1. Costanti di Configurazione
+// ============================================================================
+
+pub const DEFAULT_WEB_BRIDGE_PORT: u16 = 47821;
+const META_KEY_WEB_BRIDGE: &str = "web_bridge_config";
+const TOKEN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+// ============================================================================
+// 2. Tipi Configurazione, Stato & Errori HTTP
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebBridgeConfig {
+    pub enabled: bool,
+    pub lan_enabled: bool,
+    pub port: u16,
+    pub access_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebBridgeStatus {
+    pub supported: bool,
+    pub running: bool,
+    pub enabled: bool,
+    pub lan_enabled: bool,
+    pub port: u16,
+    pub bind_addr: String,
+    pub local_url: String,
+    pub lan_urls: Vec<String>,
+    pub access_token: String,
+    pub last_error: Option<String>,
+}
+
+struct BridgeRuntime {
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    running: bool,
+    last_error: Option<String>,
+}
+
+struct BridgeHttpState {
+    core: Arc<AtlasCore>,
+    app: AppHandle,
+    manager: Arc<WebBridgeManager>,
+}
+
+#[derive(Debug)]
+struct RpcError {
+    status: StatusCode,
+    message: String,
+    auth_required: bool,
+}
+
+impl RpcError {
+    fn bad_request(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: msg.into(),
+            auth_required: false,
+        }
+    }
+
+    fn internal(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: msg.into(),
+            auth_required: false,
+        }
+    }
+
+    fn unauthorized(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: msg.into(),
+            auth_required: true,
+        }
+    }
+
+    fn forbidden(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            message: msg.into(),
+            auth_required: false,
+        }
+    }
+}
+
+impl IntoResponse for RpcError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(json!({
+                "ok": false,
+                "error": self.message,
+                "auth_required": self.auth_required,
+            })),
+        )
+            .into_response()
+    }
+}
+
+// ============================================================================
+// 3. Helper Puri: Token, Rete, Autenticazione & Parsing Argomenti JSON
+// ============================================================================
+
+/** Genera un PIN/Token leggibile (formato `XXXX-XXXX`) per autenticare i client LAN. */
+fn generate_access_token() -> String {
+    let mut rng = rand::thread_rng();
+    let mut chars = Vec::with_capacity(9);
+    for idx in 0..8 {
+        if idx == 4 {
+            chars.push(b'-');
+        }
+        let pick = rng.gen_range(0..TOKEN_ALPHABET.len());
+        chars.push(TOKEN_ALPHABET[pick]);
+    }
+    String::from_utf8(chars).unwrap_or_else(|_| "ATLS-2026".to_string())
+}
+
+/** Risolve la porta configurata da env `ATLAS_WEB_BRIDGE_PORT` o fallback di default. */
+fn default_bridge_port() -> u16 {
+    std::env::var("ATLAS_WEB_BRIDGE_PORT")
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .filter(|&p| p >= 1024)
+        .unwrap_or(DEFAULT_WEB_BRIDGE_PORT)
+}
+
+/** Confronta due token in tempo costante normalizzando spazi e maiuscole/minuscole. */
+fn verify_token_constant_time(expected: &str, provided: &str) -> bool {
+    let a = expected.trim().to_ascii_uppercase();
+    let b = provided.trim().to_ascii_uppercase();
+    if a.is_empty() || a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/** Estrae il token dell'header `X-Atlas-Token` o `Authorization: Bearer ...`. */
+fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
+    if let Some(v) = headers.get("x-atlas-token").and_then(|h| h.to_str().ok()) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(v) = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()) {
+        let trimmed = v.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("Bearer ")
+            .or_else(|| trimmed.strip_prefix("bearer "))
+        {
+            let tok = rest.trim();
+            if !tok.is_empty() {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    None
+}
+
+/** Determina se la richiesta proviene direttamente da loopback senza header proxy forward. */
+fn is_direct_loopback(addr: SocketAddr, headers: &HeaderMap) -> bool {
+    if !addr.ip().is_loopback() {
+        return false;
+    }
+    // Se un reverse proxy locale inoltra traffico esterno, richiede comunque autenticazione.
+    !headers.contains_key("x-forwarded-for") && !headers.contains_key("forwarded")
+}
+
+/** Verifica l'autorizzazione di una richiesta HTTP verso `WebBridgeManager`. */
+fn check_peer_auth(
+    addr: SocketAddr,
+    headers: &HeaderMap,
+    expected_token: &str,
+) -> Result<bool, RpcError> {
+    let loopback = is_direct_loopback(addr, headers);
+    if loopback {
+        return Ok(true);
+    }
+    let provided = extract_token_from_headers(headers)
+        .ok_or_else(|| RpcError::unauthorized("Token di accesso richiesto per client LAN."))?;
+    if !verify_token_constant_time(expected_token, &provided) {
+        return Err(RpcError::unauthorized("Token di accesso non valido."));
+    }
+    Ok(false)
+}
+
+/** Rileva gli URL LAN raggiungibili sulla rete locale senza dipendenze esterne. */
+fn detect_lan_urls(port: u16, lan_enabled: bool) -> Vec<String> {
+    if !lan_enabled {
+        return Vec::new();
+    }
+    let mut urls = Vec::new();
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(local_addr) = sock.local_addr() {
+                let ip = local_addr.ip();
+                if !ip.is_loopback() && !ip.is_unspecified() && ip.is_ipv4() {
+                    urls.push(format!("http://{ip}:{port}"));
+                }
+            }
+        }
+    }
+    urls
+}
+
+fn find_arg<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    let obj = params.as_object()?;
+    for key in keys {
+        if let Some(v) = obj.get(*key) {
+            if !v.is_null() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn arg_str(params: &Value, keys: &[&str]) -> Result<String, RpcError> {
+    find_arg(params, keys)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| RpcError::bad_request(format!("Parametro mancante: {}", keys.join(" / "))))
+}
+
+fn arg_opt_str(params: &Value, keys: &[&str]) -> Option<String> {
+    find_arg(params, keys)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+fn arg_bool(params: &Value, keys: &[&str]) -> Option<bool> {
+    find_arg(params, keys).and_then(|v| v.as_bool())
+}
+
+fn arg_usize(params: &Value, keys: &[&str]) -> Option<usize> {
+    find_arg(params, keys).and_then(|v| v.as_u64()).map(|n| n as usize)
+}
+
+fn arg_u64(params: &Value, keys: &[&str]) -> Option<u64> {
+    find_arg(params, keys).and_then(|v| v.as_u64())
+}
+
+fn arg_u32(params: &Value, keys: &[&str]) -> Option<u32> {
+    find_arg(params, keys)
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+}
+
+fn arg_i32(params: &Value, keys: &[&str]) -> Option<i32> {
+    find_arg(params, keys)
+        .and_then(|v| v.as_i64())
+        .and_then(|n| i32::try_from(n).ok())
+}
+
+fn arg_u8(params: &Value, keys: &[&str]) -> Option<u8> {
+    find_arg(params, keys)
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u8::try_from(n).ok())
+}
+
+fn arg_f64(params: &Value, keys: &[&str]) -> Option<f64> {
+    find_arg(params, keys).and_then(|v| v.as_f64())
+}
+
+fn arg_json<T: DeserializeOwned>(params: &Value, keys: &[&str]) -> Result<T, RpcError> {
+    let v = find_arg(params, keys)
+        .ok_or_else(|| RpcError::bad_request(format!("Parametro JSON mancante: {}", keys.join(" / "))))?;
+    serde_json::from_value(v.clone())
+        .map_err(|e| RpcError::bad_request(format!("Formato JSON non valido per {}: {e}", keys[0])))
+}
+
+// ============================================================================
+// 4. Manager Ciclo di Vita & Persistenza Bridge
+// ============================================================================
+
+/** Gestisce avvio, configurazione, PIN LAN e graceful shutdown del server HTTP/SSE locale. */
+pub struct WebBridgeManager {
+    core: Arc<AtlasCore>,
+    config: Mutex<WebBridgeConfig>,
+    runtime: Mutex<BridgeRuntime>,
+}
+
+impl WebBridgeManager {
+    /** Inizializza `WebBridgeManager` caricando la configurazione da SQLite (`kv_meta`). */
+    pub fn new(core: Arc<AtlasCore>) -> Self {
+        let mut cfg = core
+            .get_meta_value(META_KEY_WEB_BRIDGE)
+            .and_then(|raw| serde_json::from_str::<WebBridgeConfig>(&raw).ok())
+            .unwrap_or_else(|| WebBridgeConfig {
+                enabled: true,
+                lan_enabled: false,
+                port: default_bridge_port(),
+                access_token: generate_access_token(),
+            });
+
+        if cfg.port < 1024 {
+            cfg.port = default_bridge_port();
+        }
+        if cfg.access_token.trim().is_empty() {
+            cfg.access_token = generate_access_token();
+        }
+        if let Ok(raw) = serde_json::to_string(&cfg) {
+            let _ = core.set_meta_value(META_KEY_WEB_BRIDGE, &raw);
+        }
+
+        Self {
+            core,
+            config: Mutex::new(cfg),
+            runtime: Mutex::new(BridgeRuntime {
+                shutdown_tx: None,
+                running: false,
+                last_error: None,
+            }),
+        }
+    }
+
+    fn current_config(&self) -> WebBridgeConfig {
+        match self.config.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    fn save_config(&self, cfg: &WebBridgeConfig) {
+        if let Ok(mut g) = self.config.lock() {
+            *g = cfg.clone();
+        }
+        if let Ok(raw) = serde_json::to_string(cfg) {
+            let _ = self.core.set_meta_value(META_KEY_WEB_BRIDGE, &raw);
+        }
+    }
+
+    /** Restituisce lo stato attuale del Bridge HTTP/SSE (incluso URL LAN e token per la UI locale). */
+    pub fn status(&self) -> WebBridgeStatus {
+        let cfg = self.current_config();
+        let (running, last_error) = match self.runtime.lock() {
+            Ok(g) => (g.running, g.last_error.clone()),
+            Err(p) => {
+                let g = p.into_inner();
+                (g.running, g.last_error.clone())
+            }
+        };
+        let bind_ip = if cfg.lan_enabled { "0.0.0.0" } else { "127.0.0.1" };
+        WebBridgeStatus {
+            supported: true,
+            running,
+            enabled: cfg.enabled,
+            lan_enabled: cfg.lan_enabled,
+            port: cfg.port,
+            bind_addr: format!("{bind_ip}:{}", cfg.port),
+            local_url: format!("http://127.0.0.1:{}", cfg.port),
+            lan_urls: detect_lan_urls(cfg.port, cfg.lan_enabled && running),
+            access_token: cfg.access_token,
+            last_error,
+        }
+    }
+
+    /** Avvia o riavvia il server `axum` in base alla configurazione attiva. */
+    pub async fn start_or_restart(self: &Arc<Self>, app: AppHandle) -> WebBridgeStatus {
+        let prev_shutdown = {
+            let mut rt = match self.runtime.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            rt.running = false;
+            rt.last_error = None;
+            rt.shutdown_tx.take()
+        };
+        if let Some(tx) = prev_shutdown {
+            let _ = tx.send(());
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+
+        let cfg = self.current_config();
+        if !cfg.enabled {
+            return self.status();
+        }
+
+        let bind_ip: IpAddr = if cfg.lan_enabled {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+        let bind_addr = SocketAddr::new(bind_ip, cfg.port);
+
+        let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+            Ok(l) => l,
+            Err(err) => {
+                if let Ok(mut rt) = self.runtime.lock() {
+                    rt.running = false;
+                    rt.last_error = Some(format!("Porta {} non disponibile: {err}", cfg.port));
+                }
+                return self.status();
+            }
+        };
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        {
+            if let Ok(mut rt) = self.runtime.lock() {
+                rt.shutdown_tx = Some(shutdown_tx);
+                rt.running = true;
+                rt.last_error = None;
+            }
+        }
+
+        let state = Arc::new(BridgeHttpState {
+            core: self.core.clone(),
+            app,
+            manager: self.clone(),
+        });
+        let router = build_router(state);
+        let manager_weak = Arc::downgrade(self);
+
+        tauri::async_runtime::spawn(async move {
+            let svc = router.into_make_service_with_connect_info::<SocketAddr>();
+            let res = axum::serve(listener, svc)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+            if let Some(mgr) = manager_weak.upgrade() {
+                if let Ok(mut rt) = mgr.runtime.lock() {
+                    rt.running = false;
+                    if let Err(err) = res {
+                        rt.last_error = Some(format!("Bridge HTTP interrotto: {err}"));
+                    }
+                }
+            }
+        });
+
+        self.status()
+    }
+
+    /** Aggiorna abilitazione, accesso LAN o porta del bridge e applica il riavvio. */
+    pub async fn configure(
+        self: &Arc<Self>,
+        app: AppHandle,
+        enabled: bool,
+        lan_enabled: bool,
+        port: Option<u16>,
+    ) -> WebBridgeStatus {
+        let mut cfg = self.current_config();
+        cfg.enabled = enabled;
+        cfg.lan_enabled = lan_enabled;
+        if let Some(p) = port {
+            if p >= 1024 {
+                cfg.port = p;
+            }
+        }
+        self.save_config(&cfg);
+        self.start_or_restart(app).await
+    }
+
+    /** Genera un nuovo PIN/Token di accesso LAN invalidando il precedente. */
+    pub fn regenerate_token(&self) -> WebBridgeStatus {
+        let mut cfg = self.current_config();
+        cfg.access_token = generate_access_token();
+        self.save_config(&cfg);
+        self.status()
+    }
+}
+
+// ============================================================================
+// 5. Router Axum, SSE Chat, TTS & Asset Statici
+// ============================================================================
+
+fn build_router(state: Arc<BridgeHttpState>) -> Router {
+    Router::new()
+        .route("/api/health", get(handle_health))
+        .route("/api/auth/verify", post(handle_auth_verify))
+        .route("/api/rpc/{method}", post(handle_rpc))
+        .route("/api/chat/stream", post(handle_chat_stream))
+        .route("/api/tts", post(handle_tts))
+        .route("/", get(handle_index_asset))
+        .route("/{*path}", get(handle_static_asset))
+        .with_state(state)
+}
+
+async fn handle_health(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    let status = state.manager.status();
+    let is_loopback = is_direct_loopback(addr, &headers);
+    Json(json!({
+        "ok": status.running,
+        "app": "ATLAS",
+        "version": env!("CARGO_PKG_VERSION"),
+        "lan_enabled": status.lan_enabled,
+        "is_loopback": is_loopback,
+        "auth_required": !is_loopback,
+    }))
+}
+
+async fn handle_auth_verify(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    payload: Option<Json<Value>>,
+) -> Result<Json<Value>, RpcError> {
+    if is_direct_loopback(addr, &headers) {
+        return Ok(Json(json!({ "ok": true, "loopback": true })));
+    }
+    let body_token = payload
+        .as_ref()
+        .and_then(|Json(v)| v.get("token"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let provided = extract_token_from_headers(&headers)
+        .or(body_token)
+        .ok_or_else(|| RpcError::unauthorized("Inserisci il PIN/Token di accesso ATLAS."))?;
+
+    let expected = state.manager.current_config().access_token;
+    if !verify_token_constant_time(&expected, &provided) {
+        return Err(RpcError::unauthorized("PIN o Token non valido."));
+    }
+    Ok(Json(json!({ "ok": true, "loopback": false })))
+}
+
+async fn handle_chat_stream(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(params): Json<Value>,
+) -> Result<Response, RpcError> {
+    let expected = state.manager.current_config().access_token;
+    check_peer_auth(addr, &headers, &expected)?;
+
+    let message = arg_str(&params, &["message"])?;
+    let weather_context: Option<WeatherData> = match find_arg(&params, &["weatherContext", "weather_context"]) {
+        Some(v) => serde_json::from_value(v.clone()).ok(),
+        None => None,
+    };
+
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
+    let core = state.core.clone();
+    tauri::async_runtime::spawn(async move {
+        core.stream_chat(&message, weather_context, |evt| {
+            if let Ok(raw) = serde_json::to_string(&evt) {
+                let _ = tx.send(raw);
+            }
+        })
+        .await;
+    });
+
+    let evt_stream = stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|payload| {
+            let item: Result<Event, Infallible> = Ok(Event::default().data(payload));
+            (item, rx)
+        })
+    });
+
+    Ok(Sse::new(evt_stream)
+        .keep_alive(KeepAlive::default())
+        .into_response())
+}
+
+async fn handle_tts(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(params): Json<Value>,
+) -> Result<Response, RpcError> {
+    let expected = state.manager.current_config().access_token;
+    check_peer_auth(addr, &headers, &expected)?;
+
+    let text = arg_str(&params, &["text"])?;
+    let voice_id = arg_opt_str(&params, &["voiceId", "voice_id"]);
+    let bytes = state
+        .core
+        .synthesize_tts(&text, voice_id.as_deref())
+        .await
+        .map_err(|e| RpcError::internal(e.to_string()))?;
+
+    let mut resp = Response::new(axum::body::Body::from(bytes));
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mpeg"));
+    Ok(resp)
+}
+
+async fn handle_index_asset(State(state): State<Arc<BridgeHttpState>>) -> Response {
+    serve_embedded_asset(&state.app, "index.html")
+}
+
+async fn handle_static_asset(
+    State(state): State<Arc<BridgeHttpState>>,
+    Path(path): Path<String>,
+) -> Response {
+    serve_embedded_asset(&state.app, &path)
+}
+
+/** Normalizza il Content-Type per icone, manifest e asset statici serviti dal bridge. */
+fn resolve_asset_mime<'a>(path: &str, fallback: &'a str) -> &'a str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else if lower.ends_with("manifest.json") {
+        "application/manifest+json; charset=utf-8"
+    } else if lower.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if lower.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if lower.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else {
+        fallback
+    }
+}
+
+fn serve_embedded_asset(app: &AppHandle, req_path: &str) -> Response {
+    let clean = req_path.trim_start_matches('/').split('?').next().unwrap_or("");
+    let target = if clean.is_empty() { "index.html" } else { clean };
+    if target.contains("..") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let resolver = app.asset_resolver();
+    let (resolved_path, asset) = match resolver.get(target.to_string()) {
+        Some(a) => (target, a),
+        None if !target.contains('.') => match resolver.get("index.html".to_string()) {
+            Some(a) => ("index.html", a),
+            None => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "Asset Web UI non presente (in sviluppo aprire http://localhost:5173).",
+                )
+                    .into_response();
+            }
+        },
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                "Asset Web UI non presente (in sviluppo aprire http://localhost:5173).",
+            )
+                .into_response();
+        }
+    };
+
+    let mime_str = resolve_asset_mime(resolved_path, &asset.mime_type);
+    let mut resp = Response::new(axum::body::Body::from(asset.bytes));
+    if let Ok(mime) = HeaderValue::from_str(mime_str) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, mime);
+    }
+    resp
+}
+
+// ============================================================================
+// 6. Dispatcher RPC Unificato su AtlasCore
+// ============================================================================
+
+async fn handle_rpc(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(method): Path<String>,
+    payload: Option<Json<Value>>,
+) -> Result<Json<Value>, RpcError> {
+    let expected = state.manager.current_config().access_token;
+    let is_loopback = check_peer_auth(addr, &headers, &expected)?;
+    let params = payload.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let core = &state.core;
+
+    let result: Value = match method.as_str() {
+        // --- Impostazioni, Modelli & Chat ---
+        "get_settings" => {
+            let force_refresh = arg_bool(&params, &["forceRefresh", "force_refresh"]).unwrap_or(false);
+            serde_json::to_value(core.get_settings(force_refresh).await)
+                .map_err(|e| RpcError::internal(e.to_string()))?
+        }
+        "save_settings" => {
+            let patch = find_arg(&params, &["patch"]).cloned().unwrap_or_else(|| params.clone());
+            serde_json::to_value(core.save_settings(patch).await)
+                .map_err(|e| RpcError::internal(e.to_string()))?
+        }
+        "sync_models" => {
+            let force_refresh = arg_bool(&params, &["forceRefresh", "force_refresh"]).unwrap_or(false);
+            serde_json::to_value(core.sync_models(force_refresh).await)
+                .map_err(|e| RpcError::internal(e.to_string()))?
+        }
+        "clear_chat" => {
+            core.clear_chat();
+            Value::Null
+        }
+        "truncate_chat" => {
+            let keep = arg_usize(&params, &["keepCount", "keep_count"])
+                .ok_or_else(|| RpcError::bad_request("Parametro mancante: keepCount"))?;
+            core.truncate_chat(keep);
+            Value::Null
+        }
+        "fork_chat" => {
+            let keep = arg_usize(&params, &["keepCount", "keep_count"])
+                .ok_or_else(|| RpcError::bad_request("Parametro mancante: keepCount"))?;
+            core.fork_chat(keep);
+            Value::Null
+        }
+        "get_saved_chats" => to_val(core.get_saved_chats())?,
+        "save_current_chat" => to_val(core.save_current_chat())?,
+        "new_chat" => to_val(core.new_chat())?,
+        "open_saved_chat" => {
+            let id = arg_str(&params, &["chatId", "chat_id"])?;
+            to_val(core.open_saved_chat(&id))?
+        }
+        "delete_saved_chat" => {
+            let id = arg_str(&params, &["chatId", "chat_id"])?;
+            to_val(core.delete_saved_chat(&id))?
+        }
+
+        // --- Memoria, Ricerca FTS5 & Backup ---
+        "get_memory" => to_val(core.get_memory())?,
+        "add_memory" => {
+            let testo = arg_str(&params, &["testo"])?;
+            to_val(core.add_memory(&testo))?
+        }
+        "delete_memory" => {
+            let id = arg_u64(&params, &["fattoId", "fatto_id"])
+                .ok_or_else(|| RpcError::bad_request("Parametro mancante: fattoId"))?;
+            core.delete_memory(id);
+            Value::Null
+        }
+        "get_storage_status" => to_val(core.get_storage_status())?,
+        "search_memory" => {
+            let q = arg_str(&params, &["query"])?;
+            let limit = arg_usize(&params, &["limit"]).unwrap_or(20);
+            to_val(core.search_memory(&q, limit))?
+        }
+        "export_backup" => {
+            let pass = arg_opt_str(&params, &["passphrase"]);
+            let include_keys = arg_bool(&params, &["includeKeys", "include_keys"]).unwrap_or(false);
+            to_val(
+                core.export_backup(pass.as_deref(), include_keys)
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "import_backup" => {
+            let content = arg_str(&params, &["content"])?;
+            let pass = arg_opt_str(&params, &["passphrase"]);
+            let mode = arg_opt_str(&params, &["mode"]).unwrap_or_else(|| "merge".to_string());
+            to_val(
+                core.import_backup(&content, pass.as_deref(), &mode)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+
+        // --- Cloud Sync & Continuità ---
+        "get_cloud_sync_status" => to_val(core.get_cloud_sync_status())?,
+        "configure_google_oauth" => {
+            let client_id = arg_str(&params, &["clientId", "client_id"])?;
+            let secret = arg_opt_str(&params, &["clientSecret", "client_secret"]);
+            to_val(
+                core.configure_google_oauth(&client_id, secret.as_deref())
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "configure_cloud_oauth" => {
+            let provider = arg_str(&params, &["provider"])?;
+            let client_id = arg_str(&params, &["clientId", "client_id"])?;
+            let secret = arg_opt_str(&params, &["clientSecret", "client_secret"]);
+            to_val(
+                core.configure_cloud_oauth(&provider, &client_id, secret.as_deref())
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "start_google_auth" => {
+            let flow = arg_opt_str(&params, &["flow"]).unwrap_or_else(|| "pkce".to_string());
+            to_val(
+                core.start_google_auth(&flow)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "start_cloud_auth" => {
+            let provider = arg_str(&params, &["provider"])?;
+            let flow = arg_opt_str(&params, &["flow"]).unwrap_or_else(|| "pkce".to_string());
+            to_val(
+                core.start_cloud_auth(&provider, &flow)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "cancel_google_auth" | "cancel_cloud_auth" => to_val(core.cancel_google_auth())?,
+        "disconnect_google" => to_val(
+            core.disconnect_google()
+                .map_err(|e| RpcError::internal(e.to_string()))?,
+        )?,
+        "disconnect_cloud" => {
+            let provider = arg_str(&params, &["provider"])?;
+            to_val(
+                core.disconnect_cloud(&provider)
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "sync_google_drive" => {
+            let action = arg_opt_str(&params, &["action"]).unwrap_or_else(|| "sync".to_string());
+            let pass = arg_opt_str(&params, &["passphrase"]);
+            let keys = arg_bool(&params, &["includeKeys", "include_keys"]).unwrap_or(false);
+            to_val(
+                core.sync_google_drive(&action, pass.as_deref(), keys)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "sync_cloud" => {
+            let provider = arg_str(&params, &["provider"])?;
+            let action = arg_opt_str(&params, &["action"]).unwrap_or_else(|| "sync".to_string());
+            let pass = arg_opt_str(&params, &["passphrase"]);
+            let keys = arg_bool(&params, &["includeKeys", "include_keys"]).unwrap_or(false);
+            to_val(
+                core.sync_cloud(&provider, &action, pass.as_deref(), keys)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "save_cloud_passphrase" => {
+            let pass = arg_opt_str(&params, &["passphrase"]);
+            let keys = arg_bool(&params, &["includeKeys", "include_keys"]).unwrap_or(false);
+            to_val(
+                core.save_cloud_passphrase(pass.as_deref(), keys)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "get_continuity_state" => to_val(core.get_continuity_state())?,
+        "configure_auto_sync" => {
+            let enabled = arg_bool(&params, &["enabled"]).unwrap_or(false);
+            let provider = arg_opt_str(&params, &["provider"]);
+            let interval = arg_u32(&params, &["intervalMinutes", "interval_minutes"]);
+            let pause_batt = arg_bool(&params, &["pauseOnLowBattery", "pause_on_low_battery"]);
+            let allow_bg = arg_bool(&params, &["allowBackground", "allow_background"]);
+            let daily_hour = arg_i32(&params, &["dailyBackupHour", "daily_backup_hour"]);
+            to_val(
+                core.configure_auto_sync(
+                    enabled,
+                    provider.as_deref(),
+                    interval,
+                    pause_batt,
+                    allow_bg,
+                    daily_hour,
+                )
+                .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "run_auto_sync" => {
+            let reason = arg_opt_str(&params, &["reason"]).unwrap_or_else(|| "check".to_string());
+            to_val(core.run_auto_sync(&reason).await)?
+        }
+        "accept_session_handoff" => to_val(
+            core.accept_session_handoff()
+                .map_err(|e| RpcError::internal(e.to_string()))?,
+        )?,
+        "dismiss_session_handoff" => to_val(core.dismiss_session_handoff())?,
+
+        // --- Workspace & Documenti Cloud ---
+        "get_workspace_overview" => to_val(core.get_workspace_overview().await)?,
+        "execute_workspace_action" => {
+            let action: PendingAction = arg_json(&params, &["action"])?;
+            to_val(
+                core.execute_workspace_action(&action)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "search_cloud_documents" => {
+            let query = arg_opt_str(&params, &["query"]).unwrap_or_default();
+            let provider = arg_opt_str(&params, &["provider"]);
+            let limit = arg_usize(&params, &["limit"]).unwrap_or(20);
+            let res: CloudDocumentSearchResult =
+                core.search_cloud_documents(&query, provider.as_deref(), limit).await;
+            to_val(res)?
+        }
+        "read_cloud_document" => {
+            let provider = arg_str(&params, &["provider"])?;
+            let file_id = arg_str(&params, &["fileId", "file_id"])?;
+            let name = arg_opt_str(&params, &["name"]).unwrap_or_default();
+            let mime = arg_opt_str(&params, &["mimeType", "mime_type"]).unwrap_or_default();
+            let summarize = arg_bool(&params, &["summarize"]).unwrap_or(false);
+            let res: CloudDocumentReadResult = core
+                .read_cloud_document(&provider, &file_id, &name, &mime, summarize)
+                .await
+                .map_err(|e| RpcError::internal(e.to_string()))?;
+            to_val(res)?
+        }
+
+        // --- Sistema, Dispositivo, Controlli & File Locali ---
+        "get_stats" => to_val(core.get_stats())?,
+        "get_device_profile" => {
+            let force = arg_bool(&params, &["forceRefresh", "force_refresh"]).unwrap_or(false);
+            to_val(core.get_device_profile(force))?
+        }
+        "sync_device_context" => {
+            let ctx: DeviceContextOverride = arg_json(&params, &["context"])?;
+            to_val(core.sync_device_context(ctx))?
+        }
+        "launch_app" => {
+            let q = arg_str(&params, &["query"])?;
+            to_val(core.launch_app(&q))?
+        }
+        "get_device_control_state" => to_val(core.get_device_control_state())?,
+        "run_media_control" => {
+            let action = arg_str(&params, &["action"])?;
+            let value = arg_u8(&params, &["value"]);
+            to_val(
+                core.run_media_control(&action, value)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "set_screen_brightness" => {
+            let level = arg_u8(&params, &["level"])
+                .ok_or_else(|| RpcError::bad_request("Parametro mancante: level"))?;
+            to_val(
+                core.set_screen_brightness(level)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "run_power_action" => {
+            if !is_loopback {
+                return Err(RpcError::forbidden("Azioni energetiche disabilitate da client LAN."));
+            }
+            let action = arg_str(&params, &["action"])?;
+            to_val(
+                core.run_power_action(&action)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "capture_screenshot" => {
+            let analyze = arg_bool(&params, &["analyze"]).unwrap_or(false);
+            let prompt = arg_opt_str(&params, &["prompt"]);
+            to_val(
+                core.capture_screenshot(analyze, prompt.as_deref())
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "save_allowed_file_dirs" => {
+            let dirs: Vec<String> = arg_json(&params, &["dirs"])?;
+            to_val(
+                core.save_allowed_file_dirs(&dirs)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "search_local_files" => {
+            let query = arg_opt_str(&params, &["query"]).unwrap_or_default();
+            let limit = arg_usize(&params, &["limit"]).unwrap_or(40);
+            to_val(core.search_local_files(&query, limit))?
+        }
+        "read_local_file" => {
+            let path = arg_str(&params, &["path"])?;
+            let max_chars = arg_usize(&params, &["maxChars", "max_chars"]);
+            to_val(
+                core.read_local_file(&path, max_chars)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+
+        // --- Meteo, Voci, Notifiche & Motore Proattivo ---
+        "get_weather" => {
+            let p = arg_opt_str(&params, &["params"]).unwrap_or_default();
+            to_val(core.get_weather(&p).await)?
+        }
+        "suggest_cities" => {
+            let q = arg_str(&params, &["query"])?;
+            to_val(core.suggest_cities(&q).await)?
+        }
+        "get_voices" => to_val(core.get_voices())?,
+        "select_voice" => {
+            let id = arg_str(&params, &["voiceId", "voice_id"])?;
+            to_val(core.select_voice(&id))?
+        }
+        "get_notifications" => to_val(core.get_notifications())?,
+        "clear_notifications" => to_val(core.clear_notifications())?,
+        "get_proactive_state" => to_val(core.get_proactive_state())?,
+        "save_proactive_prefs" => {
+            let prefs: ProactivePreferences = arg_json(&params, &["prefs"])?;
+            to_val(core.save_proactive_prefs(prefs))?
+        }
+        "evaluate_proactive" => {
+            let weather: Option<WeatherData> = match find_arg(&params, &["weatherContext", "weather_context"]) {
+                Some(v) => serde_json::from_value(v.clone()).ok(),
+                None => None,
+            };
+            let force = arg_bool(&params, &["forceBriefing", "force_briefing"]).unwrap_or(false);
+            to_val(core.evaluate_proactive(weather, force).await)?
+        }
+        "dismiss_proactive_alert" => {
+            let id = arg_str(&params, &["alertId", "alert_id"])?;
+            to_val(core.dismiss_proactive_alert(&id))?
+        }
+        "reset_proactive_habits" => to_val(core.reset_proactive_habits())?,
+
+        // --- Domotica / Smart Home ---
+        "get_smarthome_state" => to_val(core.get_smarthome_state().await)?,
+        "save_smarthome_config" => {
+            let patch: SmartHomeConfigPatch = arg_json(&params, &["patch"])?;
+            to_val(
+                core.save_smarthome_config(&patch)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "upsert_smarthome_device" => {
+            let device: SmartHomeDevice = arg_json(&params, &["device"])?;
+            to_val(
+                core.upsert_smarthome_device(device)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "remove_smarthome_device" => {
+            let id = arg_str(&params, &["deviceId", "device_id"])?;
+            to_val(
+                core.remove_smarthome_device(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "upsert_smarthome_scene" => {
+            let scene: SmartHomeScene = arg_json(&params, &["scene"])?;
+            to_val(
+                core.upsert_smarthome_scene(scene)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "remove_smarthome_scene" => {
+            let id = arg_str(&params, &["sceneId", "scene_id"])?;
+            to_val(
+                core.remove_smarthome_scene(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "run_smarthome_command" => {
+            let id = arg_str(&params, &["deviceId", "device_id"])?;
+            let command = arg_str(&params, &["command"])?;
+            let value = find_arg(&params, &["value"]).cloned();
+            let confirmed = arg_bool(&params, &["confirmed"]).unwrap_or(false);
+            to_val(
+                core.run_smarthome_command(&id, &command, value, confirmed)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "run_smarthome_scene" => {
+            let id = arg_str(&params, &["sceneId", "scene_id"])?;
+            let confirmed = arg_bool(&params, &["confirmed"]).unwrap_or(false);
+            to_val(
+                core.run_smarthome_scene(&id, confirmed)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+
+        // --- Produttività, Visione, Clipboard & Snippet ---
+        "analyze_image" => {
+            let image_b64 = arg_str(&params, &["imageB64", "image_b64"])?;
+            let mime = arg_str(&params, &["mimeType", "mime_type"])?;
+            let mode = arg_opt_str(&params, &["mode"]).unwrap_or_else(|| "general".to_string());
+            let prompt = arg_opt_str(&params, &["prompt"]);
+            let save = arg_bool(&params, &["saveAsNote", "save_as_note"]).unwrap_or(false);
+            to_val(
+                core.analyze_image(&image_b64, &mime, &mode, prompt.as_deref(), save)
+                    .await,
+            )?
+        }
+        "analyze_screen_context" => {
+            let mode = arg_opt_str(&params, &["mode"]).unwrap_or_else(|| "error_debug".to_string());
+            let prompt = arg_opt_str(&params, &["prompt"]);
+            let save = arg_bool(&params, &["saveAsNote", "save_as_note"]).unwrap_or(false);
+            to_val(core.analyze_screen_context(&mode, prompt.as_deref(), save).await)?
+        }
+        "read_clipboard" => to_val(core.read_clipboard())?,
+        "process_clipboard" => {
+            let text = arg_str(&params, &["text"])?;
+            let action = arg_str(&params, &["action"])?;
+            let prompt = arg_opt_str(&params, &["customPrompt", "custom_prompt"]);
+            let save = arg_bool(&params, &["saveAsNote", "save_as_note"]).unwrap_or(false);
+            to_val(
+                core.process_clipboard(&text, &action, prompt.as_deref(), save)
+                    .await,
+            )?
+        }
+        "list_snippets" => to_val(core.list_snippets())?,
+        "upsert_snippet" => {
+            let id = arg_opt_str(&params, &["id"]);
+            let title = arg_str(&params, &["title"])?;
+            let category = arg_str(&params, &["category"])?;
+            let trigger = arg_str(&params, &["trigger"])?;
+            let body = arg_str(&params, &["body"])?;
+            to_val(
+                core.upsert_snippet(id.as_deref(), &title, &category, &trigger, &body)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_snippet" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_snippet(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "generate_snippet" => {
+            let template_id = arg_str(&params, &["templateId", "template_id"])?;
+            let notes = arg_str(&params, &["notes"])?;
+            let subject = arg_opt_str(&params, &["subject"]);
+            let use_ai = arg_bool(&params, &["useAi", "use_ai"]).unwrap_or(false);
+            to_val(
+                core.generate_snippet(&template_id, &notes, subject.as_deref(), use_ai)
+                    .await,
+            )?
+        }
+
+        // --- Routine, Focus & Filtro Notifiche ---
+        "get_routines_focus_overview" => to_val(core.get_routines_focus_overview())?,
+        "upsert_routine" => {
+            let rule = arg_json(&params, &["rule"])?;
+            to_val(
+                core.upsert_routine(rule)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_routine" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_routine(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "run_routine" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(core.run_routine(&id).await)?
+        }
+        "evaluate_context_routines" => {
+            let lat = arg_f64(&params, &["lat"]);
+            let lon = arg_f64(&params, &["lon"]);
+            let event_kind = arg_opt_str(&params, &["eventKind", "event_kind"]);
+            to_val(
+                core.evaluate_context_routines(lat, lon, event_kind.as_deref())
+                    .await,
+            )?
+        }
+        "start_focus_session" => {
+            let mode = arg_str(&params, &["mode"])?;
+            let label = arg_str(&params, &["label"])?;
+            let duration = arg_u32(&params, &["durationMinutes", "duration_minutes"])
+                .ok_or_else(|| RpcError::bad_request("Parametro mancante: durationMinutes"))?;
+            let silence = arg_bool(&params, &["silenceNotifications", "silence_notifications"]).unwrap_or(true);
+            to_val(
+                core.start_focus_session(&mode, &label, duration, silence)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "stop_focus_session" => {
+            let completed = arg_bool(&params, &["completed"]).unwrap_or(false);
+            to_val(
+                core.stop_focus_session(completed)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "save_notification_filter" => {
+            let config = arg_json(&params, &["config"])?;
+            to_val(
+                core.save_notification_filter(config)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+
+        // --- Memoria Semantica, Riunioni & Messaggistica ---
+        "query_semantic_memory" => {
+            let query = arg_str(&params, &["query"])?;
+            let include_ws = arg_bool(&params, &["includeWorkspace", "include_workspace"]).unwrap_or(false);
+            let use_ai = arg_bool(&params, &["useAi", "use_ai"]).unwrap_or(true);
+            to_val(core.query_semantic_memory(&query, include_ws, use_ai).await)?
+        }
+        "list_meetings" => to_val(core.list_meetings())?,
+        "analyze_meeting_transcript" => {
+            let title = arg_str(&params, &["title"])?;
+            let transcript = arg_str(&params, &["transcript"])?;
+            let duration_sec = arg_u64(&params, &["durationSec", "duration_sec"]).unwrap_or(0);
+            let use_ai = arg_bool(&params, &["useAi", "use_ai"]).unwrap_or(true);
+            to_val(
+                core.analyze_meeting_transcript(&title, &transcript, duration_sec, use_ai)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "delete_meeting" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_meeting(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "export_meeting_action" => {
+            let meeting_id = arg_str(&params, &["meetingId", "meeting_id"])?;
+            let action_id = arg_str(&params, &["actionId", "action_id"])?;
+            let target = arg_str(&params, &["target"])?;
+            to_val(core.export_meeting_action(&meeting_id, &action_id, &target).await)?
+        }
+        "get_messaging_state" => to_val(core.get_messaging_state())?,
+        "save_messaging_config" => {
+            let patch = arg_json(&params, &["patch"])?;
+            to_val(
+                core.save_messaging_config(patch)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "upsert_messaging_contact" => {
+            let contact = arg_json(&params, &["contact"])?;
+            to_val(
+                core.upsert_messaging_contact(contact)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_messaging_contact" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_messaging_contact(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "sync_telegram_inbox" => to_val(
+            core.sync_telegram_inbox()
+                .await
+                .map_err(|e| RpcError::internal(e.to_string()))?,
+        )?,
+        "send_quick_message" => {
+            let channel = arg_str(&params, &["channel"])?;
+            let recipient = arg_str(&params, &["recipient"])?;
+            let text = arg_str(&params, &["text"])?;
+            let confirmed = arg_bool(&params, &["confirmed"]).unwrap_or(false);
+            to_val(
+                core.send_quick_message(&channel, &recipient, &text, confirmed)
+                    .await,
+            )?
+        }
+
+        // --- Centro Ops, Rete/VPN, Dev & Automazione Browser ---
+        "scan_pc_maintenance" => {
+            let min_mb = arg_u64(&params, &["minSizeMb", "min_size_mb"]);
+            to_val(core.scan_pc_maintenance(min_mb))?
+        }
+        "delete_maintenance_file" => {
+            let path = arg_str(&params, &["path"])?;
+            let confirmed = arg_bool(&params, &["confirmed"]).unwrap_or(false);
+            to_val(core.delete_maintenance_file(&path, confirmed))?
+        }
+        "get_network_security_snapshot" => to_val(core.get_network_security_snapshot())?,
+        "save_network_monitor_config" => {
+            let config = arg_json(&params, &["config"])?;
+            to_val(
+                core.save_network_monitor_config(config)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "get_automation_overview" => to_val(core.get_automation_overview())?,
+        "upsert_dev_target" => {
+            let target = arg_json(&params, &["target"])?;
+            to_val(
+                core.upsert_dev_target(target)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_dev_target" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_dev_target(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "check_dev_target" => {
+            let id = arg_str(&params, &["id"])?;
+            let run_script = arg_bool(&params, &["runScript", "run_script"]).unwrap_or(false);
+            to_val(core.check_dev_target(&id, run_script))?
+        }
+        "upsert_web_watch" => {
+            let watch = arg_json(&params, &["watch"])?;
+            to_val(
+                core.upsert_web_watch(watch)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_web_watch" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_web_watch(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "check_web_watch" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.check_web_watch(&id)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "upsert_form_profile" => {
+            let profile = arg_json(&params, &["profile"])?;
+            to_val(
+                core.upsert_form_profile(profile)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_form_profile" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_form_profile(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+
+        // --- Manutenzione Server & Stato Bridge ---
+        "restart_app" => {
+            if !is_loopback {
+                return Err(RpcError::forbidden("Riavvio cache riservato alla sessione locale."));
+            }
+            core.reset_caches().await;
+            Value::Null
+        }
+        "get_web_bridge_status" => {
+            let mut st = state.manager.status();
+            if !is_loopback {
+                st.access_token = String::new();
+            }
+            to_val(st)?
+        }
+
+        _ => {
+            return Err(RpcError::bad_request(format!("Metodo RPC sconosciuto: {method}")));
+        }
+    };
+
+    Ok(Json(result))
+}
+
+fn to_val<T: Serialize>(value: T) -> Result<Value, RpcError> {
+    serde_json::to_value(value).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+// ============================================================================
+// 7. Unit Test (Auth, Token & Parsing RPC)
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_token_format_e_constant_time() {
+        let tok = generate_access_token();
+        assert_eq!(tok.len(), 9);
+        assert_eq!(tok.as_bytes()[4], b'-');
+        assert!(verify_token_constant_time(&tok, &tok.to_lowercase()));
+        assert!(verify_token_constant_time(&tok, &format!("  {tok}  ")));
+        assert!(!verify_token_constant_time(&tok, "WRONG-PIN"));
+        assert!(!verify_token_constant_time("", ""));
+    }
+
+    #[test]
+    fn test_arg_helpers_camel_e_snake() {
+        let payload = json!({
+            "forceRefresh": true,
+            "keep_count": 7,
+            "chatId": "abc-123",
+            "durationMinutes": 25
+        });
+        assert_eq!(arg_bool(&payload, &["forceRefresh", "force_refresh"]), Some(true));
+        assert_eq!(arg_usize(&payload, &["keepCount", "keep_count"]), Some(7));
+        assert_eq!(arg_str(&payload, &["chatId", "chat_id"]).unwrap(), "abc-123");
+        assert_eq!(arg_u32(&payload, &["durationMinutes", "duration_minutes"]), Some(25));
+    }
+
+    #[test]
+    fn test_auth_loopback_e_lan() {
+        let loop_addr: SocketAddr = "127.0.0.1:55555".parse().unwrap();
+        let lan_addr: SocketAddr = "192.168.1.42:55555".parse().unwrap();
+        let empty = HeaderMap::new();
+
+        assert_eq!(check_peer_auth(loop_addr, &empty, "ATLS-1234").unwrap(), true);
+
+        let err_missing = check_peer_auth(lan_addr, &empty, "ATLS-1234").unwrap_err();
+        assert_eq!(err_missing.status, StatusCode::UNAUTHORIZED);
+
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert("x-atlas-token", HeaderValue::from_static("NOPE-0000"));
+        assert_eq!(
+            check_peer_auth(lan_addr, &bad_headers, "ATLS-1234").unwrap_err().status,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert("x-atlas-token", HeaderValue::from_static("atls-1234"));
+        assert_eq!(check_peer_auth(lan_addr, &ok_headers, "ATLS-1234").unwrap(), false);
+
+        let mut bearer_headers = HeaderMap::new();
+        bearer_headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer ATLS-1234"));
+        assert_eq!(check_peer_auth(lan_addr, &bearer_headers, "ATLS-1234").unwrap(), false);
+    }
+
+    #[test]
+    fn test_resolve_asset_mime_icone() {
+        assert_eq!(resolve_asset_mime("static/icon.svg", "application/octet-stream"), "image/svg+xml");
+        assert_eq!(resolve_asset_mime("static/icon-192.png", "application/octet-stream"), "image/png");
+        assert_eq!(resolve_asset_mime("favicon.ico", "application/octet-stream"), "image/x-icon");
+        assert_eq!(resolve_asset_mime("manifest.json", "application/octet-stream"), "application/manifest+json; charset=utf-8");
+        assert_eq!(resolve_asset_mime("sw.js", "text/plain"), "application/javascript; charset=utf-8");
+        assert_eq!(resolve_asset_mime("assets/font.woff2", "font/woff2"), "font/woff2");
+    }
+}

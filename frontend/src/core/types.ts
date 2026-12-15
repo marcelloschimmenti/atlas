@@ -1183,3 +1183,16 @@ export interface AutomationOverview {
   web_watches: WebPageWatch[];
   form_profiles: FormAutofillProfile[];
 }
+
+export interface WebBridgeStatus {
+  supported: boolean;
+  running: boolean;
+  enabled: boolean;
+  lan_enabled: boolean;
+  port: number;
+  bind_addr: string;
+  local_url: string;
+  lan_urls: string[];
+  access_token: string;
+  last_error?: string | null;
+}

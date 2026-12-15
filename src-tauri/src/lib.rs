@@ -34,6 +34,12 @@ use tauri::{
 };
 
 #[cfg(desktop)]
+mod web_bridge;
+
+#[cfg(desktop)]
+use web_bridge::{WebBridgeManager, WebBridgeStatus};
+
+#[cfg(desktop)]
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 // ============================================================================
@@ -61,6 +67,21 @@ pub struct AutostartStatus {
     pub supported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[cfg(not(desktop))]
+#[derive(Debug, Clone, Serialize)]
+pub struct WebBridgeStatus {
+    pub supported: bool,
+    pub running: bool,
+    pub enabled: bool,
+    pub lan_enabled: bool,
+    pub port: u16,
+    pub bind_addr: String,
+    pub local_url: String,
+    pub lan_urls: Vec<String>,
+    pub access_token: String,
+    pub last_error: Option<String>,
 }
 
 // ============================================================================
@@ -1462,6 +1483,71 @@ fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
 }
 
 #[tauri::command]
+fn get_web_bridge_status(app: AppHandle) -> Result<WebBridgeStatus, String> {
+    #[cfg(desktop)]
+    {
+        if let Some(mgr) = app.try_state::<Arc<WebBridgeManager>>() {
+            return Ok(mgr.status());
+        }
+        Err("Bridge HTTP non inizializzato.".to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Ok(WebBridgeStatus {
+            supported: false,
+            running: false,
+            enabled: false,
+            lan_enabled: false,
+            port: 0,
+            bind_addr: String::new(),
+            local_url: String::new(),
+            lan_urls: Vec::new(),
+            access_token: String::new(),
+            last_error: Some("Bridge HTTP Web Companion disponibile solo su desktop.".to_string()),
+        })
+    }
+}
+
+#[tauri::command]
+async fn configure_web_bridge(
+    app: AppHandle,
+    enabled: bool,
+    lan_enabled: bool,
+    port: Option<u16>,
+) -> Result<WebBridgeStatus, String> {
+    #[cfg(desktop)]
+    {
+        let mgr = app
+            .try_state::<Arc<WebBridgeManager>>()
+            .ok_or_else(|| "Bridge HTTP non inizializzato.".to_string())?
+            .inner()
+            .clone();
+        Ok(mgr.configure(app, enabled, lan_enabled, port).await)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (enabled, lan_enabled, port);
+        get_web_bridge_status(app)
+    }
+}
+
+#[tauri::command]
+fn regenerate_web_bridge_token(app: AppHandle) -> Result<WebBridgeStatus, String> {
+    #[cfg(desktop)]
+    {
+        let mgr = app
+            .try_state::<Arc<WebBridgeManager>>()
+            .ok_or_else(|| "Bridge HTTP non inizializzato.".to_string())?;
+        Ok(mgr.regenerate_token())
+    }
+    #[cfg(not(desktop))]
+    {
+        get_web_bridge_status(app)
+    }
+}
+
+#[tauri::command]
 async fn analyze_image(
     state: State<'_, AppState>,
     image_b64: String,
@@ -1924,12 +2010,19 @@ pub fn run() {
             let (hotkey_attiva, hotkey_combo) = core.hotkey_config();
 
             app.manage(AppState {
-                core,
+                core: core.clone(),
                 quitting: AtomicBool::new(false),
             });
 
             #[cfg(desktop)]
             {
+                let bridge = Arc::new(WebBridgeManager::new(core));
+                app.manage(bridge.clone());
+                let bridge_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = bridge.start_or_restart(bridge_app).await;
+                });
+
                 setup_tray_icon(app)?;
                 #[cfg(target_os = "windows")]
                 ensure_windows_toast_aumid(app.handle());
@@ -1946,7 +2039,7 @@ pub fn run() {
             }
 
             #[cfg(not(desktop))]
-            let _ = (hotkey_attiva, hotkey_combo);
+            let _ = (core, hotkey_attiva, hotkey_combo);
 
             Ok(())
         })
@@ -2048,6 +2141,9 @@ pub fn run() {
             set_global_shortcut,
             get_autostart_status,
             set_autostart,
+            get_web_bridge_status,
+            configure_web_bridge,
+            regenerate_web_bridge_token,
             analyze_image,
             analyze_screen_context,
             read_clipboard,

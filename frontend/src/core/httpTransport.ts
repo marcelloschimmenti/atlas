@@ -1,0 +1,925 @@
+/**
+ * ATLAS HUD Frontend - Implementazione Trasporto HTTP/SSE (Bridge Rust / Web Companion)
+ *
+ * Connette il frontend React 19 al backend condiviso `atlas-core` esposto via
+ * `axum` su `127.0.0.1:47821` (sviluppo `localhost:5173` / proxy Vite) oppure
+ * da dispositivi della rete locale LAN protetti da PIN/Token.
+ */
+
+import type { AtlasTransport, AutoSyncConfigOptions } from "./transport";
+import type {
+  AutoSyncResponse,
+  AutomationOverview,
+  BackupExportResponse,
+  BackupImportResponse,
+  CatalogoModelliAi,
+  ChatSalvataMeta,
+  ClipboardActionKind,
+  ClipboardProcessResult,
+  ClipboardTextResult,
+  CloudDocumentReadResult,
+  CloudDocumentSearchResult,
+  CloudProviderId,
+  CloudSyncActionResponse,
+  CloudSyncStatus,
+  ContinuityState,
+  DevWatchCheckResult,
+  DevWatchTarget,
+  DeviceContextOverride,
+  DeviceControlResult,
+  DeviceControlState,
+  DeviceProfile,
+  FattoMemoria,
+  FocusSessionState,
+  FormAutofillProfile,
+  GoogleAuthStartResponse,
+  HandoffActionResponse,
+  ImageAnalysisResult,
+  ImpostazioniComplete,
+  LaunchAppResponse,
+  LocalFileReadResult,
+  LocalFileSearchResult,
+  MaintenanceDeleteResult,
+  MeetingExportResult,
+  MeetingRecord,
+  MemoriaPayload,
+  MemorySearchResult,
+  MessagingConfigPatch,
+  MessagingContact,
+  MessagingState,
+  NetworkMonitorConfig,
+  NetworkSecuritySnapshot,
+  NotifichePayload,
+  NotificationFilterConfig,
+  PcMaintenanceReport,
+  PendingAction,
+  ProactiveEvaluateResponse,
+  ProactivePreferences,
+  ProactiveState,
+  RoutineRule,
+  RoutineRunResult,
+  RoutinesFocusOverview,
+  ScreenshotResult,
+  SemanticQueryResult,
+  SendMessageResult,
+  SmartHomeCommandResult,
+  SmartHomeConfig,
+  SmartHomeConfigPatch,
+  SmartHomeDevice,
+  SmartHomeScene,
+  SmartHomeState,
+  SnippetGenerateResult,
+  SnippetTemplate,
+  StorageStatus,
+  StreamEvent,
+  SystemStats,
+  VisionAnalysisMode,
+  VoicesPayload,
+  WeatherData,
+  WeatherSuggestion,
+  WebBridgeStatus,
+  WebPageWatch,
+  WorkspaceActionResult,
+  WorkspaceOverview,
+} from "./types";
+
+// ============================================================================
+// 1. Costanti, Gestione Token LAN & Probe Health
+// ============================================================================
+
+const WEB_TOKEN_STORAGE_KEY = "atlas_web_bridge_token";
+export const WEB_AUTH_REQUIRED_EVENT = "atlas-web-auth-required";
+
+export interface HttpBridgeHealth {
+  ok: boolean;
+  app: string;
+  version: string;
+  lan_enabled: boolean;
+  is_loopback: boolean;
+  auth_required: boolean;
+}
+
+/** Legge l'eventuale PIN/Token salvato in `localStorage` o passato nell'URL (`?token=`). */
+export function getStoredWebToken(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const url = new URL(window.location.href);
+    const fromQuery = (url.searchParams.get("token") || "").trim();
+    if (fromQuery) {
+      window.localStorage.setItem(WEB_TOKEN_STORAGE_KEY, fromQuery);
+      url.searchParams.delete("token");
+      window.history.replaceState({}, "", url.toString());
+      return fromQuery;
+    }
+    return (window.localStorage.getItem(WEB_TOKEN_STORAGE_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Salva o rimuove il PIN/Token per le richieste HTTP verso il bridge LAN. */
+export function setStoredWebToken(token: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const clean = token.trim();
+    if (clean) {
+      window.localStorage.setItem(WEB_TOKEN_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(WEB_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Storage non scrivibile
+  }
+}
+
+/** Verifica se il Bridge HTTP/SSE Rust di ATLAS è raggiungibile sull'origine corrente. */
+export async function probeHttpBridge(baseUrl = ""): Promise<HttpBridgeHealth | null> {
+  if (typeof fetch === "undefined") return null;
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 1400);
+  try {
+    const res = await fetch(`${baseUrl}/api/health`, {
+      method: "GET",
+      cache: "no-store",
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<HttpBridgeHealth>;
+    if (data && data.app === "ATLAS" && data.ok === true) {
+      return {
+        ok: true,
+        app: data.app,
+        version: String(data.version || ""),
+        lan_enabled: Boolean(data.lan_enabled),
+        is_loopback: Boolean(data.is_loopback),
+        auth_required: Boolean(data.auth_required),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/** Verifica la validità di un PIN/Token sul bridge HTTP di ATLAS. */
+export async function verifyHttpBridgeToken(
+  token: string,
+  baseUrl = "",
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const clean = token.trim();
+    const res = await fetch(`${baseUrl}/api/auth/verify`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(clean ? { "X-Atlas-Token": clean } : {}),
+      },
+      body: JSON.stringify({ token: clean }),
+    });
+    if (res.ok) {
+      if (clean) setStoredWebToken(clean);
+      return { ok: true };
+    }
+    const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: errPayload.error || "PIN o Token non valido." };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Errore di connessione al bridge." };
+  }
+}
+
+// ============================================================================
+// 2. Implementazione HttpTransport
+// ============================================================================
+
+/** Trasporto reale via HTTP/SSE verso `WebBridgeManager` (`axum` su `atlas-core`). */
+export class HttpTransport implements AtlasTransport {
+  private readonly baseUrl: string;
+
+  constructor(baseUrl = "") {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  private buildHeaders(extra?: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(extra || {}),
+    };
+    const token = getStoredWebToken();
+    if (token) {
+      headers["X-Atlas-Token"] = token;
+    }
+    return headers;
+  }
+
+  private async rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const res = await fetch(`${this.baseUrl}/api/rpc/${encodeURIComponent(method)}`, {
+      method: "POST",
+      headers: this.buildHeaders(),
+      body: JSON.stringify(params),
+    });
+
+    if (res.status === 401) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(WEB_AUTH_REQUIRED_EVENT));
+      }
+      throw new Error("Autenticazione richiesta per accedere al bridge ATLAS.");
+    }
+
+    if (!res.ok) {
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(payload.error || `Errore HTTP ${res.status} (${method})`);
+    }
+
+    return (await res.json()) as T;
+  }
+
+  isDesktopNative(): boolean {
+    return false;
+  }
+
+  async getSettings(forceRefresh = false): Promise<ImpostazioniComplete> {
+    return this.rpc("get_settings", { forceRefresh });
+  }
+
+  async saveSettings(patch: Record<string, unknown>): Promise<ImpostazioniComplete> {
+    return this.rpc("save_settings", { patch });
+  }
+
+  async syncModels(forceRefresh = false): Promise<CatalogoModelliAi> {
+    return this.rpc("sync_models", { forceRefresh });
+  }
+
+  async streamChat(
+    message: string,
+    weatherContext: WeatherData | null,
+    onEvent: (evt: StreamEvent) => void,
+  ): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/api/chat/stream`, {
+      method: "POST",
+      headers: this.buildHeaders({ Accept: "text/event-stream" }),
+      body: JSON.stringify({ message, weatherContext }),
+    });
+
+    if (res.status === 401) {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(WEB_AUTH_REQUIRED_EVENT));
+      }
+      throw new Error("Autenticazione richiesta.");
+    }
+    if (!res.ok || !res.body) {
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(payload.error || `Errore streaming HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const dispatchChunk = (frame: string) => {
+      const dataLines: string[] = [];
+      for (const rawLine of frame.split(/\r?\n/)) {
+        if (rawLine.startsWith("data:")) {
+          dataLines.push(rawLine.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const jsonText = dataLines.join("\n").trim();
+      if (!jsonText) return;
+      try {
+        const evt = JSON.parse(jsonText) as StreamEvent;
+        onEvent(evt);
+      } catch {
+        // Ignora keepalive o frame parziali non JSON
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx = buffer.search(/\r?\n\r?\n/);
+      while (sepIdx !== -1) {
+        const frame = buffer.slice(0, sepIdx);
+        const delimLen = buffer.slice(sepIdx).startsWith("\r\n\r\n") ? 4 : 2;
+        buffer = buffer.slice(sepIdx + delimLen);
+        dispatchChunk(frame);
+        sepIdx = buffer.search(/\r?\n\r?\n/);
+      }
+    }
+    if (buffer.trim()) {
+      dispatchChunk(buffer);
+    }
+  }
+
+  async clearChat(): Promise<void> {
+    await this.rpc("clear_chat");
+  }
+
+  async truncateChat(keepCount: number): Promise<void> {
+    await this.rpc("truncate_chat", { keepCount });
+  }
+
+  async forkChat(keepCount: number): Promise<void> {
+    await this.rpc("fork_chat", { keepCount });
+  }
+
+  async getSavedChats(): Promise<{ chats: ChatSalvataMeta[]; active_id?: string | null }> {
+    return this.rpc("get_saved_chats");
+  }
+
+  async saveCurrentChat(): Promise<boolean> {
+    return this.rpc("save_current_chat");
+  }
+
+  async newChat(): Promise<{ ok: boolean; salvata?: ChatSalvataMeta | null }> {
+    return this.rpc("new_chat");
+  }
+
+  async openSavedChat(chatId: string): Promise<{ ok: boolean; chat?: ChatSalvataMeta }> {
+    return this.rpc("open_saved_chat", { chatId });
+  }
+
+  async deleteSavedChat(chatId: string): Promise<{ eliminata: boolean }> {
+    return this.rpc("delete_saved_chat", { chatId });
+  }
+
+  async getMemory(): Promise<MemoriaPayload> {
+    return this.rpc("get_memory");
+  }
+
+  async addMemory(testo: string): Promise<FattoMemoria> {
+    return this.rpc("add_memory", { testo });
+  }
+
+  async deleteMemory(fattoId: number): Promise<void> {
+    await this.rpc("delete_memory", { fattoId });
+  }
+
+  async getStorageStatus(): Promise<StorageStatus> {
+    return this.rpc("get_storage_status");
+  }
+
+  async searchMemory(query: string, limit = 20): Promise<MemorySearchResult> {
+    return this.rpc("search_memory", { query, limit });
+  }
+
+  async exportBackup(passphrase: string | null, includeKeys: boolean): Promise<BackupExportResponse> {
+    return this.rpc("export_backup", { passphrase, includeKeys });
+  }
+
+  async importBackup(
+    content: string,
+    passphrase: string | null,
+    mode: "merge" | "replace",
+  ): Promise<BackupImportResponse> {
+    return this.rpc("import_backup", { content, passphrase, mode });
+  }
+
+  async getCloudSyncStatus(): Promise<CloudSyncStatus> {
+    return this.rpc("get_cloud_sync_status");
+  }
+
+  async configureGoogleOAuth(clientId: string, clientSecret?: string | null): Promise<CloudSyncStatus> {
+    return this.rpc("configure_google_oauth", { clientId, clientSecret: clientSecret ?? null });
+  }
+
+  async configureCloudOAuth(
+    provider: CloudProviderId,
+    clientId: string,
+    clientSecret?: string | null,
+  ): Promise<CloudSyncStatus> {
+    return this.rpc("configure_cloud_oauth", {
+      provider,
+      clientId,
+      clientSecret: clientSecret ?? null,
+    });
+  }
+
+  async startGoogleAuth(flow: "pkce" | "device"): Promise<GoogleAuthStartResponse> {
+    return this.rpc("start_google_auth", { flow });
+  }
+
+  async startCloudAuth(provider: CloudProviderId, flow: "pkce" | "device"): Promise<GoogleAuthStartResponse> {
+    return this.rpc("start_cloud_auth", { provider, flow });
+  }
+
+  async cancelGoogleAuth(): Promise<boolean> {
+    return this.rpc("cancel_google_auth");
+  }
+
+  async cancelCloudAuth(): Promise<boolean> {
+    return this.rpc("cancel_cloud_auth");
+  }
+
+  async disconnectGoogle(): Promise<CloudSyncStatus> {
+    return this.rpc("disconnect_google");
+  }
+
+  async disconnectCloud(provider: CloudProviderId): Promise<CloudSyncStatus> {
+    return this.rpc("disconnect_cloud", { provider });
+  }
+
+  async syncGoogleDrive(
+    action: "sync" | "push" | "pull",
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncActionResponse> {
+    return this.rpc("sync_google_drive", { action, passphrase, includeKeys });
+  }
+
+  async syncCloud(
+    provider: CloudProviderId,
+    action: "sync" | "push" | "pull",
+    passphrase: string | null,
+    includeKeys: boolean,
+  ): Promise<CloudSyncActionResponse> {
+    return this.rpc("sync_cloud", { provider, action, passphrase, includeKeys });
+  }
+
+  async saveCloudPassphrase(passphrase: string | null, includeKeys: boolean): Promise<CloudSyncStatus> {
+    return this.rpc("save_cloud_passphrase", { passphrase, includeKeys });
+  }
+
+  async getContinuityState(): Promise<ContinuityState> {
+    return this.rpc("get_continuity_state");
+  }
+
+  async configureAutoSync(
+    enabled: boolean,
+    provider?: string | null,
+    options?: AutoSyncConfigOptions,
+  ): Promise<ContinuityState> {
+    return this.rpc("configure_auto_sync", {
+      enabled,
+      provider: provider ?? null,
+      intervalMinutes: options?.interval_minutes ?? null,
+      pauseOnLowBattery: options?.pause_on_low_battery ?? null,
+      allowBackground: options?.allow_background ?? null,
+      dailyBackupHour: options?.daily_backup_hour ?? null,
+    });
+  }
+
+  async runAutoSync(reason: "check" | "push" | "startup" | "shutdown" = "check"): Promise<AutoSyncResponse> {
+    return this.rpc("run_auto_sync", { reason });
+  }
+
+  async acceptSessionHandoff(): Promise<HandoffActionResponse> {
+    return this.rpc("accept_session_handoff");
+  }
+
+  async dismissSessionHandoff(): Promise<ContinuityState> {
+    return this.rpc("dismiss_session_handoff");
+  }
+
+  async getWorkspaceOverview(): Promise<WorkspaceOverview> {
+    return this.rpc("get_workspace_overview");
+  }
+
+  async executeWorkspaceAction(action: PendingAction): Promise<WorkspaceActionResult> {
+    return this.rpc("execute_workspace_action", { action });
+  }
+
+  async searchCloudDocuments(
+    query = "",
+    provider?: string,
+    limit = 20,
+  ): Promise<CloudDocumentSearchResult> {
+    return this.rpc("search_cloud_documents", {
+      query,
+      provider: provider ?? null,
+      limit,
+    });
+  }
+
+  async readCloudDocument(
+    provider: string,
+    fileId: string,
+    name = "",
+    mimeType = "",
+    summarize = false,
+  ): Promise<CloudDocumentReadResult> {
+    return this.rpc("read_cloud_document", {
+      provider,
+      fileId,
+      name,
+      mimeType,
+      summarize,
+    });
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (url && typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  async getStats(): Promise<SystemStats> {
+    return this.rpc("get_stats");
+  }
+
+  async getDeviceProfile(forceRefresh = false): Promise<DeviceProfile> {
+    return this.rpc("get_device_profile", { forceRefresh });
+  }
+
+  async syncDeviceContext(context: DeviceContextOverride): Promise<DeviceProfile> {
+    return this.rpc("sync_device_context", { context });
+  }
+
+  async launchApp(query: string): Promise<LaunchAppResponse> {
+    return this.rpc("launch_app", { query });
+  }
+
+  async getDeviceControlState(): Promise<DeviceControlState> {
+    return this.rpc("get_device_control_state");
+  }
+
+  async runMediaControl(action: string, value?: number): Promise<DeviceControlResult> {
+    return this.rpc("run_media_control", { action, value: value ?? null });
+  }
+
+  async setScreenBrightness(level: number): Promise<DeviceControlResult> {
+    return this.rpc("set_screen_brightness", { level });
+  }
+
+  async runPowerAction(action: "lock" | "sleep"): Promise<DeviceControlResult> {
+    return this.rpc("run_power_action", { action });
+  }
+
+  async captureScreenshot(analyze = false, prompt?: string): Promise<ScreenshotResult> {
+    return this.rpc("capture_screenshot", { analyze, prompt: prompt ?? null });
+  }
+
+  async saveAllowedFileDirs(dirs: string[]): Promise<string[]> {
+    return this.rpc("save_allowed_file_dirs", { dirs });
+  }
+
+  async searchLocalFiles(query = "", limit = 40): Promise<LocalFileSearchResult> {
+    return this.rpc("search_local_files", { query, limit });
+  }
+
+  async readLocalFile(path: string, maxChars?: number): Promise<LocalFileReadResult> {
+    return this.rpc("read_local_file", { path, maxChars: maxChars ?? null });
+  }
+
+  async getWeather(params = ""): Promise<WeatherData> {
+    return this.rpc("get_weather", { params });
+  }
+
+  async suggestCities(query: string): Promise<WeatherSuggestion[]> {
+    return this.rpc("suggest_cities", { query });
+  }
+
+  async getVoices(): Promise<VoicesPayload> {
+    return this.rpc("get_voices");
+  }
+
+  async selectVoice(voiceId: string): Promise<{ ok: boolean; current: string }> {
+    return this.rpc("select_voice", { voiceId });
+  }
+
+  async synthesizeTts(text: string, voiceId?: string | null): Promise<Blob> {
+    const res = await fetch(`${this.baseUrl}/api/tts`, {
+      method: "POST",
+      headers: this.buildHeaders(),
+      body: JSON.stringify({ text, voiceId: voiceId ?? null }),
+    });
+    if (!res.ok) {
+      throw new Error(`Errore sintesi vocale HTTP ${res.status}`);
+    }
+    return await res.blob();
+  }
+
+  async getNotifications(): Promise<NotifichePayload> {
+    return this.rpc("get_notifications");
+  }
+
+  async clearNotifications(): Promise<NotifichePayload> {
+    return this.rpc("clear_notifications");
+  }
+
+  async getProactiveState(): Promise<ProactiveState> {
+    return this.rpc("get_proactive_state");
+  }
+
+  async saveProactivePrefs(prefs: ProactivePreferences): Promise<ProactiveState> {
+    return this.rpc("save_proactive_prefs", { prefs });
+  }
+
+  async evaluateProactive(
+    forceBriefing = false,
+    weatherContext: WeatherData | null = null,
+  ): Promise<ProactiveEvaluateResponse> {
+    return this.rpc("evaluate_proactive", { weatherContext, forceBriefing });
+  }
+
+  async dismissProactiveAlert(alertId: string): Promise<ProactiveState> {
+    return this.rpc("dismiss_proactive_alert", { alertId });
+  }
+
+  async resetProactiveHabits(): Promise<ProactiveState> {
+    return this.rpc("reset_proactive_habits");
+  }
+
+  async getSmartHomeState(): Promise<SmartHomeState> {
+    return this.rpc("get_smarthome_state");
+  }
+
+  async saveSmartHomeConfig(patch: SmartHomeConfigPatch): Promise<SmartHomeConfig> {
+    return this.rpc("save_smarthome_config", { patch });
+  }
+
+  async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {
+    return this.rpc("upsert_smarthome_device", { device });
+  }
+
+  async removeSmartHomeDevice(deviceId: string): Promise<boolean> {
+    return this.rpc("remove_smarthome_device", { deviceId });
+  }
+
+  async upsertSmartHomeScene(scene: SmartHomeScene): Promise<SmartHomeScene> {
+    return this.rpc("upsert_smarthome_scene", { scene });
+  }
+
+  async removeSmartHomeScene(sceneId: string): Promise<boolean> {
+    return this.rpc("remove_smarthome_scene", { sceneId });
+  }
+
+  async runSmartHomeCommand(
+    deviceId: string,
+    command: string,
+    value?: unknown,
+    confirmed = false,
+  ): Promise<SmartHomeCommandResult> {
+    return this.rpc("run_smarthome_command", {
+      deviceId,
+      command,
+      value: value ?? null,
+      confirmed,
+    });
+  }
+
+  async runSmartHomeScene(sceneId: string, confirmed = false): Promise<SmartHomeCommandResult> {
+    return this.rpc("run_smarthome_scene", { sceneId, confirmed });
+  }
+
+  async analyzeImage(
+    imageB64: string,
+    mimeType: string,
+    mode: VisionAnalysisMode = "general",
+    prompt?: string,
+    saveAsNote = false,
+  ): Promise<ImageAnalysisResult> {
+    return this.rpc("analyze_image", {
+      imageB64,
+      mimeType,
+      mode,
+      prompt: prompt ?? null,
+      saveAsNote,
+    });
+  }
+
+  async analyzeScreenContext(
+    mode: VisionAnalysisMode = "error_debug",
+    prompt?: string,
+    saveAsNote = false,
+  ): Promise<ImageAnalysisResult> {
+    return this.rpc("analyze_screen_context", {
+      mode,
+      prompt: prompt ?? null,
+      saveAsNote,
+    });
+  }
+
+  async readClipboard(): Promise<ClipboardTextResult> {
+    return this.rpc("read_clipboard");
+  }
+
+  async processClipboard(
+    text: string,
+    action: ClipboardActionKind,
+    customPrompt?: string,
+    saveAsNote = false,
+  ): Promise<ClipboardProcessResult> {
+    return this.rpc("process_clipboard", {
+      text,
+      action,
+      customPrompt: customPrompt ?? null,
+      saveAsNote,
+    });
+  }
+
+  async listSnippets(): Promise<SnippetTemplate[]> {
+    return this.rpc("list_snippets");
+  }
+
+  async upsertSnippet(
+    id: string | null,
+    title: string,
+    category: string,
+    trigger: string,
+    body: string,
+  ): Promise<SnippetTemplate[]> {
+    return this.rpc("upsert_snippet", { id, title, category, trigger, body });
+  }
+
+  async deleteSnippet(id: string): Promise<SnippetTemplate[]> {
+    return this.rpc("delete_snippet", { id });
+  }
+
+  async generateSnippet(
+    templateId: string,
+    notes: string,
+    subject?: string,
+    useAi = false,
+  ): Promise<SnippetGenerateResult> {
+    return this.rpc("generate_snippet", {
+      templateId,
+      notes,
+      subject: subject ?? null,
+      useAi,
+    });
+  }
+
+  async getRoutinesFocusOverview(): Promise<RoutinesFocusOverview> {
+    return this.rpc("get_routines_focus_overview");
+  }
+
+  async upsertRoutine(rule: RoutineRule): Promise<RoutineRule[]> {
+    return this.rpc("upsert_routine", { rule });
+  }
+
+  async deleteRoutine(id: string): Promise<RoutineRule[]> {
+    return this.rpc("delete_routine", { id });
+  }
+
+  async runRoutine(id: string): Promise<RoutineRunResult> {
+    return this.rpc("run_routine", { id });
+  }
+
+  async evaluateContextRoutines(
+    lat?: number,
+    lon?: number,
+    eventKind?: string,
+  ): Promise<RoutineRunResult[]> {
+    return this.rpc("evaluate_context_routines", {
+      lat: lat ?? null,
+      lon: lon ?? null,
+      eventKind: eventKind ?? null,
+    });
+  }
+
+  async startFocusSession(
+    mode: string,
+    label: string,
+    durationMinutes: number,
+    silenceNotifications: boolean,
+  ): Promise<FocusSessionState> {
+    return this.rpc("start_focus_session", {
+      mode,
+      label,
+      durationMinutes,
+      silenceNotifications,
+    });
+  }
+
+  async stopFocusSession(completed: boolean): Promise<FocusSessionState> {
+    return this.rpc("stop_focus_session", { completed });
+  }
+
+  async saveNotificationFilter(config: NotificationFilterConfig): Promise<NotificationFilterConfig> {
+    return this.rpc("save_notification_filter", { config });
+  }
+
+  async querySemanticMemory(
+    query: string,
+    includeWorkspace = false,
+    useAi = true,
+  ): Promise<SemanticQueryResult> {
+    return this.rpc("query_semantic_memory", { query, includeWorkspace, useAi });
+  }
+
+  async listMeetings(): Promise<MeetingRecord[]> {
+    return this.rpc("list_meetings");
+  }
+
+  async analyzeMeetingTranscript(
+    title: string,
+    transcript: string,
+    durationSec = 0,
+    useAi = true,
+  ): Promise<MeetingRecord> {
+    return this.rpc("analyze_meeting_transcript", {
+      title,
+      transcript,
+      durationSec,
+      useAi,
+    });
+  }
+
+  async deleteMeeting(id: string): Promise<MeetingRecord[]> {
+    return this.rpc("delete_meeting", { id });
+  }
+
+  async exportMeetingAction(
+    meetingId: string,
+    actionId: string,
+    target: "note" | "workspace_task",
+  ): Promise<MeetingExportResult> {
+    return this.rpc("export_meeting_action", { meetingId, actionId, target });
+  }
+
+  async getMessagingState(): Promise<MessagingState> {
+    return this.rpc("get_messaging_state");
+  }
+
+  async saveMessagingConfig(patch: MessagingConfigPatch): Promise<MessagingState> {
+    return this.rpc("save_messaging_config", { patch });
+  }
+
+  async upsertMessagingContact(contact: MessagingContact): Promise<MessagingContact[]> {
+    return this.rpc("upsert_messaging_contact", { contact });
+  }
+
+  async deleteMessagingContact(id: string): Promise<MessagingContact[]> {
+    return this.rpc("delete_messaging_contact", { id });
+  }
+
+  async syncTelegramInbox(): Promise<MessagingState> {
+    return this.rpc("sync_telegram_inbox");
+  }
+
+  async sendQuickMessage(
+    channel: "telegram" | "whatsapp",
+    recipient: string,
+    text: string,
+    confirmed: boolean,
+  ): Promise<SendMessageResult> {
+    return this.rpc("send_quick_message", { channel, recipient, text, confirmed });
+  }
+
+  async scanPcMaintenance(minSizeMb?: number): Promise<PcMaintenanceReport> {
+    return this.rpc("scan_pc_maintenance", { minSizeMb: minSizeMb ?? null });
+  }
+
+  async deleteMaintenanceFile(path: string, confirmed: boolean): Promise<MaintenanceDeleteResult> {
+    return this.rpc("delete_maintenance_file", { path, confirmed });
+  }
+
+  async getNetworkSecuritySnapshot(): Promise<NetworkSecuritySnapshot> {
+    return this.rpc("get_network_security_snapshot");
+  }
+
+  async saveNetworkMonitorConfig(config: NetworkMonitorConfig): Promise<NetworkMonitorConfig> {
+    return this.rpc("save_network_monitor_config", { config });
+  }
+
+  async getAutomationOverview(): Promise<AutomationOverview> {
+    return this.rpc("get_automation_overview");
+  }
+
+  async upsertDevTarget(target: DevWatchTarget): Promise<DevWatchTarget[]> {
+    return this.rpc("upsert_dev_target", { target });
+  }
+
+  async deleteDevTarget(id: string): Promise<DevWatchTarget[]> {
+    return this.rpc("delete_dev_target", { id });
+  }
+
+  async checkDevTarget(id: string, runScript = false): Promise<DevWatchCheckResult> {
+    return this.rpc("check_dev_target", { id, runScript });
+  }
+
+  async upsertWebWatch(watch: WebPageWatch): Promise<WebPageWatch[]> {
+    return this.rpc("upsert_web_watch", { watch });
+  }
+
+  async deleteWebWatch(id: string): Promise<WebPageWatch[]> {
+    return this.rpc("delete_web_watch", { id });
+  }
+
+  async checkWebWatch(id: string): Promise<WebPageWatch> {
+    return this.rpc("check_web_watch", { id });
+  }
+
+  async upsertFormProfile(profile: FormAutofillProfile): Promise<FormAutofillProfile[]> {
+    return this.rpc("upsert_form_profile", { profile });
+  }
+
+  async deleteFormProfile(id: string): Promise<FormAutofillProfile[]> {
+    return this.rpc("delete_form_profile", { id });
+  }
+
+  async getWebBridgeStatus(): Promise<WebBridgeStatus> {
+    return this.rpc("get_web_bridge_status");
+  }
+
+  async restartServer(): Promise<void> {
+    await this.rpc("restart_app");
+  }
+
+  async shutdownServer(): Promise<void> {
+    // Disabilitato dal client browser per evitare chiusure accidentali dell'host desktop.
+  }
+}

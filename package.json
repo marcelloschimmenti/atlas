@@ -1,6 +1,6 @@
 {
   "name": "atlas-hud",
-  "version": "4.0.7",
+  "version": "4.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,9 +15,5 @@
     "tauri:dev": "node frontend/node_modules/@tauri-apps/cli/tauri.js dev",
     "tauri:build": "node frontend/node_modules/@tauri-apps/cli/tauri.js build",
     "check:android": "node src-tauri/android-firetv/patch-android-manifest.mjs --check"
-  },
-  "dependencies": {
-    "cargo": "^0.8.0",
-    "npm": "^12.2.3"
   }
 }

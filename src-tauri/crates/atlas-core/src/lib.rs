@@ -111,6 +111,16 @@ impl AtlasCore {
         }
     }
 
+    /** Legge un valore generico persistito nella tabella `kv_meta` di SQLite. */
+    pub fn get_meta_value(&self, key: &str) -> Option<String> {
+        self.store.get_meta_value(key)
+    }
+
+    /** Salva o aggiorna un valore generico nella tabella `kv_meta` di SQLite. */
+    pub fn set_meta_value(&self, key: &str, value: &str) -> AtlasResult<()> {
+        self.store.set_meta_value(key, value)
+    }
+
     /** Restituisce tutte le impostazioni salvate arricchite dallo stato risolto dei provider. */
     pub async fn get_settings(&self, force_refresh: bool) -> ImpostazioniComplete {
         let imp = self.store.impostazioni();

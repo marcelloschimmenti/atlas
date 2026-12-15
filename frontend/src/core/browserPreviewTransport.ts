@@ -81,6 +81,7 @@ import type {
   VoicesPayload,
   WeatherData,
   WeatherSuggestion,
+  WebBridgeStatus,
   WebPageWatch,
   WorkspaceActionResult,
   WorkspaceOverview,
@@ -719,23 +720,64 @@ export class BrowserPreviewTransport implements AtlasTransport {
 
   async saveCurrentChat(): Promise<boolean> {
     const state = loadState();
+    const hasContent = state.conversation.length > 0 || state.facts.length > 0;
+    if (!hasContent) {
+      return false;
+    }
+    const nowIso = new Date().toISOString();
+    const firstUserMsg = state.conversation.find((m) => m.role === "user")?.text?.trim();
+    const title = firstUserMsg ? firstUserMsg.slice(0, 48) : `Sessione ${nowHHMM()}`;
+    const existingIdx = state.activeChatId
+      ? state.savedChats.findIndex((c) => c.id === state.activeChatId)
+      : -1;
+    if (existingIdx >= 0) {
+      const prev = state.savedChats[existingIdx];
+      state.savedChats[existingIdx] = {
+        ...prev,
+        titolo: prev.titolo || title,
+        aggiornata_il: nowIso,
+        count: state.conversation.length,
+        appunti_count: state.facts.length,
+        messaggi: [...state.conversation],
+      };
+    } else {
+      const chatId = state.activeChatId || `preview-chat-${Date.now()}`;
+      state.activeChatId = chatId;
+      state.savedChats.unshift({
+        id: chatId,
+        titolo: title,
+        creata_il: nowIso,
+        aggiornata_il: nowIso,
+        count: state.conversation.length,
+        appunti_count: state.facts.length,
+        messaggi: [...state.conversation],
+      });
+    }
     persistState(state);
     return true;
   }
 
   async newChat(): Promise<{ ok: boolean; salvata?: ChatSalvataMeta | null }> {
     const state = loadState();
-    const saved: ChatSalvataMeta = {
-      id: `preview-chat-${Date.now()}`,
-      titolo: `Sessione ${nowHHMM()}`,
-      creata_il: new Date().toISOString(),
-      aggiornata_il: new Date().toISOString(),
-      count: state.conversation.length,
-      appunti_count: state.facts.length,
-      messaggi: [...state.conversation],
-    };
-    if (state.conversation.length > 0) state.savedChats.unshift(saved);
+    const hasContent = state.conversation.length > 0 || state.facts.length > 0;
+    if (!hasContent && !state.activeChatId) {
+      return { ok: true, salvata: null };
+    }
+    let saved: ChatSalvataMeta | null = null;
+    if (hasContent) {
+      saved = {
+        id: `preview-chat-${Date.now()}`,
+        titolo: `Sessione ${nowHHMM()}`,
+        creata_il: new Date().toISOString(),
+        aggiornata_il: new Date().toISOString(),
+        count: state.conversation.length,
+        appunti_count: state.facts.length,
+        messaggi: [...state.conversation],
+      };
+      state.savedChats.unshift(saved);
+    }
     state.conversation = [];
+    state.facts = [];
     state.activeChatId = null;
     persistState(state);
     return { ok: true, salvata: saved };
@@ -1986,6 +2028,21 @@ export class BrowserPreviewTransport implements AtlasTransport {
   }
 
   async shutdownServer(): Promise<void> {}
+
+  async getWebBridgeStatus(): Promise<WebBridgeStatus> {
+    return {
+      supported: false,
+      running: false,
+      enabled: false,
+      lan_enabled: false,
+      port: 47821,
+      bind_addr: "",
+      local_url: "",
+      lan_urls: [],
+      access_token: "",
+      last_error: null,
+    };
+  }
 
   isDesktopNative(): boolean {
     return false;

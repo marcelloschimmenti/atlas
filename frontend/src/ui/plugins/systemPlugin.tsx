@@ -15,6 +15,7 @@ import type {
   LocalFileEntry,
   LocalFileReadResult,
   ScreenshotResult,
+  WebBridgeStatus,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconInfo } from "../icons";
@@ -169,6 +170,10 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [fileBusy, setFileBusy] = useState(false);
   const [filePreview, setFilePreview] = useState<LocalFileReadResult | null>(null);
   const [fileFeedback, setFileFeedback] = useState("");
+  const [bridgeStatus, setBridgeStatus] = useState<WebBridgeStatus | null>(null);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [showBridgePin, setShowBridgePin] = useState(false);
+  const [bridgeFeedback, setBridgeFeedback] = useState("");
 
   const androidBridge =
     typeof window !== "undefined"
@@ -192,6 +197,11 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       }
       const filesRes = await getTransport().searchLocalFiles(q, 30);
       setFileEntries(filesRes.files);
+      const transport = getTransport();
+      if (transport.getWebBridgeStatus) {
+        const wb = await transport.getWebBridgeStatus();
+        setBridgeStatus(wb);
+      }
     } catch { }
   }, []);
 
@@ -204,6 +214,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setControlFeedback("");
     setPowerConfirm(null);
     setFileFeedback("");
+    setBridgeFeedback("");
     void loadControlsAndFiles("");
     return () => {
       if (fileSearchDebounceRef.current !== null) {
@@ -340,6 +351,56 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const battSub = stats
     ? (battHasPct ? (stats.battery_plugged ? "In carica" : "Batteria") : "Alimentazione rete")
     : "";
+
+  const handleCopyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setBridgeFeedback(`${label} copiato negli appunti.`);
+    } catch {
+      setBridgeFeedback(`Copia manuale: ${text}`);
+    }
+  };
+
+  const handleToggleWebBridge = async (enabled: boolean, lanEnabled: boolean) => {
+    const fn = getTransport().configureWebBridge;
+    if (!fn || !bridgeStatus || bridgeBusy) return;
+    setBridgeBusy(true);
+    setBridgeFeedback("");
+    try {
+      const next = await fn(enabled, lanEnabled, bridgeStatus.port);
+      setBridgeStatus(next);
+      setBridgeFeedback(
+        next.last_error
+          ? next.last_error
+          : next.lan_enabled
+            ? "Web Companion LAN attivo con protezione PIN."
+            : next.running
+              ? "Bridge HTTP attivo solo in locale (127.0.0.1)."
+              : "Bridge HTTP disattivato.",
+      );
+    } catch (err) {
+      setBridgeFeedback(err instanceof Error ? err.message : "Errore configurazione bridge web.");
+    } finally {
+      setBridgeBusy(false);
+    }
+  };
+
+  const handleRegenerateBridgePin = async () => {
+    const fn = getTransport().regenerateWebBridgeToken;
+    if (!fn || bridgeBusy) return;
+    setBridgeBusy(true);
+    setBridgeFeedback("");
+    try {
+      const next = await fn();
+      setBridgeStatus(next);
+      setShowBridgePin(true);
+      setBridgeFeedback("Nuovo PIN generato. I dispositivi LAN dovranno reinserirlo.");
+    } catch (err) {
+      setBridgeFeedback(err instanceof Error ? err.message : "Errore rigenerazione PIN.");
+    } finally {
+      setBridgeBusy(false);
+    }
+  };
 
   const filteredApps = useMemo(() => {
     const all = deviceProfile?.installed_apps || [];
@@ -621,6 +682,104 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 )}
                 {lastShot.analysis && <div className="proactive-advice-box">{lastShot.analysis}</div>}
               </div>
+            )}
+          </div>
+        )}
+
+        {bridgeStatus?.supported && (
+          <div className="device-profile-card web-companion-card">
+            <div className="device-profile-head">
+              <span className="storage-section-title">WEB COMPANION (BROWSER &amp; LAN)</span>
+              <span className={`ops-vpn-badge${bridgeStatus.running ? " active" : ""}`}>
+                {bridgeStatus.running
+                  ? bridgeStatus.lan_enabled
+                    ? `LAN :${bridgeStatus.port}`
+                    : `Locale :${bridgeStatus.port}`
+                  : "Spento"}
+              </span>
+            </div>
+            <div className="storage-muted">
+              Permette di usare ATLAS dal browser di questo PC o da altri dispositivi sulla stessa rete Wi-Fi (con PIN).
+            </div>
+            <div className="device-context-row">
+              {getTransport().configureWebBridge && (
+                <>
+                  <button
+                    type="button"
+                    className="small-btn"
+                    disabled={bridgeBusy}
+                    onClick={() => void handleToggleWebBridge(!bridgeStatus.enabled, bridgeStatus.lan_enabled)}
+                  >
+                    {bridgeStatus.enabled ? "Disattiva Bridge" : "Attiva Bridge"}
+                  </button>
+                  <button
+                    type="button"
+                    className="small-btn primary-mini"
+                    disabled={bridgeBusy || !bridgeStatus.enabled}
+                    onClick={() => void handleToggleWebBridge(true, !bridgeStatus.lan_enabled)}
+                  >
+                    {bridgeStatus.lan_enabled ? "Solo Locale (127.0.0.1)" : "Abilita Accesso LAN"}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => void handleCopyText(bridgeStatus.local_url, "URL locale")}
+              >
+                Copia URL Locale
+              </button>
+            </div>
+            {bridgeStatus.lan_enabled && bridgeStatus.lan_urls.length > 0 && (
+              <div className="web-companion-links">
+                {bridgeStatus.lan_urls.map((url) => {
+                  const fullUrl = bridgeStatus.access_token
+                    ? `${url}/?token=${encodeURIComponent(bridgeStatus.access_token)}`
+                    : url;
+                  return (
+                    <div key={url} className="web-companion-link-row">
+                      <code className="ops-path-code">{url}</code>
+                      <button
+                        type="button"
+                        className="small-btn primary-mini"
+                        onClick={() => void handleCopyText(fullUrl, "Link rapido con PIN")}
+                      >
+                        Copia Link LAN
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {bridgeStatus.access_token && (
+              <div className="web-companion-pin-row">
+                <span className="storage-muted">
+                  PIN Accesso LAN:{" "}
+                  <strong>{showBridgePin ? bridgeStatus.access_token : "••••-••••"}</strong>
+                </span>
+                <div className="proactive-actions-inline">
+                  <button
+                    type="button"
+                    className="small-btn"
+                    onClick={() => setShowBridgePin((v) => !v)}
+                  >
+                    {showBridgePin ? "Nascondi" : "Mostra"}
+                  </button>
+                  {getTransport().regenerateWebBridgeToken && (
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={bridgeBusy}
+                      onClick={() => void handleRegenerateBridgePin()}
+                    >
+                      Rigenera PIN
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {(bridgeFeedback || bridgeStatus.last_error) && (
+              <div className="storage-muted">{bridgeFeedback || bridgeStatus.last_error}</div>
             )}
           </div>
         )}
