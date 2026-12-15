@@ -29,6 +29,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
@@ -553,14 +554,19 @@ class MainActivity : TauriActivity() {
                     Notification.Builder(appCtx)
                 }
 
-                val notif = builder
+                val notifBuilder = builder
                     .setSmallIcon(iconRes)
                     .setContentTitle(cleanTitle)
                     .setContentText(cleanBody)
                     .setStyle(Notification.BigTextStyle().bigText(cleanBody))
                     .setAutoCancel(true)
                     .setContentIntent(pendingIntent)
-                    .build()
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && appCtx.applicationInfo.icon != 0) {
+                    notifBuilder.setLargeIcon(Icon.createWithResource(appCtx, iconRes))
+                }
+
+                val notif = notifBuilder.build()
 
                 val safeTag = tag.trim().ifEmpty { "atlas-proactive" }
                 val notifId = (safeTag.hashCode() and 0x7fffffff).coerceAtLeast(1)

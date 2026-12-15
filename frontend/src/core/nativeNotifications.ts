@@ -144,7 +144,8 @@ export async function dispatchNativeNotification(
           await reg.showNotification(cleanTitle, {
             body: cleanBody,
             tag,
-            icon: "/static/icons/icon-192.png",
+            icon: "/static/icon-192.png",
+            badge: "/static/icon-192.png",
           });
           return true;
         }
@@ -152,7 +153,7 @@ export async function dispatchNativeNotification(
       new window.Notification(cleanTitle, {
         body: cleanBody,
         tag,
-        icon: "/static/icons/icon-192.png",
+        icon: "/static/icon-192.png",
       });
       return true;
     } catch { }

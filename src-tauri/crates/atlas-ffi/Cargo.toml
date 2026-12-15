@@ -5,7 +5,7 @@
 
 [package]
 name = "atlas-ffi"
-version = "4.0.6"
+version = "4.0.7"
 edition = "2021"
 description = "Bridge C-ABI condiviso per Android Auto (JNI) e Amazon Vega OS (TurboModule C++)"
 

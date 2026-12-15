@@ -1174,9 +1174,107 @@ fn reset_proactive_habits(state: State<'_, AppState>) -> Result<ProactiveState, 
     Ok(state.core.reset_proactive_habits())
 }
 
-/// Invia una notifica nativa OS su Desktop senza richiedere plugin Cargo esterni.
+#[cfg(target_os = "windows")]
+const ATLAS_WIN_AUMID: &str = "com.atlas.assistant";
+
+#[cfg(any(
+    target_os = "windows",
+    all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios"))
+))]
+const ATLAS_TOAST_ICON_BYTES: &[u8] = include_bytes!("../icons/icon.png");
+
+#[cfg(target_os = "windows")]
+const WINDOWS_ENSURE_AUMID_PS: &str = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$aumid = $env:ATLAS_TOAST_AUMID
+$icon = $env:ATLAS_TOAST_ICON
+$regPath = "HKCU:\Software\Classes\AppUserModelId\$aumid"
+if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }
+Set-ItemProperty -Path $regPath -Name 'DisplayName' -Value 'ATLAS' -Type String -Force
+Set-ItemProperty -Path $regPath -Name 'IconBackgroundColor' -Value 'FF04090F' -Type String -Force
+if (-not [string]::IsNullOrWhiteSpace($icon)) {
+  Set-ItemProperty -Path $regPath -Name 'IconUri' -Value $icon -Type String -Force
+}
+$notifPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\$aumid"
+if (-not (Test-Path $notifPath)) { New-Item -Path $notifPath -Force | Out-Null }
+if ($null -eq (Get-ItemProperty -Path $notifPath -Name 'ShowInActionCenter' -ErrorAction SilentlyContinue).'ShowInActionCenter') {
+  New-ItemProperty -Path $notifPath -Name 'ShowInActionCenter' -Value 1 -PropertyType DWord -Force | Out-Null
+}
+"#;
+
+#[cfg(target_os = "windows")]
+const WINDOWS_SHOW_TOAST_PS: &str = r#"
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$tXml = [System.Security.SecurityElement]::Escape($env:ATLAS_TOAST_TITLE)
+$bXml = [System.Security.SecurityElement]::Escape($env:ATLAS_TOAST_BODY)
+$xmlStr = "<toast><visual><binding template=`"ToastGeneric`"><text>$tXml</text><text>$bXml</text></binding></visual></toast>"
+$doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+$doc.LoadXml($xmlStr)
+$toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toast)
+"#;
+
+/** Estrae l'icona PNG di ATLAS nella directory dati locale e ne restituisce il percorso assoluto. */
+#[cfg(any(
+    target_os = "windows",
+    all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios"))
+))]
+fn ensure_desktop_toast_icon(app: &AppHandle) -> Option<String> {
+    let data_dir = resolve_data_dir(app);
+    let _ = std::fs::create_dir_all(&data_dir);
+    let icon_path = data_dir.join("atlas-toast-icon.png");
+    let needs_write = std::fs::metadata(&icon_path)
+        .map(|m| m.len() != ATLAS_TOAST_ICON_BYTES.len() as u64)
+        .unwrap_or(true);
+    if needs_write && std::fs::write(&icon_path, ATLAS_TOAST_ICON_BYTES).is_err() {
+        return None;
+    }
+    let resolved = std::fs::canonicalize(&icon_path).unwrap_or(icon_path);
+    let raw = resolved.to_string_lossy();
+    Some(raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string())
+}
+
+/** Avvia uno script PowerShell silenzioso senza finestra per registrare o mostrare Toast Windows. */
+#[cfg(target_os = "windows")]
+fn spawn_windows_ps(script: String, env_vars: Vec<(&'static str, String)>) {
+    use std::os::windows::process::CommandExt;
+
+    std::thread::spawn(move || {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW);
+        for (k, v) in env_vars {
+            cmd.env(k, v);
+        }
+        let _ = cmd.status();
+    });
+}
+
+/** Registra in HKCU l'`AppUserModelId` di ATLAS con nome e icona dedicati per le notifiche Windows. */
+#[cfg(target_os = "windows")]
+fn ensure_windows_toast_aumid(app: &AppHandle) {
+    let icon_path = ensure_desktop_toast_icon(app).unwrap_or_default();
+    spawn_windows_ps(
+        WINDOWS_ENSURE_AUMID_PS.to_string(),
+        vec![
+            ("ATLAS_TOAST_AUMID", ATLAS_WIN_AUMID.to_string()),
+            ("ATLAS_TOAST_ICON", icon_path),
+        ],
+    );
+}
+
+/// Invia una notifica nativa OS con identità e icona ATLAS su Desktop (Windows/macOS/Linux).
 #[tauri::command]
-fn send_native_notification(title: String, body: String) -> Result<bool, String> {
+fn send_native_notification(app: AppHandle, title: String, body: String) -> Result<bool, String> {
     let clean_title: String = title.trim().chars().take(120).collect();
     let clean_body: String = body.trim().chars().take(360).collect();
     if clean_title.is_empty() && clean_body.is_empty() {
@@ -1185,47 +1283,51 @@ fn send_native_notification(title: String, body: String) -> Result<bool, String>
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-
-        let esc_xml = |s: &str| -> String {
-            s.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-                .replace('\'', "&apos;")
+        let icon_path = ensure_desktop_toast_icon(&app).unwrap_or_default();
+        let toast_title = if clean_title.is_empty() {
+            "ATLAS".to_string()
+        } else {
+            clean_title
         };
-        let t_xml = esc_xml(if clean_title.is_empty() { "ATLAS" } else { &clean_title });
-        let b_xml = esc_xml(&clean_body);
-        let ps_script = format!(
-            r#"
-$ErrorActionPreference = 'SilentlyContinue'
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$xmlStr = '<toast><visual><binding template="ToastText02"><text id="1">{t_xml}</text><text id="2">{b_xml}</text></binding></visual></toast>'
-$doc = New-Object Windows.Data.Xml.Dom.XmlDocument
-$doc.LoadXml($xmlStr)
-$toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
-$appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powershell.exe'
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
-"#
+        let script = format!("{WINDOWS_ENSURE_AUMID_PS}\n{WINDOWS_SHOW_TOAST_PS}");
+        spawn_windows_ps(
+            script,
+            vec![
+                ("ATLAS_TOAST_AUMID", ATLAS_WIN_AUMID.to_string()),
+                ("ATLAS_TOAST_ICON", icon_path),
+                ("ATLAS_TOAST_TITLE", toast_title),
+                ("ATLAS_TOAST_BODY", clean_body),
+            ],
         );
-
-        std::thread::spawn(move || {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let _ = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        });
         return Ok(true);
     }
 
     #[cfg(target_os = "macos")]
     {
+        use tauri_plugin_notification::NotificationExt;
+
+        let t_mac = if clean_title.is_empty() {
+            "ATLAS".to_string()
+        } else {
+            clean_title.clone()
+        };
+        // Usa il centro notifiche nativo del bundle ATLAS.app (icona + nome app ufficiali).
+        if app
+            .notification()
+            .builder()
+            .title(&t_mac)
+            .body(&clean_body)
+            .show()
+            .is_ok()
+        {
+            return Ok(true);
+        }
+
+        // Fallback via AppleScript solo fuori da bundle `.app`
         let esc_as = |s: &str| -> String {
             s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
         };
-        let t_as = esc_as(if clean_title.is_empty() { "ATLAS" } else { &clean_title });
+        let t_as = esc_as(&t_mac);
         let b_as = esc_as(&clean_body);
         let script = format!("display notification \"{b_as}\" with title \"{t_as}\"");
         std::thread::spawn(move || {
@@ -1249,16 +1351,21 @@ $appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powers
             clean_title
         };
         let b_lin = clean_body;
+        let icon_lin = ensure_desktop_toast_icon(&app);
         std::thread::spawn(move || {
-            let _ = std::process::Command::new("notify-send")
-                .args(["--app-name=ATLAS", "--", &t_lin, &b_lin])
-                .status();
+            let mut cmd = std::process::Command::new("notify-send");
+            cmd.arg("--app-name=ATLAS");
+            if let Some(ref icon_path) = icon_lin {
+                cmd.arg(format!("--icon={icon_path}"));
+            }
+            let _ = cmd.args(["--", &t_lin, &b_lin]).status();
         });
         return Ok(true);
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
+        let _ = &app;
         Ok(false)
     }
 }
@@ -1796,6 +1903,9 @@ fn delete_form_profile(
 pub fn run() {
     let builder = tauri::Builder::default();
 
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+
     #[cfg(desktop)]
     let builder = builder.plugin(
         tauri_plugin_global_shortcut::Builder::new()
@@ -1821,6 +1931,8 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 setup_tray_icon(app)?;
+                #[cfg(target_os = "windows")]
+                ensure_windows_toast_aumid(app.handle());
                 // Registra la scorciatoia solo se abilitata esplicitamente dall'utente
                 if hotkey_attiva {
                     let _ = apply_global_shortcut(app.handle(), true, &hotkey_combo);

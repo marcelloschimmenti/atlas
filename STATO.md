@@ -430,6 +430,12 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Controlli AI in Alto al Centro HUD (`HudControls.tsx`, `HoloOrb.tsx`, `App.tsx`, `style.css`):** spostati il selettore dei modelli linguistici (`#model-picker`) e il toggle `Rapido`/`Profondo` (`#btn-thinking-mode`) in `.hud-top-center`, coordinando la chiusura automatica tra menu e adattando lo stile su schermi mobili stretti (`<= 600px` / `<= 440px`) e la posizione di `.briefing-toast`.
 - **Anteprima Browser DevTools (`browserPreviewTransport.ts`, `transport.ts`, `TODO.md`):** introdotto `BrowserPreviewTransport` mock persistito su `localStorage` per testare layout, chiavi demo, modelli, chat e modali in Chrome (`localhost:5173`), pianificando per il futuro l'**Opzione 2** (Bridge HTTP/SSE Rust `axum` su `atlas-core` + `HttpTransport`).
 
+## 3.51 Patch `v4.0.7` — Identità & Icona ATLAS nei Badge di Notifica Multipiattaforma (15/12/2026)
+- **Windows (`src-tauri/src/lib.rs`):** registrato l'`AppUserModelId` dedicato `com.atlas.assistant` in `HKCU` con `DisplayName = "ATLAS"` e `IconUri` da `icons/icon.png` (estratta in `atlas-toast-icon.png`) e migrato il Toast al template `ToastGeneric` con passaggio dati via variabili d'ambiente, sostituendo l'intestazione/icona di Windows PowerShell.
+- **macOS (`src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`):** aggiunto `tauri-plugin-notification` v2 sul solo target `macos` così le notifiche native usano `UNUserNotificationCenter` con icona e nome di `ATLAS.app` (mantenendo `osascript` solo come fallback fuori bundle).
+- **Linux (`src-tauri/src/lib.rs`):** condiviso `ensure_desktop_toast_icon` con Windows passando `--icon=<path>` insieme a `--app-name=ATLAS` in `notify-send`.
+- **Android / Fire TV & Web / PWA (`MainActivity.kt`, `nativeNotifications.ts`):** aggiunto `setLargeIcon` a colori su Android M+ e corretto il percorso icona Web/PWA da `/static/icons/icon-192.png` (404) a `/static/icon-192.png` con `badge`.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -458,7 +464,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Supporto Browser & Anteprima UI:** fuori dai runtime nativi Tauri 2 e Vega OS è attivo `BrowserPreviewTransport` (`frontend/src/core/browserPreviewTransport.ts`, dati demo su `localStorage`) per testare layout desktop/mobile, chiavi demo, modelli e chat in Chrome DevTools. Come estensione futura è pianificata l'**Opzione 2**: un bridge HTTP/SSE locale in Rust (`axum`) sopra `atlas-core` abbinato a `HttpTransport` (per avere backend/Vault reali anche da browser senza limiti CORS e modalità Web Companion LAN opzionale).
 - **File di tracciamento progetto:** d'ora in avanti gli avanzamenti, l'architettura e i changelog vengono tracciati in **`STATO.md`** (lasciando `README.md` vuoto fino alla stesura della documentazione pubblica). Il file **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix segnalati dall'utente.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v4.0.6`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release pubblicata: `v4.0.7`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti i `69` unit test Rust (`67` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) compila automaticamente e pubblica nella GitHub Release:
