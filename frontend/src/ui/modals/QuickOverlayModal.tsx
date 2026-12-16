@@ -7,6 +7,8 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { loadRecentCommands } from "../../core/streamingTts";
+import { getTransport } from "../../core/transport";
 import type { InstalledApp, LaunchAppResponse, ProactiveAlert } from "../../core/types";
 import { IconMic, IconSparkles } from "../icons";
 
@@ -54,11 +56,25 @@ export function QuickOverlayModal({
   const [query, setQuery] = useState("");
   const [listening, setListening] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [clipboardSnippet, setClipboardSnippet] = useState("");
+  const [recentCommands, setRecentCommands] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setFeedback("");
+    setRecentCommands(loadRecentCommands());
+    let active = true;
+    void getTransport()
+      .readClipboard()
+      .then((res) => {
+        if (!active) return;
+        const txt = (res?.text || "").trim();
+        setClipboardSnippet(txt.length >= 6 ? txt.slice(0, 260) : "");
+      })
+      .catch(() => {
+        if (active) setClipboardSnippet("");
+      });
     const timer = window.setTimeout(() => {
       inputRef.current?.focus();
     }, 40);
@@ -70,6 +86,7 @@ export function QuickOverlayModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      active = false;
       window.clearTimeout(timer);
       window.removeEventListener("keydown", onKeyDown);
     };
@@ -254,6 +271,64 @@ export function QuickOverlayModal({
               </button>
             </div>
             <p className="proactive-alert-body">{topAlert.body}</p>
+          </div>
+        )}
+
+        {clipboardSnippet && (
+          <div className="quick-overlay-context">
+            <span className="storage-section-title">SUGGERIMENTI DA CLIPBOARD</span>
+            <div className="quick-overlay-clip-preview">
+              {clipboardSnippet}
+              {clipboardSnippet.length >= 260 ? "…" : ""}
+            </div>
+            <div className="quick-overlay-pills">
+              <button
+                type="button"
+                className="small-btn primary-mini"
+                disabled={!aiControlsEnabled || isStreaming}
+                onClick={() => submitPrompt(`Riassumi e spiega in breve questo testo:\n\n${clipboardSnippet}`)}
+              >
+                Riassumi appunti
+              </button>
+              <button
+                type="button"
+                className="small-btn"
+                disabled={!aiControlsEnabled || isStreaming}
+                onClick={() => submitPrompt(`Traduci in italiano (o in inglese se è già italiano):\n\n${clipboardSnippet}`)}
+              >
+                Traduci appunti
+              </button>
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenPlugin("studio");
+                }}
+              >
+                Apri Studio Clipboard
+              </button>
+            </div>
+          </div>
+        )}
+
+        {recentCommands.length > 0 && (
+          <div className="quick-overlay-context">
+            <span className="storage-section-title">ULTIMI COMANDI</span>
+            <div className="quick-overlay-pills">
+              {recentCommands.map((cmd, idx) => (
+                <button
+                  key={`${idx}-${cmd}`}
+                  type="button"
+                  className="small-btn"
+                  disabled={!aiControlsEnabled || isStreaming}
+                  title={cmd}
+                  onClick={() => submitPrompt(cmd)}
+                >
+                  {cmd.length > 42 ? `${cmd.slice(0, 42)}…` : cmd}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

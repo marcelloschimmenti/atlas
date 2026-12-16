@@ -900,7 +900,7 @@ impl AtlasCore {
 
     /** Compone le schede essenziali, proattive e sicure alla guida per Android Auto / modalità auto. */
     pub fn get_car_cards(&self) -> CarCardsPayload {
-        let has_key = self.store.has_any_provider_key();
+        let has_key = self.store.has_any_ai_backend();
         let notif = self.get_notifications();
         let ai_online = has_key && notif.level != "error";
         let citta_default = self.store.citta_default();
@@ -988,6 +988,20 @@ impl AtlasCore {
             ),
             prompt: Some("Stato del sistema".to_string()),
         });
+
+        let sh_cfg = self.smarthome.get_config(&self.store);
+        if sh_cfg.enabled || !sh_cfg.ha_url.trim().is_empty() || !sh_cfg.hue_bridge_ip.trim().is_empty()
+        {
+            cards.push(CarCardItem {
+                id: "domotica-guida".to_string(),
+                titolo: "Domotica Casa".to_string(),
+                sottotitolo: "Controlla luci, prese o avvia scene di casa in sicurezza".to_string(),
+                prompt: Some(
+                    "Qual è lo stato attuale dei miei dispositivi domestici e delle scene?"
+                        .to_string(),
+                ),
+            });
+        }
 
         if mem.fatti.is_empty() {
             cards.push(CarCardItem {

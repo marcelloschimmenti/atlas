@@ -7544,3 +7544,63 @@ body.mode-light .agent-step-chip,
 body.mode-light .mcp-tool-row {
   background: #ffffff;
 }
+
+/* ========================================================================== */
+/* Modalità 10-foot Cinema TV & Quick Overlay Contestuale (Fase 17) */
+/* ========================================================================== */
+
+.quick-overlay-context {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px dashed rgba(0, 229, 255, 0.25);
+  background: rgba(6, 14, 28, 0.45);
+}
+
+.quick-overlay-clip-preview {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  max-height: 76px;
+  overflow: hidden;
+  border-left: 2px solid var(--cyan);
+  padding-left: 8px;
+}
+
+body.mode-light .quick-overlay-context {
+  background: rgba(241, 245, 249, 0.9);
+}
+
+body.mode-tv,
+body.tv-mode {
+  font-size: 18px;
+}
+
+body.mode-tv .hud-stage {
+  padding: 22px 34px;
+}
+
+body.mode-tv .ctrl-btn,
+body.mode-tv .small-btn,
+body.mode-tv .hud-chip-btn,
+body.mode-tv .model-pill-btn {
+  min-height: 44px;
+  padding: 9px 16px;
+  font-size: 1rem;
+}
+
+body.mode-tv button:focus-visible,
+body.mode-tv input:focus-visible,
+body.mode-tv select:focus-visible,
+body.mode-tv a:focus-visible {
+  outline: 3px solid var(--cyan);
+  outline-offset: 3px;
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.45);
+}
+
+body.mode-tv .quick-overlay-card {
+  max-width: 760px;
+  padding: 20px 24px;
+}

@@ -127,6 +127,24 @@ function findNextFocusable(current: HTMLElement | null, dir: Direction): HTMLEle
  */
 export function installTvNavigation(isTvModeActive: () => boolean): () => void {
   const onKeyDown = (e: KeyboardEvent) => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const isTextInput =
+      active instanceof HTMLInputElement
+      || active instanceof HTMLTextAreaElement;
+
+    if ((e.key === "Backspace" || e.key === "BrowserBack") && !isTextInput) {
+      if (isTvModeActive() || document.body.classList.contains("mode-tv")) {
+        const openModals = Array.from(document.querySelectorAll<HTMLElement>(".modal-backdrop:not(.hidden)"));
+        const topModal = openModals[openModals.length - 1];
+        const closeBtn = topModal?.querySelector<HTMLButtonElement>("button[aria-label*='Chiudi'], .modal-close");
+        if (closeBtn) {
+          e.preventDefault();
+          closeBtn.click();
+          return;
+        }
+      }
+    }
+
     const dirMap: Record<string, Direction> = {
       ArrowUp: "up",
       ArrowDown: "down",
@@ -135,11 +153,6 @@ export function installTvNavigation(isTvModeActive: () => boolean): () => void {
     };
     const dir = dirMap[e.key];
     if (!dir) return;
-
-    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const isTextInput =
-      active instanceof HTMLInputElement
-      || active instanceof HTMLTextAreaElement;
 
     if (!isTvModeActive() && !document.body.classList.contains("mode-tv")) {
       return;

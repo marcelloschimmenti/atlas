@@ -60,9 +60,9 @@
 - [x] (Completato in `v4.5.0` — Fase 16) Loop agentico `Pianifica → Esegui → Verifica` in chat per concatenare più azioni in un solo task con card interattiva di approvazione prima delle scritture o operazioni critiche.
 
 ## Fase 17 (`v4.6.0`) — Voce Streaming a Bassa Latenza, TV & Android Auto Evoluto
-- [ ] TTS progressivo per frasi durante lo streaming SSE con interruzione immediata ("Barge-in") quando l'utente riprende a parlare in modalità **Live**.
-- [ ] Comandi vocali e azioni rapide su Android Auto (`AtlasCarScreen.kt`) e modalità 10-foot Cinema potenziata su Fire TV / Vega OS (domotica, meteo, briefing, controllo D-pad).
-- [ ] `QuickOverlayModal` contestuale su Desktop con suggerimenti immediati da clipboard e ultimi comandi.
+- [x] (Completato in `v4.6.0` — Fase 17) TTS progressivo per frasi durante lo streaming SSE (`streamingTts.ts`) con interruzione immediata ("Barge-in") quando l'utente riprende a parlare in modalità **Live**.
+- [x] (Completato in `v4.6.0` — Fase 17) Comandi vocali, sintesi Android `TextToSpeech` e azioni rapide Domotica/Briefing su Android Auto (`AtlasCarScreen.kt`) e modalità 10-foot Cinema potenziata su Fire TV / Vega OS (D-pad, tasto Indietro e anelli focus high-contrast).
+- [x] (Completato in `v4.6.0` — Fase 17) `QuickOverlayModal` contestuale su Desktop con suggerimenti immediati da clipboard e ultimi comandi inviati.
 
 ## Fase 18 (`v4.7.0`) — Standard Aperti (CalDAV/IMAP) & Domotica Real-Time (`mDNS` / `MQTT`)
 - [ ] Connettori aperti **IMAP/SMTP**, **CalDAV/CardDAV** (Nextcloud, iCloud App Password, Proton Bridge, server self-hosted) e **feed RSS / iCal**.

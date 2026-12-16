@@ -26,6 +26,11 @@ import {
   type WakeWordConfig,
   type WakeWordStatus,
 } from "../core/voiceWakeWord";
+import {
+  StreamingTtsQueue,
+  extractReadySentences,
+  recordRecentCommand,
+} from "../core/streamingTts";
 import type {
   CatalogoModelliAi,
   ContinuityState,
@@ -267,6 +272,8 @@ export function App() {
   const [wakeWordStatus, setWakeWordStatus] = useState<WakeWordStatus>("idle");
   const wakeEngineRef = useRef<WakeWordEngine | null>(null);
   const speakNextReplyRef = useRef(false);
+  const ttsQueueRef = useRef<StreamingTtsQueue | null>(null);
+  const ttsEmittedLenRef = useRef(0);
   const aiControlsEnabledRef = useRef(false);
   aiControlsEnabledRef.current = aiControlsEnabled;
 
@@ -484,9 +491,49 @@ export function App() {
     [applyModelsCatalog, addClientNotification, updateOnlineIndicator],
   );
 
-  // Sintesi vocale (Bridge nativo / Gemini TTS / Web Speech fallback)
+  // Interruzione vocale immediata ("Barge-in") e coda TTS streaming per frasi
+  const stopAllSpeech = useCallback(() => {
+    ttsQueueRef.current?.interrupt();
+    if (currentAudioRef.current) {
+      try {
+        currentAudioRef.current.pause();
+      } catch { }
+      currentAudioRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch { }
+    }
+    setOrbState((prev) => (prev === "active" ? "idle" : prev));
+  }, []);
+
+  useEffect(() => {
+    const queue = new StreamingTtsQueue({
+      onStart: () => {
+        setOrbState("active");
+        setOrbLabel("ATLAS sta parlando (parla per interrompere)...");
+      },
+      onIdle: () => {
+        setOrbState((prev) => (prev === "active" ? "idle" : prev));
+        setOrbLabel("Pronto!");
+      },
+    });
+    ttsQueueRef.current = queue;
+    return () => {
+      queue.interrupt();
+      ttsQueueRef.current = null;
+    };
+  }, []);
+
+  // Sintesi vocale (Bridge nativo / coda streaming TTS / Web Speech fallback)
   const speakText = useCallback(async (text: string, voiceId: string | null = null) => {
     if (!text) return;
+    stopAllSpeech();
+    if (ttsQueueRef.current) {
+      ttsQueueRef.current.enqueue(text, voiceId);
+      return;
+    }
     const win = window as unknown as {
       ATLAS_SPEAK_STANDALONE?: (t: string, onStart: () => void, onEnd: () => void) => void;
     };
@@ -543,7 +590,7 @@ export function App() {
     } catch {
       speakFallback();
     }
-  }, []);
+  }, [stopAllSpeech]);
 
   // Caricamento memoria & conversazione iniziale
   const loadMemory = useCallback(async (renderChat = false) => {
@@ -1223,11 +1270,14 @@ export function App() {
     };
   }, [anyModalOpen]);
 
-  // Invio messaggio in streaming SSE
+  // Invio messaggio in streaming SSE con eventuale sintesi vocale progressiva a bassa latenza
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
       if (!text || !aiControlsEnabled || isStreaming) return;
+      stopAllSpeech();
+      recordRecentCommand(text);
+      ttsEmittedLenRef.current = 0;
       const userMsg: MessaggioChat = { role: "user", text, time: nowTimeHHMM() };
       const streamId = `stream-${Date.now()}`;
       setChatMinimized(false);
@@ -1270,6 +1320,13 @@ export function App() {
             setMessages((prev) =>
               prev.map((m) => (m.id === streamId ? { ...m, text: fullReply } : m)),
             );
+            if (speakNextReplyRef.current && ttsQueueRef.current) {
+              const { sentences, nextLen } = extractReadySentences(fullReply, ttsEmittedLenRef.current);
+              ttsEmittedLenRef.current = nextLen;
+              for (const sent of sentences) {
+                ttsQueueRef.current.enqueue(sent, null);
+              }
+            }
           } else if (evt.type === "done") {
             fullReply = evt.risposta ?? fullReply;
             const finalFonti = evt.fonti || fontiMeta;
@@ -1315,7 +1372,11 @@ export function App() {
             void loadProactiveState();
             if (speakNextReplyRef.current && fullReply.trim()) {
               speakNextReplyRef.current = false;
-              void speakText(fullReply);
+              if (ttsQueueRef.current && ttsEmittedLenRef.current > 0) {
+                ttsQueueRef.current.flushRemainder(fullReply, ttsEmittedLenRef.current, null);
+              } else {
+                void speakText(fullReply);
+              }
             }
           } else if (evt.type === "error") {
             throw new Error(evt.message || "Errore risposta AI");
@@ -1337,7 +1398,7 @@ export function App() {
         setOrbLabel("Pronto!");
       }
     },
-    [aiControlsEnabled, isStreaming, weather, loadMemory, addClientNotification, speakText],
+    [aiControlsEnabled, isStreaming, weather, loadMemory, addClientNotification, speakText, stopAllSpeech],
   );
   const sendMessageRef = useRef(sendMessage);
   sendMessageRef.current = sendMessage;
@@ -1364,6 +1425,8 @@ export function App() {
     const engine = new WakeWordEngine(wakeWordCfg, {
       onWakeWord: (command) => {
         if (!aiControlsEnabledRef.current) return;
+        // Barge-in: se ATLAS sta parlando o caricando voce, interrompe istantaneamente l'audio.
+        stopAllSpeech();
         if (command) {
           speakNextReplyRef.current = wakeWordCfg.autoSpeakReply;
           setOrbLabel("Comando vocale ricevuto...");
@@ -1396,8 +1459,9 @@ export function App() {
   }, [wakeWordCfg]);
 
   useEffect(() => {
-    wakeEngineRef.current?.setPaused(isStreaming || orbState === "active" || voicesOpen);
-  }, [isStreaming, orbState, voicesOpen]);
+    // In modalità Live ("Hey ATLAS") lasciamo attivo l'ascolto durante il TTS per supportare il Barge-in.
+    wakeEngineRef.current?.setPaused(isStreaming || voicesOpen);
+  }, [isStreaming, voicesOpen]);
 
   const openSavedChatById = useCallback(async (chatId: string) => {
     const data = await getTransport().openSavedChat(chatId);

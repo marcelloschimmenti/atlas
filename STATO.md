@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v4.5.0`)
+## 1. Architettura Attuale (`v4.6.0`)
 Il progetto adotta un'architettura multipiattaforma unificata basata interamente su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS su Desktop, Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser:
 
 - `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, `74` unit test offline):
@@ -482,6 +482,11 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Motore Agentico Multi-Step (`ai.rs`, `types.rs`, `App.tsx`, `ChatPanel.tsx`, `style.css`):** evoluta `ragiona_e_rispondi_stream` in un loop `Pianifica → Esegui → Verifica` fino a 3 round che concatena automaticamente ricerche e tool di sola lettura (`RAG_CERCA`, `MAIL_LISTA`, `CALENDARIO_LISTA`, `CLOUD_CERCA`, `FILE_LEGGI`, `MCP_CALL`) e interrompe l'esecuzione con card interattiva `PendingAction` prima delle scritture o tool MCP non trusted, emettendo in tempo reale `agent_steps` visualizzati in chat.
 - **Parità Trasporti & Build:** esposti i 5 comandi `list_mcp_servers`, `upsert_mcp_server`, `delete_mcp_server`, `sync_mcp_server_tools`, `call_mcp_tool` in Tauri, `web_bridge.rs` e tutti i trasporti frontend; verificati `tsc --noEmit`, `vite build --mode tauri`, dry-run Android e `80` test Rust workspace.
 
+## 3.60 Release `v4.6.0` — Voce Streaming a Bassa Latenza ("Barge-in"), TV 10-foot Cinema, Android Auto & Quick Overlay Contestuale (16/12/2026)
+- **TTS Streaming per Frasi & Interruzione "Barge-in" (`frontend/src/core/streamingTts.ts`, `App.tsx`):** introdotti `extractReadySentences` e `StreamingTtsQueue` per avviare la sintesi vocale progressivamente già alla prima frase completata durante lo stream SSE senza attendere la fine della risposta. L'ascolto in modalità **Live** resta attivo durante la riproduzione e invoca `stopAllSpeech()` al volo ("Barge-in") appena l'utente parla o invia un nuovo prompt.
+- **Quick Overlay Contestuale (`QuickOverlayModal.tsx`, `streamingTts.ts`, `style.css`):** arricchito lo Spotlight (`Ctrl+K`) con lettura automatica degli appunti della clipboard (azioni 1-clic *Riassumi appunti* / *Traduci appunti* / *Apri Studio Clipboard*) e pillole dinamiche degli ultimi comandi inviati persistite in `localStorage`.
+- **Android Auto Vivavoce & Fire TV 10-foot Cinema (`AtlasCarScreen.kt`, `atlas-core/lib.rs`, `tvNavigation.ts`, `style.css`):** aggiunti sintesi vocale nativa Android `TextToSpeech` (`Locale.ITALIAN`) con pulsante `"Ascolta" / "Ferma Voce"` su `AtlasCarReplyScreen`, azione rapida `Briefing` nell'`ActionStrip` di `AtlasCarScreen`, scheda `Domotica Casa` e supporto `has_any_ai_backend()` in `get_car_cards`; potenziata inoltre la modalità `body.mode-tv` con scala tipografica 10-foot, anelli focus high-contrast e chiusura modali da telecomando (`Backspace` / `BrowserBack`).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -510,13 +515,13 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Nuova Roadmap Evolutiva `v4.4+ → v5.0` (da `TODO.md §4`, 100% gratuita — In Corso):**
   - **Fase 15 (`v4.4.0` — Completata):** AI Locale Offline-First (**Ollama / LM Studio**) in `models.rs` + `ai.rs` con verifica in `ApiKeysModal`, streaming/fallback offline e **RAG locale** incrementale (`rag.rs` + `storage.rs`) su cartelle autorizzate con tab dedicato **RAG Documenti** nell'**Hub Conoscenza**.
   - **Fase 16 (`v4.5.0` — Completata):** client nativo **Model Context Protocol** (`stdio` / HTTP SSE) in `mcp.rs` con pannello **Tool MCP** in **Centro Ops**, permessi granulari e loop agentico `Pianifica → Esegui → Verifica` (`ai.rs` + `ChatPanel.tsx`).
-  - **Fase 17 (`v4.6.0`) — Voce Streaming, TV & Android Auto Evoluto:** TTS progressivo per frasi + interruzione **Barge-in** in modalità Live, comandi vocali Android Auto (`AtlasCarScreen.kt`), modalità Cinema 10-foot Fire TV / Vega OS e `QuickOverlayModal` contestuale.
+  - **Fase 17 (`v4.6.0` — Completata):** TTS progressivo per frasi (`streamingTts.ts`) + interruzione **Barge-in** in modalità Live, `TextToSpeech` + `Briefing` + `Domotica` su Android Auto (`AtlasCarScreen.kt`), modalità Cinema 10-foot Fire TV (`tvNavigation.ts` / `mode-tv`) e `QuickOverlayModal` contestuale su clipboard/ultimi comandi.
   - **Fase 18 (`v4.7.0`) — Standard Aperti & Domotica Real-Time:** supporto **IMAP/SMTP**, **CalDAV/CardDAV** e **RSS/iCal** accanto a OAuth; ascolto **WebSocket Home Assistant**, client **MQTT** locale e auto-discovery `mDNS` in `smarthome.rs`.
   - **Fase 19 (`v5.0.0`) — ATLAS Mesh, Plugin Utente & Test E2E UI:** sincronizzazione diretta **P2P LAN cifrata** via `web_bridge.rs`, loader sicuro di **plugin utente esterni** su `PluginRegistry` e suite **Playwright E2E** integrata in `tauri-check.yml`.
 - **Supporto Browser & Web Companion (`axum` + `HttpTransport`):** è attivo il bridge HTTP/SSE locale in Rust (`src-tauri/src/web_bridge.rs`) sopra `atlas-core` abbinato a `HttpTransport` (`frontend/src/core/httpTransport.ts`) e al proxy `/api` su Vite dev (`localhost:5173`). Da `Sistema → Info` è possibile abilitare la modalità opt-in **Web Companion LAN** protetta da PIN/Token (`X-Atlas-Token` / schermata di sblocco in `main.tsx`). Fuori dai runtime nativi, se il bridge non è avviato, resta attivo il fallback automatico `BrowserPreviewTransport` in `localStorage`.
 - **File di tracciamento progetto:** gli avanzamenti tecnici, l'architettura e i changelog dettagliati sono tracciati in **`STATO.md`**, la panoramica pubblica e la guida rapida per sviluppatori in **`README.md`**, mentre **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata localmente: `v4.5.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata localmente: `v4.6.0`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto e tutti gli `80` unit test Rust (`74` in `atlas-core` + `2` in `atlas-ffi` + `4` in `atlas-tauri`) su Linux e Windows.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) avvia il gate rapido `lint`, esegue in parallelo `test-rust` e i 5 job di compilazione (incluso `build-apple` unificato su `macos-latest` per macOS + iOS) e pubblica automaticamente nella GitHub Release:
