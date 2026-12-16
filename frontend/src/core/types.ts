@@ -234,6 +234,7 @@ export interface ImpostazioniRisolte {
     groq: boolean;
     openai: boolean;
     anthropic: boolean;
+    local?: boolean;
   };
 }
 
@@ -255,6 +256,9 @@ export interface ImpostazioniComplete {
   groq_api_key: string;
   openai_api_key: string;
   anthropic_api_key: string;
+  local_ai_enabled?: boolean;
+  local_ai_url?: string;
+  rag_auto_inject?: boolean;
   nome_utente: string;
   citta_default: string;
   meteo: MeteoSetting;
@@ -1197,4 +1201,68 @@ export interface WebBridgeStatus {
   lan_urls: string[];
   access_token: string;
   last_error?: string | null;
+}
+
+// ============================================================================
+// 10. Tipi AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+// ============================================================================
+
+export interface LocalAiProbeResult {
+  ok: boolean;
+  endpoint: string;
+  backend_kind: string;
+  models: ModelloAi[];
+  embedding_models: string[];
+  message: string;
+}
+
+export interface RagDocumentInfo {
+  path: string;
+  name: string;
+  ext: string;
+  size_bytes: number;
+  chunk_count: number;
+  page_count: number;
+  indexed_at: string;
+}
+
+export interface RagChunkHit {
+  doc_path: string;
+  doc_name: string;
+  page_label: string;
+  chunk_index: number;
+  score: number;
+  match_kind: string;
+  snippet: string;
+  content: string;
+}
+
+export interface RagIndexStatus {
+  total_docs: number;
+  total_chunks: number;
+  total_vectors: number;
+  allowed_dirs: string[];
+  auto_inject: boolean;
+  embedding_model?: string | null;
+  docs: RagDocumentInfo[];
+}
+
+export interface RagIndexResult {
+  ok: boolean;
+  indexed_docs: number;
+  skipped_docs: number;
+  removed_docs: number;
+  total_chunks: number;
+  used_embeddings: boolean;
+  embedding_model?: string | null;
+  message: string;
+}
+
+export interface RagSearchResult {
+  ok: boolean;
+  query: string;
+  hits: RagChunkHit[];
+  total_indexed_docs: number;
+  used_vectors: boolean;
+  message: string;
 }

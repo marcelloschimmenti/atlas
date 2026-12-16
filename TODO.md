@@ -52,8 +52,8 @@
 # 4. Nuova Roadmap Evolutiva `v4.4+ → v5.0` (100% gratuita)
 
 ## Fase 15 (`v4.4.0`) — AI Locale Offline-First & RAG sui Documenti
-- [ ] Connettore AI Locale gratuito (`Ollama` / `LM Studio` / endpoint OpenAI-compatibili locali): discovery automatica modelli (`localhost:11434`), streaming nativo Rust in `ai.rs` e fallback automatico offline.
-- [ ] RAG Locale su cartelle autorizzate: chunking e indicizzazione incrementale di PDF, DOCX, Markdown e codice in `storage.rs` (SQLite FTS5 + embedding locali opzionali) con citazione precisa di file e pagina.
+- [x] (Completato in `v4.4.0` — Fase 15) Connettore AI Locale gratuito (`Ollama` / `LM Studio` / endpoint OpenAI-compatibili locali): discovery automatica modelli (`localhost:11434`), streaming nativo Rust in `ai.rs` e fallback automatico offline.
+- [x] (Completato in `v4.4.0` — Fase 15) RAG Locale su cartelle autorizzate: chunking e indicizzazione incrementale di PDF, DOCX, Markdown e codice in `storage.rs` + `rag.rs` (SQLite FTS5 + embedding locali opzionali) con citazione precisa di file e pagina.
 
 ## Fase 16 (`v4.5.0`) — Motore Agentico Multi-Step & Supporto `MCP`
 - [ ] Client nativo Model Context Protocol (`MCP` stdio / HTTP SSE) in Rust per collegare tool esterni gratuiti configurabili dalla UI con controllo permessi granulare.

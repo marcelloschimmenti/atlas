@@ -9,7 +9,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { API_KEY_VALIDATORS, validateApiKeyValue } from "../../core/constants";
 import { getTransport } from "../../core/transport";
-import type { ApiKeyFieldId, ImpostazioniComplete, KeyValidationState } from "../../core/types";
+import type {
+  ApiKeyFieldId,
+  ImpostazioniComplete,
+  KeyValidationState,
+  LocalAiProbeResult,
+} from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconKey } from "../icons";
 
@@ -73,6 +78,10 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     openai_api_key: false,
     anthropic_api_key: false,
   });
+  const [localEnabled, setLocalEnabled] = useState(false);
+  const [localUrl, setLocalUrl] = useState("http://localhost:11434");
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeResult, setProbeResult] = useState<LocalAiProbeResult | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [statusKind, setStatusKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [saving, setSaving] = useState(false);
@@ -85,6 +94,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
       openai_api_key: false,
       anthropic_api_key: false,
     });
+    setProbeResult(null);
     if (initialMessage) {
       setStatusMsg(initialMessage);
       setStatusKind("err");
@@ -106,6 +116,8 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
         };
         setValues(next);
         setSavedValues(next);
+        setLocalEnabled(Boolean(imp.local_ai_enabled));
+        setLocalUrl((imp.local_ai_url || "http://localhost:11434").trim());
       })
       .catch(() => {
         if (active && !initialMessage) {
@@ -125,29 +137,54 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
   }));
   const hasAnyFilled = states.some((s) => s.state !== "empty");
   const hasAnyInvalid = states.some((s) => s.state === "invalid");
-  const canSave = hasAnyFilled && !hasAnyInvalid && !saving;
+  const localUrlValid = /^https?:\/\/.+/.test(localUrl.trim());
+  const canSave = (hasAnyFilled || (localEnabled && localUrlValid)) && !hasAnyInvalid && !saving;
+
+  const handleProbeLocalAi = async () => {
+    setProbeBusy(true);
+    try {
+      const res = await getTransport().probeLocalAi(localUrl.trim() || null);
+      setProbeResult(res);
+    } catch (err) {
+      setProbeResult({
+        ok: false,
+        endpoint: localUrl.trim() || "http://localhost:11434",
+        backend_kind: "error",
+        models: [],
+        embedding_models: [],
+        message: err instanceof Error ? err.message : "Errore verifica runtime AI locale.",
+      });
+    } finally {
+      setProbeBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canSave) return;
     setSaving(true);
-    setStatusMsg("Salvataggio chiavi e aggiornamento modelli in corso...");
+    setStatusMsg("Salvataggio chiavi / AI locale e aggiornamento modelli in corso...");
     setStatusKind("info");
     try {
-      const payload = {
+      const keyValues = {
         gemini_api_key: values.gemini_api_key.trim(),
         groq_api_key: values.groq_api_key.trim(),
         openai_api_key: values.openai_api_key.trim(),
         anthropic_api_key: values.anthropic_api_key.trim(),
       };
+      const payload = {
+        ...keyValues,
+        local_ai_enabled: localEnabled,
+        local_ai_url: localUrl.trim() || "http://localhost:11434",
+      };
       const imp = await getTransport().saveSettings(payload);
-      setSavedValues(payload);
+      setSavedValues(keyValues);
       await onSaved(imp);
-      setStatusMsg("✓ Chiavi salvate e modelli aggiornati");
+      setStatusMsg("✓ Provider e modelli aggiornati");
       setStatusKind("ok");
       setTimeout(() => onClose(), 550);
     } catch {
-      setStatusMsg("Errore durante il salvataggio delle chiavi.");
+      setStatusMsg("Errore durante il salvataggio della configurazione AI.");
       setStatusKind("err");
     } finally {
       setSaving(false);
@@ -218,6 +255,66 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
             </div>
           );
         })}
+
+        <div className="settings-field local-ai-card">
+          <label htmlFor="input-local-ai-url">
+            <span className="key-label-main">
+              <span className={`key-status-ico ${localEnabled && localUrlValid ? "valid" : "empty"}`} aria-hidden="true">
+                <KeyStatusBox state={localEnabled && localUrlValid ? "valid" : "empty"} />
+              </span>
+              <span>AI Locale (Ollama / LM Studio)</span>
+            </span>
+            <span className="key-badge optional">Offline 100%</span>
+          </label>
+
+          <label className="studio-check-label local-ai-toggle">
+            <input
+              type="checkbox"
+              checked={localEnabled}
+              onChange={(e) => setLocalEnabled(e.target.checked)}
+            />
+            <span>Abilita provider AI locale senza chiavi cloud</span>
+          </label>
+
+          <div className="settings-input-row">
+            <input
+              id="input-local-ai-url"
+              type="url"
+              className={localEnabled ? (localUrlValid ? "key-valid" : "key-invalid") : ""}
+              placeholder="http://localhost:11434 oppure http://127.0.0.1:1234"
+              value={localUrl}
+              onChange={(e) => setLocalUrl(e.target.value)}
+              spellCheck={false}
+            />
+            <button
+              type="button"
+              className="small-btn key-toggle-btn"
+              disabled={probeBusy || !localUrlValid}
+              onClick={() => void handleProbeLocalAi()}
+            >
+              {probeBusy ? "Verifica..." : "Verifica Connessione"}
+            </button>
+          </div>
+          <small className={`settings-hint${localEnabled && !localUrlValid ? " err" : ""}`}>
+            Compatibile con Ollama (`11434`) e LM Studio (`1234/v1`). Usato anche come fallback offline automatico.
+          </small>
+
+          {probeResult && (
+            <div className={`settings-status ${probeResult.ok ? "ok" : "err"}`}>
+              <div>{probeResult.message}</div>
+              {probeResult.models.length > 0 && (
+                <div className="local-ai-probe-meta">
+                  Modelli chat: {probeResult.models.map((m) => m.id).slice(0, 5).join(", ")}
+                </div>
+              )}
+              {probeResult.embedding_models.length > 0 && (
+                <div className="local-ai-probe-meta">
+                  Embedding RAG: {probeResult.embedding_models.join(", ")}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {statusKind !== "none" && statusMsg && (
           <div

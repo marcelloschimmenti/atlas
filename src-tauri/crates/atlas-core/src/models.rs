@@ -128,8 +128,125 @@ pub fn provider_label(provider: &str) -> &'static str {
         "groq" => "Groq (Gratuito)",
         "openai" => "ChatGPT (OpenAI)",
         "anthropic" => "Claude (Anthropic)",
+        "local" => "AI Locale (Ollama / LM Studio)",
         _ => "Google Gemini",
     }
+}
+
+/** Normalizza la base URL dell'endpoint AI locale garantendo schema HTTP/HTTPS e rimuovendo slash finali. */
+pub fn normalize_local_api_base(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return crate::types::DEFAULT_LOCAL_AI_URL.to_string();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+fn is_embedding_only_model(id: &str) -> bool {
+    let low = id.to_lowercase();
+    low.contains("embed")
+        || low.starts_with("nomic-")
+        || low.starts_with("mxbai-")
+        || low.starts_with("bge-")
+        || low.starts_with("all-minilm")
+        || low.starts_with("snowflake-arctic")
+}
+
+/** Esegue discovery live di un server AI locale (`Ollama` `/api/tags` o OpenAI-compatible `/v1/models`). */
+pub async fn discover_local_models(
+    client: &reqwest::Client,
+    raw_url: &str,
+) -> Result<(Vec<ModelloAi>, Vec<String>, String), String> {
+    let base = normalize_local_api_base(raw_url);
+    let root = base.trim_end_matches("/v1");
+
+    // 1. Tentativo nativo Ollama (`/api/tags`)
+    if let Ok(resp) = client
+        .get(format!("{root}/api/tags"))
+        .timeout(Duration::from_millis(1600))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            let body: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Risposta Ollama non valida: {e}"))?;
+            let mut chat_models = Vec::new();
+            let mut embed_models = Vec::new();
+            if let Some(arr) = body.get("models").and_then(|v| v.as_array()) {
+                for item in arr {
+                    let id = item
+                        .get("name")
+                        .or_else(|| item.get("model"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if id.is_empty() {
+                        continue;
+                    }
+                    if is_embedding_only_model(id) {
+                        embed_models.push(id.to_string());
+                    } else {
+                        chat_models.push(ModelloAi {
+                            uid: format!("local::{id}"),
+                            provider: "local".to_string(),
+                            provider_label: provider_label("local").to_string(),
+                            id: id.to_string(),
+                            label: format!("{id} (Locale)"),
+                        });
+                    }
+                }
+            }
+            return Ok((chat_models, embed_models, "ollama".to_string()));
+        }
+    }
+
+    // 2. Fallback standard OpenAI-compatible (`/v1/models`: LM Studio, llama.cpp, vLLM, LocalAI)
+    let v1_url = if base.ends_with("/v1") {
+        format!("{base}/models")
+    } else {
+        format!("{base}/v1/models")
+    };
+    let resp = client
+        .get(&v1_url)
+        .timeout(Duration::from_millis(1600))
+        .send()
+        .await
+        .map_err(|e| format!("Server locale non raggiungibile su {base}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Endpoint locale HTTP {}", resp.status().as_u16()));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("JSON /v1/models non valido: {e}"))?;
+    let mut chat_models = Vec::new();
+    let mut embed_models = Vec::new();
+    if let Some(arr) = body.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if id.is_empty() {
+                continue;
+            }
+            if is_embedding_only_model(id) {
+                embed_models.push(id.to_string());
+            } else {
+                chat_models.push(ModelloAi {
+                    uid: format!("local::{id}"),
+                    provider: "local".to_string(),
+                    provider_label: provider_label("local").to_string(),
+                    id: id.to_string(),
+                    label: format!("{id} (Locale)"),
+                });
+            }
+        }
+    }
+    Ok((chat_models, embed_models, "openai-compatible".to_string()))
 }
 
 // ============================================================================
@@ -641,7 +758,9 @@ impl ModelliService {
         let gr_key = imp.groq_api_key.trim().to_string();
         let oa_key = imp.openai_api_key.trim().to_string();
         let an_key = imp.anthropic_api_key.trim().to_string();
-        let sig = format!("{g_key}|{gr_key}|{oa_key}|{an_key}");
+        let local_enabled = imp.local_ai_enabled;
+        let local_url = imp.local_ai_url.trim().to_string();
+        let sig = format!("{g_key}|{gr_key}|{oa_key}|{an_key}|{local_enabled}|{local_url}");
 
         let mut guard = self.cache.lock().await;
         if guard.sig == sig {
@@ -662,7 +781,7 @@ impl ModelliService {
             guard.data = None;
         }
 
-        let (gem_res, groq_res, oa_res, an_res) = tokio::join!(
+        let (gem_res, groq_res, oa_res, an_res, local_res) = tokio::join!(
             async {
                 if chiave_valida(&g_key) {
                     Some(self.fetch_gemini(&g_key).await)
@@ -687,6 +806,23 @@ impl ModelliService {
             async {
                 if chiave_valida(&an_key) {
                     Some(self.fetch_anthropic(&an_key).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if local_enabled && !local_url.is_empty() {
+                    match discover_local_models(&self.client, &local_url).await {
+                        Ok((models, _embeds, _kind)) => {
+                            let err = if models.is_empty() {
+                                Some("Nessun modello chat locale trovato".to_string())
+                            } else {
+                                None
+                            };
+                            Some((models, err))
+                        }
+                        Err(err) => Some((Vec::new(), Some(err))),
+                    }
                 } else {
                     None
                 }
@@ -734,8 +870,9 @@ impl ModelliService {
         integra("groq", groq_res);
         integra("openai", oa_res);
         integra("anthropic", an_res);
+        integra("local", local_res);
 
-        let has_api_key = store.has_any_provider_key();
+        let has_api_key = store.has_any_ai_backend();
         let ai_online = providers_status
             .values()
             .any(|p| p.configured && p.source.as_deref() == Some("api") && p.error.is_none());
@@ -775,7 +912,7 @@ impl ModelliService {
         let mut provider = imp.ai_provider.trim().to_lowercase();
         if !matches!(
             provider.as_str(),
-            "gemini" | "groq" | "openai" | "anthropic"
+            "gemini" | "groq" | "openai" | "anthropic" | "local"
         ) {
             provider = "gemini".to_string();
         }
@@ -908,5 +1045,25 @@ mod tests {
                 "gemma-3-27b-it"
             ]
         );
+    }
+
+    #[test]
+    fn test_local_ai_url_normalization_e_filtro_embedding() {
+        assert_eq!(
+            normalize_local_api_base(""),
+            crate::types::DEFAULT_LOCAL_AI_URL
+        );
+        assert_eq!(
+            normalize_local_api_base("127.0.0.1:11434/"),
+            "http://127.0.0.1:11434"
+        );
+        assert_eq!(
+            normalize_local_api_base("http://localhost:1234/v1/"),
+            "http://localhost:1234/v1"
+        );
+        assert!(is_embedding_only_model("nomic-embed-text:latest"));
+        assert!(is_embedding_only_model("mxbai-embed-large"));
+        assert!(!is_embedding_only_model("qwen3:8b"));
+        assert!(!is_embedding_only_model("llama3.2:3b"));
     }
 }

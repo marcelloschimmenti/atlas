@@ -2100,6 +2100,53 @@ fn delete_form_profile(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn probe_local_ai(
+    state: State<'_, AppState>,
+    url: Option<String>,
+) -> Result<atlas_core::types::LocalAiProbeResult, String> {
+    Ok(state.core.probe_local_ai(url.as_deref()).await)
+}
+
+#[tauri::command]
+fn get_rag_status(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::RagIndexStatus, String> {
+    state.core.get_rag_status().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn index_rag_documents(
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<atlas_core::types::RagIndexResult, String> {
+    state
+        .core
+        .index_rag_documents(force.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_rag_documents(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<atlas_core::types::RagSearchResult, String> {
+    state
+        .core
+        .search_rag_documents(&query, limit)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_rag_index(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::RagIndexStatus, String> {
+    state.core.clear_rag_index().map_err(|e| e.to_string())
+}
+
 // ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
@@ -2306,6 +2353,11 @@ pub fn run() {
             check_web_watch,
             upsert_form_profile,
             delete_form_profile,
+            probe_local_ai,
+            get_rag_status,
+            index_rag_documents,
+            search_rag_documents,
+            clear_rag_index,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

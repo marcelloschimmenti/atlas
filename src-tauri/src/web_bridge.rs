@@ -1343,6 +1343,37 @@ async fn handle_rpc(
             )?
         }
 
+        // --- AI Locale & RAG Documenti (Fase 15) ---
+        "probe_local_ai" => {
+            let url = arg_opt_str(&params, &["url"]);
+            to_val(core.probe_local_ai(url.as_deref()).await)?
+        }
+        "get_rag_status" => to_val(
+            core.get_rag_status()
+                .map_err(|e| RpcError::internal(e.to_string()))?,
+        )?,
+        "index_rag_documents" => {
+            let force = arg_bool(&params, &["force"]).unwrap_or(false);
+            to_val(
+                core.index_rag_documents(force)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "search_rag_documents" => {
+            let query = arg_str(&params, &["query"])?;
+            let limit = arg_usize(&params, &["limit"]);
+            to_val(
+                core.search_rag_documents(&query, limit)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "clear_rag_index" => to_val(
+            core.clear_rag_index()
+                .map_err(|e| RpcError::internal(e.to_string()))?,
+        )?,
+
         // --- Manutenzione Server & Stato Bridge ---
         "restart_app" => {
             if !is_loopback {

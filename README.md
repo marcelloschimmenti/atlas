@@ -13,7 +13,7 @@
 ## Funzionalità principali
 
 - **Interfaccia HUD Olografica & Finestra Borderless:** nucleo animato *Fluid Orbit 3C* su Canvas 2D reattivo agli stati (`idle`, `active`, `thinking`) e ai temi Scuro/Chiaro, barra superiore borderless Desktop trascinabile con controlli finestra integrati, System Tray con *Richiamo Rapido (Overlay)* e *Riavvia / Reset cache*, tema **Chiaro / Scuro / Auto (Alba & Tramonto Open-Meteo)**, 5 palette colore e 5 preset tipografici.
-- **AI Multi-Provider Live & Streaming SSE:** discovery dinamica senza liste statiche su **Google Gemini**, **Groq**, **OpenAI** e **Anthropic** (senza limiti CORS grazie al backend Rust), toggle **Rapido / Profondo**, ricerca web gratuita (DuckDuckGo + Wikipedia IT) con citazione delle fonti, chat full-screen con esportazione Markdown/PDF e sintesi vocale **Gemini TTS** con fallback di sistema.
+- **AI Multi-Provider Live, AI Locale Offline & Streaming SSE:** discovery dinamica senza liste statiche su **Google Gemini**, **Groq**, **OpenAI**, **Anthropic** e runtime **AI Locale (`Ollama` / `LM Studio`)** su `localhost:11434` con fallback offline automatico, toggle **Rapido / Profondo**, ricerca web gratuita (DuckDuckGo + Wikipedia IT) con citazione delle fonti, chat full-screen con esportazione Markdown/PDF e sintesi vocale **Gemini TTS** con fallback di sistema.
 - **Voce Live Hands-Free (`"Hey ATLAS"`):** attivazione vocale continua dal pulsante **Live** nell'HUD, dettatura microfono e comandi vocali diretti.
 - **Memoria Persistente, Vault Cifrato & Continuità E2EE:** database locale **SQLite WAL + indice FTS5** (`atlas.db`), **Vault AES-256-GCM** (`vault.enc` + Portachiavi OS su desktop), backup portatili `.atlasbak`, sincronizzazione cloud cifrata End-to-End 1-click su **Google Drive** e **Microsoft OneDrive** con scheduler automatico, handoff cross-device e tombstones.
 - **Google Workspace & Microsoft Graph:** lettura e operazioni assistite da conferma in chat per Google Calendar, Google Tasks, Gmail, Google Drive, Outlook Calendar, Microsoft To Do, Outlook Mail e OneDrive (inclusa estrazione `.docx`, `.pdf`, Docs/Sheets).
@@ -22,7 +22,7 @@
   - **Attività:** briefing giornaliero, scadenze e avvisi proattivi.
   - **Studio:** visione webcam/fotocamera/schermo (OCR, debug errori, tabelle), appunti intelligenti della clipboard e snippet riutilizzabili.
   - **Routine & Focus:** routine contestuali multi-step (orario / geofence GPS), timer **Focus** con pillola live nell'HUD e filtro notifiche (`Scudo Focus` + Digest).
-  - **Hub Conoscenza:** memoria semantica trasversale, trascrizione/sintesi riunioni e messaggistica **Telegram / WhatsApp** con conferma esplicita.
+  - **Hub Conoscenza:** memoria semantica trasversale, **RAG locale** incrementale su cartelle autorizzate (PDF, DOCX, Markdown, codice con SQLite FTS5 + embedding locali opzionali), trascrizione/sintesi riunioni e messaggistica **Telegram / WhatsApp** con conferma esplicita.
   - **Domotica:** integrazione **Home Assistant** e connettori LAN locali gratuiti (**Shelly**, **Philips Hue Bridge**, **WLED**, **Tasmota**, **Webhook HTTP**) con scene multi-step e guardrail su serrature/allarmi.
   - **Centro Ops:** manutenzione PC (file pesanti/duplicati con conferma), stato rete/VPN/processi, monitoraggio repository Git/script locali e automazione browser.
   - **Web Companion LAN:** bridge HTTP/SSE locale (`axum`) opzionalmente abilitabile in rete locale con accesso protetto da PIN/Token (`X-Atlas-Token`).

@@ -37,6 +37,7 @@ import type {
   ImageAnalysisResult,
   ImpostazioniComplete,
   LaunchAppResponse,
+  LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
   MaintenanceDeleteResult,
@@ -60,6 +61,9 @@ import type {
   ProactivePreferences,
   ProactiveState,
   ProviderStato,
+  RagIndexResult,
+  RagIndexStatus,
+  RagSearchResult,
   RoutineRule,
   RoutineRunResult,
   RoutinesFocusOverview,
@@ -94,7 +98,7 @@ import type {
 const STORAGE_KEY = "atlas_browser_preview_v1";
 
 const DEMO_PROVIDER_MODELS: Record<
-  "gemini" | "groq" | "openai" | "anthropic",
+  "gemini" | "groq" | "openai" | "anthropic" | "local",
   Array<{ id: string; label: string }>
 > = {
   gemini: [
@@ -113,6 +117,10 @@ const DEMO_PROVIDER_MODELS: Record<
     { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
     { id: "claude-3-5-haiku-latest", label: "Claude 3.5 Haiku" },
   ],
+  local: [
+    { id: "llama3.2:latest", label: "Llama 3.2 (Ollama Locale)" },
+    { id: "qwen2.5:14b", label: "Qwen 2.5 14B (Ollama Locale)" },
+  ],
 };
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -120,6 +128,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   groq: "Groq",
   openai: "OpenAI",
   anthropic: "Anthropic",
+  local: "AI Locale (Ollama / LM Studio)",
 };
 
 const DEMO_VOICES = [
@@ -213,6 +222,9 @@ function createDefaultState(): PreviewStoreState {
       groq_api_key: "",
       openai_api_key: "",
       anthropic_api_key: "",
+      local_ai_enabled: false,
+      local_ai_url: "http://localhost:11434",
+      rag_auto_inject: true,
       nome_utente: "Marco",
       citta_default: "Roma",
       meteo: {
@@ -504,13 +516,14 @@ function persistState(state: PreviewStoreState): void {
 /** Costruisce il catalogo modelli demo basato sulle chiavi configurate. */
 function buildCatalog(settings: ImpostazioniComplete): {
   catalog: CatalogoModelliAi;
-  providers: { gemini: boolean; groq: boolean; openai: boolean; anthropic: boolean };
+  providers: { gemini: boolean; groq: boolean; openai: boolean; anthropic: boolean; local: boolean };
 } {
   const providers = {
     gemini: Boolean((settings.gemini_api_key || "").trim()),
     groq: Boolean((settings.groq_api_key || "").trim()),
     openai: Boolean((settings.openai_api_key || "").trim()),
     anthropic: Boolean((settings.anthropic_api_key || "").trim()),
+    local: Boolean(settings.local_ai_enabled && (settings.local_ai_url || "").trim()),
   };
 
   const models: ModelloAi[] = [];
@@ -626,6 +639,7 @@ export class BrowserPreviewTransport implements AtlasTransport {
       "groq_api_key",
       "openai_api_key",
       "anthropic_api_key",
+      "local_ai_url",
       "nome_utente",
       "citta_default",
       "hotkey_combo",
@@ -638,6 +652,8 @@ export class BrowserPreviewTransport implements AtlasTransport {
     if (typeof patch.voce_attiva === "boolean") s.voce_attiva = patch.voce_attiva;
     if (typeof patch.ragionamento_rapido === "boolean") s.ragionamento_rapido = patch.ragionamento_rapido;
     if (typeof patch.hotkey_attiva === "boolean") s.hotkey_attiva = patch.hotkey_attiva;
+    if (typeof patch.local_ai_enabled === "boolean") s.local_ai_enabled = patch.local_ai_enabled;
+    if (typeof patch.rag_auto_inject === "boolean") s.rag_auto_inject = patch.rag_auto_inject;
     if (patch.meteo && typeof patch.meteo === "object") {
       s.meteo = { ...s.meteo, ...(patch.meteo as Partial<ImpostazioniComplete["meteo"]>) };
     }
@@ -2046,5 +2062,112 @@ export class BrowserPreviewTransport implements AtlasTransport {
 
   isDesktopNative(): boolean {
     return false;
+  }
+
+  // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
+
+  async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
+    const state = loadState();
+    const endpoint = (url || state.settings.local_ai_url || "http://localhost:11434").trim();
+    return {
+      ok: true,
+      endpoint,
+      backend_kind: "ollama_preview",
+      models: DEMO_PROVIDER_MODELS.local.map((m) => ({
+        uid: `local::${m.id}`,
+        provider: "local",
+        provider_label: PROVIDER_LABELS.local,
+        id: m.id,
+        label: `${m.label} (Demo)`,
+      })),
+      embedding_models: ["nomic-embed-text:latest"],
+      message: `Anteprima browser connessa a ${endpoint} (2 modelli chat + 1 embedding demo).`,
+    };
+  }
+
+  async getRagStatus(): Promise<RagIndexStatus> {
+    const state = loadState();
+    return {
+      total_docs: 2,
+      total_chunks: 6,
+      total_vectors: state.settings.local_ai_enabled ? 6 : 0,
+      allowed_dirs: state.allowedDirs,
+      auto_inject: state.settings.rag_auto_inject !== false,
+      embedding_model: state.settings.local_ai_enabled ? "nomic-embed-text:latest" : null,
+      docs: [
+        {
+          path: "~/Documenti/Architettura_ATLAS.md",
+          name: "Architettura_ATLAS.md",
+          ext: "md",
+          size_bytes: 4820,
+          chunk_count: 3,
+          page_count: 1,
+          indexed_at: state.lastSavedAt,
+        },
+        {
+          path: "~/Documenti/Note_Operative.pdf",
+          name: "Note_Operative.pdf",
+          ext: "pdf",
+          size_bytes: 19450,
+          chunk_count: 3,
+          page_count: 3,
+          indexed_at: state.lastSavedAt,
+        },
+      ],
+    };
+  }
+
+  async indexRagDocuments(): Promise<RagIndexResult> {
+    const state = loadState();
+    const usedEmb = Boolean(state.settings.local_ai_enabled);
+    return {
+      ok: true,
+      indexed_docs: 2,
+      skipped_docs: 0,
+      removed_docs: 0,
+      total_chunks: 6,
+      used_embeddings: usedEmb,
+      embedding_model: usedEmb ? "nomic-embed-text:latest" : null,
+      message: "Indicizzazione RAG anteprima completata: 2 documenti, 6 chunk.",
+    };
+  }
+
+  async searchRagDocuments(query: string): Promise<RagSearchResult> {
+    const q = query.trim();
+    const state = loadState();
+    return {
+      ok: true,
+      query: q,
+      hits: q
+        ? [
+            {
+              doc_path: "~/Documenti/Architettura_ATLAS.md",
+              doc_name: "Architettura_ATLAS.md",
+              page_label: "Sezione 1",
+              chunk_index: 0,
+              score: 0.91,
+              match_kind: state.settings.local_ai_enabled ? "hybrid" : "fts5_tf",
+              snippet: `Estratto demo pertinente per "${q}" dai documenti locali indicizzati...`,
+              content: `Contenuto completo estratto per la ricerca "${q}" da Architettura_ATLAS.md.`,
+            },
+          ]
+        : [],
+      total_indexed_docs: 2,
+      used_vectors: Boolean(state.settings.local_ai_enabled),
+      message: q ? "Trovato 1 frammento pertinente (anteprima)." : "Inserisci una query di ricerca.",
+    };
+  }
+
+  async clearRagIndex(): Promise<RagIndexStatus> {
+    const state = loadState();
+    return {
+      total_docs: 0,
+      total_chunks: 0,
+      total_vectors: 0,
+      allowed_dirs: state.allowedDirs,
+      auto_inject: state.settings.rag_auto_inject !== false,
+      embedding_model: null,
+      docs: [],
+    };
   }
 }

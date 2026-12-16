@@ -37,6 +37,7 @@ import type {
   ImageAnalysisResult,
   ImpostazioniComplete,
   LaunchAppResponse,
+  LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
   MaintenanceDeleteResult,
@@ -56,6 +57,9 @@ import type {
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  RagIndexResult,
+  RagIndexStatus,
+  RagSearchResult,
   RoutineRule,
   RoutineRunResult,
   RoutinesFocusOverview,
@@ -921,5 +925,27 @@ export class HttpTransport implements AtlasTransport {
 
   async shutdownServer(): Promise<void> {
     // Disabilitato dal client browser per evitare chiusure accidentali dell'host desktop.
+  }
+
+  // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
+
+  async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
+    return this.rpc("probe_local_ai", { url: url ?? null });
+  }
+
+  async getRagStatus(): Promise<RagIndexStatus> {
+    return this.rpc("get_rag_status");
+  }
+
+  async indexRagDocuments(force = false): Promise<RagIndexResult> {
+    return this.rpc("index_rag_documents", { force });
+  }
+
+  async searchRagDocuments(query: string, limit?: number): Promise<RagSearchResult> {
+    return this.rpc("search_rag_documents", { query, limit: limit ?? null });
+  }
+
+  async clearRagIndex(): Promise<RagIndexStatus> {
+    return this.rpc("clear_rag_index");
   }
 }

@@ -12,6 +12,7 @@ use thiserror::Error;
 // ============================================================================
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-4-hydrogen";
+pub const DEFAULT_LOCAL_AI_URL: &str = "http://localhost:11434";
 pub const DEFAULT_CITTA_METEO: &str = "Palermo";
 pub const DEFAULT_VOCE_ATLAS: &str = "Kore";
 pub const DEFAULT_HOTKEY_COMBO: &str = "CommandOrControl+Shift+Space";
@@ -144,6 +145,9 @@ pub struct Impostazioni {
     pub groq_api_key: String,
     pub openai_api_key: String,
     pub anthropic_api_key: String,
+    pub local_ai_enabled: bool,
+    pub local_ai_url: String,
+    pub rag_auto_inject: bool,
     pub nome_utente: String,
     pub citta_default: String,
     pub meteo: MeteoSetting,
@@ -168,6 +172,9 @@ impl Default for Impostazioni {
             groq_api_key: String::new(),
             openai_api_key: String::new(),
             anthropic_api_key: String::new(),
+            local_ai_enabled: false,
+            local_ai_url: DEFAULT_LOCAL_AI_URL.to_string(),
+            rag_auto_inject: true,
             nome_utente: String::new(),
             citta_default: DEFAULT_CITTA_METEO.to_string(),
             meteo: MeteoSetting::default(),
@@ -266,12 +273,14 @@ pub struct StreamEvent {
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ProvidersFlag {
     pub gemini: bool,
     pub groq: bool,
     pub openai: bool,
     pub anthropic: bool,
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1766,4 +1775,93 @@ pub struct AutomationOverview {
     pub web_watches: Vec<WebPageWatch>,
     #[serde(default)]
     pub form_profiles: Vec<FormAutofillProfile>,
+}
+
+// ============================================================================
+// 10. Tipi AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+// ============================================================================
+
+/// Esito della verifica connettività verso un runtime AI locale (`Ollama` / `LM Studio`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalAiProbeResult {
+    pub ok: bool,
+    pub endpoint: String,
+    pub backend_kind: String,
+    #[serde(default)]
+    pub models: Vec<ModelloAi>,
+    #[serde(default)]
+    pub embedding_models: Vec<String>,
+    pub message: String,
+}
+
+/// Metadati di un documento locale indicizzato nella base RAG SQLite.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RagDocumentInfo {
+    pub path: String,
+    pub name: String,
+    pub ext: String,
+    pub size_bytes: u64,
+    pub chunk_count: usize,
+    pub page_count: usize,
+    pub indexed_at: String,
+}
+
+/// Frammento estratto da una ricerca ibrida locale sui documenti indicizzati.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RagChunkHit {
+    pub doc_path: String,
+    pub doc_name: String,
+    pub page_label: String,
+    pub chunk_index: usize,
+    pub score: f64,
+    pub match_kind: String,
+    pub snippet: String,
+    pub content: String,
+}
+
+/// Stato corrente dell'indice RAG locale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RagIndexStatus {
+    pub total_docs: usize,
+    pub total_chunks: usize,
+    pub total_vectors: usize,
+    #[serde(default)]
+    pub allowed_dirs: Vec<String>,
+    pub auto_inject: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
+    #[serde(default)]
+    pub docs: Vec<RagDocumentInfo>,
+}
+
+/// Esito dell'operazione di indicizzazione incrementale delle cartelle autorizzate.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RagIndexResult {
+    pub ok: bool,
+    pub indexed_docs: usize,
+    pub skipped_docs: usize,
+    pub removed_docs: usize,
+    pub total_chunks: usize,
+    pub used_embeddings: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
+    pub message: String,
+}
+
+/// Risultato di una query di ricerca locale sui chunk RAG indicizzati.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RagSearchResult {
+    pub ok: bool,
+    pub query: String,
+    #[serde(default)]
+    pub hits: Vec<RagChunkHit>,
+    pub total_indexed_docs: usize,
+    pub used_vectors: bool,
+    pub message: String,
 }

@@ -6,9 +6,10 @@
 
 use crate::cloud_sync::CloudSyncService;
 use crate::device_control::{parse_pending_device_action, DeviceControlService};
-use crate::models::ModelliService;
+use crate::models::{discover_local_models, normalize_local_api_base, ModelliService};
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
+use crate::rag::RagService;
 use crate::smarthome::{parse_pending_smarthome_action, SmartHomeService};
 use crate::storage::{
     chiave_valida, format_date_time_now, normalize_voice_id, stile_voce_gemini, MemoriaStore,
@@ -235,6 +236,7 @@ fn build_system_instruction(
     habits_block: &str,
     allowed_dirs: &[String],
     smarthome_block: &str,
+    rag_block: &str,
 ) -> String {
     let nome_utente = mem.impostazioni.nome_utente.trim();
     let ora_attuale = format_date_time_now();
@@ -306,6 +308,11 @@ fn build_system_instruction(
     } else {
         format!("{}\n\n", smarthome_block.trim())
     };
+    let sezione_rag = if rag_block.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", rag_block.trim())
+    };
     let cartelle_autorizzate = if allowed_dirs.is_empty() {
         "Nessuna cartella locale autorizzata.".to_string()
     } else {
@@ -326,6 +333,7 @@ Cartelle locali autorizzate per file/documenti: {cartelle_autorizzate}\n\n\
 POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n\
 INTEGRAZIONI WORKSPACE:\n{stato_workspace}\n\n\
 {sezione_domotica}\
+{sezione_rag}\
 {sezione_abitudini}\
 MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n{fatti_testo}\n\n\
 REGOLE DI RAGIONAMENTO:\n\
@@ -345,6 +353,7 @@ REGOLE DI RAGIONAMENTO:\n\
   [AZIONE:SCREENSHOT] (oppure [AZIONE:SCREENSHOT:analizza ...] se l'utente chiede di descrivere o analizzare lo schermo)\n\
   [AZIONE:FILE_CERCA:testo_o_nome] (cerca solo nelle cartelle locali autorizzate)\n\
   [AZIONE:FILE_LEGGI:percorso_completo_file] (legge e riassume un file di testo autorizzato)\n\
+  [AZIONE:RAG_CERCA:query] (cerca nei documenti locali PDF/DOCX/MD indicizzati nel motore RAG con citazione pagina)\n\
 - Azioni locali con CONFERMA ESPLICITA obbligatoria in chat (usare SOLO se richieste dall'utente):\n\
   [AZIONE:SISTEMA_BLOCCA]\n\
   [AZIONE:SISTEMA_SOSPENDI]\n\
@@ -582,6 +591,7 @@ impl AiService {
         cloud: &CloudSyncService,
         workspace: &WorkspaceService,
         smarthome: &SmartHomeService,
+        rag: &RagService,
         notifiche: &Arc<RegistroNotifiche>,
     ) -> Option<String> {
         let mut parts = tag_azione.splitn(2, ':');
@@ -991,6 +1001,25 @@ impl AiService {
                     Err(e) => Some(e.to_string()),
                 }
             }
+            "RAG_CERCA" if !arg.is_empty() => {
+                match rag.search(store, &store.impostazioni(), arg, 5).await {
+                    Ok(res) if !res.hits.is_empty() => {
+                        let rows: Vec<String> = res
+                            .hits
+                            .iter()
+                            .map(|h| {
+                                format!(
+                                    "• {} ({}, ril. {:.2}): {}",
+                                    h.doc_name, h.page_label, h.score, h.snippet
+                                )
+                            })
+                            .collect();
+                        Some(format!("Documenti locali RAG per '{arg}':\n{}", rows.join("\n")))
+                    }
+                    Ok(res) => Some(res.message),
+                    Err(e) => Some(e.to_string()),
+                }
+            }
             _ => None,
         }
     }
@@ -1131,10 +1160,11 @@ impl AiService {
         }
 
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-        let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(api_key)
+        let mut req = self.client.post(&url);
+        if !api_key.trim().is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        let resp = req
             .json(&json!({
                 "model": model,
                 "messages": messages,
@@ -1289,6 +1319,22 @@ impl AiService {
                 }
             }
         }
+        if provider != "local" && imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty() {
+            if let Ok((local_models, _, _)) = discover_local_models(&self.client, &imp.local_ai_url).await {
+                if let Some(first_local) = local_models.first() {
+                    tentativi.push(("local".to_string(), first_local.id.clone()));
+                }
+            }
+        }
+
+        let local_v1_base = {
+            let base = normalize_local_api_base(&imp.local_ai_url);
+            if base.ends_with("/v1") {
+                base
+            } else {
+                format!("{base}/v1")
+            }
+        };
 
         let mut ultimo_errore = "Nessun provider AI disponibile".to_string();
         for (prov, mod_id) in tentativi {
@@ -1329,6 +1375,17 @@ impl AiService {
                 "anthropic" if chiave_valida(&imp.anthropic_api_key) => {
                     self.stream_anthropic(
                         imp.anthropic_api_key.trim(),
+                        &mod_id,
+                        system_instruction,
+                        turns,
+                        &mut on_chunk,
+                    )
+                    .await
+                }
+                "local" if imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty() => {
+                    self.stream_openai_compatible(
+                        &local_v1_base,
+                        "",
                         &mod_id,
                         system_instruction,
                         turns,
@@ -1574,16 +1631,17 @@ impl AiService {
         cloud: &CloudSyncService,
         workspace: &WorkspaceService,
         smarthome: &SmartHomeService,
+        rag: &RagService,
         notifiche: &Arc<RegistroNotifiche>,
         messaggio_utente: &str,
         weather_context: Option<WeatherData>,
         mut emit: impl FnMut(StreamEvent) + Send,
     ) {
-        if !store.has_any_provider_key() {
+        if !store.has_any_ai_backend() {
             emit(StreamEvent {
                 event_type: "done".to_string(),
                 text: None,
-                risposta: Some("Non risulta configurata nessuna API Key. Apri il menu ☰ → Chiavi per inserire e salvare la tua chiave Google Gemini (o di un altro provider).".to_string()),
+                risposta: Some("Non risulta configurata nessuna API Key o AI Locale. Apri Widget → Sistema → Chiavi per inserire una chiave o abilitare Ollama/LM Studio locale.".to_string()),
                 fonti: Some(Vec::new()),
                 azione: None,
                 pending_action: None,
@@ -1601,6 +1659,9 @@ impl AiService {
         let allowed_dirs = device_control.get_allowed_dirs(store);
         let smarthome_state = smarthome.get_state(store).await;
         let smarthome_block = smarthome.build_prompt_block(&smarthome_state);
+        let rag_block = rag
+            .build_prompt_context(store, &mem.impostazioni, messaggio_utente, 4)
+            .await;
         let system_instruction = build_system_instruction(
             &mem,
             weather_context.as_ref(),
@@ -1610,6 +1671,7 @@ impl AiService {
             &habits_block,
             &allowed_dirs,
             &smarthome_block,
+            &rag_block,
         );
         let mut turns: Vec<TurnoAi> = mem
             .conversazione
@@ -1828,6 +1890,7 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
                     cloud,
                     workspace,
                     smarthome,
+                    rag,
                     notifiche,
                 )
                 .await
@@ -2045,6 +2108,7 @@ mod tests {
             "- Temi ricorrenti dell'utente: Programmazione & Tech.",
             &[],
             "",
+            "",
         );
         assert!(prompt.contains("Giulia"));
         assert!(prompt.contains("Preferisce risposte concise"));
@@ -2097,7 +2161,7 @@ mod tests {
             ..Default::default()
         };
 
-        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "", &[], "");
+        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "", &[], "", "");
         assert!(prompt.contains("Pixel 9"));
         assert!(prompt.contains("WhatsApp"));
         assert!(prompt.contains("dispositivo mobile"));

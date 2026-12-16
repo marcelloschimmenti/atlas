@@ -14,17 +14,20 @@ import { getTransport } from "../../core/transport";
 import type {
   MeetingRecord,
   MessagingState,
+  RagIndexResult,
+  RagIndexStatus,
+  RagSearchResult,
   SemanticQueryResult,
   SendMessageResult,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
-import { IconMessageSquare, IconMic, IconNotes, IconRefresh, IconSparkles } from "../icons";
+import { IconDatabase, IconMessageSquare, IconMic, IconNotes, IconRefresh, IconSparkles } from "../icons";
 
 // ============================================================================
 // 1. Tipi Interni & Costanti UI
 // ============================================================================
 
-type KnowledgeTab = "semantic" | "meetings" | "messaging";
+type KnowledgeTab = "semantic" | "rag" | "meetings" | "messaging";
 
 interface SpeechRecLike {
   continuous: boolean;
@@ -41,6 +44,7 @@ const SOURCE_LABELS: Record<string, string> = {
   note: "Appunto",
   chat: "Chat",
   local_file: "File Locale",
+  rag_doc: "Documento RAG",
   email: "Email",
   meeting: "Riunione",
 };
@@ -65,6 +69,13 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [semUseAi, setSemUseAi] = useState(true);
   const [semBusy, setSemBusy] = useState(false);
   const [semResult, setSemResult] = useState<SemanticQueryResult | null>(null);
+
+  // --- Stato RAG Documenti Locali ---
+  const [ragStatus, setRagStatus] = useState<RagIndexStatus | null>(null);
+  const [ragQuery, setRagQuery] = useState("");
+  const [ragSearch, setRagSearch] = useState<RagSearchResult | null>(null);
+  const [ragIndexMsg, setRagIndexMsg] = useState("");
+  const [ragBusy, setRagBusy] = useState(false);
 
   // --- Stato Riunioni & Note Vocali ---
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
@@ -131,14 +142,23 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  const loadRagStatus = useCallback(async () => {
+    try {
+      setRagStatus(await getTransport().getRagStatus());
+    } catch {
+      // Ignora su trasporto non pronto
+    }
+  }, []);
+
   useEffect(() => {
     if (isOpen) {
+      void loadRagStatus();
       void loadMeetings();
       void loadMessaging();
     } else {
       stopRecording();
     }
-  }, [isOpen, loadMeetings, loadMessaging, stopRecording]);
+  }, [isOpen, loadRagStatus, loadMeetings, loadMessaging, stopRecording]);
 
   useEffect(() => () => stopRecording(), [stopRecording]);
 
@@ -161,6 +181,71 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       });
     } finally {
       setSemBusy(false);
+    }
+  };
+
+  // --- Azioni RAG Documenti ---
+  const handleRagIndex = async (force: boolean) => {
+    setRagBusy(true);
+    setRagIndexMsg(force ? "Re-indicizzazione completa in corso..." : "Indicizzazione incrementale cartelle autorizzate...");
+    try {
+      const res: RagIndexResult = await getTransport().indexRagDocuments(force);
+      setRagIndexMsg(res.message);
+      await loadRagStatus();
+    } catch (err) {
+      setRagIndexMsg(err instanceof Error ? err.message : "Errore indicizzazione documenti.");
+    } finally {
+      setRagBusy(false);
+    }
+  };
+
+  const handleRagSearch = async () => {
+    if (!ragQuery.trim()) return;
+    setRagBusy(true);
+    try {
+      setRagSearch(await getTransport().searchRagDocuments(ragQuery, 8));
+    } catch (err) {
+      setRagSearch({
+        ok: false,
+        query: ragQuery,
+        hits: [],
+        total_indexed_docs: ragStatus?.total_docs ?? 0,
+        used_vectors: false,
+        message: err instanceof Error ? err.message : "Errore ricerca documenti RAG.",
+      });
+    } finally {
+      setRagBusy(false);
+    }
+  };
+
+  const handleRagClear = async () => {
+    setRagBusy(true);
+    try {
+      const next = await getTransport().clearRagIndex();
+      setRagStatus(next);
+      setRagSearch(null);
+      setRagIndexMsg("Indice RAG svuotato.");
+    } catch (err) {
+      setRagIndexMsg(err instanceof Error ? err.message : "Errore pulizia indice RAG.");
+    } finally {
+      setRagBusy(false);
+    }
+  };
+
+  const handleRagAutoInjectToggle = async (enabled: boolean) => {
+    setRagBusy(true);
+    try {
+      await getTransport().saveSettings({ rag_auto_inject: enabled });
+      await loadRagStatus();
+      setRagIndexMsg(
+        enabled
+          ? "Iniezione automatica dei contesti RAG attivata per la chat."
+          : "Iniezione automatica disattivata (resta attivo il comando manuale).",
+      );
+    } catch (err) {
+      setRagIndexMsg(err instanceof Error ? err.message : "Errore aggiornamento preferenza RAG.");
+    } finally {
+      setRagBusy(false);
     }
   };
 
@@ -375,6 +460,16 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         <button
           type="button"
           role="tab"
+          aria-selected={activeTab === "rag"}
+          className={`studio-tab-btn${activeTab === "rag" ? " active" : ""}`}
+          onClick={() => setActiveTab("rag")}
+        >
+          <IconDatabase />
+          <span>RAG Documenti</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeTab === "meetings"}
           className={`studio-tab-btn${activeTab === "meetings" ? " active" : ""}`}
           onClick={() => setActiveTab("meetings")}
@@ -485,6 +580,137 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 ))}
               </div>
             </>
+          )}
+        </div>
+      )}
+
+      {activeTab === "rag" && (
+        <div className="studio-pane">
+          <div className="studio-editor-card">
+            <div className="studio-result-head">
+              <strong>
+                Indice Locale: {ragStatus?.total_docs ?? 0} documenti · {ragStatus?.total_chunks ?? 0} frammenti ·{" "}
+                {ragStatus?.total_vectors ?? 0} vettori
+              </strong>
+              <span className="routine-trigger-badge">
+                {ragStatus?.embedding_model || "FTS5 + TF Locale"}
+              </span>
+            </div>
+            <div className="routine-card-meta">
+              Cartelle autorizzate:{" "}
+              {ragStatus?.allowed_dirs?.length
+                ? ragStatus.allowed_dirs.join(" · ")
+                : "Nessuna configurata (usa Workspace / File per autorizzarle)"}
+            </div>
+            <div className="studio-inline-row">
+              <button
+                type="button"
+                className="small-btn primary"
+                disabled={ragBusy}
+                onClick={() => void handleRagIndex(false)}
+              >
+                <IconRefresh />
+                <span>Indicizza Cartelle</span>
+              </button>
+              <button
+                type="button"
+                className="small-btn"
+                disabled={ragBusy}
+                onClick={() => void handleRagIndex(true)}
+              >
+                <span>Re-indicizza Tutto</span>
+              </button>
+              <button
+                type="button"
+                className="small-btn"
+                disabled={ragBusy || (ragStatus?.total_docs ?? 0) === 0}
+                onClick={() => void handleRagClear()}
+              >
+                <span>Svuota Indice</span>
+              </button>
+            </div>
+            <label className="studio-check-label">
+              <input
+                type="checkbox"
+                checked={ragStatus?.auto_inject ?? true}
+                disabled={ragBusy}
+                onChange={(e) => void handleRagAutoInjectToggle(e.target.checked)}
+              />
+              <span>Inietta automaticamente i frammenti RAG pertinenti nelle risposte chat</span>
+            </label>
+          </div>
+
+          {ragIndexMsg && <div className="studio-status-line">{ragIndexMsg}</div>}
+
+          <div className="studio-inline-row">
+            <input
+              type="text"
+              className="studio-input"
+              placeholder="Cerca concetti, clausole o parole chiave nei PDF, DOCX, Markdown e codice..."
+              value={ragQuery}
+              onChange={(e) => setRagQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleRagSearch();
+              }}
+            />
+            <button
+              type="button"
+              className="small-btn primary"
+              disabled={ragBusy || !ragQuery.trim()}
+              onClick={() => void handleRagSearch()}
+            >
+              <IconSparkles />
+              <span>Cerca RAG</span>
+            </button>
+          </div>
+
+          {ragSearch && (
+            <>
+              <div className="studio-status-line">{ragSearch.message}</div>
+              <div className="knowledge-hits-list">
+                {ragSearch.hits.map((hit) => (
+                  <div key={`${hit.doc_path}-${hit.chunk_index}`} className="knowledge-hit-card">
+                    <div className="routine-card-head">
+                      <span className="knowledge-src-badge src-rag_doc">{hit.page_label || "Chunk"}</span>
+                      <strong>{hit.doc_name}</strong>
+                      <span className="routine-trigger-badge">
+                        {hit.match_kind} · {Math.round(hit.score * 100)}%
+                      </span>
+                    </div>
+                    <div className="routine-card-desc">{hit.snippet}</div>
+                    <div className="knowledge-action-row">
+                      <span className="routine-card-meta">{hit.doc_path}</span>
+                      <button
+                        type="button"
+                        className="small-btn"
+                        onClick={() => {
+                          askAtlasPrompt(
+                            `Analizza questo estratto da "${hit.doc_name}" (${hit.page_label}):\n\n${hit.content}`,
+                          );
+                          onClose();
+                        }}
+                      >
+                        Chiedi ad ATLAS
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {ragStatus && ragStatus.docs.length > 0 && (
+            <div className="knowledge-sublist">
+              <div className="studio-status-line">Documenti indicizzati ({ragStatus.docs.length})</div>
+              {ragStatus.docs.slice(0, 25).map((doc) => (
+                <div key={doc.path} className="knowledge-action-row">
+                  <span>
+                    <strong>{doc.name}</strong> ({doc.ext.toUpperCase()} · {doc.page_count} pag. · {doc.chunk_count} chunk)
+                  </span>
+                  <span className="routine-card-meta">{Math.max(1, Math.round(doc.size_bytes / 1024))} KB</span>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}

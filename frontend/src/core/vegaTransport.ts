@@ -37,6 +37,7 @@ import type {
   ImageAnalysisResult,
   ImpostazioniComplete,
   LaunchAppResponse,
+  LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
   MaintenanceDeleteResult,
@@ -55,6 +56,9 @@ import type {
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  RagIndexResult,
+  RagIndexStatus,
+  RagSearchResult,
   RoutineRule,
   RoutineRunResult,
   RoutinesFocusOverview,
@@ -1083,5 +1087,58 @@ export class VegaTransport implements AtlasTransport {
 
   async shutdownServer(): Promise<void> {
     window.close();
+  }
+
+  // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
+
+  async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
+    return {
+      ok: false,
+      endpoint: (url || "http://localhost:11434").trim(),
+      backend_kind: "vega_unavailable",
+      models: [],
+      embedding_models: [],
+      message: "Endpoint AI locale configurato via LAN nelle impostazioni di sistema.",
+    };
+  }
+
+  async getRagStatus(): Promise<RagIndexStatus> {
+    return {
+      total_docs: 0,
+      total_chunks: 0,
+      total_vectors: 0,
+      allowed_dirs: [],
+      auto_inject: false,
+      embedding_model: null,
+      docs: [],
+    };
+  }
+
+  async indexRagDocuments(): Promise<RagIndexResult> {
+    return {
+      ok: false,
+      indexed_docs: 0,
+      skipped_docs: 0,
+      removed_docs: 0,
+      total_chunks: 0,
+      used_embeddings: false,
+      embedding_model: null,
+      message: "Indicizzazione documenti RAG locali non supportata su runtime TV.",
+    };
+  }
+
+  async searchRagDocuments(query: string): Promise<RagSearchResult> {
+    return {
+      ok: false,
+      query,
+      hits: [],
+      total_indexed_docs: 0,
+      used_vectors: false,
+      message: "Ricerca RAG locale non disponibile su runtime TV.",
+    };
+  }
+
+  async clearRagIndex(): Promise<RagIndexStatus> {
+    return this.getRagStatus();
   }
 }

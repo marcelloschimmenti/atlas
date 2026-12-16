@@ -386,6 +386,71 @@ impl KnowledgeCommsService {
             }
         }
 
+        // 4b) Chunk RAG indicizzati (PDF/DOCX/Markdown/Codice)
+        let rag_hits: Vec<(String, String, String, String, f64)> = store
+            .with_db(|conn| {
+                let mut rows_out = Vec::new();
+                let doc_count: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM rag_docs", [], |r| r.get(0))
+                    .unwrap_or(0);
+                if doc_count == 0 {
+                    return Ok(rows_out);
+                }
+                let fts_tokens: Vec<String> = q
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .map(str::trim)
+                    .filter(|s| s.chars().count() >= 2)
+                    .take(8)
+                    .map(|s| format!("\"{}\"*", s.replace('"', "")))
+                    .collect();
+                if !fts_tokens.is_empty() {
+                    let fts_q = fts_tokens.join(" OR ");
+                    if let Ok(mut stmt) = conn.prepare(
+                        "SELECT c.doc_path, d.name, c.page_label, c.content, d.indexed_at
+                         FROM rag_chunks_fts
+                         JOIN rag_chunks c ON c.id = CAST(rag_chunks_fts.chunk_id AS INTEGER)
+                         JOIN rag_docs d ON d.path = c.doc_path
+                         WHERE rag_chunks_fts MATCH ?1
+                         ORDER BY bm25(rag_chunks_fts) ASC
+                         LIMIT 6",
+                    ) {
+                        if let Ok(mapped) = stmt.query_map(rusqlite::params![&fts_q], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, String>(4)?,
+                            ))
+                        }) {
+                            for item in mapped.flatten() {
+                                let sc = compute_semantic_score(&tokens, q, &item.1, &item.3).max(40.0);
+                                rows_out.push((item.0, item.1, item.2, item.3, sc));
+                            }
+                        }
+                    }
+                }
+                Ok(rows_out)
+            })
+            .unwrap_or_default();
+        if !rag_hits.is_empty() {
+            sources_scanned.push(format!("Indice RAG ({})", rag_hits.len()));
+            for (doc_path, doc_name, page_label, content, score) in rag_hits {
+                let key_id = format!("{doc_path}#{page_label}");
+                if dedup.insert(("rag_doc".to_string(), key_id.clone())) {
+                    hits.push(SemanticMemoryHit {
+                        source_kind: "rag_doc".to_string(),
+                        id: key_id,
+                        title: format!("{doc_name} ({page_label})"),
+                        snippet: make_snippet(&content, 220),
+                        date: String::new(),
+                        score,
+                        origin_detail: doc_path,
+                    });
+                }
+            }
+        }
+
         // 5) Email recenti da Workspace (se passate)
         if !emails.is_empty() {
             sources_scanned.push(format!("Email Workspace ({})", emails.len()));

@@ -39,6 +39,7 @@ import type {
   ImageAnalysisResult,
   ImpostazioniComplete,
   LaunchAppResponse,
+  LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
   MaintenanceDeleteResult,
@@ -58,6 +59,9 @@ import type {
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  RagIndexResult,
+  RagIndexStatus,
+  RagSearchResult,
   RoutineRule,
   RoutineRunResult,
   RoutinesFocusOverview,
@@ -838,5 +842,27 @@ export class TauriTransport implements AtlasTransport {
       cb(String(evt.payload?.source || "tray"));
     });
     return unlisten;
+  }
+
+  // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
+
+  async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
+    return invoke("probe_local_ai", { url: url ?? null });
+  }
+
+  async getRagStatus(): Promise<RagIndexStatus> {
+    return invoke("get_rag_status");
+  }
+
+  async indexRagDocuments(force = false): Promise<RagIndexResult> {
+    return invoke("index_rag_documents", { force });
+  }
+
+  async searchRagDocuments(query: string, limit?: number): Promise<RagSearchResult> {
+    return invoke("search_rag_documents", { query, limit: limit ?? null });
+  }
+
+  async clearRagIndex(): Promise<RagIndexStatus> {
+    return invoke("clear_rag_index");
   }
 }

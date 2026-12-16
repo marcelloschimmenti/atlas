@@ -12,6 +12,7 @@ pub mod notifications;
 pub mod ops_automation;
 pub mod proactive;
 pub mod productivity;
+pub mod rag;
 pub mod routines;
 pub mod smarthome;
 pub mod storage;
@@ -30,6 +31,7 @@ use crate::notifications::RegistroNotifiche;
 use crate::ops_automation::OpsAutomationService;
 use crate::proactive::ProactiveService;
 use crate::productivity::{sanitize_image_base64, truncate_chars, ProductivityService};
+use crate::rag::RagService;
 use crate::routines::RoutinesFocusService;
 use crate::smarthome::SmartHomeService;
 use crate::storage::{
@@ -44,12 +46,13 @@ use crate::types::{
     DevWatchCheckResult, DevWatchTarget, DeviceContextOverride, DeviceControlResult,
     DeviceControlState, DeviceProfile, FattoMemoria, FocusSessionState, FormAutofillProfile,
     GoogleAuthStartResponse, HandoffActionResponse, ImageAnalysisResult, ImpostazioniComplete,
-    ImpostazioniRisolte, LaunchAppResponse, LocalFileReadResult, LocalFileSearchResult,
+    ImpostazioniRisolte, LaunchAppResponse, LocalAiProbeResult, LocalFileReadResult, LocalFileSearchResult,
     MaintenanceDeleteResult, MeetingExportResult, MeetingRecord, MemoriaPayload, MemorySearchResult,
     MessagingConfigPatch, MessagingContact, MessagingState, NetworkMonitorConfig,
     NetworkSecuritySnapshot, NewChatResponse, NotifichePayload, NotificationFilterConfig,
     OpenSavedChatResponse, PcMaintenanceReport, PendingAction, ProactiveEvaluateResponse,
-    ProactivePreferences, ProactiveState, ProvidersFlag, QuickAskResponse, RoutineRule,
+    ProactivePreferences, ProactiveState, ProvidersFlag, QuickAskResponse, RagIndexResult,
+    RagIndexStatus, RagSearchResult, RoutineRule,
     RoutineRunResult, RoutinesFocusOverview, SavedChatsResponse, ScreenshotResult,
     SelectVoiceResponse, SemanticQueryResult, SendMessageResult, SmartHomeCommandResult,
     SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState,
@@ -83,6 +86,8 @@ pub struct AtlasCore {
     knowledge_comms: KnowledgeCommsService,
     ops_automation: OpsAutomationService,
     smarthome: SmartHomeService,
+    rag: RagService,
+    http_client: reqwest::Client,
 }
 
 impl AtlasCore {
@@ -104,6 +109,8 @@ impl AtlasCore {
             smarthome: SmartHomeService::new(client.clone()),
             knowledge_comms: KnowledgeCommsService::new(client.clone()),
             ops_automation: OpsAutomationService::new(client.clone()),
+            rag: RagService::new(client.clone()),
+            http_client: client.clone(),
             workspace: WorkspaceService::new(client),
             proactive: ProactiveService::new(),
             productivity: ProductivityService::new(),
@@ -136,7 +143,8 @@ impl AtlasCore {
         let has_groq = chiave_valida(&imp.groq_api_key);
         let has_openai = chiave_valida(&imp.openai_api_key);
         let has_anthropic = chiave_valida(&imp.anthropic_api_key);
-        let has_api_key = has_gemini || has_groq || has_openai || has_anthropic;
+        let has_local = imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty();
+        let has_api_key = has_gemini || has_groq || has_openai || has_anthropic || has_local;
 
         let ai_uid = if !catalog.models.is_empty() {
             format!("{active_provider}::{active_model}")
@@ -170,6 +178,7 @@ impl AtlasCore {
                     groq: has_groq,
                     openai: has_openai,
                     anthropic: has_anthropic,
+                    local: has_local,
                 },
             },
         }
@@ -210,6 +219,7 @@ impl AtlasCore {
                 &self.cloud_sync,
                 &self.workspace,
                 &self.smarthome,
+                &self.rag,
                 &self.notifiche,
                 message,
                 weather_context,
@@ -1889,6 +1899,73 @@ impl AtlasCore {
     /** Elimina un profilo di autocompilazione moduli browser per ID. */
     pub fn delete_form_profile(&self, id: &str) -> AtlasResult<Vec<FormAutofillProfile>> {
         self.ops_automation.delete_form_profile(&self.store, id)
+    }
+
+    // ------------------------------------------------------------------------
+    // AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+    // ------------------------------------------------------------------------
+
+    /** Verifica la raggiungibilità di un server AI locale (Ollama / LM Studio) e ne elenca i modelli. */
+    pub async fn probe_local_ai(&self, raw_url: Option<&str>) -> LocalAiProbeResult {
+        let imp = self.store.impostazioni();
+        let target_raw = raw_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&imp.local_ai_url);
+        let endpoint = crate::models::normalize_local_api_base(target_raw);
+        match crate::models::discover_local_models(&self.http_client, &endpoint).await {
+            Ok((models, embedding_models, backend_kind)) => {
+                let count = models.len();
+                let emb_count = embedding_models.len();
+                LocalAiProbeResult {
+                    ok: true,
+                    endpoint,
+                    backend_kind: backend_kind.clone(),
+                    models,
+                    embedding_models,
+                    message: format!(
+                        "Connesso a {backend_kind}: {count} modelli chat e {emb_count} modelli embedding rilevati."
+                    ),
+                }
+            }
+            Err(err) => LocalAiProbeResult {
+                ok: false,
+                endpoint,
+                backend_kind: "offline".to_string(),
+                models: Vec::new(),
+                embedding_models: Vec::new(),
+                message: err,
+            },
+        }
+    }
+
+    /** Restituisce stato corrente e elenco documenti dell'indice RAG locale. */
+    pub fn get_rag_status(&self) -> AtlasResult<RagIndexStatus> {
+        self.rag.get_status(&self.store, &self.device_control)
+    }
+
+    /** Indicizza in modo incrementale i documenti locali nelle cartelle autorizzate. */
+    pub async fn index_rag_documents(&self, force: bool) -> AtlasResult<RagIndexResult> {
+        self.rag
+            .index_allowed_dirs(&self.store, &self.device_control, force)
+            .await
+    }
+
+    /** Esegue ricerca ibrida locale (FTS5 + vettori/TF) nei documenti indicizzati. */
+    pub async fn search_rag_documents(
+        &self,
+        query: &str,
+        limit: Option<usize>,
+    ) -> AtlasResult<RagSearchResult> {
+        let imp = self.store.impostazioni();
+        self.rag
+            .search(&self.store, &imp, query, limit.unwrap_or(6))
+            .await
+    }
+
+    /** Svuota l'indice RAG locale lasciando intatti i file su disco. */
+    pub fn clear_rag_index(&self) -> AtlasResult<RagIndexStatus> {
+        self.rag.clear_index(&self.store, &self.device_control)
     }
 }
 

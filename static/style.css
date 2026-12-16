@@ -3085,6 +3085,22 @@ body.mode-light .key-status-ico.invalid {
   color: #f87171;
 }
 
+.local-ai-card {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(0, 229, 255, 0.22);
+}
+
+.local-ai-toggle {
+  margin-bottom: 4px;
+}
+
+.local-ai-probe-meta {
+  font-size: 0.78rem;
+  opacity: 0.9;
+  margin-top: 3px;
+}
+
 body.mode-light .settings-hint.err {
   color: #dc2626;
 }
@@ -6931,6 +6947,11 @@ body.mode-light .hud-focus-pill {
 .knowledge-src-badge.src-local_file {
   background: rgba(16, 185, 129, 0.16);
   color: #34d399;
+}
+
+.knowledge-src-badge.src-rag_doc {
+  background: rgba(99, 102, 241, 0.18);
+  color: #818cf8;
 }
 
 .knowledge-sublist {

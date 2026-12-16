@@ -40,6 +40,7 @@ import type {
   LaunchAppResponse,
   LocalFileReadResult,
   LocalFileSearchResult,
+  LocalAiProbeResult,
   MaintenanceDeleteResult,
   MeetingExportResult,
   MeetingRecord,
@@ -57,6 +58,9 @@ import type {
   ProactiveEvaluateResponse,
   ProactivePreferences,
   ProactiveState,
+  RagIndexResult,
+  RagIndexStatus,
+  RagSearchResult,
   RoutineRule,
   RoutineRunResult,
   RoutinesFocusOverview,
@@ -317,6 +321,12 @@ export interface AtlasTransport {
   checkWebWatch(id: string): Promise<WebPageWatch>;
   upsertFormProfile(profile: FormAutofillProfile): Promise<FormAutofillProfile[]>;
   deleteFormProfile(id: string): Promise<FormAutofillProfile[]>;
+  // AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+  probeLocalAi(url?: string | null): Promise<LocalAiProbeResult>;
+  getRagStatus(): Promise<RagIndexStatus>;
+  indexRagDocuments(force?: boolean): Promise<RagIndexResult>;
+  searchRagDocuments(query: string, limit?: number): Promise<RagSearchResult>;
+  clearRagIndex(): Promise<RagIndexStatus>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   setWindowTheme?(light: boolean, bgHex?: string): Promise<boolean>;
   restartServer(): Promise<void>;

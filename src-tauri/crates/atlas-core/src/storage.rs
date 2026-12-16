@@ -370,6 +370,31 @@ fn open_connection(db_path: &Path) -> AtlasResult<Connection> {
             titolo,
             contenuto
         );
+        CREATE TABLE IF NOT EXISTS rag_docs (
+            path TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            ext TEXT NOT NULL,
+            modified_ns TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            chunk_count INTEGER NOT NULL,
+            page_count INTEGER NOT NULL,
+            indexed_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS rag_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_path TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            page_label TEXT NOT NULL,
+            content TEXT NOT NULL,
+            embedding_json TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc ON rag_chunks(doc_path);
+        CREATE VIRTUAL TABLE IF NOT EXISTS rag_chunks_fts USING fts5(
+            chunk_id UNINDEXED,
+            doc_name,
+            page_label,
+            content
+        );
         ",
     )
     .map_err(|e| AtlasError::Messaggio(format!("Errore inizializzazione schema SQLite: {e}")))?;
@@ -814,6 +839,22 @@ impl MemoriaStore {
         self.carica().impostazioni
     }
 
+    /** Verifica se è configurata almeno una chiave AI cloud oppure il provider AI locale. */
+    pub fn has_any_ai_backend(&self) -> bool {
+        let imp = self.impostazioni();
+        self.has_any_provider_key() || (imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty())
+    }
+
+    /** Esegue un'operazione transazionale sul database SQLite condiviso sotto lock. */
+    pub fn with_db<F, T>(&self, f: F) -> AtlasResult<T>
+    where
+        F: FnOnce(&mut Connection) -> AtlasResult<T>,
+    {
+        let _guard = self.db_lock.lock().expect("db_lock");
+        let mut conn = open_connection(&self.db_path)?;
+        f(&mut conn)
+    }
+
     pub fn has_any_provider_key(&self) -> bool {
         let imp = self.impostazioni();
         chiave_valida(&imp.gemini_api_key)
@@ -914,6 +955,22 @@ impl MemoriaStore {
             if let Some(v) = obj.get("anthropic_api_key").and_then(|v| v.as_str()) {
                 imp.anthropic_api_key = v.trim().to_string();
                 keys_changed = true;
+            }
+            if let Some(v) = obj.get("local_ai_enabled").and_then(|v| v.as_bool()) {
+                if imp.local_ai_enabled != v {
+                    imp.local_ai_enabled = v;
+                    keys_changed = true;
+                }
+            }
+            if let Some(v) = obj.get("local_ai_url").and_then(|v| v.as_str()) {
+                let clean = v.trim().trim_end_matches('/').to_string();
+                if imp.local_ai_url != clean {
+                    imp.local_ai_url = clean;
+                    keys_changed = true;
+                }
+            }
+            if let Some(v) = obj.get("rag_auto_inject").and_then(|v| v.as_bool()) {
+                imp.rag_auto_inject = v;
             }
             if let Some(v) = obj.get("nome_utente").and_then(|v| v.as_str()) {
                 imp.nome_utente = v.trim().to_string();

@@ -2026,7 +2026,7 @@ pub fn extract_text_from_word_xml(xml: &str) -> String {
         .join("\n")
 }
 
-fn extract_docx_text_from_bytes(bytes: &[u8]) -> Option<String> {
+pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Option<String> {
     let tmp_path = std::env::temp_dir().join(format!("atlas-docx-{}.docx", Uuid::new_v4()));
     if fs::write(&tmp_path, bytes).is_err() {
         return None;
