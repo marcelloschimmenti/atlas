@@ -2135,3 +2135,94 @@ pub struct HaRealtimeSyncResult {
     pub devices_count: usize,
     pub message: String,
 }
+
+// ============================================================================
+// 14. Tipi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+// ============================================================================
+
+/// Configurazione di un nodo peer sulla stessa rete LAN per **ATLAS Mesh**.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeshPeerConfig {
+    pub id: String,
+    pub name: String,
+    pub endpoint_url: String,
+    pub has_pin: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_status: Option<String>,
+}
+
+/// Input per registrare o aggiornare un peer P2P LAN.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeshPeerInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub endpoint_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairing_pin: Option<String>,
+}
+
+/// Stato locale di pairing ATLAS Mesh (PIN cifratura E2EE LAN, QR payload e lista peer).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeshPairingInfo {
+    pub pairing_pin: String,
+    pub qr_payload: String,
+    pub device_name: String,
+    #[serde(default)]
+    pub peers: Vec<MeshPeerConfig>,
+    pub last_sync_message: String,
+}
+
+/// Esito di una sincronizzazione bidirezionale P2P cifrata tra nodi ATLAS sulla LAN.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeshSyncResult {
+    pub ok: bool,
+    pub peer_id: String,
+    pub peer_name: String,
+    pub imported_facts: usize,
+    pub imported_chats: usize,
+    pub message: String,
+}
+
+/// Campo input dichiarativo di un plugin utente esterno da cartella locale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UserPluginField {
+    pub key: String,
+    pub label: String,
+    pub placeholder: String,
+    pub default_value: String,
+}
+
+/// Azione dichiarativa sicura eseguibile da un plugin utente esterno (senza `eval`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UserPluginAction {
+    pub label: String,
+    /// Tipo: `prompt` | `url`
+    pub kind: String,
+    pub template: String,
+}
+
+/// Manifest JSON sicuro di un plugin utente caricato dinamicamente da `<data_dir>/plugins/`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UserPluginManifest {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub icon_emoji: String,
+    pub version: String,
+    #[serde(default)]
+    pub fields: Vec<UserPluginField>,
+    #[serde(default)]
+    pub actions: Vec<UserPluginAction>,
+    #[serde(default)]
+    pub source_file: String,
+}

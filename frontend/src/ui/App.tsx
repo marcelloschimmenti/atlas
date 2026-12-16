@@ -16,6 +16,7 @@ import { AtlasPluginContext, type AtlasPluginDataContext } from "../core/atlasCo
 import { COLORI_HUD, DEFAULT_AI_UID, FONT_HUD } from "../core/constants";
 import { dispatchNativeNotification } from "../core/nativeNotifications";
 import { pluginRegistry } from "../core/pluginRegistry";
+import { createUserPluginComponent } from "./modals/UserPluginModal";
 import { getTransport } from "../core/transport";
 import { applyTvMode, detectTvEnvironment, getSavedTvMode, installTvNavigation } from "../core/tvNavigation";
 import {
@@ -342,14 +343,48 @@ export function App() {
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [quickOverlayOpen, setQuickOverlayOpen] = useState(false);
   const [quickOverlaySource, setQuickOverlaySource] = useState("");
+  const [externalPluginsRev, setExternalPluginsRev] = useState(0);
   const isDesktopNative = useMemo(() => Boolean(getTransport().isDesktopNative?.()), []);
+
+  const refreshExternalUserPlugins = useCallback(async () => {
+    try {
+      const manifests = await getTransport().listUserPlugins();
+      pluginRegistry.syncExternalPlugins(
+        manifests.map((m, i) => ({
+          id: `ext-${m.id}`,
+          title: m.title,
+          description: m.description || "Plugin utente dichiarativo",
+          slot: "modal",
+          order: 90 + i,
+          showInWidgetsMenu: true,
+          icon: <span aria-hidden="true">{m.icon_emoji || "🧩"}</span>,
+          render: createUserPluginComponent(m),
+        })),
+      );
+      setExternalPluginsRev((v) => v + 1);
+    } catch {
+      // Ignora su trasporto non pronto
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshExternalUserPlugins();
+    const onUpdated = () => {
+      void refreshExternalUserPlugins();
+    };
+    window.addEventListener("atlas:user-plugins-updated", onUpdated);
+    return () => window.removeEventListener("atlas:user-plugins-updated", onUpdated);
+  }, [refreshExternalUserPlugins]);
 
   const sidebarPlugins = useMemo(() => pluginRegistry.getBySlot("sidebar"), []);
   const menuPlugins = useMemo(
     () => pluginRegistry.getMenuPlugins().filter((p) => p.id !== "system"),
-    [],
+    [externalPluginsRev],
   );
-  const modalPlugins = useMemo(() => pluginRegistry.getBySlot("modal"), []);
+  const modalPlugins = useMemo(
+    () => pluginRegistry.getBySlot("modal"),
+    [externalPluginsRev],
+  );
   const anyModalOpen = Boolean(
     activePluginModal || themesOpen || voicesOpen || chatsOpen || settingsOpen || storageOpen || quickOverlayOpen,
   );

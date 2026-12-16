@@ -2285,6 +2285,86 @@ async fn sync_home_assistant_realtime(
 }
 
 // ============================================================================
+// 3.14 Comandi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+// ============================================================================
+
+#[tauri::command]
+fn get_mesh_info(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> atlas_core::types::MeshPairingInfo {
+    #[allow(unused_mut)]
+    let mut url = "http://127.0.0.1:47821".to_string();
+    #[cfg(desktop)]
+    if let Some(mgr) = app.try_state::<Arc<WebBridgeManager>>() {
+        let st = mgr.status();
+        url = st
+            .lan_urls
+            .first()
+            .cloned()
+            .unwrap_or(st.local_url);
+    }
+    let _ = &app;
+    state.core.get_mesh_info(&url)
+}
+
+#[tauri::command]
+fn regenerate_mesh_pin(state: State<'_, AppState>) -> atlas_core::types::MeshPairingInfo {
+    state.core.regenerate_mesh_pin()
+}
+
+#[tauri::command]
+fn upsert_mesh_peer(
+    state: State<'_, AppState>,
+    input: atlas_core::types::MeshPeerInput,
+) -> Result<Vec<atlas_core::types::MeshPeerConfig>, String> {
+    state.core.upsert_mesh_peer(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_mesh_peer(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::MeshPeerConfig>, String> {
+    state.core.delete_mesh_peer(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_mesh_peer(
+    state: State<'_, AppState>,
+    peer_id: String,
+) -> Result<atlas_core::types::MeshSyncResult, String> {
+    Ok(state.core.sync_mesh_peer(&peer_id).await)
+}
+
+#[tauri::command]
+fn list_user_plugins(state: State<'_, AppState>) -> Vec<atlas_core::types::UserPluginManifest> {
+    state.core.list_user_plugins()
+}
+
+#[tauri::command]
+fn save_user_plugin(
+    state: State<'_, AppState>,
+    manifest: atlas_core::types::UserPluginManifest,
+) -> Result<Vec<atlas_core::types::UserPluginManifest>, String> {
+    state
+        .core
+        .save_user_plugin(manifest)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_user_plugin(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::UserPluginManifest>, String> {
+    state
+        .core
+        .delete_user_plugin(&id)
+        .map_err(|e| e.to_string())
+}
+
+// ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
 
@@ -2510,6 +2590,14 @@ pub fn run() {
             publish_mqtt_message,
             discover_lan_devices,
             sync_home_assistant_realtime,
+            get_mesh_info,
+            regenerate_mesh_pin,
+            upsert_mesh_peer,
+            delete_mesh_peer,
+            sync_mesh_peer,
+            list_user_plugins,
+            save_user_plugin,
+            delete_user_plugin,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

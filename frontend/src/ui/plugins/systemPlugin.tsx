@@ -14,7 +14,9 @@ import type {
   DeviceControlState,
   LocalFileEntry,
   LocalFileReadResult,
+  MeshPairingInfo,
   ScreenshotResult,
+  UserPluginManifest,
   WebBridgeStatus,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
@@ -174,6 +176,19 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [showBridgePin, setShowBridgePin] = useState(false);
   const [bridgeFeedback, setBridgeFeedback] = useState("");
+  // Stato ATLAS Mesh (Sync P2P LAN) & Plugin Utente Esterni (Fase 19)
+  const [meshInfo, setMeshInfo] = useState<MeshPairingInfo | null>(null);
+  const [meshPeerName, setMeshPeerName] = useState("");
+  const [meshPeerUrl, setMeshPeerUrl] = useState("");
+  const [meshPeerPin, setMeshPeerPin] = useState("");
+  const [meshBusy, setMeshBusy] = useState(false);
+  const [meshFeedback, setMeshFeedback] = useState("");
+  const [userPlugins, setUserPlugins] = useState<UserPluginManifest[]>([]);
+  const [upTitle, setUpTitle] = useState("");
+  const [upDesc, setUpDesc] = useState("");
+  const [upFieldKey, setUpFieldKey] = useState("argomento");
+  const [upPromptTpl, setUpPromptTpl] = useState("Analizza in breve: {{argomento}}");
+  const [upFeedback, setUpFeedback] = useState("");
 
   const androidBridge =
     typeof window !== "undefined"
@@ -202,6 +217,12 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         const wb = await transport.getWebBridgeStatus();
         setBridgeStatus(wb);
       }
+      const [mi, ups] = await Promise.all([
+        transport.getMeshInfo(),
+        transport.listUserPlugins(),
+      ]);
+      setMeshInfo(mi);
+      setUserPlugins(ups);
     } catch { }
   }, []);
 
@@ -783,6 +804,233 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             )}
           </div>
         )}
+
+        <div className="device-profile-card">
+          <div className="device-profile-head">
+            <span className="storage-section-title">ATLAS MESH — SYNC P2P LAN CIFRATA</span>
+            {meshInfo && <span className="proactive-chip">PIN {meshInfo.pairing_pin}</span>}
+          </div>
+          <div className="storage-muted">
+            Sincronizzazione diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa Wi-Fi con AES-256-GCM e PIN condiviso (zero cloud).
+          </div>
+          {meshInfo && (
+            <div className="device-context-row">
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => void handleCopyText(meshInfo.qr_payload, "Stringa pairing QR Mesh")}
+              >
+                Copia QR Pairing URI
+              </button>
+              <button
+                type="button"
+                className="small-btn"
+                disabled={meshBusy}
+                onClick={async () => {
+                  setMeshBusy(true);
+                  try {
+                    setMeshInfo(await getTransport().regenerateMeshPin());
+                    setMeshFeedback("Nuovo PIN Mesh rigenerato.");
+                  } finally {
+                    setMeshBusy(false);
+                  }
+                }}
+              >
+                Rigenera PIN Mesh
+              </button>
+            </div>
+          )}
+          <div className="smarthome-form-row">
+            <input
+              type="text"
+              className="storage-input"
+              placeholder="Nome peer (es. Tablet Salotto)"
+              value={meshPeerName}
+              onChange={(e) => setMeshPeerName(e.target.value)}
+            />
+            <input
+              type="url"
+              className="storage-input"
+              placeholder="URL LAN peer (es. http://192.168.1.42:47821)"
+              value={meshPeerUrl}
+              onChange={(e) => setMeshPeerUrl(e.target.value)}
+            />
+            <input
+              type="text"
+              className="storage-input"
+              placeholder="PIN 6 cifre"
+              value={meshPeerPin}
+              onChange={(e) => setMeshPeerPin(e.target.value)}
+              style={{ maxWidth: 115 }}
+            />
+            <button
+              type="button"
+              className="small-btn primary-mini"
+              disabled={meshBusy || !meshPeerName.trim() || !meshPeerUrl.trim()}
+              onClick={async () => {
+                setMeshBusy(true);
+                try {
+                  const peers = await getTransport().upsertMeshPeer({
+                    id: null,
+                    name: meshPeerName.trim(),
+                    endpoint_url: meshPeerUrl.trim(),
+                    pairing_pin: meshPeerPin.trim() || null,
+                  });
+                  setMeshInfo((prev) => (prev ? { ...prev, peers } : prev));
+                  setMeshPeerName("");
+                  setMeshPeerUrl("");
+                  setMeshPeerPin("");
+                  setMeshFeedback("Peer Mesh salvato.");
+                } catch (err) {
+                  setMeshFeedback(err instanceof Error ? err.message : "Errore peer Mesh.");
+                } finally {
+                  setMeshBusy(false);
+                }
+              }}
+            >
+              Aggiungi Peer
+            </button>
+          </div>
+          {(meshInfo?.peers || []).map((peer) => (
+            <div key={peer.id} className="device-app-row">
+              <div className="device-app-info">
+                <span className="device-app-name">{peer.name}</span>
+                <span className="device-app-cat">
+                  {peer.endpoint_url}
+                  {peer.last_status ? ` · ${peer.last_status}` : ""}
+                </span>
+              </div>
+              <div className="proactive-actions-inline">
+                <button
+                  type="button"
+                  className="small-btn primary-mini"
+                  disabled={meshBusy}
+                  onClick={async () => {
+                    setMeshBusy(true);
+                    try {
+                      const res = await getTransport().syncMeshPeer(peer.id);
+                      setMeshFeedback(res.message);
+                      setMeshInfo(await getTransport().getMeshInfo());
+                    } finally {
+                      setMeshBusy(false);
+                    }
+                  }}
+                >
+                  Sync P2P
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  onClick={async () => {
+                    const peers = await getTransport().deleteMeshPeer(peer.id);
+                    setMeshInfo((prev) => (prev ? { ...prev, peers } : prev));
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          ))}
+          {(meshFeedback || meshInfo?.last_sync_message) && (
+            <div className="storage-muted">{meshFeedback || meshInfo?.last_sync_message}</div>
+          )}
+        </div>
+
+        <div className="device-profile-card">
+          <div className="device-profile-head">
+            <span className="storage-section-title">
+              PLUGIN UTENTE ESTERNI JSON ({userPlugins.length})
+            </span>
+          </div>
+          <div className="storage-muted">
+            Carica widget personalizzati dichiarativi da <code>&lt;data_dir&gt;/plugins/*.json</code> nel menu Widget senza ricompilare.
+          </div>
+          <div className="smarthome-form-row">
+            <input
+              type="text"
+              className="storage-input"
+              placeholder="Titolo plugin (es. Analisi Codice)"
+              value={upTitle}
+              onChange={(e) => setUpTitle(e.target.value)}
+            />
+            <input
+              type="text"
+              className="storage-input"
+              placeholder="Chiave campo (es. argomento)"
+              value={upFieldKey}
+              onChange={(e) => setUpFieldKey(e.target.value)}
+              style={{ maxWidth: 150 }}
+            />
+            <input
+              type="text"
+              className="storage-input"
+              placeholder="Template prompt (usa {{argomento}})"
+              value={upPromptTpl}
+              onChange={(e) => setUpPromptTpl(e.target.value)}
+            />
+          </div>
+          <div className="smarthome-form-row">
+            <input
+              type="text"
+              className="storage-input"
+              placeholder="Descrizione breve (opzionale)"
+              value={upDesc}
+              onChange={(e) => setUpDesc(e.target.value)}
+            />
+            <button
+              type="button"
+              className="small-btn primary-mini"
+              disabled={!upTitle.trim() || !upPromptTpl.trim()}
+              onClick={async () => {
+                try {
+                  const list = await getTransport().saveUserPlugin({
+                    id: "",
+                    title: upTitle.trim(),
+                    description: upDesc.trim() || "Widget utente JSON personalizzato.",
+                    icon_emoji: "🧩",
+                    version: "1.0.0",
+                    fields: upFieldKey.trim()
+                      ? [{ key: upFieldKey.trim(), label: upFieldKey.trim(), placeholder: "Inserisci valore...", default_value: "" }]
+                      : [],
+                    actions: [{ label: "Esegui in ATLAS", kind: "prompt", template: upPromptTpl.trim() }],
+                    source_file: "",
+                  });
+                  setUserPlugins(list);
+                  setUpTitle("");
+                  setUpDesc("");
+                  setUpFeedback("Plugin JSON salvato e registrato nel menu Widget.");
+                  window.dispatchEvent(new CustomEvent("atlas:user-plugins-updated"));
+                } catch (err) {
+                  setUpFeedback(err instanceof Error ? err.message : "Errore salvataggio plugin.");
+                }
+              }}
+            >
+              Crea Plugin JSON
+            </button>
+          </div>
+          {upFeedback && <div className="storage-muted">{upFeedback}</div>}
+          {userPlugins.map((up) => (
+            <div key={up.id} className="device-app-row">
+              <div className="device-app-info">
+                <span className="device-app-name">
+                  {up.icon_emoji || "🧩"} {up.title}
+                </span>
+                <span className="device-app-cat">{up.source_file || up.id}</span>
+              </div>
+              <button
+                type="button"
+                className="small-btn"
+                onClick={async () => {
+                  const list = await getTransport().deleteUserPlugin(up.id);
+                  setUserPlugins(list);
+                  window.dispatchEvent(new CustomEvent("atlas:user-plugins-updated"));
+                }}
+              >
+                Rimuovi
+              </button>
+            </div>
+          ))}
+        </div>
 
         <div className="device-profile-card sys-files-card">
           <div className="device-profile-head">

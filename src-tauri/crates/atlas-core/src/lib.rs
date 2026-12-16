@@ -8,6 +8,7 @@ pub mod cloud_sync;
 pub mod device_control;
 pub mod knowledge_comms;
 pub mod mcp;
+pub mod mesh_plugins;
 pub mod models;
 pub mod notifications;
 pub mod open_standards;
@@ -30,6 +31,7 @@ use crate::cloud_sync::CloudSyncService;
 use crate::device_control::DeviceControlService;
 use crate::knowledge_comms::{extract_meeting_structure_offline, KnowledgeCommsService};
 use crate::mcp::McpService;
+use crate::mesh_plugins::{MeshService, UserPluginLoader};
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::open_standards::OpenStandardsService;
@@ -55,7 +57,8 @@ use crate::types::{
     ImpostazioniComplete, ImpostazioniRisolte, LanDiscoveryResult, LaunchAppResponse,
     LocalAiProbeResult, LocalFileReadResult, LocalFileSearchResult, MaintenanceDeleteResult,
     McpServerConfig, McpServerInput, McpToolCallResult, MeetingExportResult, MeetingRecord,
-    MemoriaPayload, MemorySearchResult, MessagingConfigPatch, MessagingContact, MessagingState,
+    MemoriaPayload, MemorySearchResult, MeshPairingInfo, MeshPeerConfig, MeshPeerInput,
+    MeshSyncResult, MessagingConfigPatch, MessagingContact, MessagingState,
     MqttConfig, MqttConfigInput, MqttPublishResult, NetworkMonitorConfig, NetworkSecuritySnapshot,
     NewChatResponse, NotifichePayload, NotificationFilterConfig, OpenAccountConfig,
     OpenAccountInput, OpenSmtpSendResult, OpenStandardsOverview, OpenSavedChatResponse,
@@ -65,8 +68,8 @@ use crate::types::{
     ScreenshotResult, SelectVoiceResponse, SemanticQueryResult, SendMessageResult,
     SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice,
     SmartHomeScene, SmartHomeState, SnippetGenerateResult, SnippetTemplate, StorageStatus,
-    StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion, WebPageWatch,
-    WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
+    StreamEvent, SystemStats, UserPluginManifest, VoicesPayload, WeatherData, WeatherSuggestion,
+    WebPageWatch, WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -98,6 +101,8 @@ pub struct AtlasCore {
     open_standards: OpenStandardsService,
     rag: RagService,
     mcp: McpService,
+    mesh: MeshService,
+    user_plugins: UserPluginLoader,
     http_client: reqwest::Client,
 }
 
@@ -124,6 +129,8 @@ impl AtlasCore {
             ops_automation: OpsAutomationService::new(client.clone()),
             rag: RagService::new(client.clone()),
             mcp: McpService::new(client.clone()),
+            mesh: MeshService::new(client.clone()),
+            user_plugins: UserPluginLoader::new(),
             http_client: client.clone(),
             workspace: WorkspaceService::new(client),
             proactive: ProactiveService::new(),
@@ -2099,6 +2106,60 @@ impl AtlasCore {
         self.smarthome_rt
             .sync_home_assistant_realtime(&self.store)
             .await
+    }
+
+    // ========================================================================
+    // 13. Facciata ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+    // ========================================================================
+
+    pub fn get_mesh_info(&self, primary_url: &str) -> MeshPairingInfo {
+        let prof = self.sistema.ottieni_profilo_dispositivo(false);
+        self.mesh
+            .get_pairing_info(&self.store, primary_url, &prof.device_label)
+    }
+
+    pub fn regenerate_mesh_pin(&self) -> MeshPairingInfo {
+        self.mesh.regenerate_local_pin(&self.store)
+    }
+
+    pub fn upsert_mesh_peer(&self, input: MeshPeerInput) -> AtlasResult<Vec<MeshPeerConfig>> {
+        self.mesh.upsert_peer(&self.store, input)
+    }
+
+    pub fn delete_mesh_peer(&self, id: &str) -> AtlasResult<Vec<MeshPeerConfig>> {
+        self.mesh.delete_peer(&self.store, id)
+    }
+
+    pub async fn sync_mesh_peer(&self, peer_id: &str) -> MeshSyncResult {
+        self.mesh.sync_with_peer(&self.store, peer_id).await
+    }
+
+    pub fn export_mesh_packet(&self, pin_override: Option<&str>) -> AtlasResult<String> {
+        self.mesh.export_encrypted_packet(&self.store, pin_override)
+    }
+
+    pub fn import_mesh_packet(
+        &self,
+        packet: &str,
+        pin_override: Option<&str>,
+    ) -> AtlasResult<(usize, usize)> {
+        self.mesh
+            .import_encrypted_packet(&self.store, packet, pin_override)
+    }
+
+    pub fn list_user_plugins(&self) -> Vec<UserPluginManifest> {
+        self.user_plugins.list_plugins(&self.store)
+    }
+
+    pub fn save_user_plugin(
+        &self,
+        manifest: UserPluginManifest,
+    ) -> AtlasResult<Vec<UserPluginManifest>> {
+        self.user_plugins.save_plugin(&self.store, manifest)
+    }
+
+    pub fn delete_user_plugin(&self, id: &str) -> AtlasResult<Vec<UserPluginManifest>> {
+        self.user_plugins.delete_plugin(&self.store, id)
     }
 }
 

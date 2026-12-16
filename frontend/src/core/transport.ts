@@ -51,6 +51,10 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshPairingInfo,
+  MeshPeerConfig,
+  MeshPeerInput,
+  MeshSyncResult,
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
@@ -90,6 +94,7 @@ import type {
   StorageStatus,
   StreamEvent,
   SystemStats,
+  UserPluginManifest,
   VisionAnalysisMode,
   VoicesPayload,
   WeatherData,
@@ -367,6 +372,15 @@ export interface AtlasTransport {
   publishMqttMessage(topic: string, payload: string): Promise<MqttPublishResult>;
   discoverLanDevices(): Promise<LanDiscoveryResult>;
   syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult>;
+  // ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+  getMeshInfo(): Promise<MeshPairingInfo>;
+  regenerateMeshPin(): Promise<MeshPairingInfo>;
+  upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]>;
+  deleteMeshPeer(id: string): Promise<MeshPeerConfig[]>;
+  syncMeshPeer(peerId: string): Promise<MeshSyncResult>;
+  listUserPlugins(): Promise<UserPluginManifest[]>;
+  saveUserPlugin(manifest: UserPluginManifest): Promise<UserPluginManifest[]>;
+  deleteUserPlugin(id: string): Promise<UserPluginManifest[]>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   setWindowTheme?(light: boolean, bgHex?: string): Promise<boolean>;
   restartServer(): Promise<void>;

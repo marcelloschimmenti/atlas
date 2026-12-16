@@ -37,10 +37,22 @@ export interface AtlasPluginDefinition {
 
 class PluginRegistryStore {
   private readonly plugins = new Map<string, AtlasPluginDefinition>();
+  private externalIds = new Set<string>();
 
   /** Registra o aggiorna un plugin/widget nel catalogo dell'HUD. */
   register(def: AtlasPluginDefinition): void {
     this.plugins.set(def.id, def);
+  }
+
+  /** Sostituisce dinamicamente l'elenco dei plugin esterni dichiarativi caricati dall'utente. */
+  syncExternalPlugins(defs: AtlasPluginDefinition[]): void {
+    for (const oldId of this.externalIds) {
+      this.plugins.delete(oldId);
+    }
+    this.externalIds = new Set(defs.map((d) => d.id));
+    for (const def of defs) {
+      this.plugins.set(def.id, def);
+    }
   }
 
   /** Restituisce tutti i plugin registrati ordinati per priorita'. */

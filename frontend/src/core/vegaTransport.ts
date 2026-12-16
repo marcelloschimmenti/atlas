@@ -50,6 +50,10 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshPairingInfo,
+  MeshPeerConfig,
+  MeshPeerInput,
+  MeshSyncResult,
   MessagingContact,
   MessagingState,
   MqttConfig,
@@ -88,6 +92,7 @@ import type {
   StorageStatus,
   StreamEvent,
   SystemStats,
+  UserPluginManifest,
   VisionAnalysisMode,
   VoicesPayload,
   WeatherData,
@@ -1258,5 +1263,52 @@ export class VegaTransport implements AtlasTransport {
 
   async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
     return { ok: false, transport_used: "none", devices_count: 0, message: "Non attivo su TV." };
+  }
+
+  // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+
+  async getMeshInfo(): Promise<MeshPairingInfo> {
+    return {
+      pairing_pin: "000000",
+      qr_payload: "",
+      device_name: "Vega TV",
+      peers: [],
+      last_sync_message: "Sync Mesh gestito dal nodo host.",
+    };
+  }
+
+  async regenerateMeshPin(): Promise<MeshPairingInfo> {
+    return this.getMeshInfo();
+  }
+
+  async upsertMeshPeer(): Promise<MeshPeerConfig[]> {
+    return [];
+  }
+
+  async deleteMeshPeer(): Promise<MeshPeerConfig[]> {
+    return [];
+  }
+
+  async syncMeshPeer(peerId: string): Promise<MeshSyncResult> {
+    return {
+      ok: false,
+      peer_id: peerId,
+      peer_name: "",
+      imported_facts: 0,
+      imported_chats: 0,
+      message: "Sync P2P non disponibile su runtime TV.",
+    };
+  }
+
+  async listUserPlugins(): Promise<UserPluginManifest[]> {
+    return [];
+  }
+
+  async saveUserPlugin(): Promise<UserPluginManifest[]> {
+    return [];
+  }
+
+  async deleteUserPlugin(): Promise<UserPluginManifest[]> {
+    return [];
   }
 }

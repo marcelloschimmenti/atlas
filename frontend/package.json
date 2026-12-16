@@ -1,6 +1,6 @@
 {
   "name": "atlas-hud-frontend",
-  "version": "4.7.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "build:tauri": "tsc --noEmit && vite build --mode tauri",
     "lint": "tsc --noEmit",
+    "test:e2e": "playwright test",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -16,6 +17,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

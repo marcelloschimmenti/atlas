@@ -23,6 +23,8 @@ src-tauri/android-keystore/
 node_modules/
 frontend/node_modules/
 frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
 dist/
 src-tauri/target/
 src-tauri/gen/

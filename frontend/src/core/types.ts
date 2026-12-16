@@ -1455,3 +1455,64 @@ export interface HaRealtimeSyncResult {
   devices_count: number;
   message: string;
 }
+
+// ============================================================================
+// 14. Tipi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+// ============================================================================
+
+export interface MeshPeerConfig {
+  id: string;
+  name: string;
+  endpoint_url: string;
+  has_pin: boolean;
+  last_sync?: string | null;
+  last_status?: string | null;
+}
+
+export interface MeshPeerInput {
+  id?: string | null;
+  name: string;
+  endpoint_url: string;
+  pairing_pin?: string | null;
+}
+
+export interface MeshPairingInfo {
+  pairing_pin: string;
+  qr_payload: string;
+  device_name: string;
+  peers: MeshPeerConfig[];
+  last_sync_message: string;
+}
+
+export interface MeshSyncResult {
+  ok: boolean;
+  peer_id: string;
+  peer_name: string;
+  imported_facts: number;
+  imported_chats: number;
+  message: string;
+}
+
+export interface UserPluginField {
+  key: string;
+  label: string;
+  placeholder: string;
+  default_value: string;
+}
+
+export interface UserPluginAction {
+  label: string;
+  kind: "prompt" | "url" | string;
+  template: string;
+}
+
+export interface UserPluginManifest {
+  id: string;
+  title: string;
+  description: string;
+  icon_emoji: string;
+  version: string;
+  fields: UserPluginField[];
+  actions: UserPluginAction[];
+  source_file: string;
+}

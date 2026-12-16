@@ -1,0 +1,125 @@
+/**
+ * ATLAS HUD Frontend - Suite Test End-to-End Playwright (Fase 19)
+ *
+ * Verifica in browser reale:
+ * 1) Avvio HUD, nucleo animato, saluto iniziale e barra prompt inferiore;
+ * 2) Cambio tema Chiaro / Scuro / Auto in `AppearanceModal` e griglia a 2 colonne su mobile;
+ * 3) Abilitazione AI Locale (Ollama) in `ApiKeysModal`, sblocco chat, invio prompt,
+ *    minimizzazione (`chat-restore-pill`) e chiusura chat;
+ * 4) Apertura modali evolutive (RAG Documenti, Tool MCP, Standard Aperti, Domotica, Info Mesh & Plugin).
+ */
+
+import { expect, test, type Page } from "@playwright/test";
+
+// ============================================================================
+// 1. Helper Modali & Menu HUD
+// ============================================================================
+
+async function dismissInitialSettingsOnCleanBoot(page: Page): Promise<void> {
+  const modal = page.locator("#settings-modal");
+  await expect(modal).toBeVisible({ timeout: 10_000 });
+  await page.click("#btn-cancel-settings");
+  await expect(modal).toHaveCount(0);
+}
+
+// ============================================================================
+// 2. Suite E2E Interfaccia & Flussi Principali ATLAS
+// ============================================================================
+
+test.describe("ATLAS HUD E2E", () => {
+  test("avvio HUD, tema Chiaro/Scuro/Auto e layout mobile", async ({ page, isMobile }) => {
+    await page.goto("/");
+    await dismissInitialSettingsOnCleanBoot(page);
+
+    // Nucleo animato e input inferiore presenti all'avvio senza chat espansa
+    await expect(page.locator(".orb-canvas")).toBeVisible();
+    await expect(page.locator("#chat-input")).toBeVisible();
+
+    // Apertura Aspetto da Menu Widget -> Sistema -> Aspetto
+    await page.click("#btn-widgets-menu");
+    await page.click("#btn-system-submenu");
+    await page.click("#btn-open-themes");
+    await expect(page.locator("#theme-modal")).toBeVisible();
+
+    if (isMobile) {
+      // Su viewport <= 600px le card modalità tema devono risultare su 2 colonne
+      const cols = await page.locator("#mode-grid").evaluate((el) => {
+        return getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length;
+      });
+      expect(cols).toBe(2);
+    }
+
+    // Commuta tema su Chiaro e salva
+    await page.locator("#mode-grid .mode-card").filter({ has: page.locator("strong", { hasText: /^Chiaro$/ }) }).click();
+    await expect(page.locator("body")).toHaveClass(/mode-light/);
+    await page.click("#btn-save-themes");
+    await expect(page.locator("#theme-modal")).toHaveCount(0);
+
+    // Commuta su Auto e poi torna su Scuro
+    await page.click("#btn-widgets-menu");
+    await page.click("#btn-system-submenu");
+    await page.click("#btn-open-themes");
+    await page.locator("#mode-grid .mode-card").filter({ has: page.locator("strong", { hasText: /^Auto$/ }) }).click();
+    await page.locator("#mode-grid .mode-card").filter({ has: page.locator("strong", { hasText: /^Scuro$/ }) }).click();
+    await expect(page.locator("body")).not.toHaveClass(/mode-light/);
+    await page.click("#btn-save-themes");
+  });
+
+  test("configurazione AI Locale, invio chat, riduci/ripristina e modali Fasi 15-19", async ({ page }) => {
+    await page.goto("/");
+
+    // La modale Chiavi API si apre automaticamente al primo avvio senza chiavi
+    const settingsModal = page.locator("#settings-modal");
+    await expect(settingsModal).toBeVisible({ timeout: 10_000 });
+
+    await page.locator(".local-ai-toggle input[type='checkbox']").check();
+    await page.click("button:has-text('Verifica Connessione')");
+    await expect(page.locator(".local-ai-probe-meta").first()).toBeVisible();
+    await page.click("#btn-save-settings");
+    await expect(settingsModal).toHaveCount(0);
+
+    // Invia un prompt in chat -> chat full-screen -> riduci a icona -> ripristina -> chiudi
+    const input = page.locator("#chat-input");
+    await expect(input).toBeEnabled();
+    await input.fill("Verifica stato sistema e documenti");
+    await page.click("#btn-send-chat");
+    await expect(page.locator("#chat-card")).toBeVisible();
+    await expect(page.locator("#chat-messages")).toContainText("Verifica stato sistema e documenti");
+
+    await page.click("#btn-minimize-chat");
+    await expect(page.locator("#btn-restore-chat")).toBeVisible();
+    await page.click("#btn-restore-chat");
+    await expect(page.locator("#chat-card")).toBeVisible();
+    await page.click("#btn-close-chat");
+
+    // Verifica tab evolutivi principali (Hub Conoscenza -> RAG, Centro Ops -> Tool MCP, Workspace -> Standard Aperti)
+    await page.click("#btn-widgets-menu");
+    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Hub Conoscenza" }).click();
+    await expect(page.locator("#knowledge-modal")).toBeVisible();
+    await page.locator("#knowledge-modal button[role='tab']").filter({ hasText: "RAG Documenti" }).click();
+    await expect(page.locator("#knowledge-modal")).toContainText("Indicizza Cartelle");
+    await page.locator("#knowledge-modal button[aria-label='Chiudi']").click();
+
+    await page.click("#btn-widgets-menu");
+    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Centro Ops" }).click();
+    await expect(page.locator("#ops-modal")).toBeVisible();
+    await page.locator("#ops-modal button[role='tab']").filter({ hasText: "Tool MCP" }).click();
+    await expect(page.locator("#ops-modal")).toContainText("Aggiungi Server MCP");
+    await page.locator("#ops-modal button[aria-label='Chiudi']").click();
+
+    await page.click("#btn-widgets-menu");
+    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Workspace" }).click();
+    await expect(page.locator("#workspace-modal")).toBeVisible();
+    await page.locator("#workspace-modal button:has-text('Standard Aperti')").click();
+    await expect(page.locator("#workspace-modal")).toContainText("CalDAV");
+    await page.locator("#workspace-modal button[aria-label='Chiudi']").click();
+
+    // Verifica Info -> ATLAS Mesh & Plugin Utente Esterni JSON
+    await page.click("#btn-widgets-menu");
+    await page.click("#btn-system-submenu");
+    await page.click("#btn-open-info");
+    await expect(page.locator("#system-modal")).toBeVisible();
+    await expect(page.locator("#system-modal")).toContainText("ATLAS MESH");
+    await expect(page.locator("#system-modal")).toContainText("PLUGIN UTENTE ESTERNI JSON");
+  });
+});

@@ -10,7 +10,7 @@ resolver = "2"
 
 [package]
 name = "atlas-tauri"
-version = "4.7.0"
+version = "5.0.0"
 edition = "2021"
 description = "Shell nativa Tauri 2 per ATLAS HUD (Desktop, System Tray, Android, Fire TV & iOS)"
 

@@ -504,6 +504,7 @@ fn build_router(state: Arc<BridgeHttpState>) -> Router {
         .route("/api/rpc/{method}", post(handle_rpc))
         .route("/api/chat/stream", post(handle_chat_stream))
         .route("/api/tts", post(handle_tts))
+        .route("/api/mesh/exchange", post(handle_mesh_exchange))
         .route("/", get(handle_index_asset))
         .route("/{*path}", get(handle_static_asset))
         .with_state(state)
@@ -524,6 +525,30 @@ async fn handle_health(
         "is_loopback": is_loopback,
         "auth_required": !is_loopback,
     }))
+}
+
+async fn handle_mesh_exchange(
+    State(state): State<Arc<BridgeHttpState>>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, RpcError> {
+    let incoming = body
+        .get("packet")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| RpcError::bad_request("Pacchetto Mesh cifrato mancante."))?;
+    let (imp_facts, imp_chats) = state
+        .core
+        .import_mesh_packet(incoming, None)
+        .map_err(|e| RpcError::unauthorized(format!("Verifica PIN Mesh fallita: {e}")))?;
+    let reply_packet = state
+        .core
+        .export_mesh_packet(None)
+        .map_err(|e| RpcError::internal(e.to_string()))?;
+    Ok(Json(json!({
+        "ok": true,
+        "imported_facts": imp_facts,
+        "imported_chats": imp_chats,
+        "packet": reply_packet,
+    })))
 }
 
 async fn handle_auth_verify(
@@ -1452,6 +1477,51 @@ async fn handle_rpc(
         }
         "discover_lan_devices" => to_val(core.discover_lan_devices().await)?,
         "sync_home_assistant_realtime" => to_val(core.sync_home_assistant_realtime().await)?,
+
+        // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+        "get_mesh_info" => {
+            let st = state.manager.status();
+            let url = st
+                .lan_urls
+                .first()
+                .cloned()
+                .unwrap_or_else(|| st.local_url);
+            to_val(core.get_mesh_info(&url))?
+        }
+        "regenerate_mesh_pin" => to_val(core.regenerate_mesh_pin())?,
+        "upsert_mesh_peer" => {
+            let input = arg_json(&params, &["input"])?;
+            to_val(
+                core.upsert_mesh_peer(input)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_mesh_peer" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_mesh_peer(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "sync_mesh_peer" => {
+            let peer_id = arg_str(&params, &["peerId", "peer_id"])?;
+            to_val(core.sync_mesh_peer(&peer_id).await)?
+        }
+        "list_user_plugins" => to_val(core.list_user_plugins())?,
+        "save_user_plugin" => {
+            let manifest = arg_json(&params, &["manifest"])?;
+            to_val(
+                core.save_user_plugin(manifest)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_user_plugin" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_user_plugin(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
 
         // --- Manutenzione Server & Stato Bridge ---
         "restart_app" => {

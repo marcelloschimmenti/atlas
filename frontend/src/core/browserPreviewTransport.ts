@@ -50,6 +50,10 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshPairingInfo,
+  MeshPeerConfig,
+  MeshPeerInput,
+  MeshSyncResult,
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
@@ -93,6 +97,7 @@ import type {
   StorageStatus,
   StreamEvent,
   SystemStats,
+  UserPluginManifest,
   VisionAnalysisMode,
   VoicesPayload,
   WeatherData,
@@ -2437,5 +2442,87 @@ export class BrowserPreviewTransport implements AtlasTransport {
       devices_count: 6,
       message: "Home Assistant WebSocket anteprima attivo (6 entità).",
     };
+  }
+
+  // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+
+  async getMeshInfo(): Promise<MeshPairingInfo> {
+    return {
+      pairing_pin: "482910",
+      qr_payload: "atlas-mesh://pair?url=http%3A%2F%2F192.168.1.10%3A47821&pin=482910&name=ATLAS-Desktop",
+      device_name: "ATLAS Preview",
+      peers: [
+        {
+          id: "peer-demo-phone",
+          name: "Smartphone Android (Demo)",
+          endpoint_url: "http://192.168.1.42:47821",
+          has_pin: true,
+          last_sync: new Date().toISOString(),
+          last_status: "Allineato (anteprima).",
+        },
+      ],
+      last_sync_message: "Canale Mesh P2P LAN cifrato pronto (anteprima).",
+    };
+  }
+
+  async regenerateMeshPin(): Promise<MeshPairingInfo> {
+    const info = await this.getMeshInfo();
+    return { ...info, pairing_pin: "739104" };
+  }
+
+  async upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]> {
+    const base = (await this.getMeshInfo()).peers;
+    return [
+      ...base,
+      {
+        id: input.id || `peer-${Date.now()}`,
+        name: input.name,
+        endpoint_url: input.endpoint_url,
+        has_pin: Boolean(input.pairing_pin?.trim()),
+        last_sync: null,
+        last_status: "Salvato (anteprima).",
+      },
+    ];
+  }
+
+  async deleteMeshPeer(): Promise<MeshPeerConfig[]> {
+    return [];
+  }
+
+  async syncMeshPeer(peerId: string): Promise<MeshSyncResult> {
+    return {
+      ok: true,
+      peer_id: peerId,
+      peer_name: "Smartphone Android (Demo)",
+      imported_facts: 1,
+      imported_chats: 1,
+      message: "Sync Mesh P2P demo completata (+1 appunto, +1 chat).",
+    };
+  }
+
+  async listUserPlugins(): Promise<UserPluginManifest[]> {
+    try {
+      const raw = window.localStorage.getItem("atlas_preview_user_plugins_v1");
+      if (raw) return JSON.parse(raw) as UserPluginManifest[];
+    } catch { }
+    return [];
+  }
+
+  async saveUserPlugin(manifest: UserPluginManifest): Promise<UserPluginManifest[]> {
+    const cur = await this.listUserPlugins();
+    const id = (manifest.id || manifest.title).toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || `plug-${Date.now()}`;
+    const next = [...cur.filter((p) => p.id !== id), { ...manifest, id, source_file: `${id}.json` }];
+    try {
+      window.localStorage.setItem("atlas_preview_user_plugins_v1", JSON.stringify(next));
+    } catch { }
+    return next;
+  }
+
+  async deleteUserPlugin(id: string): Promise<UserPluginManifest[]> {
+    const next = (await this.listUserPlugins()).filter((p) => p.id !== id);
+    try {
+      window.localStorage.setItem("atlas_preview_user_plugins_v1", JSON.stringify(next));
+    } catch { }
+    return next;
   }
 }

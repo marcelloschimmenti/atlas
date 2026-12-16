@@ -52,6 +52,10 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshPairingInfo,
+  MeshPeerConfig,
+  MeshPeerInput,
+  MeshSyncResult,
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
@@ -91,6 +95,7 @@ import type {
   StorageStatus,
   StreamEvent,
   SystemStats,
+  UserPluginManifest,
   VisionAnalysisMode,
   VoicesPayload,
   WeatherData,
@@ -956,5 +961,39 @@ export class TauriTransport implements AtlasTransport {
 
   async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
     return invoke("sync_home_assistant_realtime");
+  }
+
+  // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+
+  async getMeshInfo(): Promise<MeshPairingInfo> {
+    return invoke("get_mesh_info");
+  }
+
+  async regenerateMeshPin(): Promise<MeshPairingInfo> {
+    return invoke("regenerate_mesh_pin");
+  }
+
+  async upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]> {
+    return invoke("upsert_mesh_peer", { input });
+  }
+
+  async deleteMeshPeer(id: string): Promise<MeshPeerConfig[]> {
+    return invoke("delete_mesh_peer", { id });
+  }
+
+  async syncMeshPeer(peerId: string): Promise<MeshSyncResult> {
+    return invoke("sync_mesh_peer", { peerId });
+  }
+
+  async listUserPlugins(): Promise<UserPluginManifest[]> {
+    return invoke("list_user_plugins");
+  }
+
+  async saveUserPlugin(manifest: UserPluginManifest): Promise<UserPluginManifest[]> {
+    return invoke("save_user_plugin", { manifest });
+  }
+
+  async deleteUserPlugin(id: string): Promise<UserPluginManifest[]> {
+    return invoke("delete_user_plugin", { id });
   }
 }

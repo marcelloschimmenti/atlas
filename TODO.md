@@ -69,6 +69,6 @@
 - [x] (Completato in `v4.7.0` — Fase 18) Domotica in tempo reale via **WebSocket Home Assistant** (`/api/websocket`), client **MQTT v3.1.1** locale leggero e auto-discovery `mDNS` (`224.0.0.251:5353`) in LAN per rilevare dispositivi Shelly, Hue Bridge, WLED e HA in `smarthome_realtime.rs`.
 
 ## Fase 19 (`v5.0.0`) — ATLAS Mesh (Sync P2P LAN), Plugin Utente & Test E2E UI
-- [ ] **ATLAS Mesh (Sync P2P LAN Cifrata):** sincronizzazione diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa Wi-Fi tramite `web_bridge.rs` + pairing QR/PIN senza passare dal cloud in rete locale.
-- [ ] Loader sicuro per **plugin utente esterni** da cartella locale basati su manifest JSON senza ricompilare l'applicazione.
-- [ ] Suite di **test End-to-End (Playwright)** su tema Chiaro/Scuro/Auto, layout Desktop/Mobile, modali e chat integrata nella CI di `.github/workflows/tauri-check.yml`.
+- [x] (Completato in `v5.0.0` — Fase 19) **ATLAS Mesh (Sync P2P LAN Cifrata):** sincronizzazione diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa Wi-Fi tramite `web_bridge.rs` (`/api/mesh/exchange`) + `mesh_plugins.rs` (AES-256-GCM + pairing QR/PIN) senza passare dal cloud in rete locale.
+- [x] (Completato in `v5.0.0` — Fase 19) Loader sicuro per **plugin utente esterni** da cartella locale (`<data_dir>/plugins/*.json`) basati su manifest JSON dichiarativi (`UserPluginModal.tsx`) senza ricompilare l'applicazione.
+- [x] (Completato in `v5.0.0` — Fase 19) Suite di **test End-to-End (Playwright)** (`frontend/e2e/atlas.spec.ts`) su tema Chiaro/Scuro/Auto, layout Desktop/Mobile, modali e chat integrata nella CI di `.github/workflows/tauri-check.yml`.

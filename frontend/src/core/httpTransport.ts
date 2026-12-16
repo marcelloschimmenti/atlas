@@ -50,6 +50,10 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshPairingInfo,
+  MeshPeerConfig,
+  MeshPeerInput,
+  MeshSyncResult,
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
@@ -89,6 +93,7 @@ import type {
   StorageStatus,
   StreamEvent,
   SystemStats,
+  UserPluginManifest,
   VisionAnalysisMode,
   VoicesPayload,
   WeatherData,
@@ -1039,5 +1044,39 @@ export class HttpTransport implements AtlasTransport {
 
   async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
     return this.rpc("sync_home_assistant_realtime");
+  }
+
+  // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+
+  async getMeshInfo(): Promise<MeshPairingInfo> {
+    return this.rpc("get_mesh_info");
+  }
+
+  async regenerateMeshPin(): Promise<MeshPairingInfo> {
+    return this.rpc("regenerate_mesh_pin");
+  }
+
+  async upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]> {
+    return this.rpc("upsert_mesh_peer", { input });
+  }
+
+  async deleteMeshPeer(id: string): Promise<MeshPeerConfig[]> {
+    return this.rpc("delete_mesh_peer", { id });
+  }
+
+  async syncMeshPeer(peerId: string): Promise<MeshSyncResult> {
+    return this.rpc("sync_mesh_peer", { peerId });
+  }
+
+  async listUserPlugins(): Promise<UserPluginManifest[]> {
+    return this.rpc("list_user_plugins");
+  }
+
+  async saveUserPlugin(manifest: UserPluginManifest): Promise<UserPluginManifest[]> {
+    return this.rpc("save_user_plugin", { manifest });
+  }
+
+  async deleteUserPlugin(id: string): Promise<UserPluginManifest[]> {
+    return this.rpc("delete_user_plugin", { id });
   }
 }
