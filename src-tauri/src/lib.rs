@@ -499,8 +499,9 @@ fn apply_global_shortcut(app: &AppHandle, enabled: bool, raw_combo: &str) -> Sho
 fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
     let overlay_item = MenuItem::with_id(app, "tray_overlay", "Richiamo Rapido (Overlay)", true, None::<&str>)?;
     let toggle_item = MenuItem::with_id(app, "tray_toggle", "Mostra / Nascondi ATLAS", true, None::<&str>)?;
+    let restart_item = MenuItem::with_id(app, "tray_restart", "Riavvia / Reset cache", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "tray_quit", "Esci da ATLAS", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&overlay_item, &toggle_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&overlay_item, &toggle_item, &restart_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("atlas-tray")
         .menu(&menu)
@@ -509,6 +510,26 @@ fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray_overlay" => open_quick_overlay(app, "tray"),
             "tray_toggle" => toggle_main_window(app, "tray_toggle"),
+            "tray_restart" => {
+                let app_handle = app.clone();
+                let core_opt = app.try_state::<AppState>().map(|st| st.core.clone());
+                let bridge_opt = app
+                    .try_state::<Arc<WebBridgeManager>>()
+                    .map(|st| st.inner().clone());
+                tauri::async_runtime::spawn(async move {
+                    if let Some(core) = core_opt {
+                        let _ = core.save_current_chat();
+                        core.reset_caches().await;
+                    }
+                    if let Some(bridge) = bridge_opt {
+                        let _ = bridge.start_or_restart(app_handle.clone()).await;
+                    }
+                    let _ = app_handle.emit(
+                        "atlas://cache-reset",
+                        serde_json::json!({ "source": "tray" }),
+                    );
+                });
+            }
             "tray_quit" => {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();

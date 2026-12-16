@@ -5,7 +5,13 @@
  * chat in streaming SSE, meteo, telemetria, notifiche e personalizzazione HUD.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  isLightModeActive,
+  normalizeThemeModeId,
+  type AppearanceConfig,
+  type SunSchedule,
+} from "../core/appearanceUtils";
 import { AtlasPluginContext, type AtlasPluginDataContext } from "../core/atlasContext";
 import { COLORI_HUD, DEFAULT_AI_UID, FONT_HUD } from "../core/constants";
 import { dispatchNativeNotification } from "../core/nativeNotifications";
@@ -45,19 +51,27 @@ import type {
 import { ChatPanel } from "./components/ChatPanel";
 import { HoloOrb } from "./components/HoloOrb";
 import { HudControls, type BriefingToastData } from "./components/HudControls";
-import { ApiKeysModal } from "./modals/ApiKeysModal";
-import {
-  AppearanceModal,
-  isLightModeActive,
-  normalizeThemeModeId,
-  type AppearanceConfig,
-  type SunSchedule,
-} from "./modals/AppearanceModal";
-import { QuickOverlayModal } from "./modals/QuickOverlayModal";
-import { SavedChatsModal } from "./modals/SavedChatsModal";
-import { StorageModal } from "./modals/StorageModal";
-import { VoicesModal } from "./modals/VoicesModal";
 import { registerBuiltinPlugins } from "./plugins";
+
+// Caricamento on-demand (code-splitting) delle modali secondarie di sistema
+const ApiKeysModal = lazy(() =>
+  import("./modals/ApiKeysModal").then((m) => ({ default: m.ApiKeysModal })),
+);
+const AppearanceModal = lazy(() =>
+  import("./modals/AppearanceModal").then((m) => ({ default: m.AppearanceModal })),
+);
+const QuickOverlayModal = lazy(() =>
+  import("./modals/QuickOverlayModal").then((m) => ({ default: m.QuickOverlayModal })),
+);
+const SavedChatsModal = lazy(() =>
+  import("./modals/SavedChatsModal").then((m) => ({ default: m.SavedChatsModal })),
+);
+const StorageModal = lazy(() =>
+  import("./modals/StorageModal").then((m) => ({ default: m.StorageModal })),
+);
+const VoicesModal = lazy(() =>
+  import("./modals/VoicesModal").then((m) => ({ default: m.VoicesModal })),
+);
 
 // ============================================================================
 // 1. Costanti & Helper Stato Iniziale
@@ -1499,12 +1513,48 @@ export function App() {
         .catch(() => {});
     }
 
+    let unlistenCacheReset: (() => void) | null = null;
+    if (getTransport().listenCacheReset) {
+      void getTransport()
+        .listenCacheReset?.(() => {
+          void (async () => {
+            try {
+              const imp = await getTransport().getSettings(true);
+              setFastThinking(imp.ragionamento_rapido !== false);
+              setHotkeyEnabled(Boolean(imp.hotkey_attiva));
+              if (imp.hotkey_combo) setHotkeyCombo(imp.hotkey_combo);
+              const activeUid =
+                imp.resolved?.ai_uid
+                || (imp.ai_provider && imp.ai_model ? `${imp.ai_provider}::${imp.ai_model}` : "")
+                || DEFAULT_AI_UID;
+              await loadAiModels(activeUid, null, true);
+            } catch {
+              await loadAiModels("", null, true);
+            }
+            refreshWeatherRef.current();
+            void refreshStats();
+            void refreshNotifications();
+            setBriefingToast({
+              id: `cache-reset-${Date.now()}`,
+              title: "Sistema",
+              body: "Cache azzerata e servizi riavviati.",
+              severity: "info",
+            });
+          })();
+        })
+        .then((fn) => {
+          unlistenCacheReset = fn;
+        })
+        .catch(() => {});
+    }
+
     return () => {
       delete win.__atlasSystemTrigger;
       window.removeEventListener("keydown", onKeyDown);
       unlistenOverlay?.();
+      unlistenCacheReset?.();
     };
-  }, [openQuickOverlay]);
+  }, [openQuickOverlay, loadAiModels, refreshNotifications, refreshStats]);
 
   return (
     <AtlasPluginContext.Provider value={pluginDataContext}>
@@ -1513,7 +1563,7 @@ export function App() {
       <main
         className={`hud-grid hud-stage${sidebarPlugins.length === 0 ? " no-sidebar" : ""}${
           messages.length > 0 && !chatMinimized ? " has-active-chat" : " is-idle-stage"
-        }`}
+        }${routinesOverview?.focus?.active ? " has-focus-pill" : ""}`}
       >
         <HudControls
           notifications={mergedNotifications}
@@ -1739,129 +1789,131 @@ export function App() {
         />
       </main>
 
-      {/* Plugin Modali Registrati (montati su richiesta per massima fluidità mobile) */}
-      {modalPlugins
-        .filter((plugin) => activePluginModal === plugin.id)
-        .map((plugin) => {
-          const ModalComp = plugin.render;
-          return (
-            <ModalComp
-              key={plugin.id}
-              isOpen={true}
-              onClose={() => setActivePluginModal((cur) => (cur === plugin.id ? null : cur))}
-              onOpenPlugin={(id) => setActivePluginModal(id)}
-            />
-          );
-        })}
-
-      {themesOpen && (
-        <AppearanceModal
-          isOpen={true}
-          saved={savedAppearance}
-          sunSchedule={weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null}
-          onPreview={(cfg) =>
-            applyAppearanceToDom(
-              cfg,
-              weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
-            )
-          }
-          onCancel={() => {
-            applyAppearanceToDom(
-              savedAppearance,
-              weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
+      {/* Plugin Modali e Modali di Sistema (caricati on-demand tramite code-splitting) */}
+      <Suspense fallback={null}>
+        {modalPlugins
+          .filter((plugin) => activePluginModal === plugin.id)
+          .map((plugin) => {
+            const ModalComp = plugin.render;
+            return (
+              <ModalComp
+                key={plugin.id}
+                isOpen={true}
+                onClose={() => setActivePluginModal((cur) => (cur === plugin.id ? null : cur))}
+                onOpenPlugin={(id) => setActivePluginModal(id)}
+              />
             );
-            setThemesOpen(false);
-          }}
-          onSave={async (cfg) => {
-            setSavedAppearance(cfg);
-            applyAppearanceToDom(
-              cfg,
-              weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
-            );
-            await getTransport().saveSettings({
-              modo_tema: cfg.modeId,
-              colore: cfg.colorId,
-              font: cfg.fontId,
-            });
-            setThemesOpen(false);
-          }}
-        />
-      )}
+          })}
 
-      {voicesOpen && (
-        <VoicesModal
-          isOpen={true}
-          onClose={() => setVoicesOpen(false)}
-          onPreviewVoice={(voiceId) => speakText("Sistemi ATLAS operativi. Come posso aiutarti oggi?", voiceId)}
-        />
-      )}
-
-      {chatsOpen && (
-        <SavedChatsModal
-          isOpen={true}
-          onClose={() => setChatsOpen(false)}
-          onOpenChat={openSavedChatById}
-          onChatDeleted={() => scheduleAutoSyncPush()}
-        />
-      )}
-
-      {storageOpen && (
-        <StorageModal
-          isOpen={true}
-          onClose={() => setStorageOpen(false)}
-          onOpenSavedChat={openSavedChatById}
-          onRestored={async (keysImported) => {
-            await loadMemory(false);
-            if (keysImported > 0) {
-              setOfflineNotifDismissed(false);
-              setAiControlsEnabled(true);
-              await loadAiModels("", null, true);
+        {themesOpen && (
+          <AppearanceModal
+            isOpen={true}
+            saved={savedAppearance}
+            sunSchedule={weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null}
+            onPreview={(cfg) =>
+              applyAppearanceToDom(
+                cfg,
+                weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
+              )
             }
-            await refreshNotifications();
-            await refreshContinuity();
-          }}
-          onContinuityChanged={() => {
-            void refreshContinuity();
-            void triggerAutoSync("push");
-          }}
-        />
-      )}
+            onCancel={() => {
+              applyAppearanceToDom(
+                savedAppearance,
+                weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
+              );
+              setThemesOpen(false);
+            }}
+            onSave={async (cfg) => {
+              setSavedAppearance(cfg);
+              applyAppearanceToDom(
+                cfg,
+                weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
+              );
+              await getTransport().saveSettings({
+                modo_tema: cfg.modeId,
+                colore: cfg.colorId,
+                font: cfg.fontId,
+              });
+              setThemesOpen(false);
+            }}
+          />
+        )}
 
-      {settingsOpen && (
-        <ApiKeysModal
-          isOpen={true}
-          initialMessage={settingsInfoMsg}
-          onClose={() => {
-            setSettingsOpen(false);
-            setSettingsInfoMsg("");
-          }}
-          onSaved={async (imp) => {
-            setOfflineNotifDismissed(false);
-            setAiControlsEnabled(Boolean(imp.resolved?.has_api_key));
-            const activeUid = imp.resolved?.ai_uid || selectedModelUid || DEFAULT_AI_UID;
-            const syncedCatalog = imp.resolved?.models_catalog || null;
-            await loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
-            await refreshNotifications();
-          }}
-        />
-      )}
+        {voicesOpen && (
+          <VoicesModal
+            isOpen={true}
+            onClose={() => setVoicesOpen(false)}
+            onPreviewVoice={(voiceId) => speakText("Sistemi ATLAS operativi. Come posso aiutarti oggi?", voiceId)}
+          />
+        )}
 
-      {quickOverlayOpen && (
-        <QuickOverlayModal
-          isOpen={true}
-          sourceLabel={quickOverlaySource}
-          aiControlsEnabled={aiControlsEnabled}
-          isStreaming={isStreaming}
-          installedApps={deviceProfile?.installed_apps ?? []}
-          topAlert={proactiveState?.alerts?.[0] ?? null}
-          onClose={() => setQuickOverlayOpen(false)}
-          onSendPrompt={(prompt) => {
-            void sendMessage(prompt);
-          }}
-          onLaunchApp={launchApp}
-          onOpenPlugin={(id) => setActivePluginModal(id)}
-        />
-      )}
+        {chatsOpen && (
+          <SavedChatsModal
+            isOpen={true}
+            onClose={() => setChatsOpen(false)}
+            onOpenChat={openSavedChatById}
+            onChatDeleted={() => scheduleAutoSyncPush()}
+          />
+        )}
+
+        {storageOpen && (
+          <StorageModal
+            isOpen={true}
+            onClose={() => setStorageOpen(false)}
+            onOpenSavedChat={openSavedChatById}
+            onRestored={async (keysImported) => {
+              await loadMemory(false);
+              if (keysImported > 0) {
+                setOfflineNotifDismissed(false);
+                setAiControlsEnabled(true);
+                await loadAiModels("", null, true);
+              }
+              await refreshNotifications();
+              await refreshContinuity();
+            }}
+            onContinuityChanged={() => {
+              void refreshContinuity();
+              void triggerAutoSync("push");
+            }}
+          />
+        )}
+
+        {settingsOpen && (
+          <ApiKeysModal
+            isOpen={true}
+            initialMessage={settingsInfoMsg}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsInfoMsg("");
+            }}
+            onSaved={async (imp) => {
+              setOfflineNotifDismissed(false);
+              setAiControlsEnabled(Boolean(imp.resolved?.has_api_key));
+              const activeUid = imp.resolved?.ai_uid || selectedModelUid || DEFAULT_AI_UID;
+              const syncedCatalog = imp.resolved?.models_catalog || null;
+              await loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
+              await refreshNotifications();
+            }}
+          />
+        )}
+
+        {quickOverlayOpen && (
+          <QuickOverlayModal
+            isOpen={true}
+            sourceLabel={quickOverlaySource}
+            aiControlsEnabled={aiControlsEnabled}
+            isStreaming={isStreaming}
+            installedApps={deviceProfile?.installed_apps ?? []}
+            topAlert={proactiveState?.alerts?.[0] ?? null}
+            onClose={() => setQuickOverlayOpen(false)}
+            onSendPrompt={(prompt) => {
+              void sendMessage(prompt);
+            }}
+            onLaunchApp={launchApp}
+            onOpenPlugin={(id) => setActivePluginModal(id)}
+          />
+        )}
+      </Suspense>
     </AtlasPluginContext.Provider>
   );
 }

@@ -336,6 +336,7 @@ export interface AtlasTransport {
   ): Promise<WebBridgeStatus>;
   regenerateWebBridgeToken?(): Promise<WebBridgeStatus>;
   listenQuickOverlay?(cb: (source: string) => void): Promise<() => void>;
+  listenCacheReset?(cb: (source: string) => void): Promise<() => void>;
 }
 
 // ============================================================================

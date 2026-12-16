@@ -1,0 +1,107 @@
+<div align="center">
+  <img src="static/icon.svg" alt="ATLAS Logo" width="96" height="96" />
+  <h1>ATLAS — Assistente Personale Olografico Multipiattaforma</h1>
+  <p>
+    Assistente AI personale stile HUD costruito con <strong>Tauri 2 (Rust)</strong> e
+    <strong>React 19 + TypeScript + Vite</strong>.<br />
+    100% gratuito · Privacy-first locale · Unico backend condiviso senza limiti CORS
+  </p>
+</div>
+
+---
+
+## Funzionalità principali
+
+- **Interfaccia HUD Olografica & Finestra Borderless:** nucleo animato *Fluid Orbit 3C* su Canvas 2D reattivo agli stati (`idle`, `active`, `thinking`), barra superiore borderless Desktop trascinabile con controlli finestra integrati, System Tray con *Richiamo Rapido (Overlay)* e *Riavvia / Reset cache*, tema **Chiaro / Scuro / Auto (Alba & Tramonto Open-Meteo)**, 5 palette colore e 5 preset tipografici.
+- **AI Multi-Provider Live & Streaming SSE:** discovery dinamica senza liste statiche su **Google Gemini**, **Groq**, **OpenAI** e **Anthropic** (senza limiti CORS grazie al backend Rust), toggle **Rapido / Profondo**, ricerca web gratuita (DuckDuckGo + Wikipedia IT) con citazione delle fonti, chat full-screen con esportazione Markdown/PDF e sintesi vocale **Gemini TTS** con fallback di sistema.
+- **Voce Live Hands-Free (`"Hey ATLAS"`):** attivazione vocale continua dal pulsante **Live** nell'HUD, dettatura microfono e comandi vocali diretti.
+- **Memoria Persistente, Vault Cifrato & Continuità E2EE:** database locale **SQLite WAL + indice FTS5** (`atlas.db`), **Vault AES-256-GCM** (`vault.enc` + Portachiavi OS su desktop), backup portatili `.atlasbak`, sincronizzazione cloud cifrata End-to-End 1-click su **Google Drive** e **Microsoft OneDrive** con scheduler automatico, handoff cross-device e tombstones.
+- **Google Workspace & Microsoft Graph:** lettura e operazioni assistite da conferma in chat per Google Calendar, Google Tasks, Gmail, Google Drive, Outlook Calendar, Microsoft To Do, Outlook Mail e OneDrive (inclusa estrazione `.docx`, `.pdf`, Docs/Sheets).
+- **Motore Proattivo & Briefing 2.0:** apprendimento locale delle abitudini, pop-up Briefing del giorno (meteo × agenda × email urgenti), alert anticipati e notifiche OS native su Windows, macOS, Linux, Android e Web/PWA.
+- **Ecosistema Widget Integrato:**
+  - **Attività:** briefing giornaliero, scadenze e avvisi proattivi.
+  - **Studio:** visione webcam/fotocamera/schermo (OCR, debug errori, tabelle), appunti intelligenti della clipboard e snippet riutilizzabili.
+  - **Routine & Focus:** routine contestuali multi-step (orario / geofence GPS), timer **Focus** con pillola live nell'HUD e filtro notifiche (`Scudo Focus` + Digest).
+  - **Hub Conoscenza:** memoria semantica trasversale, trascrizione/sintesi riunioni e messaggistica **Telegram / WhatsApp** con conferma esplicita.
+  - **Domotica:** integrazione **Home Assistant** e connettori LAN locali gratuiti (**Shelly**, **Philips Hue Bridge**, **WLED**, **Tasmota**, **Webhook HTTP**) con scene multi-step e guardrail su serrature/allarmi.
+  - **Centro Ops:** manutenzione PC (file pesanti/duplicati con conferma), stato rete/VPN/processi, monitoraggio repository Git/script locali e automazione browser.
+  - **Web Companion LAN:** bridge HTTP/SSE locale (`axum`) opzionalmente abilitabile in rete locale con accesso protetto da PIN/Token (`X-Atlas-Token`).
+
+---
+
+## Piattaforme supportate e distribuzione
+
+Le build ufficiali vengono compilate automaticamente su GitHub Actions ([`release.yml`](.github/workflows/release.yml)) al push di un tag SemVer `vX.Y.Z`:
+
+| Piattaforma | Target / Artefatto | Note |
+| :--- | :--- | :--- |
+| **Windows** | `Atlas-Windows-vX.Y.Z-Setup.exe` / `.msi` | Finestra borderless, System Tray, autostart e Toast nativi |
+| **Linux** | `.deb` / `.rpm` / `.AppImage` | Tauri 2 + `notify-send` + autostart XDG |
+| **macOS** | `Atlas-macOS-vX.Y.Z-arm64.dmg` | Apple Silicon + `UNUserNotificationCenter` |
+| **Android / Fire TV / Android Auto** | `Atlas-Android-FireTV-Auto-vX.Y.Z.apk` | Assistente Android, Quick Tile, Modalità TV D-pad e `CarAppService` |
+| **Amazon Vega OS (Kepler)** | `Atlas-VegaOS-Kit-vX.Y.Z.tar.gz` | Libreria statica `libatlas_ffi.a` ARM64 + bridge C++17 + `frontend/dist` |
+| **iOS / iPadOS** | PWA + `Atlas-iOS-unsigned-vX.Y.Z.ipa` | Compilabile gratuitamente per sideloading senza account a pagamento |
+| **Browser / LAN** | Web Companion (`axum` + `HttpTransport`) | Eseguibile da Vite dev (`localhost:5173`) o dal bridge locale (`localhost:47821`) |
+
+---
+
+## Architettura del repository
+
+```text
+atlas/
+├── frontend/                   # UI React 19 + TypeScript + Vite (code-splitting su plugin e modali)
+│   └── src/
+│       ├── core/               # Trasporti (Tauri, HTTP, Vega, BrowserPreview), Registry, Wake Word, TV D-pad
+│       └── ui/                 # HUD, Canvas Fluid Orbit 3C, ChatPanel, plugin on-demand e modali
+├── src-tauri/                  # Shell nativa Tauri 2 (Desktop Tray, DWM/Tema, Bridge HTTP/SSE, JNI)
+│   ├── crates/
+│   │   ├── atlas-core/         # Backend unificato Rust condiviso (AI, SQLite FTS5, Vault, Sync, Domotica, Meteo)
+│   │   └── atlas-ffi/          # Bridge C-ABI nativo per Android Auto e Amazon Vega OS
+│   └── android-firetv/         # Estensioni Android/Fire TV (MainActivity, Quick Tile, manifest Leanback)
+├── integrations/
+│   ├── android-auto/           # Modulo Kotlin CarAppService + JNI
+│   └── vega-os/                # Kit C++17 TurboModule per Amazon Vega OS
+├── static/                     # CSS condiviso (`style.css`), manifest PWA, Service Worker e set icone SVG/PNG
+├── samples/                    # Proposte grafiche archiviate per set icone e nucleo HUD
+├── STATO.md                    # Stato tecnico dettagliato e storico completo delle release
+├── TODO.md                     # Elenco spunti evolutivi e tracciamento completamenti
+└── AGENTS.md                   # Standard di sviluppo, commenti e vincoli del repository
+```
+
+---
+
+## Avvio rapido per sviluppatori
+
+### Prerequisiti
+- **Node.js 22+** (`npm`)
+- **Rust** (`rustup`, toolchain stabile + build tools C++ di sistema; per Android/iOS servono rispettivamente Android SDK/NDK o Xcode)
+
+### Comandi principali
+
+```bash
+# 1. Installa le dipendenze del frontend
+npm --prefix frontend install
+
+# 2. Avvia la finestra desktop nativa Tauri 2 con hot-reload Vite
+npm run tauri:dev
+
+# 3. Solo frontend in sviluppo browser (http://localhost:5173)
+npm run dev
+
+# 4. Verifica statica TypeScript e build di produzione UI (frontend/dist/)
+npm run lint
+npm run build:ui:tauri
+
+# 5. Esegue tutti gli unit test Rust (atlas-core + atlas-ffi)
+cargo test --manifest-path src-tauri/Cargo.toml --workspace
+```
+
+### Configurazione chiavi API e segreti
+ATLAS non usa file `.env` per i dati utente: avvia l'app e apri **Widget → Sistema → Chiavi** per inserire la chiave gratuita **Google Gemini** (e le chiavi opzionali Groq, OpenAI, Anthropic). Tutti i segreti e i token OAuth vengono cifrati localmente nel **Vault AES-256-GCM** (`vault.enc`).
+
+---
+
+## Privacy, costi e documentazione tecnica
+- **100% gratuito:** usa esclusivamente SDK, librerie open-source, Open-Meteo, DuckDuckGo/Wikipedia e piani gratuiti dei provider collegati dall'utente.
+- **Privacy locale:** chat, appunti, abitudini, notifiche e segreti restano sul dispositivo (`atlas.db` e `vault.enc`); la sincronizzazione cloud avviene solo su richiesta dell'utente con cifratura End-to-End protetta da passphrase.
+- Per la storia completa delle versioni, i dettagli sui moduli Rust e le istruzioni CI/CD consulta [`STATO.md`](STATO.md) e [`AGENTS.md`](AGENTS.md).

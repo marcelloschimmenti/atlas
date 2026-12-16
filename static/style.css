@@ -266,13 +266,31 @@ body {
   margin-right: 0;
 }
 
-.hud-corner-left .hud-focus-pill {
+/* Pila verticale sinistra sotto Widget & Notifiche (Live + Focus) */
+.hud-left-sub {
+  position: fixed;
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.hud-left-sub .hud-focus-pill {
+  position: static;
+  pointer-events: auto;
   min-height: 36px;
   height: 36px;
   padding: 0 12px;
   border-radius: 10px;
   margin-right: 0;
+  white-space: nowrap;
   flex-shrink: 0;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 /* Fascia superiore trasparente trascinabile e controlli finestra Desktop borderless */
@@ -762,15 +780,7 @@ body.mode-light .notif-proactive-item {
   border-color: rgba(2, 132, 199, 0.28);
 }
 
-body.has-open-modal .orb-glow-aura,
-body.has-open-modal .orb-ribbons,
-body.has-open-modal .orb-ribbon-flow,
-body.has-open-modal .orb-stardust,
-body.has-open-modal .orb-spark,
-body.has-open-modal .orb-inner-ring,
-body.has-open-modal .plasma-swirl,
-body.has-open-modal .orb-core,
-body.has-open-modal .orb-heart-glow,
+body.has-open-modal .wave-bars span,
 body.has-open-modal .orb-wrapper {
   animation-play-state: paused !important;
 }
@@ -1741,563 +1751,18 @@ body.mode-light .model-option.selected {
 
 .orb-wrapper {
   position: relative;
-  width: 214px;
-  height: 214px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  perspective: 900px;
-  transform-style: preserve-3d;
-}
-
-/* Bagliore circolare centrato in tutte le direzioni attorno al nucleo */
-.orb-wrapper::after {
-  content: "";
-  position: absolute;
-  inset: -34px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    rgba(0, 229, 255, 0.24) 0%,
-    rgba(56, 189, 248, 0.14) 36%,
-    rgba(168, 85, 247, 0.09) 56%,
-    transparent 74%
-  );
-  filter: blur(22px);
-  pointer-events: none;
-  z-index: 0;
-  animation: core-breathe 4.6s ease-in-out infinite;
-}
-
-/* Corona di bagliori circolari radiali disposti a 360 gradi attorno al nucleo */
-.orb-glow-aura {
-  position: absolute;
-  width: 280px;
-  height: 280px;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
-  mix-blend-mode: screen;
-  background:
-    radial-gradient(circle at 50% 18%, rgba(0, 229, 255, 0.36) 0%, transparent 25%),
-    radial-gradient(circle at 78% 28%, rgba(168, 85, 247, 0.3) 0%, transparent 24%),
-    radial-gradient(circle at 84% 56%, rgba(14, 165, 233, 0.34) 0%, transparent 25%),
-    radial-gradient(circle at 72% 80%, rgba(251, 191, 36, 0.28) 0%, transparent 24%),
-    radial-gradient(circle at 48% 84%, rgba(0, 229, 255, 0.32) 0%, transparent 25%),
-    radial-gradient(circle at 22% 74%, rgba(99, 102, 241, 0.3) 0%, transparent 24%),
-    radial-gradient(circle at 16% 46%, rgba(56, 189, 248, 0.34) 0%, transparent 25%),
-    radial-gradient(circle at 26% 24%, rgba(251, 191, 36, 0.26) 0%, transparent 23%);
-  filter: blur(20px);
-  animation: orb-aura-breathe 5.5s ease-in-out infinite, spin 30s linear infinite;
-}
-
-/* Nastri orbitali 3D fluidi (strato posteriore dietro la sfera e strato anteriore sopra) */
-.orb-ribbons {
-  position: absolute;
-  inset: -14%;
-  width: 128%;
-  height: 128%;
-  pointer-events: none;
-  overflow: visible;
-  will-change: transform;
-}
-
-.orb-ribbons-back {
-  z-index: 1;
-  opacity: 0.66;
-  animation: orb-orbit-float 7.5s ease-in-out infinite;
-}
-
-.orb-ribbons-front {
-  z-index: 5;
-  mix-blend-mode: screen;
-  animation: orb-orbit-float 7.5s ease-in-out infinite;
-}
-
-.orb-ribbon-aura {
-  fill: none;
-  stroke-width: 11px;
-  stroke-linecap: round;
-  opacity: 0.34;
-}
-
-.orb-ribbon-aura-gold {
-  stroke: rgba(245, 158, 11, 0.55);
-}
-
-.orb-ribbon-aura-cyan {
-  stroke: rgba(0, 229, 255, 0.58);
-}
-
-.orb-ribbon-body {
-  fill: none;
-  stroke-width: 4.4px;
-  stroke-linecap: round;
-  opacity: 0.94;
-}
-
-.orb-ribbon-strand {
-  fill: none;
-  stroke-width: 1.5px;
-  stroke-linecap: round;
-  opacity: 0.72;
-}
-
-.orb-ribbon-flow {
-  fill: none;
-  stroke-width: 3.2px;
-  stroke-linecap: round;
-  stroke-dasharray: 125 220 70 230;
-  will-change: stroke-dashoffset;
-}
-
-.orb-ribbon-flow-gold {
-  stroke: rgba(255, 251, 235, 0.92);
-  animation: ribbon-flow 5.6s linear infinite;
-}
-
-.orb-ribbon-flow-cyan {
-  stroke: rgba(236, 254, 255, 0.94);
-  animation: ribbon-flow-rev 4.8s linear infinite;
-}
-
-/* Pulviscolo stellare orbitante attorno al nucleo */
-.orb-stardust {
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 2;
-  mix-blend-mode: screen;
-  will-change: transform, opacity;
-}
-
-.orb-stardust-far {
   width: 268px;
   height: 268px;
-  background:
-    radial-gradient(circle at 50% 8%, rgba(255, 255, 255, 0.88) 0 1.1px, transparent 2.5px),
-    radial-gradient(circle at 78% 18%, rgba(0, 229, 255, 0.9) 0 1.2px, transparent 2.8px),
-    radial-gradient(circle at 90% 42%, rgba(251, 191, 36, 0.82) 0 1px, transparent 2.5px),
-    radial-gradient(circle at 80% 84%, rgba(192, 132, 252, 0.85) 0 1.2px, transparent 2.8px),
-    radial-gradient(circle at 24% 86%, rgba(0, 229, 255, 0.85) 0 1.1px, transparent 2.6px),
-    radial-gradient(circle at 12% 62%, rgba(251, 191, 36, 0.8) 0 1px, transparent 2.5px),
-    radial-gradient(circle at 18% 20%, rgba(168, 85, 247, 0.82) 0 1.1px, transparent 2.6px);
-  animation: spin-rev 52s linear infinite, stardust-shimmer 5.8s ease-in-out infinite;
-}
-
-.orb-stardust-near {
-  width: 216px;
-  height: 216px;
-  background:
-    radial-gradient(circle at 46% 12%, rgba(0, 229, 255, 0.9) 0 1.1px, transparent 2.6px),
-    radial-gradient(circle at 82% 28%, rgba(255, 255, 255, 0.9) 0 1px, transparent 2.4px),
-    radial-gradient(circle at 75% 81%, rgba(251, 191, 36, 0.86) 0 1.1px, transparent 2.6px),
-    radial-gradient(circle at 20% 76%, rgba(255, 255, 255, 0.86) 0 1px, transparent 2.4px),
-    radial-gradient(circle at 14% 44%, rgba(0, 229, 255, 0.88) 0 1.2px, transparent 2.6px);
-  animation: spin 38s linear infinite, stardust-shimmer 4.5s ease-in-out infinite reverse;
-}
-
-/* 4 Scintille stellari nitide ai quadranti intorno alla sfera */
-.orb-sparks {
-  position: absolute;
-  width: 254px;
-  height: 254px;
-  pointer-events: none;
-  z-index: 4;
-}
-
-.orb-spark {
-  position: absolute;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 0 9px 2px rgba(0, 229, 255, 0.88), 0 0 3px #ffffff;
-  opacity: 0.25;
-  animation: spark-twinkle 3.8s ease-in-out infinite;
-  will-change: transform, opacity;
-}
-
-.orb-spark::before,
-.orb-spark::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-
-.orb-spark::before {
-  width: 15px;
-  height: 1.4px;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.96), transparent);
-}
-
-.orb-spark::after {
-  width: 1.4px;
-  height: 15px;
-  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.96), transparent);
-}
-
-.orb-spark-1 {
-  top: 13%;
-  left: 17%;
-  animation-delay: 0s;
-}
-
-.orb-spark-2 {
-  top: 11%;
-  right: 16%;
-  animation-delay: 1s;
-  box-shadow: 0 0 9px 2px rgba(165, 243, 252, 0.92), 0 0 3px #ffffff;
-}
-
-.orb-spark-3 {
-  bottom: 13%;
-  left: 16%;
-  animation-delay: 2s;
-  box-shadow: 0 0 9px 2px rgba(0, 229, 255, 0.88), 0 0 3px #ffffff;
-}
-
-.orb-spark-4 {
-  bottom: 14%;
-  right: 17%;
-  animation-delay: 2.9s;
-  box-shadow: 0 0 9px 2px rgba(251, 191, 36, 0.85), 0 0 3px #ffffff;
-}
-
-/* Sfera di vetro-plasma 3D con bordo Fresnel ciano luminoso */
-.orb-core {
-  position: relative;
-  z-index: 3;
-  width: 148px;
-  height: 148px;
-  overflow: hidden;
-  border-radius: 50%;
-  border: 1.5px solid rgba(103, 232, 249, 0.72);
-  background:
-    radial-gradient(
-      circle at 48% 50%,
-      rgba(99, 102, 241, 0.34) 0%,
-      rgba(168, 85, 247, 0.28) 28%,
-      rgba(8, 30, 56, 0.74) 64%,
-      rgba(14, 165, 233, 0.42) 92%,
-      rgba(103, 232, 249, 0.62) 100%
-    );
-  box-shadow:
-    inset 0 0 22px rgba(0, 229, 255, 0.44),
-    inset 0 0 42px rgba(99, 102, 241, 0.32),
-    0 0 36px rgba(0, 229, 255, 0.4);
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: core-breathe 4.4s ease-in-out infinite;
-  transition: transform 0.28s ease, box-shadow 0.28s ease, filter 0.28s ease;
 }
 
-/* Riflesso cristallino lucido in alto a sinistra */
-.orb-glass-specular {
-  position: absolute;
-  top: 7%;
-  left: 11%;
-  width: 44%;
-  height: 26%;
-  border-radius: 50%;
-  transform: rotate(-32deg);
+.orb-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
   pointer-events: none;
-  background: radial-gradient(
-    ellipse at center,
-    rgba(255, 255, 255, 0.56) 0%,
-    rgba(186, 230, 253, 0.2) 52%,
-    transparent 82%
-  );
-  filter: blur(1.5px);
-}
-
-/* Anelli interni di plasma oro e ciano in rotazione dentro la sfera */
-.orb-inner-ring {
-  position: absolute;
-  inset: 14%;
-  border-radius: 50%;
-  pointer-events: none;
-  mix-blend-mode: screen;
-  will-change: transform;
-}
-
-.orb-inner-ring-gold {
-  border: 2.2px solid transparent;
-  border-top-color: rgba(251, 191, 36, 0.8);
-  border-right-color: rgba(245, 158, 11, 0.42);
-  border-bottom-color: rgba(168, 85, 247, 0.54);
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.36);
-  animation: inner-orbit-gold 10.5s linear infinite;
-}
-
-.orb-inner-ring-cyan {
-  inset: 18%;
-  border: 2px solid transparent;
-  border-left-color: rgba(0, 229, 255, 0.82);
-  border-bottom-color: rgba(56, 189, 248, 0.46);
-  border-top-color: rgba(192, 132, 252, 0.5);
-  box-shadow: 0 0 12px rgba(0, 229, 255, 0.38);
-  animation: inner-orbit-cyan 8.2s linear infinite;
-}
-
-/* Correnti interne in rotazione contrapposta */
-.plasma-swirl {
-  position: absolute;
-  inset: -4%;
-  border-radius: 46% 54% 48% 52% / 52% 46% 54% 48%;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    rgba(0, 229, 255, 0.54) 72deg,
-    rgba(255, 255, 255, 0.36) 124deg,
-    rgba(168, 85, 247, 0.42) 178deg,
-    transparent 225deg,
-    rgba(251, 191, 36, 0.48) 280deg,
-    transparent 345deg
-  );
-  filter: blur(7px);
-  mix-blend-mode: screen;
-  -webkit-mask-image: radial-gradient(circle, #000 28%, rgba(0, 0, 0, 0.65) 56%, transparent 74%);
-  mask-image: radial-gradient(circle, #000 28%, rgba(0, 0, 0, 0.65) 56%, transparent 74%);
-  animation: spin 8s linear infinite;
-}
-
-.plasma-swirl-2 {
-  inset: -8%;
-  border-radius: 54% 46% 52% 48% / 46% 54% 46% 54%;
-  background: conic-gradient(
-    from 140deg,
-    transparent 0deg,
-    rgba(56, 189, 248, 0.48) 95deg,
-    transparent 195deg,
-    rgba(251, 191, 36, 0.4) 280deg,
-    transparent 360deg
-  );
-  animation: spin-rev 6.4s linear infinite;
-}
-
-/* Cuore bianco-ghiaccio incandescente al centro */
-.orb-heart-glow {
-  position: absolute;
-  width: 62px;
-  height: 62px;
-  border-radius: 50%;
-  pointer-events: none;
-  background: radial-gradient(
-    circle,
-    rgba(255, 255, 255, 0.98) 0%,
-    rgba(224, 250, 255, 0.78) 32%,
-    rgba(0, 229, 255, 0.36) 62%,
-    transparent 80%
-  );
-  filter: blur(5px);
-  animation: core-breathe 4s ease-in-out infinite;
-}
-
-.orb-wrapper.active .orb-core {
-  transform: scale(1.06);
-  box-shadow:
-    inset 0 0 26px rgba(0, 229, 255, 0.56),
-    inset 0 0 46px rgba(168, 85, 247, 0.42),
-    0 0 48px rgba(0, 229, 255, 0.58);
-}
-
-.orb-wrapper.active .orb-heart-glow {
-  transform: scale(1.16);
-  filter: blur(5px) brightness(1.2);
-}
-
-.orb-wrapper.active .orb-ribbon-flow-gold {
-  animation-duration: 2.8s;
-}
-
-.orb-wrapper.active .orb-ribbon-flow-cyan {
-  animation-duration: 2.3s;
-}
-
-.orb-wrapper.active .orb-ribbons-back,
-.orb-wrapper.active .orb-ribbons-front {
-  animation-duration: 4.2s;
-}
-
-.orb-wrapper.active .orb-inner-ring-gold {
-  animation-duration: 4.8s;
-}
-
-.orb-wrapper.active .orb-inner-ring-cyan {
-  animation-duration: 3.8s;
-}
-
-.orb-wrapper.active .plasma-swirl {
-  animation-duration: 3.4s;
-}
-
-.orb-wrapper.thinking .orb-ribbon-flow-gold,
-.orb-wrapper.thinking .orb-ribbon-flow-cyan {
-  animation-duration: 1.9s;
-}
-
-.orb-wrapper.thinking .orb-inner-ring-gold,
-.orb-wrapper.thinking .orb-inner-ring-cyan {
-  animation-duration: 3.2s;
-}
-
-.orb-wrapper.thinking .plasma-swirl {
-  animation-duration: 2.4s;
-}
-
-.orb-wrapper.active .orb-glow-aura {
-  animation-duration: 3s, 14s;
-}
-
-.orb-wrapper.active .orb-stardust-far {
-  animation-duration: 24s, 3.2s;
-}
-
-.orb-wrapper.active .orb-stardust-near {
-  animation-duration: 17s, 2.5s;
-}
-
-.orb-wrapper.active .orb-spark,
-.orb-wrapper.thinking .orb-spark {
-  animation-duration: 1.9s;
-}
-
-/* Tema Chiaro: sfera cristallina e nastri Fluid Orbit ad alto contrasto */
-body.mode-light .orb-glow-aura,
-body.mode-light .orb-ribbons-front,
-body.mode-light .orb-stardust,
-body.mode-light .orb-inner-ring,
-body.mode-light .plasma-swirl {
-  mix-blend-mode: normal;
-}
-
-body.mode-light .orb-ribbons-back {
-  opacity: 0.45;
-}
-
-body.mode-light .orb-ribbon-aura-gold {
-  stroke: rgba(217, 119, 6, 0.28);
-}
-
-body.mode-light .orb-ribbon-aura-cyan {
-  stroke: rgba(2, 132, 199, 0.3);
-}
-
-body.mode-light .orb-ribbon-flow-gold {
-  stroke: rgba(254, 243, 199, 0.92);
-}
-
-body.mode-light .orb-ribbon-flow-cyan {
-  stroke: rgba(224, 242, 254, 0.95);
-}
-
-body.mode-light .orb-stardust-far {
-  background:
-    radial-gradient(circle at 50% 8%, rgba(2, 132, 199, 0.78) 0 1.1px, transparent 2.5px),
-    radial-gradient(circle at 78% 18%, rgba(14, 165, 233, 0.8) 0 1.2px, transparent 2.8px),
-    radial-gradient(circle at 90% 42%, rgba(217, 119, 6, 0.72) 0 1px, transparent 2.5px),
-    radial-gradient(circle at 80% 84%, rgba(124, 58, 237, 0.75) 0 1.2px, transparent 2.8px),
-    radial-gradient(circle at 24% 86%, rgba(2, 132, 199, 0.78) 0 1.1px, transparent 2.6px),
-    radial-gradient(circle at 12% 62%, rgba(217, 119, 6, 0.72) 0 1px, transparent 2.5px),
-    radial-gradient(circle at 18% 20%, rgba(124, 58, 237, 0.74) 0 1.1px, transparent 2.6px);
-}
-
-body.mode-light .orb-stardust-near {
-  background:
-    radial-gradient(circle at 46% 12%, rgba(2, 132, 199, 0.8) 0 1.1px, transparent 2.6px),
-    radial-gradient(circle at 82% 28%, rgba(14, 165, 233, 0.78) 0 1px, transparent 2.4px),
-    radial-gradient(circle at 75% 81%, rgba(217, 119, 6, 0.76) 0 1.1px, transparent 2.6px),
-    radial-gradient(circle at 20% 76%, rgba(14, 165, 233, 0.78) 0 1px, transparent 2.4px),
-    radial-gradient(circle at 14% 44%, rgba(2, 132, 199, 0.8) 0 1.2px, transparent 2.6px);
-}
-
-body.mode-light .orb-spark {
-  background: #0ea5e9;
-  box-shadow: 0 0 7px 2px rgba(2, 132, 199, 0.45), 0 0 2px #0284c7;
-}
-
-body.mode-light .orb-spark-2 {
-  background: #7c3aed;
-  box-shadow: 0 0 7px 2px rgba(124, 58, 237, 0.42), 0 0 2px #6d28d9;
-}
-
-body.mode-light .orb-spark-4 {
-  background: #d97706;
-  box-shadow: 0 0 7px 2px rgba(217, 119, 6, 0.42), 0 0 2px #b45309;
-}
-
-body.mode-light .orb-spark::before {
-  background: linear-gradient(90deg, transparent, rgba(2, 132, 199, 0.75), transparent);
-}
-
-body.mode-light .orb-spark::after {
-  background: linear-gradient(180deg, transparent, rgba(2, 132, 199, 0.75), transparent);
-}
-
-body.mode-light .orb-wrapper::after {
-  background: radial-gradient(
-    circle,
-    rgba(2, 132, 199, 0.2) 0%,
-    rgba(14, 165, 233, 0.12) 38%,
-    rgba(99, 102, 241, 0.07) 58%,
-    transparent 74%
-  );
-}
-
-body.mode-light .orb-glow-aura {
-  background:
-    radial-gradient(circle at 50% 18%, rgba(2, 132, 199, 0.24) 0%, transparent 25%),
-    radial-gradient(circle at 78% 28%, rgba(99, 102, 241, 0.2) 0%, transparent 24%),
-    radial-gradient(circle at 84% 56%, rgba(14, 165, 233, 0.22) 0%, transparent 25%),
-    radial-gradient(circle at 72% 80%, rgba(245, 158, 11, 0.18) 0%, transparent 24%),
-    radial-gradient(circle at 48% 84%, rgba(2, 132, 199, 0.22) 0%, transparent 25%),
-    radial-gradient(circle at 22% 74%, rgba(99, 102, 241, 0.2) 0%, transparent 24%),
-    radial-gradient(circle at 16% 46%, rgba(14, 165, 233, 0.22) 0%, transparent 25%),
-    radial-gradient(circle at 26% 24%, rgba(245, 158, 11, 0.18) 0%, transparent 23%);
-}
-
-body.mode-light .orb-core {
-  border-color: rgba(2, 132, 199, 0.72);
-  background:
-    radial-gradient(
-      circle at 48% 50%,
-      rgba(99, 102, 241, 0.42) 0%,
-      rgba(124, 58, 237, 0.34) 30%,
-      rgba(15, 23, 42, 0.68) 64%,
-      rgba(14, 165, 233, 0.44) 92%,
-      rgba(56, 189, 248, 0.62) 100%
-    );
-  box-shadow:
-    inset 0 0 18px rgba(2, 132, 199, 0.38),
-    0 8px 28px rgba(2, 132, 199, 0.24);
-}
-
-body.mode-light .plasma-swirl {
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    rgba(2, 132, 199, 0.42) 74deg,
-    rgba(255, 255, 255, 0.56) 124deg,
-    rgba(99, 102, 241, 0.32) 180deg,
-    transparent 225deg,
-    rgba(245, 158, 11, 0.32) 280deg,
-    transparent 345deg
-  );
-}
-
-body.mode-light .orb-heart-glow {
-  background: radial-gradient(
-    circle,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(186, 230, 253, 0.72) 34%,
-    rgba(2, 132, 199, 0.32) 64%,
-    transparent 80%
-  );
 }
 
 body.mode-light .wave-bars span {
@@ -2306,12 +1771,22 @@ body.mode-light .wave-bars span {
 }
 
 .wave-bars {
-  position: relative;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
   z-index: 2;
   display: flex;
   align-items: center;
   gap: 5px;
   height: 30px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+.orb-wrapper.active .wave-bars {
+  opacity: 1;
 }
 
 .wave-bars span {
@@ -4189,38 +3664,8 @@ body.mode-light .weather-suggestions {
   }
 
   .orb-wrapper {
-    width: 174px;
-    height: 174px;
-  }
-
-  .orb-glow-aura {
-    width: 224px;
-    height: 224px;
-  }
-
-  .orb-stardust-far {
     width: 214px;
     height: 214px;
-  }
-
-  .orb-stardust-near {
-    width: 174px;
-    height: 174px;
-  }
-
-  .orb-sparks {
-    width: 204px;
-    height: 204px;
-  }
-
-  .orb-core {
-    width: 118px;
-    height: 118px;
-  }
-
-  .orb-heart-glow {
-    width: 50px;
-    height: 50px;
   }
 
   .orb-title {
@@ -4327,16 +3772,6 @@ body.mode-light .weather-suggestions {
     margin-right: 0;
   }
 
-  .hud-corner-left .hud-focus-pill {
-    min-height: 34px;
-    height: 34px;
-    padding: 0 9px;
-    gap: 4px;
-    border-radius: 10px;
-    font-size: 0.78rem;
-    margin-right: 0;
-  }
-
   .hud-win-btn {
     width: 34px;
     min-width: 34px;
@@ -4349,16 +3784,33 @@ body.mode-light .weather-suggestions {
     width: calc(100vw - 20px);
   }
 
-  .hud-live-btn {
+  .hud-stage.has-focus-pill .briefing-toast {
+    top: calc(128px + env(safe-area-inset-top, 0px));
+  }
+
+  .hud-left-sub {
     top: calc(48px + env(safe-area-inset-top, 0px));
     left: calc(10px + env(safe-area-inset-left, 0px));
-    right: auto;
+    gap: 6px;
+  }
+
+  .hud-live-btn {
     min-width: 74px;
     min-height: 34px;
     height: 34px;
     padding: 0 10px;
     gap: 5px;
     font-size: 0.78rem;
+  }
+
+  .hud-left-sub .hud-focus-pill {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px;
+    gap: 5px;
+    border-radius: 10px;
+    font-size: 0.74rem;
+    margin-right: 0;
   }
 
   .hud-live-btn .ui-ico {
@@ -6713,13 +6165,10 @@ body.mode-light .smarthome-err-inline {
 /* 17. Fase 11: Studio Produttività, Wake Word & Visione                      */
 /* ========================================================================== */
 
-/* Pulsante vocale Live ("Hey ATLAS") in alto a sinistra sotto Widget e Notifiche */
+/* Pulsante vocale Live ("Hey ATLAS") dentro la pila sinistra sotto Widget e Notifiche */
 .hud-live-btn {
-  position: fixed;
-  top: calc(56px + env(safe-area-inset-top, 0px));
-  left: calc(16px + env(safe-area-inset-left, 0px));
-  right: auto;
-  z-index: 35;
+  position: static;
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -7763,6 +7212,10 @@ body.mode-light .chat-card.chat-dock-only .chat-input-bar input {
   animation: chatThreadIn 0.24s ease-out;
 }
 
+.hud-stage.has-focus-pill .chat-stage.is-active {
+  top: calc(144px + env(safe-area-inset-top, 0px));
+}
+
 .chat-card.chat-fullscreen {
   flex: 1 1 auto;
   width: 100%;
@@ -7834,6 +7287,10 @@ body.mode-light .chat-card.chat-fullscreen {
 @media (max-width: 600px) {
   .hud-stage .chat-stage.is-active {
     top: calc(90px + env(safe-area-inset-top, 0px));
+  }
+
+  .hud-stage.has-focus-pill .chat-stage.is-active {
+    top: calc(130px + env(safe-area-inset-top, 0px));
   }
 }
 

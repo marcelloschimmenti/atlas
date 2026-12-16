@@ -3,8 +3,9 @@
  *
  * Gestisce i controlli superiori agli angoli e il banner temporaneo:
  * - Menu Widget (sottomenu "Chat", widget Meteo/Attività/Workspace/Domotica +
- *   sottomenu "Sistema"), Centro Notifiche & "Attività & Briefing", eventuale
- *   pill Focus e pulsante vocale Live ("Hey ATLAS") sotto di essi in alto a sinistra
+ *   sottomenu "Sistema"), Centro Notifiche & "Attività & Briefing", e sotto di
+ *   essi in pila il pulsante vocale Live ("Hey ATLAS") e l'eventuale pill Focus
+ *   in alto a sinistra
  * - Selettore modelli linguistici, toggle ragionamento, controlli finestra
  *   Desktop e indicatore Meteo cliccabile sotto di essi in alto a destra
  * - Notifica pop-up temporanea Briefing/Attività al centro in alto dell'HUD
@@ -341,7 +342,7 @@ export const HudControls = memo(function HudControls({
         />
       )}
 
-      {/* Angolo In Alto a Sinistra: Menu Widget + Sottomenu Sistema + Notifiche + Pill Focus */}
+      {/* Angolo In Alto a Sinistra: Menu Widget + Sottomenu Sistema + Notifiche */}
       <div className="hud-corner-left" ref={leftCornerRef}>
         <div className="top-menu-wrap widgets-menu-wrap" id="widgets-menu-wrap">
           <button
@@ -850,19 +851,6 @@ export const HudControls = memo(function HudControls({
             </div>
           )}
         </div>
-
-        {focusState?.active && (
-          <button
-            type="button"
-            className="hud-focus-pill"
-            id="btn-hud-focus-pill"
-            title={`Focus attivo: ${focusState.label} — clicca per gestire`}
-            onClick={() => onOpenPlugin("routines")}
-          >
-            <IconTimer />
-            <span>FOCUS {focusClock}</span>
-          </button>
-        )}
       </div>
 
       {/* Notifica Pop-up Temporanea Briefing / Attività */}
@@ -1074,23 +1062,40 @@ export const HudControls = memo(function HudControls({
         )}
       </div>
 
-      {/* Pulsante Modalità Vocale Live in alto a sinistra, sotto Widget e Notifiche */}
-      {onToggleWakeWord && (
-        <button
-          type="button"
-          className={`hud-live-btn${wakeWordEnabled ? " active" : ""}`}
-          id="btn-wakeword-toggle"
-          aria-pressed={wakeWordEnabled}
-          title={
-            wakeWordEnabled
-              ? `Modalità Live ("Hey ATLAS") attiva (${wakeWordStatus}) — clicca per disattivare`
-              : 'Attiva modalità vocale Live ("Hey ATLAS")'
-          }
-          onClick={onToggleWakeWord}
-        >
-          <IconLive />
-          <span>Live</span>
-        </button>
+      {/* Pila in alto a sinistra sotto Widget e Notifiche: Live + eventuale pillola Focus */}
+      {(onToggleWakeWord || focusState?.active) && (
+        <div className="hud-left-sub">
+          {onToggleWakeWord && (
+            <button
+              type="button"
+              className={`hud-live-btn${wakeWordEnabled ? " active" : ""}`}
+              id="btn-wakeword-toggle"
+              aria-pressed={wakeWordEnabled}
+              title={
+                wakeWordEnabled
+                  ? `Modalità Live ("Hey ATLAS") attiva (${wakeWordStatus}) — clicca per disattivare`
+                  : 'Attiva modalità vocale Live ("Hey ATLAS")'
+              }
+              onClick={onToggleWakeWord}
+            >
+              <IconLive />
+              <span>Live</span>
+            </button>
+          )}
+
+          {focusState?.active && (
+            <button
+              type="button"
+              className="hud-focus-pill"
+              id="btn-hud-focus-pill"
+              title={`Focus attivo: ${focusState.label} — clicca per gestire`}
+              onClick={() => onOpenPlugin("routines")}
+            >
+              <IconTimer />
+              <span>FOCUS {focusClock}</span>
+            </button>
+          )}
+        </div>
       )}
 
       {/* Indicatore Meteo in alto a destra, sotto i controlli finestra */}

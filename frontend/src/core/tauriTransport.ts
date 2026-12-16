@@ -832,4 +832,11 @@ export class TauriTransport implements AtlasTransport {
     });
     return unlisten;
   }
+
+  async listenCacheReset(cb: (source: string) => void): Promise<() => void> {
+    const unlisten = await listen<{ source?: string }>("atlas://cache-reset", (evt) => {
+      cb(String(evt.payload?.source || "tray"));
+    });
+    return unlisten;
+  }
 }
