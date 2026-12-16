@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <!-- Interno sfera vetro-ossidiana ad alto contrasto con profondità viola -->
+    <!-- Interno sfera di cristallo trasparente con leggera rifrazione azzurra ai bordi -->
     <radialGradient id="obsidianSphere" cx="46%" cy="46%" r="54%">
-      <stop offset="0%" stop-color="#1e1b4b" stop-opacity="0.95"/>
-      <stop offset="48%" stop-color="#0a1628" stop-opacity="0.96"/>
-      <stop offset="82%" stop-color="#07223a" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.45"/>
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.04"/>
+      <stop offset="55%" stop-color="#0284c7" stop-opacity="0.08"/>
+      <stop offset="86%" stop-color="#0ea5e9" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.48"/>
     </radialGradient>
 
     <!-- Aura esterna morbida 360° -->
@@ -86,8 +86,8 @@
     <ellipse cx="256" cy="256" rx="202" ry="70" fill="none" stroke="#ecfeff" stroke-width="3" stroke-opacity="0.82"/>
   </g>
 
-  <!-- 4. Quattro stelle a 4 punte nitide dentro la safe-area -->
-  <g fill="#e0faff">
+  <!-- 4. Quattro stelle a 4 punte nitide visibili su sfondi chiari e scuri -->
+  <g fill="#7dd3fc" stroke="#0284c7" stroke-width="1" stroke-linejoin="round">
     <path d="M138 112 L141.5 122.5 L152 126 L141.5 129.5 L138 140 L134.5 129.5 L124 126 L134.5 122.5 Z" opacity="0.9"/>
     <path d="M372 104 L377 119 L392 124 L377 129 L372 144 L367 129 L352 124 L367 119 Z" opacity="0.96"/>
     <path d="M134 374 L138.5 387.5 L152 392 L138.5 396.5 L134 410 L129.5 396.5 L116 392 L129.5 387.5 Z" opacity="0.92"/>

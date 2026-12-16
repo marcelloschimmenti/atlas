@@ -48,3 +48,27 @@
 
 - [x] (Risolto in `v3.7.1`) Su dispositivo mobile (Android) l'accesso con Google o Microsoft non funziona: cliccando su Accedi con Google e su Accedi con Microsoft si apre il pop-up per l'inserimento delle credenziali ma il processo di login si interrompe prima della scelta dei servizi da collegare mostrando pagina nera vuota. _(Risolto aprendo OAuth nel browser di sistema Android tramite `AtlasAndroid.openExternalUrl` con `Intent.ACTION_VIEW` + `BROWSABLE` e pagina callback mobile-friendly)._
 - [x] (Risolto in `v3.8.0`) L'auto-sync in modalità `Automatico` saltava Google Drive quando OneDrive risultava il provider attivo; inoltre il banner cross-device e il banner Briefing su mobile sforavano lateralmente i bordi della chat. _(Risolto sincronizzando in `"auto"` tutti i provider connessi e applicando wrapping/vincoli `max-width`/`min-width: 0` su mobile per `.handoff-banner` e `.proactive-banner`)._
+
+# 4. Nuova Roadmap Evolutiva `v4.4+ → v5.0` (100% gratuita)
+
+## Fase 15 (`v4.4.0`) — AI Locale Offline-First & RAG sui Documenti
+- [ ] Connettore AI Locale gratuito (`Ollama` / `LM Studio` / endpoint OpenAI-compatibili locali): discovery automatica modelli (`localhost:11434`), streaming nativo Rust in `ai.rs` e fallback automatico offline.
+- [ ] RAG Locale su cartelle autorizzate: chunking e indicizzazione incrementale di PDF, DOCX, Markdown e codice in `storage.rs` (SQLite FTS5 + embedding locali opzionali) con citazione precisa di file e pagina.
+
+## Fase 16 (`v4.5.0`) — Motore Agentico Multi-Step & Supporto `MCP`
+- [ ] Client nativo Model Context Protocol (`MCP` stdio / HTTP SSE) in Rust per collegare tool esterni gratuiti configurabili dalla UI con controllo permessi granulare.
+- [ ] Loop agentico `Pianifica → Esegui → Verifica` in chat per concatenare più azioni in un solo task con card interattiva di approvazione prima delle scritture o operazioni critiche.
+
+## Fase 17 (`v4.6.0`) — Voce Streaming a Bassa Latenza, TV & Android Auto Evoluto
+- [ ] TTS progressivo per frasi durante lo streaming SSE con interruzione immediata ("Barge-in") quando l'utente riprende a parlare in modalità **Live**.
+- [ ] Comandi vocali e azioni rapide su Android Auto (`AtlasCarScreen.kt`) e modalità 10-foot Cinema potenziata su Fire TV / Vega OS (domotica, meteo, briefing, controllo D-pad).
+- [ ] `QuickOverlayModal` contestuale su Desktop con suggerimenti immediati da clipboard e ultimi comandi.
+
+## Fase 18 (`v4.7.0`) — Standard Aperti (CalDAV/IMAP) & Domotica Real-Time (`mDNS` / `MQTT`)
+- [ ] Connettori aperti **IMAP/SMTP**, **CalDAV/CardDAV** (Nextcloud, iCloud App Password, Proton Bridge, server self-hosted) e **feed RSS / iCal**.
+- [ ] Domotica in tempo reale via **WebSocket Home Assistant**, client **MQTT** locale leggero e auto-discovery `mDNS` in LAN per rilevare dispositivi Shelly, Hue Bridge, WLED e HA senza polling manuale.
+
+## Fase 19 (`v5.0.0`) — ATLAS Mesh (Sync P2P LAN), Plugin Utente & Test E2E UI
+- [ ] **ATLAS Mesh (Sync P2P LAN Cifrata):** sincronizzazione diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa Wi-Fi tramite `web_bridge.rs` + pairing QR/PIN senza passare dal cloud in rete locale.
+- [ ] Loader sicuro per **plugin utente esterni** da cartella locale basati su manifest JSON senza ricompilare l'applicazione.
+- [ ] Suite di **test End-to-End (Playwright)** su tema Chiaro/Scuro/Auto, layout Desktop/Mobile, modali e chat integrata nella CI di `.github/workflows/tauri-check.yml`.
