@@ -421,6 +421,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       id="routines-modal"
       isOpen={isOpen}
       onClose={onClose}
+      cardClassName="studio-modal-card"
       title={
         <span className="card-title-ico">
           <IconTimer />
@@ -460,6 +461,8 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           <span>Notifiche Intelligenti</span>
         </button>
       </div>
+
+      <div className="studio-modal-body">
 
       {statusMsg && <div className="studio-status-line">{statusMsg}</div>}
 
@@ -636,7 +639,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                     />
                     <button
                       type="button"
-                      className="small-btn"
+                      className="small-btn btn-danger"
                       onClick={() =>
                         setEditActions((prev) => prev.filter((_, i) => i !== idx))
                       }
@@ -710,7 +713,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   </button>
                   <button
                     type="button"
-                    className="small-btn"
+                    className="small-btn btn-danger"
                     onClick={() => void handleDeleteRoutine(rule.id)}
                   >
                     ✕
@@ -980,6 +983,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           )}
         </div>
       )}
+      </div>
     </DraggableModal>
   );
 }

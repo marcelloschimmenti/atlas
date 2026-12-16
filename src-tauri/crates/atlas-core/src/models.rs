@@ -963,6 +963,7 @@ mod tests {
         assert!(modello_chat_valido("gemini-4-hydrogen"));
         assert!(modello_chat_valido("gemini-3.1-flash-lite"));
 
+        assert!(!modello_chat_valido("gemini-2.5-flash-preview-tts"));
         assert!(!modello_chat_valido("gemini-3.8-flash-lite-tts"));
         assert!(!modello_chat_valido("imagen-3.0-generate-002"));
         assert!(!modello_chat_valido("veo-2.0-generate-001"));

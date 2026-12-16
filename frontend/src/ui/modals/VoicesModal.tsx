@@ -25,6 +25,9 @@ export interface VoicesModalProps {
   isOpen: boolean;
   onClose: () => void;
   onPreviewVoice: (voiceId: string) => void;
+  onStopVoice?: () => void;
+  ttsNotice?: { kind: "ok" | "warn"; text: string } | null;
+  isSpeaking?: boolean;
 }
 
 // ============================================================================
@@ -32,17 +35,31 @@ export interface VoicesModalProps {
 // ============================================================================
 
 /** Renderizza la modale di scelta e prova della voce di sintesi. */
-export function VoicesModal({ isOpen, onClose, onPreviewVoice }: VoicesModalProps) {
+export function VoicesModal({
+  isOpen,
+  onClose,
+  onPreviewVoice,
+  onStopVoice,
+  ttsNotice = null,
+  isSpeaking = false,
+}: VoicesModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [voices, setVoices] = useState<VoiceItem[]>([]);
   const [current, setCurrent] = useState("");
+  const [testingId, setTestingId] = useState<string | null>(null);
   const [wakeCfg, setWakeCfg] = useState<WakeWordConfig>(() => loadWakeWordConfig());
   const wakeSupported = isWakeWordSupported();
 
   const updateWakeCfg = (patch: Partial<WakeWordConfig>) => {
     setWakeCfg((prev) => saveWakeWordConfig({ ...prev, ...patch }));
   };
+
+  useEffect(() => {
+    if (!isSpeaking) {
+      setTestingId(null);
+    }
+  }, [isSpeaking]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -67,10 +84,15 @@ export function VoicesModal({ isOpen, onClose, onPreviewVoice }: VoicesModalProp
     };
   }, [isOpen]);
 
+  const handlePreview = (voiceId: string) => {
+    setTestingId(voiceId);
+    onPreviewVoice(voiceId);
+  };
+
   const handleSelect = async (voiceId: string) => {
     await getTransport().selectVoice(voiceId);
     setCurrent(voiceId);
-    onPreviewVoice(voiceId);
+    handlePreview(voiceId);
   };
 
   return (
@@ -95,12 +117,17 @@ export function VoicesModal({ isOpen, onClose, onPreviewVoice }: VoicesModalProp
           !error &&
           voices.map((v) => {
             const isSel = v.id === current;
+            const isTrying = testingId === v.id && isSpeaking;
             return (
               <li key={v.id} className={`voice-item${isSel ? " active" : ""}`}>
                 <span>{v.label}</span>
                 <div className="voice-actions">
-                  <button type="button" className="small-btn" onClick={() => onPreviewVoice(v.id)}>
-                    🔊 Prova
+                  <button
+                    type="button"
+                    className={`small-btn${isTrying ? " active" : ""}`}
+                    onClick={() => (isTrying ? onStopVoice?.() : handlePreview(v.id))}
+                  >
+                    {isTrying ? "⏹ Ferma" : "🔊 Prova"}
                   </button>
                   <button type="button" className="small-btn" onClick={() => handleSelect(v.id)}>
                     {isSel ? "✓ Attiva" : "Scegli"}
@@ -110,6 +137,14 @@ export function VoicesModal({ isOpen, onClose, onPreviewVoice }: VoicesModalProp
             );
           })}
       </ul>
+
+      {ttsNotice && (
+        <div
+          className={`settings-status voices-tts-notice ${ttsNotice.kind === "warn" ? "err" : "ok"}`}
+        >
+          {ttsNotice.text}
+        </div>
+      )}
 
       <div className="wakeword-settings-box">
         <div className="wakeword-settings-title">ATTIVAZIONE VOCALE CONTINUA (WAKE WORD)</div>

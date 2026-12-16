@@ -12,9 +12,7 @@ use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
 use crate::rag::RagService;
 use crate::smarthome::{parse_pending_smarthome_action, SmartHomeService};
-use crate::storage::{
-    chiave_valida, format_date_time_now, normalize_voice_id, stile_voce_gemini, MemoriaStore,
-};
+use crate::storage::{chiave_valida, format_date_time_now, normalize_voice_id, MemoriaStore};
 use crate::system::SistemaService;
 use crate::types::{
     AgentPlanStep, AtlasError, AtlasResult, CloudSyncStatus, DeviceProfile, FonteWeb,
@@ -27,9 +25,9 @@ use base64::Engine;
 use futures_util::StreamExt;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ============================================================================
 // 1. Costanti & Regex di Dominio
@@ -97,7 +95,11 @@ struct TurnoAi {
 
 pub struct AiService {
     client: reqwest::Client,
+    tts_client: reqwest::Client,
     no_thinking_models: Mutex<HashSet<String>>,
+    unavailable_tts_models: Mutex<HashSet<String>>,
+    tts_cooldowns: Mutex<HashMap<String, (Instant, String, String)>>,
+    tts_cache: Mutex<HashMap<(String, String), Vec<u8>>>,
 }
 
 // ============================================================================
@@ -543,11 +545,122 @@ fn safe_visible_len(buf: &str, check_ricerca: bool) -> usize {
     buf.len()
 }
 
-fn wrap_pcm_to_wav_if_needed(raw: Vec<u8>) -> Vec<u8> {
+/// Modelli Google Gemini TTS gratuiti su endpoint `v1beta` (priorità alla famiglia 3.x ad alta quota).
+const GEMINI_TTS_MODELS: &[&str] = &[
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.8-flash-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-2.5-flash-preview-tts",
+];
+const MAX_TTS_CACHE_ITEMS: usize = 24;
+
+/** Estrae i secondi di `retryDelay` dalle risposte JSON Google `429`. */
+fn extract_retry_delay_secs(raw_body: &str) -> Option<u64> {
+    let parsed = serde_json::from_str::<Value>(raw_body).ok()?;
+    let raw_delay = parsed
+        .get("error")?
+        .get("details")?
+        .as_array()?
+        .iter()
+        .find_map(|item| item.get("retryDelay").and_then(|s| s.as_str()))?;
+    let trimmed = raw_delay.trim().trim_end_matches('s').trim();
+    let val: f64 = trimmed.parse().ok()?;
+    if val.is_finite() && val >= 0.0 {
+        Some(val.ceil() as u64)
+    } else {
+        None
+    }
+}
+
+/** Converte un intervallo in secondi in formato leggibile (`17h 15m`, `2m 10s`, `28s`). */
+fn format_retry_delay_human(secs: u64) -> String {
+    if secs >= 3600 {
+        let hours = secs / 3600;
+        let mins = (secs % 3600) / 60;
+        if mins > 0 {
+            format!("{hours}h {mins}m")
+        } else {
+            format!("{hours}h")
+        }
+    } else if secs >= 60 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem > 0 {
+            format!("{mins}m {rem}s")
+        } else {
+            format!("{mins}m")
+        }
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/** Formatta in modo compatto e leggibile eventuali errori JSON restituiti da Gemini TTS. */
+fn format_gemini_tts_http_error(model_name: &str, status: u16, raw_body: &str) -> String {
+    let parsed = serde_json::from_str::<Value>(raw_body).ok();
+    let msg_raw = parsed
+        .as_ref()
+        .and_then(|v| v.get("error"))
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .unwrap_or(raw_body)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+
+    if status == 429 {
+        let quota_zero = raw_body.contains("limit: 0");
+        if quota_zero {
+            return format!(
+                "Modello TTS {model_name} non abilitato sul piano gratuito (quota limit: 0)."
+            );
+        }
+        return match extract_retry_delay_secs(raw_body) {
+            Some(secs) => format!(
+                "Quota gratuita {model_name} esaurita (HTTP 429, reset tra ~{}).",
+                format_retry_delay_human(secs)
+            ),
+            None => format!(
+                "Quota Gemini TTS ({model_name}) momentaneamente raggiunta (HTTP 429)."
+            ),
+        };
+    }
+
+    let snippet: String = msg_raw.chars().take(160).collect();
+    if snippet.is_empty() {
+        format!("Errore Gemini TTS ({model_name}) HTTP {status}.")
+    } else {
+        format!("Errore Gemini TTS ({model_name}) HTTP {status}: {snippet}")
+    }
+}
+
+/** Estrae l'eventuale frequenza PCM (`rate=...`) dal MIME type restituito da Gemini TTS. */
+fn parse_pcm_sample_rate(mime_type: Option<&str>) -> u32 {
+    let Some(mime) = mime_type else {
+        return 24000;
+    };
+    for part in mime.split(';') {
+        let trimmed = part.trim();
+        if let Some(val) = trimmed
+            .strip_prefix("rate=")
+            .or_else(|| trimmed.strip_prefix("RATE="))
+        {
+            if let Ok(rate) = val.trim().parse::<u32>() {
+                if (8000..=192000).contains(&rate) {
+                    return rate;
+                }
+            }
+        }
+    }
+    24000
+}
+
+/** Incapsula byte PCM 16-bit mono in un container WAV RIFF con sample rate configurabile. */
+fn wrap_pcm_to_wav_with_rate(raw: Vec<u8>, sample_rate: u32) -> Vec<u8> {
     if raw.len() >= 4 && &raw[..4] == b"RIFF" {
         return raw;
     }
-    let sample_rate: u32 = 24000;
     let channels: u16 = 1;
     let bits_per_sample: u16 = 16;
     let byte_rate: u32 = sample_rate * u32::from(channels) * u32::from(bits_per_sample / 8);
@@ -573,15 +686,54 @@ fn wrap_pcm_to_wav_if_needed(raw: Vec<u8>) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
+fn wrap_pcm_to_wav_if_needed(raw: Vec<u8>) -> Vec<u8> {
+    wrap_pcm_to_wav_with_rate(raw, 24000)
+}
+
+/** Estrae base64 e MIME type audio cercando su tutti i `parts` del primo candidato Gemini. */
+fn extract_gemini_tts_audio(data: &Value) -> Option<(&str, Option<&str>)> {
+    let parts = data
+        .get("candidates")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())?;
+
+    for part in parts {
+        if let Some(inline) = part.get("inlineData") {
+            let b64 = inline
+                .get("data")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(audio_b64) = b64 {
+                let mime = inline.get("mimeType").and_then(|s| s.as_str());
+                return Some((audio_b64, mime));
+            }
+        }
+    }
+    None
+}
+
 // ============================================================================
 // 4. Implementazione AiService (Ricerca Web, SSE Streaming & TTS)
 // ============================================================================
 
 impl AiService {
     pub fn new(client: reqwest::Client) -> Self {
+        let tts_client = reqwest::Client::builder()
+            .http1_only()
+            .connect_timeout(Duration::from_secs(6))
+            .build()
+            .unwrap_or_else(|_| client.clone());
         Self {
             client,
+            tts_client,
             no_thinking_models: Mutex::new(HashSet::new()),
+            unavailable_tts_models: Mutex::new(HashSet::new()),
+            tts_cooldowns: Mutex::new(HashMap::new()),
+            tts_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -2081,7 +2233,116 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         ));
     }
 
-    /** Sintetizza un audio WAV mediante Google Gemini TTS (`gemini-3.8-flash-lite-tts`). */
+    fn tts_model_unavailable(&self, model: &str) -> bool {
+        let guard = match self.unavailable_tts_models.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.contains(model)
+    }
+
+    fn mark_tts_model_unavailable(&self, model: &str) {
+        let mut guard = match self.unavailable_tts_models.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.insert(model.to_string());
+    }
+
+    fn get_tts_cooldown_msg(&self, model: &str, api_key: &str) -> Option<String> {
+        let guard = match self.tts_cooldowns.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let (until, key_sig, msg) = guard.get(model)?;
+        if key_sig == api_key && Instant::now() < *until {
+            Some(msg.clone())
+        } else {
+            None
+        }
+    }
+
+    fn mark_tts_cooldown(&self, model: &str, api_key: &str, secs: u64, msg: String) {
+        let mut guard = match self.tts_cooldowns.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let clamped = secs.clamp(15, 3600);
+        guard.insert(
+            model.to_string(),
+            (Instant::now() + Duration::from_secs(clamped), api_key.to_string(), msg),
+        );
+    }
+
+    fn get_cached_tts(&self, voice_id: &str, text: &str) -> Option<Vec<u8>> {
+        let guard = match self.tts_cache.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard
+            .get(&(voice_id.to_string(), text.to_string()))
+            .cloned()
+    }
+
+    fn store_cached_tts(&self, voice_id: &str, text: &str, wav: &[u8]) {
+        if text.chars().count() > 260 || wav.len() < 44 {
+            return;
+        }
+        let mut guard = match self.tts_cache.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if guard.len() >= MAX_TTS_CACHE_ITEMS {
+            if let Some(first_key) = guard.keys().next().cloned() {
+                guard.remove(&first_key);
+            }
+        }
+        guard.insert((voice_id.to_string(), text.to_string()), wav.to_vec());
+    }
+
+    /** Interroga `/v1beta/models` se gli endpoint TTS primari restituiscono 404 per individuare il modello attivo. */
+    async fn discover_gemini_tts_fallback_model(&self, api_key: &str) -> Option<String> {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models?key={}&pageSize=200",
+            urlencoding::encode(api_key)
+        );
+        let resp = self
+            .tts_client
+            .get(&url)
+            .header("Accept-Encoding", "identity")
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let payload: Value = resp.json().await.ok()?;
+        let models = payload.get("models")?.as_array()?;
+        let mut candidates: Vec<String> = Vec::new();
+        for item in models {
+            let Some(raw_name) = item.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let id = raw_name.strip_prefix("models/").unwrap_or(raw_name);
+            let low = id.to_ascii_lowercase();
+            if !low.contains("tts") || low.contains("pro") {
+                continue;
+            }
+            let supports_gen = item
+                .get("supportedGenerationMethods")
+                .and_then(|m| m.as_array())
+                .map(|arr| arr.iter().any(|x| x.as_str() == Some("generateContent")))
+                .unwrap_or(false);
+            if supports_gen && !self.tts_model_unavailable(id) {
+                candidates.push(id.to_string());
+            }
+        }
+        candidates.sort();
+        candidates.into_iter().rev().next()
+    }
+
+    /** Sintetizza un audio WAV mediante Google Gemini TTS (`gemini-3.8-flash-lite-tts` e fallback). */
     pub async fn genera_audio(
         &self,
         store: &MemoriaStore,
@@ -2092,23 +2353,25 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         let api_key = imp.gemini_api_key.trim();
         if !chiave_valida(api_key) {
             return Err(AtlasError::Messaggio(
-                "Chiave Google Gemini non configurata: impostala da menu ☰ → Chiavi.".to_string(),
+                "Chiave Google Gemini non configurata: impostala da menu ☰ → Sistema → Chiavi.".to_string(),
             ));
         }
 
-        let voice_id = normalize_voice_id(voce.unwrap_or(&imp.voce));
-        let style = stile_voce_gemini(&voice_id);
+        let clean_text = testo.trim();
+        if clean_text.is_empty() {
+            return Err(AtlasError::Messaggio("Testo vuoto per la sintesi vocale.".to_string()));
+        }
 
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent?key={}",
-            urlencoding::encode(api_key)
-        );
+        let voice_id = normalize_voice_id(voce.unwrap_or(&imp.voce));
+        if let Some(cached) = self.get_cached_tts(&voice_id, clean_text) {
+            return Ok(cached);
+        }
+
         let body = json!({
             "contents": [{
                 "role": "user",
                 "parts": [{
-                    "text": testo,
-                    "speechMetadata": { "style": style }
+                    "text": clean_text
                 }]
             }],
             "generationConfig": {
@@ -2123,42 +2386,129 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
             }
         });
 
-        let resp = self
-            .client
-            .post(&url)
-            .header("User-Agent", "aistudio-build")
-            .json(&body)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await?;
-
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let err_text = resp.text().await.unwrap_or_default();
-            return Err(AtlasError::Messaggio(format!(
-                "Errore Gemini TTS HTTP {status}: {err_text}"
-            )));
+        let mut candidate_models: Vec<String> = GEMINI_TTS_MODELS
+            .iter()
+            .filter(|m| !self.tts_model_unavailable(m))
+            .map(|m| (*m).to_string())
+            .collect();
+        if candidate_models.is_empty() {
+            candidate_models.push(GEMINI_TTS_MODELS[0].to_string());
         }
 
-        let data: Value = resp.json().await?;
-        let b64 = data
-            .get("candidates")
-            .and_then(|c| c.get(0))
-            .and_then(|c| c.get("content"))
-            .and_then(|c| c.get("parts"))
-            .and_then(|p| p.get(0))
-            .and_then(|p| p.get("inlineData"))
-            .and_then(|d| d.get("data"))
-            .and_then(|s| s.as_str())
-            .ok_or_else(|| {
-                AtlasError::Messaggio("Nessun dato audio restituito dal modello TTS.".to_string())
+        let mut tried_discovery = false;
+        let mut idx = 0usize;
+        let mut last_err = String::from("Nessun modello Gemini TTS disponibile.");
+
+        while idx < candidate_models.len() {
+            let model_name = candidate_models[idx].clone();
+            idx += 1;
+
+            if let Some(cached_err) = self.get_tts_cooldown_msg(&model_name, api_key) {
+                last_err = cached_err;
+                continue;
+            }
+
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+                model_name,
+                urlencoding::encode(api_key)
+            );
+
+            let send_fut = self
+                .tts_client
+                .post(&url)
+                .header("User-Agent", "aistudio-build")
+                .header("Accept-Encoding", "identity")
+                .json(&body)
+                .timeout(Duration::from_secs(16))
+                .send();
+
+            let resp = match send_fut.await {
+                Ok(r) => r,
+                Err(e) => {
+                    // Un solo fallback rapido sul client predefinito (HTTP/2) in caso di errore socket HTTP/1.1
+                    match self
+                        .client
+                        .post(&url)
+                        .header("User-Agent", "aistudio-build")
+                        .header("Accept-Encoding", "identity")
+                        .json(&body)
+                        .timeout(Duration::from_secs(16))
+                        .send()
+                        .await
+                    {
+                        Ok(r2) => r2,
+                        Err(_) => {
+                            return Err(AtlasError::Messaggio(format!(
+                                "Timeout o errore rete Gemini TTS ({model_name}): {e}"
+                            )));
+                        }
+                    }
+                }
+            };
+
+            let status = resp.status().as_u16();
+            let raw_bytes_resp = match tokio::time::timeout(Duration::from_secs(16), resp.bytes()).await {
+                Ok(Ok(b)) => b,
+                Ok(Err(e)) => {
+                    return Err(AtlasError::Messaggio(format!(
+                        "Risposta audio interrotta da rete/VPN su {model_name}: {e}"
+                    )));
+                }
+                Err(_) => {
+                    return Err(AtlasError::Messaggio(format!(
+                        "Timeout durante la ricezione audio da {model_name}."
+                    )));
+                }
+            };
+
+            if !(200..300).contains(&status) {
+                let err_text = String::from_utf8_lossy(&raw_bytes_resp);
+                last_err = format_gemini_tts_http_error(&model_name, status, &err_text);
+                let is_quota_zero = status == 429 && err_text.contains("limit: 0");
+                if status == 404 || is_quota_zero {
+                    self.mark_tts_model_unavailable(&model_name);
+                    if !tried_discovery && idx >= candidate_models.len() {
+                        tried_discovery = true;
+                        if let Some(found) = self.discover_gemini_tts_fallback_model(api_key).await {
+                            if !candidate_models.contains(&found) {
+                                candidate_models.push(found);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if status == 429 {
+                    let wait_secs = extract_retry_delay_secs(&err_text).unwrap_or(45);
+                    self.mark_tts_cooldown(&model_name, api_key, wait_secs, last_err.clone());
+                    continue;
+                }
+                // Su 401/403 o errori permanenti di autenticazione si ferma subito
+                return Err(AtlasError::Messaggio(last_err));
+            }
+
+            let data: Value = serde_json::from_slice(&raw_bytes_resp).map_err(|e| {
+                AtlasError::Messaggio(format!(
+                    "Risposta JSON TTS non valida ({} byte): {e}",
+                    raw_bytes_resp.len()
+                ))
             })?;
+            let Some((b64, mime)) = extract_gemini_tts_audio(&data) else {
+                last_err = format!("Nessun dato audio restituito dal modello TTS ({model_name}).");
+                continue;
+            };
 
-        let raw_bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .map_err(|e| AtlasError::Messaggio(format!("Errore decodifica audio base64: {e}")))?;
+            let raw_bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .map_err(|e| AtlasError::Messaggio(format!("Errore decodifica audio base64: {e}")))?;
 
-        Ok(wrap_pcm_to_wav_if_needed(raw_bytes))
+            let sample_rate = parse_pcm_sample_rate(mime);
+            let wav = wrap_pcm_to_wav_with_rate(raw_bytes, sample_rate);
+            self.store_cached_tts(&voice_id, clean_text, &wav);
+            return Ok(wav);
+        }
+
+        Err(AtlasError::Messaggio(last_err))
     }
 }
 
@@ -2340,5 +2690,37 @@ mod tests {
         assert!(is_agentic_read_action("MAIL_LISTA"));
         assert!(!is_agentic_read_action("MAIL_BOZZA"));
         assert!(!is_agentic_read_action("SISTEMA_BLOCCA"));
+    }
+
+    #[test]
+    fn test_parse_pcm_sample_rate_e_estrazione_audio_gemini() {
+        assert_eq!(parse_pcm_sample_rate(Some("audio/L16;codec=pcm;rate=24000")), 24000);
+        assert_eq!(parse_pcm_sample_rate(Some("audio/pcm;RATE=16000")), 16000);
+        assert_eq!(parse_pcm_sample_rate(None), 24000);
+
+        let payload = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "text": "" },
+                        { "inlineData": { "mimeType": "audio/L16;codec=pcm;rate=24000", "data": "AQI=" } }
+                    ]
+                }
+            }]
+        });
+        let extracted = extract_gemini_tts_audio(&payload);
+        assert_eq!(extracted, Some(("AQI=", Some("audio/L16;codec=pcm;rate=24000"))));
+
+        let err_429 = format_gemini_tts_http_error(
+            "gemini-2.5-flash-preview-tts",
+            429,
+            r#"{"error":{"code":429,"message":"Too many requests","details":[{"retryDelay":"62100s"}]}}"#,
+        );
+        assert!(err_429.contains("429"));
+        assert!(err_429.contains("17h 15m"));
+        assert!(!err_429.contains("62100s"));
+        assert!(!err_429.contains("details"));
+        assert_eq!(format_retry_delay_human(95), "1m 35s");
+        assert_eq!(format_retry_delay_human(28), "28s");
     }
 }

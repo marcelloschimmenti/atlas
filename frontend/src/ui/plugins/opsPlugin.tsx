@@ -398,6 +398,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       id="ops-modal"
       isOpen={isOpen}
       onClose={onClose}
+      cardClassName="studio-modal-card"
       title={
         <span className="card-title-ico">
           <IconShield />
@@ -453,7 +454,8 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </button>
       </div>
 
-      {statusMsg && <div className="studio-status-line">{statusMsg}</div>}
+      <div className="studio-modal-body">
+        {statusMsg && <div className="studio-status-line">{statusMsg}</div>}
 
       {activeTab === "maintenance" && (
         <div className="studio-pane">
@@ -583,7 +585,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 <span>Aggiorna Rete &amp; Processi</span>
               </button>
             </div>
-            <div className="studio-editor-grid">
+            <div className="ops-thresholds-row">
               <label className="studio-check-label">
                 <input
                   type="checkbox"
@@ -592,32 +594,34 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 />
                 <span>Avvisa su disconnessione VPN</span>
               </label>
-              <label className="wakeword-field">
-                <span>Allerta CPU %</span>
-                <input
-                  type="number"
-                  className="studio-input"
-                  value={cpuThresh}
-                  onChange={(e) => setCpuThresh(Number(e.target.value) || 65)}
-                />
-              </label>
-              <label className="wakeword-field">
-                <span>Allerta RAM MB</span>
-                <input
-                  type="number"
-                  className="studio-input"
-                  value={ramThresh}
-                  onChange={(e) => setRamThresh(Number(e.target.value) || 1536)}
-                />
-              </label>
-              <button
-                type="button"
-                className="small-btn primary"
-                disabled={busy}
-                onClick={() => void handleSaveNetCfg()}
-              >
-                Salva Soglie
-              </button>
+              <div className="ops-thresholds-inputs">
+                <label className="wakeword-field">
+                  <span>Allerta CPU %</span>
+                  <input
+                    type="number"
+                    className="studio-input"
+                    value={cpuThresh}
+                    onChange={(e) => setCpuThresh(Number(e.target.value) || 65)}
+                  />
+                </label>
+                <label className="wakeword-field">
+                  <span>Allerta RAM MB</span>
+                  <input
+                    type="number"
+                    className="studio-input"
+                    value={ramThresh}
+                    onChange={(e) => setRamThresh(Number(e.target.value) || 1536)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="small-btn primary"
+                  disabled={busy}
+                  onClick={() => void handleSaveNetCfg()}
+                >
+                  Salva Soglie
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1067,13 +1071,17 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             </div>
 
             <div className="studio-inline-row">
-              <input
-                type="text"
-                className="studio-input"
-                placeholder='Argomenti JSON per test rapido (es. {"path":"README.md"})'
-                value={mcpTestArgsRaw}
-                onChange={(e) => setMcpTestArgsRaw(e.target.value)}
-              />
+              <label className="wakeword-field" style={{ flex: 1 }}>
+                <span>Argomenti Test JSON</span>
+                <input
+                  type="text"
+                  className="studio-input"
+                  style={{ maxWidth: "none" }}
+                  placeholder='es. {"path":"README.md"}'
+                  value={mcpTestArgsRaw}
+                  onChange={(e) => setMcpTestArgsRaw(e.target.value)}
+                />
+              </label>
             </div>
           </div>
 
@@ -1171,6 +1179,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         </div>
       )}
+      </div>
     </DraggableModal>
   );
 }

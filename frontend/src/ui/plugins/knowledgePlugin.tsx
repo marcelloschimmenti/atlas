@@ -439,6 +439,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       id="knowledge-modal"
       isOpen={isOpen}
       onClose={onClose}
+      cardClassName="studio-modal-card"
       title={
         <span className="card-title-ico">
           <IconMessageSquare />
@@ -488,6 +489,8 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           <span>Telegram &amp; WhatsApp</span>
         </button>
       </div>
+
+      <div className="studio-modal-body">
 
       {activeTab === "semantic" && (
         <div className="studio-pane">
@@ -904,7 +907,8 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               <div className="studio-media-cap">CONTATTI RAPIDI &amp; INBOX TELEGRAM</div>
               <div className="studio-inline-row">
                 <select
-                  className="studio-input"
+                  className="studio-select"
+                  style={{ minWidth: 120 }}
                   value={contactChannel}
                   onChange={(e) =>
                     setContactChannel(e.target.value === "whatsapp" ? "whatsapp" : "telegram")
@@ -1026,7 +1030,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               />
               <button
                 type="button"
-                className="small-btn primary"
+                className="small-btn primary studio-inline-btn"
                 disabled={msgBusy}
                 onClick={() => void handleSendMessage(false)}
               >
@@ -1063,6 +1067,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         </div>
       )}
+      </div>
     </DraggableModal>
   );
 }

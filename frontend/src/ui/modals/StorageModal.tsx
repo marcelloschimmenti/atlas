@@ -1244,7 +1244,7 @@ export function StorageModal({
               />
               <span>Includi chiavi API (richiede passphrase ≥ 8 caratteri)</span>
             </label>
-            <button type="button" className="ctrl-btn primary" disabled={exporting} onClick={handleExport}>
+            <button type="button" className="small-btn primary-mini" disabled={exporting} onClick={handleExport}>
               {exporting ? "Esporto..." : "Esporta .atlasbak"}
             </button>
           </div>
@@ -1277,7 +1277,7 @@ export function StorageModal({
             </select>
             <button
               type="button"
-              className="ctrl-btn"
+              className="small-btn primary-mini"
               disabled={importing || !importContent.trim()}
               onClick={handleImport}
             >

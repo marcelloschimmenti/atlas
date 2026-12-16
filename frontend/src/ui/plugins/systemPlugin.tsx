@@ -852,6 +852,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               type="url"
               className="storage-input"
               placeholder="URL LAN peer (es. http://192.168.1.42:47821)"
+              style={{ flex: "2 1 220px" }}
               value={meshPeerUrl}
               onChange={(e) => setMeshPeerUrl(e.target.value)}
             />
@@ -861,7 +862,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               placeholder="PIN 6 cifre"
               value={meshPeerPin}
               onChange={(e) => setMeshPeerPin(e.target.value)}
-              style={{ maxWidth: 115 }}
+              style={{ flex: "0 1 115px", minWidth: 96 }}
             />
             <button
               type="button"
@@ -920,7 +921,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 </button>
                 <button
                   type="button"
-                  className="small-btn"
+                  className="small-btn btn-danger"
                   onClick={async () => {
                     const peers = await getTransport().deleteMeshPeer(peer.id);
                     setMeshInfo((prev) => (prev ? { ...prev, peers } : prev));
@@ -959,12 +960,13 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               placeholder="Chiave campo (es. argomento)"
               value={upFieldKey}
               onChange={(e) => setUpFieldKey(e.target.value)}
-              style={{ maxWidth: 150 }}
+              style={{ flex: "0 1 155px", minWidth: 120 }}
             />
             <input
               type="text"
               className="storage-input"
               placeholder="Template prompt (usa {{argomento}})"
+              style={{ flex: "2 1 220px" }}
               value={upPromptTpl}
               onChange={(e) => setUpPromptTpl(e.target.value)}
             />

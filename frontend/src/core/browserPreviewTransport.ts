@@ -1376,7 +1376,9 @@ export class BrowserPreviewTransport implements AtlasTransport {
   }
 
   async synthesizeTts(): Promise<Blob> {
-    return new Blob([], { type: "audio/mpeg" });
+    throw new Error(
+      "Modalità Browser Preview locale attiva: connetti il backend Desktop/LAN per usare Gemini TTS.",
+    );
   }
 
   async getNotifications(): Promise<NotifichePayload> {

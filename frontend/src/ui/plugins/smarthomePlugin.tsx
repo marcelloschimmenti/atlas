@@ -1162,7 +1162,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   placeholder="Porta (1883)"
                   value={mqttPort}
                   onChange={(e) => setMqttPort(Number(e.target.value))}
-                  style={{ maxWidth: 110 }}
+                  style={{ flex: "0 1 110px", minWidth: 88 }}
                 />
               </div>
               <div className="smarthome-form-row">

@@ -417,6 +417,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       id="studio-modal"
       isOpen={isOpen}
       onClose={onClose}
+      cardClassName="studio-modal-card"
       title={
         <span className="card-title-ico">
           <IconSparkles />
@@ -456,6 +457,8 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           <span>Snippet & Template</span>
         </button>
       </div>
+
+      <div className="studio-modal-body">
 
       {activeTab === "vision" && (
         <div className="studio-pane">
@@ -819,7 +822,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                     </button>
                     <button
                       type="button"
-                      className="small-btn"
+                      className="small-btn btn-danger"
                       title="Elimina template"
                       onClick={() => void handleDeleteSnippet(s.id)}
                     >
@@ -899,6 +902,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         </div>
       )}
+      </div>
     </DraggableModal>
   );
 }

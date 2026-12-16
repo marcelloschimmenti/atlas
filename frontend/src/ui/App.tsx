@@ -311,6 +311,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
   const [settingsInfoMsg, setSettingsInfoMsg] = useState("");
+  const [ttsNotice, setTtsNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
+  const [ttsSpeaking, setTtsSpeaking] = useState(false);
   const [continuity, setContinuity] = useState<ContinuityState | null>(null);
   const autoSyncDebounceRef = useRef<number | null>(null);
   const lastAutoCheckTsRef = useRef(0);
@@ -527,8 +529,8 @@ export function App() {
   );
 
   // Interruzione vocale immediata ("Barge-in") e coda TTS streaming per frasi
-  const stopAllSpeech = useCallback(() => {
-    ttsQueueRef.current?.interrupt();
+  const stopAllSpeech = useCallback((silent = false) => {
+    ttsQueueRef.current?.interrupt(silent);
     if (currentAudioRef.current) {
       try {
         currentAudioRef.current.pause();
@@ -540,18 +542,34 @@ export function App() {
         window.speechSynthesis.cancel();
       } catch { }
     }
-    setOrbState((prev) => (prev === "active" ? "idle" : prev));
+    if (!silent) {
+      setOrbState((prev) => (prev === "active" ? "idle" : prev));
+    }
   }, []);
 
   useEffect(() => {
     const queue = new StreamingTtsQueue({
       onStart: () => {
+        setTtsSpeaking(true);
         setOrbState("active");
         setOrbLabel("ATLAS sta parlando (parla per interrompere)...");
       },
       onIdle: () => {
+        setTtsSpeaking(false);
         setOrbState((prev) => (prev === "active" ? "idle" : prev));
         setOrbLabel("Pronto!");
+      },
+      onGeminiPlayed: (voiceId) => {
+        setTtsNotice({
+          kind: "ok",
+          text: `Sintesi neurale Gemini TTS attiva (${voiceId || "predefinita"}).`,
+        });
+      },
+      onFallback: (reason, voiceId) => {
+        setTtsNotice({
+          kind: "warn",
+          text: `Fallback voce locale (${voiceId || "predefinita"}): ${reason}`,
+        });
       },
     });
     ttsQueueRef.current = queue;
@@ -564,7 +582,7 @@ export function App() {
   // Sintesi vocale (Bridge nativo / coda streaming TTS / Web Speech fallback)
   const speakText = useCallback(async (text: string, voiceId: string | null = null) => {
     if (!text) return;
-    stopAllSpeech();
+    stopAllSpeech(true);
     if (ttsQueueRef.current) {
       ttsQueueRef.current.enqueue(text, voiceId);
       return;
@@ -602,10 +620,6 @@ export function App() {
     };
 
     try {
-      if (currentAudioRef.current) {
-        currentAudioRef.current.pause();
-        currentAudioRef.current = null;
-      }
       setOrbState("active");
       setOrbLabel("ATLAS sta parlando...");
       const blob = await getTransport().synthesizeTts(text, voiceId);
@@ -1954,8 +1968,20 @@ export function App() {
         {voicesOpen && (
           <VoicesModal
             isOpen={true}
-            onClose={() => setVoicesOpen(false)}
-            onPreviewVoice={(voiceId) => speakText("Sistemi ATLAS operativi. Come posso aiutarti oggi?", voiceId)}
+            onClose={() => {
+              stopAllSpeech();
+              setVoicesOpen(false);
+            }}
+            onPreviewVoice={(voiceId) => {
+              setTtsNotice({
+                kind: "ok",
+                text: `Sintesi anteprima "${voiceId}" con Gemini TTS in corso...`,
+              });
+              void speakText("Sistemi ATLAS operativi. Come posso aiutarti oggi?", voiceId);
+            }}
+            onStopVoice={() => stopAllSpeech(false)}
+            ttsNotice={ttsNotice}
+            isSpeaking={ttsSpeaking}
           />
         )}
 
