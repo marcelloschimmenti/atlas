@@ -42,6 +42,9 @@ import type {
   LocalFileSearchResult,
   LocalAiProbeResult,
   MaintenanceDeleteResult,
+  McpServerConfig,
+  McpServerInput,
+  McpToolCallResult,
   MeetingExportResult,
   MeetingRecord,
   MemoriaPayload,
@@ -327,6 +330,17 @@ export interface AtlasTransport {
   indexRagDocuments(force?: boolean): Promise<RagIndexResult>;
   searchRagDocuments(query: string, limit?: number): Promise<RagSearchResult>;
   clearRagIndex(): Promise<RagIndexStatus>;
+  // Client MCP Esterni & Tool Discovery (Fase 16)
+  listMcpServers(): Promise<McpServerConfig[]>;
+  upsertMcpServer(input: McpServerInput): Promise<McpServerConfig[]>;
+  deleteMcpServer(serverId: string): Promise<McpServerConfig[]>;
+  syncMcpServerTools(serverId: string): Promise<McpServerConfig>;
+  callMcpTool(
+    serverId: string,
+    toolName: string,
+    argumentsJson: Record<string, unknown>,
+    confirmed?: boolean,
+  ): Promise<McpToolCallResult>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   setWindowTheme?(light: boolean, bgHex?: string): Promise<boolean>;
   restartServer(): Promise<void>;

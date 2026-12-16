@@ -355,6 +355,20 @@ export const ChatPanel = memo(function ChatPanel({
                   </div>
                 )}
 
+                {m.agent_steps && m.agent_steps.length > 0 && (
+                  <div className="agent-plan-strip" aria-label="Passaggi motore agentico">
+                    <div className="agent-plan-title">Piano Agentico ({m.agent_steps.length} step)</div>
+                    <div className="agent-plan-steps">
+                      {m.agent_steps.map((st) => (
+                        <div key={`${st.step_index}-${st.action_tag}`} className={`agent-step-chip status-${st.status}`}>
+                          <span className="agent-step-phase">{st.phase}</span>
+                          <span className="agent-step-desc">{st.description}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {!isStreamingMsg && m.pending_action && (
                   <div className={`msg-action-confirm status-${m.pending_action_status || "pending"}`}>
                     <div className="msg-action-confirm-head">
@@ -395,7 +409,7 @@ export const ChatPanel = memo(function ChatPanel({
                       </div>
                     )}
                     {m.pending_action_status === "executing" && (
-                      <div className="msg-action-confirm-result">Esecuzione su Google Workspace in corso...</div>
+                      <div className="msg-action-confirm-result">Esecuzione azione confermata in corso...</div>
                     )}
                   </div>
                 )}

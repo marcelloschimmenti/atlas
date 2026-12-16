@@ -7477,3 +7477,70 @@ body.mode-light .chat-restore-count {
   background: rgba(2, 132, 199, 0.12);
   color: var(--cyan);
 }
+
+/* ========================================================================== */
+/* Motore Agentico Multi-Step & Tool MCP (Fase 16) */
+/* ========================================================================== */
+
+.agent-plan-strip {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(0, 229, 255, 0.22);
+  background: rgba(8, 16, 30, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-plan-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+
+.agent-plan-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: rgba(15, 23, 42, 0.65);
+}
+
+.agent-step-chip.status-awaiting_approval {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--amber);
+}
+
+.agent-step-phase {
+  font-weight: 700;
+  color: var(--cyan);
+}
+
+.mcp-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--hud-border);
+  background: rgba(10, 18, 32, 0.48);
+}
+
+body.mode-light .agent-plan-strip,
+body.mode-light .agent-step-chip,
+body.mode-light .mcp-tool-row {
+  background: #ffffff;
+}

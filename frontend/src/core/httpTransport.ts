@@ -41,6 +41,9 @@ import type {
   LocalFileReadResult,
   LocalFileSearchResult,
   MaintenanceDeleteResult,
+  McpServerConfig,
+  McpServerInput,
+  McpToolCallResult,
   MeetingExportResult,
   MeetingRecord,
   MemoriaPayload,
@@ -947,5 +950,37 @@ export class HttpTransport implements AtlasTransport {
 
   async clearRagIndex(): Promise<RagIndexStatus> {
     return this.rpc("clear_rag_index");
+  }
+
+  // --- Client MCP Esterni & Tool Discovery (Fase 16) ---
+
+  async listMcpServers(): Promise<McpServerConfig[]> {
+    return this.rpc("list_mcp_servers");
+  }
+
+  async upsertMcpServer(input: McpServerInput): Promise<McpServerConfig[]> {
+    return this.rpc("upsert_mcp_server", { input });
+  }
+
+  async deleteMcpServer(serverId: string): Promise<McpServerConfig[]> {
+    return this.rpc("delete_mcp_server", { serverId });
+  }
+
+  async syncMcpServerTools(serverId: string): Promise<McpServerConfig> {
+    return this.rpc("sync_mcp_server_tools", { serverId });
+  }
+
+  async callMcpTool(
+    serverId: string,
+    toolName: string,
+    argumentsJson: Record<string, unknown>,
+    confirmed = false,
+  ): Promise<McpToolCallResult> {
+    return this.rpc("call_mcp_tool", {
+      serverId,
+      toolName,
+      arguments: argumentsJson,
+      confirmed,
+    });
   }
 }

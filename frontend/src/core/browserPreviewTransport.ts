@@ -41,6 +41,9 @@ import type {
   LocalFileReadResult,
   LocalFileSearchResult,
   MaintenanceDeleteResult,
+  McpServerConfig,
+  McpServerInput,
+  McpToolCallResult,
   MeetingExportResult,
   MeetingRecord,
   MemoriaPayload,
@@ -2168,6 +2171,101 @@ export class BrowserPreviewTransport implements AtlasTransport {
       auto_inject: state.settings.rag_auto_inject !== false,
       embedding_model: null,
       docs: [],
+    };
+  }
+
+  // --- Client MCP Esterni & Tool Discovery (Fase 16) ---
+
+  async listMcpServers(): Promise<McpServerConfig[]> {
+    return [
+      {
+        id: "mcp-demo-notes",
+        name: "Knowledge MCP (Demo)",
+        transport: "http_sse",
+        endpoint: "http://localhost:8765/mcp",
+        command: "",
+        args: [],
+        enabled: true,
+        permission_mode: "ask_write",
+        has_token: false,
+        discovered_tools: [
+          {
+            server_id: "mcp-demo-notes",
+            server_name: "Knowledge MCP (Demo)",
+            name: "read_project_status",
+            description: "Legge stato operativo progetto",
+            input_schema: {},
+            is_write_hint: false,
+          },
+          {
+            server_id: "mcp-demo-notes",
+            server_name: "Knowledge MCP (Demo)",
+            name: "create_issue_note",
+            description: "Crea una nota esterna (richiede conferma)",
+            input_schema: {},
+            is_write_hint: true,
+          },
+        ],
+        last_sync: new Date().toISOString(),
+        last_error: null,
+      },
+    ];
+  }
+
+  async upsertMcpServer(input: McpServerInput): Promise<McpServerConfig[]> {
+    const base = await this.listMcpServers();
+    const id = input.id || `mcp-${Date.now()}`;
+    return [
+      ...base.filter((s) => s.id !== id),
+      {
+        id,
+        name: input.name,
+        transport: input.transport,
+        endpoint: input.endpoint,
+        command: input.command,
+        args: input.args,
+        enabled: input.enabled,
+        permission_mode: input.permission_mode,
+        has_token: Boolean(input.bearer_token?.trim()),
+        discovered_tools: [],
+        last_sync: null,
+        last_error: null,
+      },
+    ];
+  }
+
+  async deleteMcpServer(): Promise<McpServerConfig[]> {
+    return [];
+  }
+
+  async syncMcpServerTools(serverId: string): Promise<McpServerConfig> {
+    const list = await this.listMcpServers();
+    return list.find((s) => s.id === serverId) || list[0];
+  }
+
+  async callMcpTool(
+    serverId: string,
+    toolName: string,
+    _argumentsJson: Record<string, unknown>,
+    confirmed = false,
+  ): Promise<McpToolCallResult> {
+    if (toolName.includes("create") && !confirmed) {
+      return {
+        ok: false,
+        server_id: serverId,
+        tool_name: toolName,
+        requires_confirmation: true,
+        content: "",
+        error: "Conferma richiesta in anteprima per tool di scrittura.",
+      };
+    }
+    return {
+      ok: true,
+      server_id: serverId,
+      tool_name: toolName,
+      requires_confirmation: false,
+      content: `Risultato demo dal tool MCP '${toolName}'.`,
+      error: null,
     };
   }
 }

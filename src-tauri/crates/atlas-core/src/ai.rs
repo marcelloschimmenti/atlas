@@ -6,6 +6,7 @@
 
 use crate::cloud_sync::CloudSyncService;
 use crate::device_control::{parse_pending_device_action, DeviceControlService};
+use crate::mcp::McpService;
 use crate::models::{discover_local_models, normalize_local_api_base, ModelliService};
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
@@ -16,8 +17,9 @@ use crate::storage::{
 };
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasError, AtlasResult, CloudSyncStatus, DeviceProfile, FonteWeb, MemoriaAtlas, MessaggioChat,
-    PendingAction, StreamEvent, SystemStats, ValoreMetrico, WeatherData,
+    AgentPlanStep, AtlasError, AtlasResult, CloudSyncStatus, DeviceProfile, FonteWeb,
+    MemoriaAtlas, MessaggioChat, PendingAction, StreamEvent, SystemStats, ValoreMetrico,
+    WeatherData,
 };
 use crate::weather::MeteoService;
 use crate::workspace::{parse_pending_workspace_action, WorkspaceService};
@@ -227,6 +229,105 @@ fn stile_per_dispositivo(device_kind: &str) -> &'static str {
     }
 }
 
+const MAX_AGENT_ROUNDS: usize = 3;
+
+fn stream_event_done(
+    risposta: String,
+    fonti: Vec<FonteWeb>,
+    azione: Option<String>,
+    pending_action: Option<PendingAction>,
+    agent_steps: Vec<AgentPlanStep>,
+    nome_utente: String,
+) -> StreamEvent {
+    StreamEvent {
+        event_type: "done".to_string(),
+        text: None,
+        risposta: Some(risposta),
+        fonti: Some(fonti),
+        azione,
+        pending_action,
+        agent_steps: if agent_steps.is_empty() {
+            None
+        } else {
+            Some(agent_steps)
+        },
+        nome_utente: Some(nome_utente),
+        message: None,
+    }
+}
+
+fn stream_event_delta(text: String) -> StreamEvent {
+    StreamEvent {
+        event_type: "delta".to_string(),
+        text: Some(text),
+        risposta: None,
+        fonti: None,
+        azione: None,
+        pending_action: None,
+        agent_steps: None,
+        nome_utente: None,
+        message: None,
+    }
+}
+
+fn stream_event_meta(fonti: Option<Vec<FonteWeb>>, agent_steps: Vec<AgentPlanStep>) -> StreamEvent {
+    StreamEvent {
+        event_type: "meta".to_string(),
+        text: None,
+        risposta: None,
+        fonti,
+        azione: None,
+        pending_action: None,
+        agent_steps: if agent_steps.is_empty() {
+            None
+        } else {
+            Some(agent_steps)
+        },
+        nome_utente: None,
+        message: None,
+    }
+}
+
+fn is_agentic_read_action(tipo: &str) -> bool {
+    matches!(
+        tipo,
+        "STATO_PC"
+            | "INFO_SISTEMA"
+            | "METEO"
+            | "FILE_CERCA"
+            | "FILE_LEGGI"
+            | "RAG_CERCA"
+            | "CALENDARIO_LISTA"
+            | "ATTIVITA_LISTA"
+            | "MAIL_LISTA"
+            | "GMAIL_LISTA"
+            | "CLOUD_CERCA"
+            | "CLOUD_LEGGI"
+            | "MCP_CALL"
+    )
+}
+
+fn parse_pending_mcp_action(
+    store: &MemoriaStore,
+    mcp: &McpService,
+    arg: &str,
+) -> Option<PendingAction> {
+    let val: Value = serde_json::from_str(arg).ok()?;
+    let server_id = val
+        .get("server_id")
+        .or_else(|| val.get("server"))
+        .and_then(|v| v.as_str())?
+        .trim();
+    let tool = val
+        .get("tool")
+        .or_else(|| val.get("name"))
+        .and_then(|v| v.as_str())?
+        .trim();
+    let args = val.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    mcp.pending_action_if_needed(store, server_id, tool, args)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_system_instruction(
     mem: &MemoriaAtlas,
     weather_opt: Option<&WeatherData>,
@@ -237,6 +338,7 @@ fn build_system_instruction(
     allowed_dirs: &[String],
     smarthome_block: &str,
     rag_block: &str,
+    mcp_block: &str,
 ) -> String {
     let nome_utente = mem.impostazioni.nome_utente.trim();
     let ora_attuale = format_date_time_now();
@@ -313,6 +415,11 @@ fn build_system_instruction(
     } else {
         format!("{}\n\n", rag_block.trim())
     };
+    let sezione_mcp = if mcp_block.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", mcp_block.trim())
+    };
     let cartelle_autorizzate = if allowed_dirs.is_empty() {
         "Nessuna cartella locale autorizzata.".to_string()
     } else {
@@ -334,6 +441,7 @@ POSIZIONE E METEO LOCALE:\n{contesto_meteo}\n\n\
 INTEGRAZIONI WORKSPACE:\n{stato_workspace}\n\n\
 {sezione_domotica}\
 {sezione_rag}\
+{sezione_mcp}\
 {sezione_abitudini}\
 MEMORIA A LUNGO TERMINE (appunti della chat corrente):\n{fatti_testo}\n\n\
 REGOLE DI RAGIONAMENTO:\n\
@@ -373,7 +481,8 @@ REGOLE DI RAGIONAMENTO:\n\
   [AZIONE:MAIL_BOZZA:{{\"to\":\"email@esempio.com\",\"subject\":\"Oggetto\",\"body\":\"Testo bozza\"}}]\n\
 - Se l'utente chiede di controllare luci, prese, termostati, tapparelle, serrature, allarmi o scene di casa (per serrature/allarmi o `unlock`/`disarm` parte sempre conferma in chat), aggiungi alla fine:\n\
   [AZIONE:DOMOTICA:{{\"device_id\":\"id_o_nome\",\"command\":\"turn_on|turn_off|toggle|set_brightness|set_temperature|open|close|lock|unlock|arm|disarm\",\"value\":null}}]\n\
-  [AZIONE:DOMOTICA_SCENA:nome_o_id_scena]\n"
+  [AZIONE:DOMOTICA_SCENA:nome_o_id_scena]\n\
+- MOTORE AGENTICO MULTI-STEP (Pianifica -> Esegui -> Verifica): per compiti complessi che richiedono più passaggi, puoi concatenare prima i tag di sola lettura (`CALENDARIO_LISTA`, `MAIL_LISTA`, `RAG_CERCA`, `CLOUD_CERCA`, `FILE_LEGGI`, `STATO_PC`, `MCP_CALL` di lettura) e usare i dati osservati per generare la risposta finale o un'eventuale azione di scrittura soggetta a conferma.\n"
     )
 }
 
@@ -592,6 +701,7 @@ impl AiService {
         workspace: &WorkspaceService,
         smarthome: &SmartHomeService,
         rag: &RagService,
+        mcp: &McpService,
         notifiche: &Arc<RegistroNotifiche>,
     ) -> Option<String> {
         let mut parts = tag_azione.splitn(2, ':');
@@ -1018,6 +1128,28 @@ impl AiService {
                     }
                     Ok(res) => Some(res.message),
                     Err(e) => Some(e.to_string()),
+                }
+            }
+            "MCP_CALL" if !arg.is_empty() => {
+                let Ok(val) = serde_json::from_str::<Value>(arg) else {
+                    return Some("Parametri MCP_CALL non validi (atteso JSON con server_id e tool).".to_string());
+                };
+                let server_id = val
+                    .get("server_id")
+                    .or_else(|| val.get("server"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let tool = val
+                    .get("tool")
+                    .or_else(|| val.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let args = val.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let res = mcp.call_tool(store, server_id, tool, args, false).await;
+                if res.ok {
+                    Some(format!("Output tool MCP '{}':\n{}", res.tool_name, res.content))
+                } else {
+                    Some(res.error.unwrap_or_else(|| "Errore esecuzione tool MCP.".to_string()))
                 }
             }
             _ => None,
@@ -1619,7 +1751,7 @@ impl AiService {
         .await
     }
 
-    /** Esegue la conversazione AI in streaming emettendo eventi `meta`, `delta` e `done`. */
+    /** Esegue la conversazione AI in streaming multi-step (`Pianifica -> Esegui -> Verifica`) emettendo eventi `meta`, `delta` e `done`. */
     #[allow(clippy::too_many_arguments)]
     pub async fn ragiona_e_rispondi_stream(
         &self,
@@ -1632,22 +1764,21 @@ impl AiService {
         workspace: &WorkspaceService,
         smarthome: &SmartHomeService,
         rag: &RagService,
+        mcp: &McpService,
         notifiche: &Arc<RegistroNotifiche>,
         messaggio_utente: &str,
         weather_context: Option<WeatherData>,
         mut emit: impl FnMut(StreamEvent) + Send,
     ) {
         if !store.has_any_ai_backend() {
-            emit(StreamEvent {
-                event_type: "done".to_string(),
-                text: None,
-                risposta: Some("Non risulta configurata nessuna API Key o AI Locale. Apri Widget → Sistema → Chiavi per inserire una chiave o abilitare Ollama/LM Studio locale.".to_string()),
-                fonti: Some(Vec::new()),
-                azione: None,
-                pending_action: None,
-                nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
-                message: None,
-            });
+            emit(stream_event_done(
+                "Non risulta configurata nessuna API Key o AI Locale. Apri Widget → Sistema → Chiavi per inserire una chiave o abilitare Ollama/LM Studio locale.".to_string(),
+                Vec::new(),
+                None,
+                None,
+                Vec::new(),
+                store.impostazioni().nome_utente.trim().to_string(),
+            ));
             return;
         }
 
@@ -1662,6 +1793,7 @@ impl AiService {
         let rag_block = rag
             .build_prompt_context(store, &mem.impostazioni, messaggio_utente, 4)
             .await;
+        let mcp_block = mcp.build_prompt_context(store);
         let system_instruction = build_system_instruction(
             &mem,
             weather_context.as_ref(),
@@ -1672,6 +1804,7 @@ impl AiService {
             &allowed_dirs,
             &smarthome_block,
             &rag_block,
+            &mcp_block,
         );
         let mut turns: Vec<TurnoAi> = mem
             .conversazione
@@ -1691,118 +1824,23 @@ impl AiService {
             text: messaggio_utente.to_string(),
         });
 
-        let mut raw_buf = String::new();
-        let mut emitted_len = 0usize;
-        let mut is_search = false;
-
-        let stream_res = self
-            .stream_with_fallback(
-                store,
-                modelli,
-                notifiche,
-                &system_instruction,
-                &turns,
-                |chunk| {
-                    raw_buf.push_str(chunk);
-                    if !is_search && raw_buf.trim_start().to_uppercase().starts_with("[RICERCA:") {
-                        is_search = true;
-                    }
-                    if is_search {
-                        return;
-                    }
-                    let clean_now = re_azione_all().replace_all(&raw_buf, "").into_owned();
-                    let safe_end = safe_visible_len(&clean_now, true);
-                    if safe_end > emitted_len
-                        && clean_now.is_char_boundary(emitted_len)
-                        && clean_now.is_char_boundary(safe_end)
-                    {
-                        let delta = &clean_now[emitted_len..safe_end];
-                        emitted_len = safe_end;
-                            if !delta.is_empty() {
-                                emit(StreamEvent {
-                                    event_type: "delta".to_string(),
-                                    text: Some(delta.to_string()),
-                                    risposta: None,
-                                    fonti: None,
-                                    azione: None,
-                                    pending_action: None,
-                                    nome_utente: None,
-                                    message: None,
-                                });
-                            }
-                        }
-                    },
-                )
-                .await;
-
-        if let Err(err) = stream_res {
-            let msg = err.to_string();
-            notifiche.registra("error", "AI Stream", &msg);
-            emit(StreamEvent {
-                event_type: "done".to_string(),
-                text: None,
-                risposta: Some(format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}")),
-                fonti: Some(Vec::new()),
-                azione: None,
-                pending_action: None,
-                nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
-                message: None,
-            });
-            return;
-        }
-
         let mut fonti: Vec<FonteWeb> = Vec::new();
-        if let Some(cap) = re_ricerca().captures(&raw_buf) {
-            let query = cap.get(1).map(|m| m.as_str()).unwrap_or("").trim().to_string();
-            let risultati_web = self.cerca_online(&query, 4).await;
-            fonti = risultati_web
-                .iter()
-                .filter(|r| !r.url.is_empty())
-                .map(|r| FonteWeb {
-                    title: r.title.clone(),
-                    url: r.url.clone(),
-                })
-                .collect();
+        let mut agent_steps: Vec<AgentPlanStep> = Vec::new();
+        let mut pending_action: Option<PendingAction> = None;
+        let mut ultima_azione: Option<String> = None;
+        let mut risposta_finale = String::new();
+        let mut has_streamed_text = false;
 
-            if !fonti.is_empty() {
-                emit(StreamEvent {
-                    event_type: "meta".to_string(),
-                    text: None,
-                    risposta: None,
-                    fonti: Some(fonti.clone()),
-                    azione: None,
-                    pending_action: None,
-                    nome_utente: None,
-                    message: None,
-                });
+        for round in 0..MAX_AGENT_ROUNDS {
+            let mut raw_buf = String::new();
+            let mut emitted_len = 0usize;
+            let mut is_search = false;
+            let allow_search_gate = round == 0;
+            if has_streamed_text && round > 0 {
+                emit(stream_event_delta("\n\n".to_string()));
             }
 
-            let contesto_web = if risultati_web.is_empty() {
-                "Nessun risultato trovato online.".to_string()
-            } else {
-                risultati_web
-                    .iter()
-                    .map(|r| format!("- {}: {} (Fonte: {})", r.title, r.snippet, r.url))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-
-            turns.push(TurnoAi {
-                role: "model".to_string(),
-                text: raw_buf.clone(),
-            });
-            turns.push(TurnoAi {
-                role: "user".to_string(),
-                text: format!(
-                    "Ecco i risultati della ricerca online per '{query}':\n{contesto_web}\n\n\
-Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il tag [RICERCA:...]."
-                ),
-            });
-
-            raw_buf.clear();
-            emitted_len = 0;
-
-            if let Err(err) = self
+            let stream_res = self
                 .stream_with_fallback(
                     store,
                     modelli,
@@ -1811,9 +1849,22 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
                     &turns,
                     |chunk| {
                         raw_buf.push_str(chunk);
+                        if allow_search_gate
+                            && !is_search
+                            && raw_buf.trim_start().to_uppercase().starts_with("[RICERCA:")
+                        {
+                            is_search = true;
+                        }
+                        if is_search {
+                            return;
+                        }
                         let clean_step = re_azione_all().replace_all(&raw_buf, "").into_owned();
-                        let clean_now = re_ricerca_all().replace_all(&clean_step, "").into_owned();
-                        let safe_end = safe_visible_len(&clean_now, false);
+                        let clean_now = if round > 0 {
+                            re_ricerca_all().replace_all(&clean_step, "").into_owned()
+                        } else {
+                            clean_step
+                        };
+                        let safe_end = safe_visible_len(&clean_now, allow_search_gate);
                         if safe_end > emitted_len
                             && clean_now.is_char_boundary(emitted_len)
                             && clean_now.is_char_boundary(safe_end)
@@ -1821,100 +1872,213 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
                             let delta = &clean_now[emitted_len..safe_end];
                             emitted_len = safe_end;
                             if !delta.is_empty() {
-                                emit(StreamEvent {
-                                    event_type: "delta".to_string(),
-                                    text: Some(delta.to_string()),
-                                    risposta: None,
-                                    fonti: None,
-                                    azione: None,
-                                    pending_action: None,
-                                    nome_utente: None,
-                                    message: None,
-                                });
+                                has_streamed_text = true;
+                                emit(stream_event_delta(delta.to_string()));
                             }
                         }
                     },
                 )
-                .await
-            {
+                .await;
+
+            if let Err(err) = stream_res {
                 let msg = err.to_string();
                 notifiche.registra("error", "AI Stream", &msg);
-                emit(StreamEvent {
-                    event_type: "done".to_string(),
-                    text: None,
-                    risposta: Some(format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}")),
-                    fonti: Some(Vec::new()),
-                    azione: None,
-                    pending_action: None,
-                    nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
-                    message: None,
-                });
+                emit(stream_event_done(
+                    format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}"),
+                    fonti,
+                    ultima_azione,
+                    pending_action,
+                    agent_steps,
+                    store.impostazioni().nome_utente.trim().to_string(),
+                ));
                 return;
             }
-        }
 
-        let azione_eseguita = re_azione()
-            .captures(&raw_buf)
-            .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+            if allow_search_gate {
+                if let Some(cap) = re_ricerca().captures(&raw_buf) {
+                    let query = cap.get(1).map(|m| m.as_str()).unwrap_or("").trim().to_string();
+                    let risultati_web = self.cerca_online(&query, 4).await;
+                    fonti = risultati_web
+                        .iter()
+                        .filter(|r| !r.url.is_empty())
+                        .map(|r| FonteWeb {
+                            title: r.title.clone(),
+                            url: r.url.clone(),
+                        })
+                        .collect();
 
-        let without_act = re_azione_all().replace_all(&raw_buf, "").into_owned();
-        let mut testo_pulito = re_ricerca_all()
-            .replace_all(&without_act, "")
-            .trim()
-            .to_string();
+                    agent_steps.push(AgentPlanStep {
+                        step_index: agent_steps.len() + 1,
+                        phase: "Esegui".to_string(),
+                        action_tag: "RICERCA".to_string(),
+                        description: format!("Ricerca web: {query}"),
+                        status: "completed".to_string(),
+                        result_excerpt: format!("{} fonti trovate", fonti.len()),
+                    });
+                    emit(stream_event_meta(
+                        if fonti.is_empty() { None } else { Some(fonti.clone()) },
+                        agent_steps.clone(),
+                    ));
 
-        let mut pending_action: Option<PendingAction> = None;
-        if let Some(ref act) = azione_eseguita {
-            let mut parts = act.splitn(2, ':');
-            let tipo = parts.next().unwrap_or("").trim().to_uppercase();
-            let arg = parts.next().unwrap_or("").trim();
-            if let Some(pending) = parse_pending_workspace_action(&tipo, arg)
-                .or_else(|| parse_pending_device_action(&tipo, arg))
-                .or_else(|| {
-                    if tipo == "DOMOTICA" {
-                        parse_pending_smarthome_action(store, arg)
+                    let contesto_web = if risultati_web.is_empty() {
+                        "Nessun risultato trovato online.".to_string()
                     } else {
-                        None
-                    }
-                })
-            {
-                pending_action = Some(pending);
-            } else if let Some(esito) = self
-                .esegui_azione(
-                    act,
-                    store,
-                    modelli,
-                    sistema,
-                    device_control,
-                    meteo,
-                    cloud,
-                    workspace,
-                    smarthome,
-                    rag,
-                    notifiche,
-                )
-                .await
-            {
-                if testo_pulito.is_empty() {
-                    testo_pulito = esito;
-                } else {
-                    testo_pulito = format!("{testo_pulito}\n{esito}");
+                        risultati_web
+                            .iter()
+                            .map(|r| format!("- {}: {} (Fonte: {})", r.title, r.snippet, r.url))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+
+                    turns.push(TurnoAi {
+                        role: "model".to_string(),
+                        text: raw_buf,
+                    });
+                    turns.push(TurnoAi {
+                        role: "user".to_string(),
+                        text: format!(
+                            "Ecco i risultati della ricerca online per '{query}':\n{contesto_web}\n\n\
+Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il tag [RICERCA:...]."
+                        ),
+                    });
+                    continue;
                 }
             }
+
+            let raw_actions: Vec<String> = re_azione()
+                .captures_iter(&raw_buf)
+                .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+                .collect();
+
+            let without_act = re_azione_all().replace_all(&raw_buf, "").into_owned();
+            let step_clean = re_ricerca_all()
+                .replace_all(&without_act, "")
+                .trim()
+                .to_string();
+            if !step_clean.is_empty() {
+                if risposta_finale.is_empty() {
+                    risposta_finale = step_clean;
+                } else {
+                    risposta_finale = format!("{risposta_finale}\n\n{step_clean}");
+                }
+            }
+
+            if raw_actions.is_empty() {
+                if !agent_steps.is_empty() {
+                    agent_steps.push(AgentPlanStep {
+                        step_index: agent_steps.len() + 1,
+                        phase: "Verifica".to_string(),
+                        action_tag: "SINTESI".to_string(),
+                        description: "Verifica finale e sintesi risposta".to_string(),
+                        status: "completed".to_string(),
+                        result_excerpt: "Risposta completata".to_string(),
+                    });
+                }
+                break;
+            }
+
+            let mut observations: Vec<String> = Vec::new();
+            for act in &raw_actions {
+                if ultima_azione.is_none() {
+                    ultima_azione = Some(act.clone());
+                }
+                let mut parts = act.splitn(2, ':');
+                let tipo = parts.next().unwrap_or("").trim().to_uppercase();
+                let arg = parts.next().unwrap_or("").trim();
+
+                if let Some(pending) = parse_pending_workspace_action(&tipo, arg)
+                    .or_else(|| parse_pending_device_action(&tipo, arg))
+                    .or_else(|| {
+                        if tipo == "DOMOTICA" {
+                            parse_pending_smarthome_action(store, arg)
+                        } else if tipo == "MCP_CALL" {
+                            parse_pending_mcp_action(store, mcp, arg)
+                        } else {
+                            None
+                        }
+                    })
+                {
+                    agent_steps.push(AgentPlanStep {
+                        step_index: agent_steps.len() + 1,
+                        phase: "Verifica".to_string(),
+                        action_tag: tipo.clone(),
+                        description: pending.title.clone(),
+                        status: "awaiting_approval".to_string(),
+                        result_excerpt: pending.summary.clone(),
+                    });
+                    pending_action = Some(pending);
+                    break;
+                }
+
+                if let Some(esito) = self
+                    .esegui_azione(
+                        act,
+                        store,
+                        modelli,
+                        sistema,
+                        device_control,
+                        meteo,
+                        cloud,
+                        workspace,
+                        smarthome,
+                        rag,
+                        mcp,
+                        notifiche,
+                    )
+                    .await
+                {
+                    let excerpt: String = esito.chars().take(160).collect();
+                    agent_steps.push(AgentPlanStep {
+                        step_index: agent_steps.len() + 1,
+                        phase: "Esegui".to_string(),
+                        action_tag: tipo.clone(),
+                        description: format!("Esecuzione {tipo}"),
+                        status: "completed".to_string(),
+                        result_excerpt: excerpt,
+                    });
+
+                    if round + 1 < MAX_AGENT_ROUNDS && is_agentic_read_action(&tipo) {
+                        observations.push(format!("[{tipo}]:\n{esito}"));
+                    } else if risposta_finale.is_empty() {
+                        risposta_finale = esito;
+                    } else {
+                        risposta_finale = format!("{risposta_finale}\n{esito}");
+                    }
+                }
+            }
+
+            if !agent_steps.is_empty() {
+                emit(stream_event_meta(None, agent_steps.clone()));
+            }
+
+            if pending_action.is_some() || observations.is_empty() || round + 1 >= MAX_AGENT_ROUNDS {
+                break;
+            }
+
+            turns.push(TurnoAi {
+                role: "model".to_string(),
+                text: raw_buf,
+            });
+            turns.push(TurnoAi {
+                role: "user".to_string(),
+                text: format!(
+                    "Ecco l'esito dei passaggi appena eseguiti:\n{}\n\n\
+Completa ora la risposta verificata per l'utente in italiano (oppure emetti il tag [AZIONE:...] successivo se resta un'operazione finale richiesta).",
+                    observations.join("\n\n")
+                ),
+            });
         }
 
-        store.registra_turno_chat(messaggio_utente, &testo_pulito);
+        store.registra_turno_chat(messaggio_utente, &risposta_finale);
 
-        emit(StreamEvent {
-            event_type: "done".to_string(),
-            text: None,
-            risposta: Some(testo_pulito),
-            fonti: Some(fonti),
-            azione: azione_eseguita,
+        emit(stream_event_done(
+            risposta_finale,
+            fonti,
+            ultima_azione,
             pending_action,
-            nome_utente: Some(store.impostazioni().nome_utente.trim().to_string()),
-            message: None,
-        });
+            agent_steps,
+            store.impostazioni().nome_utente.trim().to_string(),
+        ));
     }
 
     /** Sintetizza un audio WAV mediante Google Gemini TTS (`gemini-3.8-flash-lite-tts`). */
@@ -2109,6 +2273,7 @@ mod tests {
             &[],
             "",
             "",
+            "",
         );
         assert!(prompt.contains("Giulia"));
         assert!(prompt.contains("Preferisce risposte concise"));
@@ -2161,10 +2326,19 @@ mod tests {
             ..Default::default()
         };
 
-        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "", &[], "", "");
+        let prompt = build_system_instruction(&mem, None, &device, &stats, &cloud_status, "", &[], "", "", "");
         assert!(prompt.contains("Pixel 9"));
         assert!(prompt.contains("WhatsApp"));
         assert!(prompt.contains("dispositivo mobile"));
         assert!(prompt.contains("utente@gmail.com"));
+    }
+
+    #[test]
+    fn test_agentic_read_action_classification() {
+        assert!(is_agentic_read_action("RAG_CERCA"));
+        assert!(is_agentic_read_action("MCP_CALL"));
+        assert!(is_agentic_read_action("MAIL_LISTA"));
+        assert!(!is_agentic_read_action("MAIL_BOZZA"));
+        assert!(!is_agentic_read_action("SISTEMA_BLOCCA"));
     }
 }

@@ -56,8 +56,8 @@
 - [x] (Completato in `v4.4.0` — Fase 15) RAG Locale su cartelle autorizzate: chunking e indicizzazione incrementale di PDF, DOCX, Markdown e codice in `storage.rs` + `rag.rs` (SQLite FTS5 + embedding locali opzionali) con citazione precisa di file e pagina.
 
 ## Fase 16 (`v4.5.0`) — Motore Agentico Multi-Step & Supporto `MCP`
-- [ ] Client nativo Model Context Protocol (`MCP` stdio / HTTP SSE) in Rust per collegare tool esterni gratuiti configurabili dalla UI con controllo permessi granulare.
-- [ ] Loop agentico `Pianifica → Esegui → Verifica` in chat per concatenare più azioni in un solo task con card interattiva di approvazione prima delle scritture o operazioni critiche.
+- [x] (Completato in `v4.5.0` — Fase 16) Client nativo Model Context Protocol (`MCP` stdio / HTTP SSE) in Rust per collegare tool esterni gratuiti configurabili dalla UI con controllo permessi granulare.
+- [x] (Completato in `v4.5.0` — Fase 16) Loop agentico `Pianifica → Esegui → Verifica` in chat per concatenare più azioni in un solo task con card interattiva di approvazione prima delle scritture o operazioni critiche.
 
 ## Fase 17 (`v4.6.0`) — Voce Streaming a Bassa Latenza, TV & Android Auto Evoluto
 - [ ] TTS progressivo per frasi durante lo streaming SSE con interruzione immediata ("Barge-in") quando l'utente riprende a parlare in modalità **Live**.

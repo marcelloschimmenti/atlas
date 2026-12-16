@@ -2012,6 +2012,38 @@ impl MemoriaStore {
         Ok(secrets)
     }
 
+    /** Legge un segreto arbitrario dal dizionario cifrato `extra_tokens` del Vault. */
+    pub fn get_secret(&self, key: &str) -> Option<String> {
+        self.get_vault_secrets()
+            .extra_tokens
+            .get(key)
+            .cloned()
+            .filter(|v| !v.trim().is_empty())
+    }
+
+    /** Salva un segreto arbitrario nel dizionario cifrato `extra_tokens` del Vault. */
+    pub fn save_secret(&self, key: &str, value: &str) -> AtlasResult<()> {
+        let k = key.trim().to_string();
+        let v = value.trim().to_string();
+        self.update_vault_secrets(|s| {
+            if v.is_empty() {
+                s.extra_tokens.remove(&k);
+            } else {
+                s.extra_tokens.insert(k, v);
+            }
+        })?;
+        Ok(())
+    }
+
+    /** Rimuove un segreto arbitrario dal dizionario cifrato `extra_tokens` del Vault. */
+    pub fn delete_secret(&self, key: &str) -> AtlasResult<()> {
+        let k = key.trim().to_string();
+        self.update_vault_secrets(|s| {
+            s.extra_tokens.remove(&k);
+        })?;
+        Ok(())
+    }
+
     /** Legge un valore testuale dalla tabella `kv_meta` di SQLite. */
     pub fn get_meta_value(&self, key: &str) -> Option<String> {
         let _db_guard = match self.db_lock.lock() {

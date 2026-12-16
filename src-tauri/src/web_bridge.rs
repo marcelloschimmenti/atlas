@@ -1374,6 +1374,41 @@ async fn handle_rpc(
                 .map_err(|e| RpcError::internal(e.to_string()))?,
         )?,
 
+        // --- Client MCP Esterni (Fase 16) ---
+        "list_mcp_servers" => to_val(core.list_mcp_servers())?,
+        "upsert_mcp_server" => {
+            let input = arg_json(&params, &["input"])?;
+            to_val(
+                core.upsert_mcp_server(input)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_mcp_server" => {
+            let server_id = arg_str(&params, &["serverId", "server_id"])?;
+            to_val(
+                core.delete_mcp_server(&server_id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "sync_mcp_server_tools" => {
+            let server_id = arg_str(&params, &["serverId", "server_id"])?;
+            to_val(
+                core.sync_mcp_server_tools(&server_id)
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?,
+            )?
+        }
+        "call_mcp_tool" => {
+            let server_id = arg_str(&params, &["serverId", "server_id"])?;
+            let tool_name = arg_str(&params, &["toolName", "tool_name"])?;
+            let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let confirmed = arg_bool(&params, &["confirmed"]).unwrap_or(false);
+            to_val(
+                core.call_mcp_tool(&server_id, &tool_name, arguments, confirmed)
+                    .await,
+            )?
+        }
+
         // --- Manutenzione Server & Stato Bridge ---
         "restart_app" => {
             if !is_loopback {

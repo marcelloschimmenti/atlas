@@ -75,6 +75,9 @@ pub struct VaultSecrets {
     // Token bot Telegram cifrato localmente nel Vault (Fase 13)
     #[serde(skip_serializing_if = "String::is_empty")]
     pub telegram_bot_token: String,
+    // Segreti generici estensibili (token MCP, IMAP/CalDAV, MQTT, Mesh P2P) cifrati nel Vault
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub extra_tokens: std::collections::HashMap<String, String>,
 }
 
 impl VaultSecrets {

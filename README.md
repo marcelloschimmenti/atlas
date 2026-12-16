@@ -24,7 +24,7 @@
   - **Routine & Focus:** routine contestuali multi-step (orario / geofence GPS), timer **Focus** con pillola live nell'HUD e filtro notifiche (`Scudo Focus` + Digest).
   - **Hub Conoscenza:** memoria semantica trasversale, **RAG locale** incrementale su cartelle autorizzate (PDF, DOCX, Markdown, codice con SQLite FTS5 + embedding locali opzionali), trascrizione/sintesi riunioni e messaggistica **Telegram / WhatsApp** con conferma esplicita.
   - **Domotica:** integrazione **Home Assistant** e connettori LAN locali gratuiti (**Shelly**, **Philips Hue Bridge**, **WLED**, **Tasmota**, **Webhook HTTP**) con scene multi-step e guardrail su serrature/allarmi.
-  - **Centro Ops:** manutenzione PC (file pesanti/duplicati con conferma), stato rete/VPN/processi, monitoraggio repository Git/script locali e automazione browser.
+  - **Centro Ops:** manutenzione PC (file pesanti/duplicati con conferma), stato rete/VPN/processi, monitoraggio repository Git/script locali, automazione browser e client **Tool MCP** (`stdio` / `HTTP SSE` JSON-RPC 2.0 con permessi granulari) integrato nel motore agentico `Pianifica → Esegui → Verifica`.
   - **Web Companion LAN:** bridge HTTP/SSE locale (`axum`) opzionalmente abilitabile in rete locale con accesso protetto da PIN/Token (`X-Atlas-Token`).
 
 ---

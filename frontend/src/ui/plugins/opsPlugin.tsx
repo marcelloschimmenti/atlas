@@ -17,6 +17,8 @@ import type {
   FormAutofillProfile,
   FormFieldEntry,
   MaintenanceDeleteResult,
+  McpServerConfig,
+  McpToolCallResult,
   NetworkSecuritySnapshot,
   PcMaintenanceReport,
 } from "../../core/types";
@@ -27,7 +29,7 @@ import { IconCheck, IconCopy, IconRefresh, IconShield, IconSparkles } from "../i
 // 1. Tipi Interni & Helper Bookmarklet
 // ============================================================================
 
-type OpsTab = "maintenance" | "network" | "dev" | "browser";
+type OpsTab = "maintenance" | "network" | "dev" | "browser" | "mcp";
 
 function buildAutofillBookmarklet(profile: FormAutofillProfile): string {
   const jsonFields = JSON.stringify(profile.fields);
@@ -114,6 +116,18 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [profFieldsRaw, setProfFieldsRaw] = useState("nome=Mario Rossi\nemail=mario@example.com");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  // --- Tab 5: Client Tool MCP Esterni ---
+  const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
+  const [mcpName, setMcpName] = useState("");
+  const [mcpTransport, setMcpTransport] = useState<"http_sse" | "stdio">("http_sse");
+  const [mcpEndpoint, setMcpEndpoint] = useState("http://127.0.0.1:8765/mcp");
+  const [mcpCommand, setMcpCommand] = useState("");
+  const [mcpArgsRaw, setMcpArgsRaw] = useState("");
+  const [mcpPerm, setMcpPerm] = useState<"read_only" | "ask_write" | "trusted">("ask_write");
+  const [mcpToken, setMcpToken] = useState("");
+  const [mcpTestArgsRaw, setMcpTestArgsRaw] = useState("{}");
+  const [mcpCallResult, setMcpCallResult] = useState<McpToolCallResult | null>(null);
+
   const loadNetwork = useCallback(async () => {
     try {
       const snap = await getTransport().getNetworkSecuritySnapshot();
@@ -134,11 +148,20 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  const loadMcpServers = useCallback(async () => {
+    try {
+      setMcpServers(await getTransport().listMcpServers());
+    } catch {
+      // Ignora su trasporto non pronto
+    }
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
     void loadNetwork();
     void loadAutomation();
-  }, [isOpen, loadNetwork, loadAutomation]);
+    void loadMcpServers();
+  }, [isOpen, loadNetwork, loadAutomation, loadMcpServers]);
 
   // --- Azioni Manutenzione ---
   const handleScanMaintenance = async () => {
@@ -298,6 +321,78 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  // --- Azioni Client MCP ---
+  const handleAddMcpServer = async () => {
+    if (!mcpName.trim()) return;
+    setBusy(true);
+    try {
+      const args = mcpArgsRaw
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const list = await getTransport().upsertMcpServer({
+        id: null,
+        name: mcpName.trim(),
+        transport: mcpTransport,
+        endpoint: mcpTransport === "http_sse" ? mcpEndpoint.trim() : "",
+        command: mcpTransport === "stdio" ? mcpCommand.trim() : "",
+        args,
+        bearer_token: mcpToken.trim() || null,
+        enabled: true,
+        permission_mode: mcpPerm,
+      });
+      setMcpServers(list);
+      setMcpName("");
+      setMcpToken("");
+      setStatusMsg("Server MCP salvato (eventuale token cifrato nel Vault).");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Errore configurazione server MCP.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSyncMcp = async (serverId: string) => {
+    setBusy(true);
+    setStatusMsg("Discovery tool MCP in corso...");
+    try {
+      const updated = await getTransport().syncMcpServerTools(serverId);
+      setStatusMsg(`Sincronizzati ${updated.discovered_tools.length} tool da '${updated.name}'.`);
+      await loadMcpServers();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Errore sync tool MCP.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestMcpTool = async (serverId: string, toolName: string, confirmed: boolean) => {
+    setBusy(true);
+    try {
+      let parsedArgs: Record<string, unknown> = {};
+      try {
+        parsedArgs = JSON.parse(mcpTestArgsRaw || "{}") as Record<string, unknown>;
+      } catch {
+        setStatusMsg("JSON argomenti MCP non valido.");
+        setBusy(false);
+        return;
+      }
+      const res = await getTransport().callMcpTool(serverId, toolName, parsedArgs, confirmed);
+      setMcpCallResult(res);
+      setStatusMsg(
+        res.requires_confirmation
+          ? `Il tool '${toolName}' richiede conferma esplicita (modalità ask_write).`
+          : res.ok
+            ? `Tool MCP '${toolName}' eseguito.`
+            : res.error || "Errore tool MCP.",
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Errore invocazione tool MCP.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <DraggableModal
       id="ops-modal"
@@ -346,6 +441,15 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           onClick={() => setActiveTab("browser")}
         >
           <span>Browser &amp; Moduli</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "mcp"}
+          className={`studio-tab-btn${activeTab === "mcp" ? " active" : ""}`}
+          onClick={() => setActiveTab("mcp")}
+        >
+          <span>Tool MCP</span>
         </button>
       </div>
 
@@ -773,7 +877,79 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           <div className="routines-list">
             {(autoOverview?.form_profiles || []).map((prof) => {
               const bookmarklet = buildAutofillBookmarklet(prof);
-              return (
+              // --- Azioni Client MCP ---
+  const handleAddMcpServer = async () => {
+    if (!mcpName.trim()) return;
+    setBusy(true);
+    try {
+      const args = mcpArgsRaw
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const list = await getTransport().upsertMcpServer({
+        id: null,
+        name: mcpName.trim(),
+        transport: mcpTransport,
+        endpoint: mcpTransport === "http_sse" ? mcpEndpoint.trim() : "",
+        command: mcpTransport === "stdio" ? mcpCommand.trim() : "",
+        args,
+        bearer_token: mcpToken.trim() || null,
+        enabled: true,
+        permission_mode: mcpPerm,
+      });
+      setMcpServers(list);
+      setMcpName("");
+      setMcpToken("");
+      setStatusMsg("Server MCP salvato (eventuale token cifrato nel Vault).");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Errore configurazione server MCP.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSyncMcp = async (serverId: string) => {
+    setBusy(true);
+    setStatusMsg("Discovery tool MCP in corso...");
+    try {
+      const updated = await getTransport().syncMcpServerTools(serverId);
+      setStatusMsg(`Sincronizzati ${updated.discovered_tools.length} tool da '${updated.name}'.`);
+      await loadMcpServers();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Errore sync tool MCP.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestMcpTool = async (serverId: string, toolName: string, confirmed: boolean) => {
+    setBusy(true);
+    try {
+      let parsedArgs: Record<string, unknown> = {};
+      try {
+        parsedArgs = JSON.parse(mcpTestArgsRaw || "{}") as Record<string, unknown>;
+      } catch {
+        setStatusMsg("JSON argomenti MCP non valido.");
+        setBusy(false);
+        return;
+      }
+      const res = await getTransport().callMcpTool(serverId, toolName, parsedArgs, confirmed);
+      setMcpCallResult(res);
+      setStatusMsg(
+        res.requires_confirmation
+          ? `Il tool '${toolName}' richiede conferma esplicita (modalità ask_write).`
+          : res.ok
+            ? `Tool MCP '${toolName}' eseguito.`
+            : res.error || "Errore tool MCP.",
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Errore invocazione tool MCP.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
                 <div key={prof.id} className="routine-card">
                   <div className="routine-card-main">
                     <div className="routine-card-head">
@@ -812,6 +988,186 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {activeTab === "mcp" && (
+        <div className="studio-pane">
+          <div className="studio-editor-card">
+            <div className="studio-inline-row">
+              <input
+                type="text"
+                className="studio-input"
+                placeholder="Nome server MCP (es. Filesystem, Postgres, GitHub)"
+                value={mcpName}
+                onChange={(e) => setMcpName(e.target.value)}
+              />
+              <select
+                className="studio-select"
+                value={mcpTransport}
+                onChange={(e) => setMcpTransport(e.target.value as "http_sse" | "stdio")}
+              >
+                <option value="http_sse">HTTP / SSE (Multipiattaforma)</option>
+                <option value="stdio">Stdio Locale (Solo Desktop)</option>
+              </select>
+              <select
+                className="studio-select"
+                value={mcpPerm}
+                onChange={(e) => setMcpPerm(e.target.value as "read_only" | "ask_write" | "trusted")}
+              >
+                <option value="ask_write">Chiedi prima di scrivere</option>
+                <option value="read_only">Solo Lettura</option>
+                <option value="trusted">Trusted (Auto)</option>
+              </select>
+            </div>
+
+            <div className="studio-inline-row">
+              {mcpTransport === "http_sse" ? (
+                <input
+                  type="url"
+                  className="studio-input"
+                  placeholder="Endpoint MCP HTTP/SSE (es. http://127.0.0.1:8765/mcp)"
+                  value={mcpEndpoint}
+                  onChange={(e) => setMcpEndpoint(e.target.value)}
+                />
+              ) : (
+                <>
+                  <input
+                    type="text"
+                    className="studio-input"
+                    placeholder="Comando (es. npx o uvx)"
+                    value={mcpCommand}
+                    onChange={(e) => setMcpCommand(e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    className="studio-input"
+                    placeholder="Argomenti (es. -y @modelcontextprotocol/server-filesystem C:/Docs)"
+                    value={mcpArgsRaw}
+                    onChange={(e) => setMcpArgsRaw(e.target.value)}
+                  />
+                </>
+              )}
+              <input
+                type="password"
+                className="studio-input"
+                placeholder="Bearer Token opzionale (Vault)"
+                value={mcpToken}
+                onChange={(e) => setMcpToken(e.target.value)}
+              />
+              <button
+                type="button"
+                className="small-btn primary"
+                disabled={busy || !mcpName.trim()}
+                onClick={() => void handleAddMcpServer()}
+              >
+                <span>Aggiungi Server MCP</span>
+              </button>
+            </div>
+
+            <div className="studio-inline-row">
+              <input
+                type="text"
+                className="studio-input"
+                placeholder='Argomenti JSON per test rapido (es. {"path":"README.md"})'
+                value={mcpTestArgsRaw}
+                onChange={(e) => setMcpTestArgsRaw(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {mcpCallResult && (
+            <div className="studio-result-box">
+              <div className="studio-result-head">
+                <strong>
+                  Esito Tool MCP: {mcpCallResult.tool_name} ({mcpCallResult.ok ? "OK" : "Bloccato/Errore"})
+                </strong>
+                {mcpCallResult.requires_confirmation && (
+                  <button
+                    type="button"
+                    className="small-btn primary"
+                    disabled={busy}
+                    onClick={() => void handleTestMcpTool(mcpCallResult.server_id, mcpCallResult.tool_name, true)}
+                  >
+                    Conferma ed Esegui
+                  </button>
+                )}
+              </div>
+              <pre className="studio-result-text">
+                {mcpCallResult.content || mcpCallResult.error || ""}
+              </pre>
+            </div>
+          )}
+
+          <div className="routines-list">
+            {mcpServers.length === 0 && (
+              <div className="studio-status-line">
+                Nessun server MCP configurato. Aggiungi un endpoint gratuito locale o HTTP/SSE per estendere i tool di ATLAS.
+              </div>
+            )}
+            {mcpServers.map((srv) => (
+              <div key={srv.id} className="studio-editor-card">
+                <div className="studio-result-head">
+                  <div>
+                    <strong>{srv.name}</strong>{" "}
+                    <span className="routine-trigger-badge">{srv.transport}</span>{" "}
+                    <span className="routine-trigger-badge">{srv.permission_mode}</span>
+                    {srv.has_token && <span className="routine-trigger-badge">Vault Token</span>}
+                  </div>
+                  <div className="routine-card-actions">
+                    <button
+                      type="button"
+                      className="small-btn primary"
+                      disabled={busy}
+                      onClick={() => void handleSyncMcp(srv.id)}
+                    >
+                      <IconRefresh />
+                      <span>Sincronizza Tool ({srv.discovered_tools.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void getTransport().deleteMcpServer(srv.id).then((list) => setMcpServers(list))
+                      }
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+                <div className="routine-card-meta">
+                  {srv.transport === "stdio"
+                    ? `${srv.command} ${srv.args.join(" ")}`
+                    : srv.endpoint}
+                  {srv.last_error ? ` · Errore: ${srv.last_error}` : ""}
+                </div>
+                {srv.discovered_tools.length > 0 && (
+                  <div className="knowledge-sublist">
+                    {srv.discovered_tools.map((tool) => (
+                      <div key={`${srv.id}-${tool.name}`} className="mcp-tool-row">
+                        <div>
+                          <strong>{tool.name}</strong>{" "}
+                          <span className={`knowledge-src-badge ${tool.is_write_hint ? "src-email" : "src-local_file"}`}>
+                            {tool.is_write_hint ? "Scrittura" : "Lettura"}
+                          </span>
+                          <div className="routine-card-desc">{tool.description}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="small-btn"
+                          disabled={busy}
+                          onClick={() => void handleTestMcpTool(srv.id, tool.name, false)}
+                        >
+                          Esegui Test
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         </div>
       )}

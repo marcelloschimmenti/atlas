@@ -41,6 +41,9 @@ import type {
   LocalFileReadResult,
   LocalFileSearchResult,
   MaintenanceDeleteResult,
+  McpServerConfig,
+  McpServerInput,
+  McpToolCallResult,
   MeetingExportResult,
   MeetingRecord,
   MemoriaPayload,
@@ -1140,5 +1143,46 @@ export class VegaTransport implements AtlasTransport {
 
   async clearRagIndex(): Promise<RagIndexStatus> {
     return this.getRagStatus();
+  }
+
+  // --- Client MCP Esterni & Tool Discovery (Fase 16) ---
+
+  async listMcpServers(): Promise<McpServerConfig[]> {
+    return [];
+  }
+
+  async upsertMcpServer(_input: McpServerInput): Promise<McpServerConfig[]> {
+    return [];
+  }
+
+  async deleteMcpServer(): Promise<McpServerConfig[]> {
+    return [];
+  }
+
+  async syncMcpServerTools(serverId: string): Promise<McpServerConfig> {
+    return {
+      id: serverId,
+      name: serverId,
+      transport: "http_sse",
+      endpoint: "",
+      command: "",
+      args: [],
+      enabled: false,
+      permission_mode: "read_only",
+      has_token: false,
+      discovered_tools: [],
+      last_error: "Client MCP gestito dal nodo host.",
+    };
+  }
+
+  async callMcpTool(serverId: string, toolName: string): Promise<McpToolCallResult> {
+    return {
+      ok: false,
+      server_id: serverId,
+      tool_name: toolName,
+      requires_confirmation: false,
+      content: "",
+      error: "Tool MCP non disponibili su runtime TV standalone.",
+    };
   }
 }

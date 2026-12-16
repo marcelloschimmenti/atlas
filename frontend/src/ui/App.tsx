@@ -1242,6 +1242,8 @@ export function App() {
       setOrbLabel("Sto elaborando...");
 
       let fontiMeta: FonteWeb[] = [];
+      let agentStepsMeta: NonNullable<typeof evtStepsHolder> = [];
+      const evtStepsHolder = undefined as unknown as MessaggioChat["agent_steps"];
       let fullReply = "";
       try {
         await getTransport().streamChat(text, weather, (evt) => {
@@ -1249,8 +1251,17 @@ export function App() {
             setStreamStatus(evt.text);
             setOrbLabel(evt.text);
           } else if (evt.type === "meta") {
-            fontiMeta = evt.fonti || [];
-            if (fontiMeta.length > 0) {
+            if (evt.fonti) fontiMeta = evt.fonti;
+            if (evt.agent_steps && evt.agent_steps.length > 0) {
+              agentStepsMeta = evt.agent_steps;
+              const lastStep = evt.agent_steps[evt.agent_steps.length - 1];
+              const stepLabel = `${lastStep.phase}: ${lastStep.description}`;
+              setStreamStatus(stepLabel);
+              setOrbLabel(stepLabel);
+              setMessages((prev) =>
+                prev.map((m) => (m.id === streamId ? { ...m, agent_steps: agentStepsMeta } : m)),
+              );
+            } else if (fontiMeta.length > 0) {
               setStreamStatus("Sintesi delle fonti web...");
               setOrbLabel("Sintesi delle fonti web...");
             }
@@ -1262,6 +1273,7 @@ export function App() {
           } else if (evt.type === "done") {
             fullReply = evt.risposta ?? fullReply;
             const finalFonti = evt.fonti || fontiMeta;
+            const finalSteps = evt.agent_steps && evt.agent_steps.length > 0 ? evt.agent_steps : agentStepsMeta;
             const pending = evt.pending_action ?? null;
             setMessages((prev) =>
               prev.map((m) =>
@@ -1272,6 +1284,7 @@ export function App() {
                       text: fullReply,
                       time: nowTimeHHMM(),
                       fonti: finalFonti,
+                      agent_steps: finalSteps.length > 0 ? finalSteps : undefined,
                       pending_action: pending,
                       pending_action_status: pending ? "pending" : undefined,
                     }

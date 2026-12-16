@@ -2148,6 +2148,60 @@ fn clear_rag_index(
 }
 
 // ============================================================================
+// 3.12 Comandi Client MCP Esterni & Tool Discovery (Fase 16)
+// ============================================================================
+
+#[tauri::command]
+fn list_mcp_servers(state: State<'_, AppState>) -> Vec<atlas_core::types::McpServerConfig> {
+    state.core.list_mcp_servers()
+}
+
+#[tauri::command]
+fn upsert_mcp_server(
+    state: State<'_, AppState>,
+    input: atlas_core::types::McpServerInput,
+) -> Result<Vec<atlas_core::types::McpServerConfig>, String> {
+    state.core.upsert_mcp_server(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_mcp_server(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<atlas_core::types::McpServerConfig>, String> {
+    state
+        .core
+        .delete_mcp_server(&server_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_mcp_server_tools(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<atlas_core::types::McpServerConfig, String> {
+    state
+        .core
+        .sync_mcp_server_tools(&server_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn call_mcp_tool(
+    state: State<'_, AppState>,
+    server_id: String,
+    tool_name: String,
+    arguments: serde_json::Value,
+    confirmed: Option<bool>,
+) -> Result<atlas_core::types::McpToolCallResult, String> {
+    Ok(state
+        .core
+        .call_mcp_tool(&server_id, &tool_name, arguments, confirmed.unwrap_or(false))
+        .await)
+}
+
+// ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
 
@@ -2358,6 +2412,11 @@ pub fn run() {
             index_rag_documents,
             search_rag_documents,
             clear_rag_index,
+            list_mcp_servers,
+            upsert_mcp_server,
+            delete_mcp_server,
+            sync_mcp_server_tools,
+            call_mcp_tool,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

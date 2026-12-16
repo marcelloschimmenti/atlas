@@ -267,6 +267,8 @@ pub struct StreamEvent {
     pub azione: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_action: Option<PendingAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_steps: Option<Vec<AgentPlanStep>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nome_utente: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1864,4 +1866,89 @@ pub struct RagSearchResult {
     pub total_indexed_docs: usize,
     pub used_vectors: bool,
     pub message: String,
+}
+
+// ============================================================================
+// 11. Tipi Motore Agentico Multi-Step & Client MCP (Fase 16)
+// ============================================================================
+
+/// Singolo tool esposto da un server Model Context Protocol (`MCP`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct McpToolSpec {
+    pub server_id: String,
+    pub server_name: String,
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+    pub is_write_hint: bool,
+}
+
+/// Configurazione persistita di un server MCP (`stdio` locale o `http_sse` remoto/LAN).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    /// Trasporto: `http_sse` | `stdio`
+    pub transport: String,
+    pub endpoint: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub enabled: bool,
+    /// Modalità permessi: `read_only` | `ask_write` | `trusted`
+    pub permission_mode: String,
+    pub has_token: bool,
+    #[serde(default)]
+    pub discovered_tools: Vec<McpToolSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// Input per creare o aggiornare un server MCP dalla UI o RPC.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct McpServerInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub transport: String,
+    pub endpoint: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bearer_token: Option<String>,
+    pub enabled: bool,
+    pub permission_mode: String,
+}
+
+/// Esito dell'invocazione di un tool MCP esterno.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct McpToolCallResult {
+    pub ok: bool,
+    pub server_id: String,
+    pub tool_name: String,
+    pub requires_confirmation: bool,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Passaggio tracciato dal motore agentico multi-step (`Pianifica → Esegui → Verifica`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AgentPlanStep {
+    pub step_index: usize,
+    /// Fase corrente: `Pianifica` | `Esegui` | `Verifica`
+    pub phase: String,
+    pub action_tag: String,
+    pub description: String,
+    /// Stato: `completed` | `awaiting_approval` | `error`
+    pub status: String,
+    pub result_excerpt: String,
 }

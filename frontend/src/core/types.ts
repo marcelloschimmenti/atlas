@@ -24,6 +24,7 @@ export interface MessaggioChat {
   pending_action?: PendingAction | null;
   pending_action_status?: "pending" | "executing" | "confirmed" | "cancelled" | "error";
   pending_action_result?: string;
+  agent_steps?: AgentPlanStep[];
 }
 
 export interface ChatSalvataMeta {
@@ -82,6 +83,7 @@ export interface StreamEvent {
   fonti?: FonteWeb[];
   azione?: string | null;
   pending_action?: PendingAction | null;
+  agent_steps?: AgentPlanStep[];
   nome_utente?: string;
   message?: string;
 }
@@ -1265,4 +1267,62 @@ export interface RagSearchResult {
   total_indexed_docs: number;
   used_vectors: boolean;
   message: string;
+}
+
+// ============================================================================
+// 11. Tipi Motore Agentico Multi-Step & Client MCP (Fase 16)
+// ============================================================================
+
+export interface McpToolSpec {
+  server_id: string;
+  server_name: string;
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  is_write_hint: boolean;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  transport: "http_sse" | "stdio" | string;
+  endpoint: string;
+  command: string;
+  args: string[];
+  enabled: boolean;
+  permission_mode: "read_only" | "ask_write" | "trusted" | string;
+  has_token: boolean;
+  discovered_tools: McpToolSpec[];
+  last_sync?: string | null;
+  last_error?: string | null;
+}
+
+export interface McpServerInput {
+  id?: string | null;
+  name: string;
+  transport: string;
+  endpoint: string;
+  command: string;
+  args: string[];
+  bearer_token?: string | null;
+  enabled: boolean;
+  permission_mode: string;
+}
+
+export interface McpToolCallResult {
+  ok: boolean;
+  server_id: string;
+  tool_name: string;
+  requires_confirmation: boolean;
+  content: string;
+  error?: string | null;
+}
+
+export interface AgentPlanStep {
+  step_index: number;
+  phase: "Pianifica" | "Esegui" | "Verifica" | string;
+  action_tag: string;
+  description: string;
+  status: "completed" | "awaiting_approval" | "error" | string;
+  result_excerpt: string;
 }

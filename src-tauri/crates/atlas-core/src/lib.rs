@@ -7,6 +7,7 @@ pub mod ai;
 pub mod cloud_sync;
 pub mod device_control;
 pub mod knowledge_comms;
+pub mod mcp;
 pub mod models;
 pub mod notifications;
 pub mod ops_automation;
@@ -26,6 +27,7 @@ use crate::ai::AiService;
 use crate::cloud_sync::CloudSyncService;
 use crate::device_control::DeviceControlService;
 use crate::knowledge_comms::{extract_meeting_structure_offline, KnowledgeCommsService};
+use crate::mcp::McpService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
 use crate::ops_automation::OpsAutomationService;
@@ -48,6 +50,7 @@ use crate::types::{
     GoogleAuthStartResponse, HandoffActionResponse, ImageAnalysisResult, ImpostazioniComplete,
     ImpostazioniRisolte, LaunchAppResponse, LocalAiProbeResult, LocalFileReadResult, LocalFileSearchResult,
     MaintenanceDeleteResult, MeetingExportResult, MeetingRecord, MemoriaPayload, MemorySearchResult,
+    McpServerConfig, McpServerInput, McpToolCallResult,
     MessagingConfigPatch, MessagingContact, MessagingState, NetworkMonitorConfig,
     NetworkSecuritySnapshot, NewChatResponse, NotifichePayload, NotificationFilterConfig,
     OpenSavedChatResponse, PcMaintenanceReport, PendingAction, ProactiveEvaluateResponse,
@@ -87,6 +90,7 @@ pub struct AtlasCore {
     ops_automation: OpsAutomationService,
     smarthome: SmartHomeService,
     rag: RagService,
+    mcp: McpService,
     http_client: reqwest::Client,
 }
 
@@ -110,6 +114,7 @@ impl AtlasCore {
             knowledge_comms: KnowledgeCommsService::new(client.clone()),
             ops_automation: OpsAutomationService::new(client.clone()),
             rag: RagService::new(client.clone()),
+            mcp: McpService::new(client.clone()),
             http_client: client.clone(),
             workspace: WorkspaceService::new(client),
             proactive: ProactiveService::new(),
@@ -220,6 +225,7 @@ impl AtlasCore {
                 &self.workspace,
                 &self.smarthome,
                 &self.rag,
+                &self.mcp,
                 &self.notifiche,
                 message,
                 weather_context,
@@ -516,6 +522,12 @@ impl AtlasCore {
         if action.kind == "smarthome_command" {
             return self
                 .smarthome
+                .execute_confirmed_action(&self.store, action)
+                .await;
+        }
+        if action.kind == "mcp_call" {
+            return self
+                .mcp
                 .execute_confirmed_action(&self.store, action)
                 .await;
         }
@@ -1966,6 +1978,43 @@ impl AtlasCore {
     /** Svuota l'indice RAG locale lasciando intatti i file su disco. */
     pub fn clear_rag_index(&self) -> AtlasResult<RagIndexStatus> {
         self.rag.clear_index(&self.store, &self.device_control)
+    }
+
+    // ========================================================================
+    // 10. Facciata Client MCP Esterni & Tool Discovery (Fase 16)
+    // ========================================================================
+
+    /** Elenca tutti i server MCP configurati e i tool esterni scoperti. */
+    pub fn list_mcp_servers(&self) -> Vec<McpServerConfig> {
+        self.mcp.list_servers(&self.store)
+    }
+
+    /** Crea o aggiorna la configurazione di un server MCP (`stdio` o `http_sse`). */
+    pub fn upsert_mcp_server(&self, input: McpServerInput) -> AtlasResult<Vec<McpServerConfig>> {
+        self.mcp.upsert_server(&self.store, input)
+    }
+
+    /** Elimina un server MCP configurato e il relativo token dal Vault. */
+    pub fn delete_mcp_server(&self, server_id: &str) -> AtlasResult<Vec<McpServerConfig>> {
+        self.mcp.delete_server(&self.store, server_id)
+    }
+
+    /** Esegue discovery (`tools/list`) verso il server MCP selezionato. */
+    pub async fn sync_mcp_server_tools(&self, server_id: &str) -> AtlasResult<McpServerConfig> {
+        self.mcp.sync_server_tools(&self.store, server_id).await
+    }
+
+    /** Invoca un tool esposto da un server MCP con controllo granulare permessi. */
+    pub async fn call_mcp_tool(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: serde_json::Value,
+        confirmed: bool,
+    ) -> McpToolCallResult {
+        self.mcp
+            .call_tool(&self.store, server_id, tool_name, arguments, confirmed)
+            .await
     }
 }
 
