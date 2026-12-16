@@ -2202,6 +2202,89 @@ async fn call_mcp_tool(
 }
 
 // ============================================================================
+// 3.13 Comandi Standard Aperti & Domotica Real-Time (Fase 18)
+// ============================================================================
+
+#[tauri::command]
+fn list_open_accounts(state: State<'_, AppState>) -> Vec<atlas_core::types::OpenAccountConfig> {
+    state.core.list_open_accounts()
+}
+
+#[tauri::command]
+fn upsert_open_account(
+    state: State<'_, AppState>,
+    input: atlas_core::types::OpenAccountInput,
+) -> Result<Vec<atlas_core::types::OpenAccountConfig>, String> {
+    state.core.upsert_open_account(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_open_account(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<atlas_core::types::OpenAccountConfig>, String> {
+    state.core.delete_open_account(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_open_standards(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::OpenStandardsOverview, String> {
+    Ok(state.core.sync_open_standards().await)
+}
+
+#[tauri::command]
+async fn send_open_smtp_email(
+    state: State<'_, AppState>,
+    account_id: String,
+    to: String,
+    subject: String,
+    body: String,
+    confirmed: Option<bool>,
+) -> Result<atlas_core::types::OpenSmtpSendResult, String> {
+    Ok(state
+        .core
+        .send_open_smtp_email(&account_id, &to, &subject, &body, confirmed.unwrap_or(false))
+        .await)
+}
+
+#[tauri::command]
+fn get_mqtt_config(state: State<'_, AppState>) -> atlas_core::types::MqttConfig {
+    state.core.get_mqtt_config()
+}
+
+#[tauri::command]
+fn save_mqtt_config(
+    state: State<'_, AppState>,
+    input: atlas_core::types::MqttConfigInput,
+) -> Result<atlas_core::types::MqttConfig, String> {
+    state.core.save_mqtt_config(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn publish_mqtt_message(
+    state: State<'_, AppState>,
+    topic: String,
+    payload: String,
+) -> Result<atlas_core::types::MqttPublishResult, String> {
+    Ok(state.core.publish_mqtt_message(&topic, &payload).await)
+}
+
+#[tauri::command]
+async fn discover_lan_devices(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::LanDiscoveryResult, String> {
+    Ok(state.core.discover_lan_devices().await)
+}
+
+#[tauri::command]
+async fn sync_home_assistant_realtime(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::HaRealtimeSyncResult, String> {
+    Ok(state.core.sync_home_assistant_realtime().await)
+}
+
+// ============================================================================
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
 
@@ -2417,6 +2500,16 @@ pub fn run() {
             delete_mcp_server,
             sync_mcp_server_tools,
             call_mcp_tool,
+            list_open_accounts,
+            upsert_open_account,
+            delete_open_account,
+            sync_open_standards,
+            send_open_smtp_email,
+            get_mqtt_config,
+            save_mqtt_config,
+            publish_mqtt_message,
+            discover_lan_devices,
+            sync_home_assistant_realtime,
         ])
         .run(tauri::generate_context!())
         .expect("Errore critico avvio runtime Tauri ATLAS");

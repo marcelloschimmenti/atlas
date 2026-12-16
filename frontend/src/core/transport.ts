@@ -35,8 +35,10 @@ import type {
   FormAutofillProfile,
   GoogleAuthStartResponse,
   HandoffActionResponse,
+  HaRealtimeSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
+  LanDiscoveryResult,
   LaunchAppResponse,
   LocalFileReadResult,
   LocalFileSearchResult,
@@ -52,10 +54,17 @@ import type {
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
+  MqttConfig,
+  MqttConfigInput,
+  MqttPublishResult,
   NetworkMonitorConfig,
   NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  OpenAccountConfig,
+  OpenAccountInput,
+  OpenSmtpSendResult,
+  OpenStandardsOverview,
   PcMaintenanceReport,
   PendingAction,
   ProactiveEvaluateResponse,
@@ -341,6 +350,23 @@ export interface AtlasTransport {
     argumentsJson: Record<string, unknown>,
     confirmed?: boolean,
   ): Promise<McpToolCallResult>;
+  // Standard Aperti & Domotica Real-Time (Fase 18)
+  listOpenAccounts(): Promise<OpenAccountConfig[]>;
+  upsertOpenAccount(input: OpenAccountInput): Promise<OpenAccountConfig[]>;
+  deleteOpenAccount(id: string): Promise<OpenAccountConfig[]>;
+  syncOpenStandards(): Promise<OpenStandardsOverview>;
+  sendOpenSmtpEmail(
+    accountId: string,
+    to: string,
+    subject: string,
+    body: string,
+    confirmed?: boolean,
+  ): Promise<OpenSmtpSendResult>;
+  getMqttConfig(): Promise<MqttConfig>;
+  saveMqttConfig(input: MqttConfigInput): Promise<MqttConfig>;
+  publishMqttMessage(topic: string, payload: string): Promise<MqttPublishResult>;
+  discoverLanDevices(): Promise<LanDiscoveryResult>;
+  syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult>;
   sendNativeNotification?(title: string, body: string): Promise<boolean>;
   setWindowTheme?(light: boolean, bgHex?: string): Promise<boolean>;
   restartServer(): Promise<void>;

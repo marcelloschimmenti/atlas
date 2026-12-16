@@ -36,8 +36,10 @@ import type {
   FormAutofillProfile,
   GoogleAuthStartResponse,
   HandoffActionResponse,
+  HaRealtimeSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
+  LanDiscoveryResult,
   LaunchAppResponse,
   LocalAiProbeResult,
   LocalFileReadResult,
@@ -53,10 +55,17 @@ import type {
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
+  MqttConfig,
+  MqttConfigInput,
+  MqttPublishResult,
   NetworkMonitorConfig,
   NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  OpenAccountConfig,
+  OpenAccountInput,
+  OpenSmtpSendResult,
+  OpenStandardsOverview,
   PcMaintenanceReport,
   PendingAction,
   ProactiveEvaluateResponse,
@@ -899,5 +908,53 @@ export class TauriTransport implements AtlasTransport {
       arguments: argumentsJson,
       confirmed,
     });
+  }
+
+  // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+
+  async listOpenAccounts(): Promise<OpenAccountConfig[]> {
+    return invoke("list_open_accounts");
+  }
+
+  async upsertOpenAccount(input: OpenAccountInput): Promise<OpenAccountConfig[]> {
+    return invoke("upsert_open_account", { input });
+  }
+
+  async deleteOpenAccount(id: string): Promise<OpenAccountConfig[]> {
+    return invoke("delete_open_account", { id });
+  }
+
+  async syncOpenStandards(): Promise<OpenStandardsOverview> {
+    return invoke("sync_open_standards");
+  }
+
+  async sendOpenSmtpEmail(
+    accountId: string,
+    to: string,
+    subject: string,
+    body: string,
+    confirmed = false,
+  ): Promise<OpenSmtpSendResult> {
+    return invoke("send_open_smtp_email", { accountId, to, subject, body, confirmed });
+  }
+
+  async getMqttConfig(): Promise<MqttConfig> {
+    return invoke("get_mqtt_config");
+  }
+
+  async saveMqttConfig(input: MqttConfigInput): Promise<MqttConfig> {
+    return invoke("save_mqtt_config", { input });
+  }
+
+  async publishMqttMessage(topic: string, payload: string): Promise<MqttPublishResult> {
+    return invoke("publish_mqtt_message", { topic, payload });
+  }
+
+  async discoverLanDevices(): Promise<LanDiscoveryResult> {
+    return invoke("discover_lan_devices");
+  }
+
+  async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
+    return invoke("sync_home_assistant_realtime");
   }
 }

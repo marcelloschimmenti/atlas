@@ -11,6 +11,8 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
 import type {
+  DiscoveredLanDevice,
+  MqttConfig,
   SmartHomeDevice,
   SmartHomeScene,
   SmartHomeSceneStep,
@@ -151,6 +153,17 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [stepCommand, setStepCommand] = useState("turn_on");
   const [stepValue, setStepValue] = useState("");
 
+  // Stato Real-Time WebSocket HA, MQTT & Auto-Discovery mDNS (Fase 18)
+  const [discoveredLan, setDiscoveredLan] = useState<DiscoveredLanDevice[]>([]);
+  const [mqttCfg, setMqttCfg] = useState<MqttConfig | null>(null);
+  const [mqttEnabled, setMqttEnabled] = useState(false);
+  const [mqttHost, setMqttHost] = useState("127.0.0.1");
+  const [mqttPort, setMqttPort] = useState(1883);
+  const [mqttUser, setMqttUser] = useState("");
+  const [mqttPass, setMqttPass] = useState("");
+  const [mqttTopic, setMqttTopic] = useState("atlas/home/command");
+  const [mqttPayload, setMqttPayload] = useState("ON");
+
   const notify = (msg: string, kind: "ok" | "err" | "info" = "info") => {
     setFeedback(msg);
     setFeedbackKind(kind);
@@ -177,9 +190,18 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const data = await getTransport().getSmartHomeState();
+        const [data, mq] = await Promise.all([
+          getTransport().getSmartHomeState(),
+          getTransport().getMqttConfig(),
+        ]);
         setState(data);
         syncFormFromState(data);
+        setMqttCfg(mq);
+        setMqttEnabled(mq.enabled);
+        setMqttHost(mq.broker_host || "127.0.0.1");
+        setMqttPort(mq.broker_port || 1883);
+        setMqttUser(mq.username || "");
+        setMqttTopic(mq.default_topic || "atlas/home/command");
       } catch (err) {
         if (!silent) notify(err instanceof Error ? err.message : String(err), "err");
       } finally {
@@ -317,6 +339,67 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setCfgHueKey("");
       notify("Configurazione domotica salvata (eventuali token cifrati nel Vault).", "ok");
       await loadState(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleDiscoverLan = async () => {
+    setBusyId("mdns");
+    try {
+      const res = await getTransport().discoverLanDevices();
+      setDiscoveredLan(res.devices);
+      notify(res.message, res.devices.length > 0 ? "ok" : "info");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleHaRealtimeSync = async () => {
+    setBusyId("ha_ws");
+    try {
+      const res = await getTransport().syncHomeAssistantRealtime();
+      notify(`${res.message} (${res.transport_used})`, res.ok ? "ok" : "err");
+      if (res.ok) await loadState(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleSaveMqtt = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusyId("mqtt");
+    try {
+      const saved = await getTransport().saveMqttConfig({
+        enabled: mqttEnabled,
+        broker_host: mqttHost.trim(),
+        broker_port: Number(mqttPort) || 1883,
+        username: mqttUser.trim(),
+        ...(mqttPass.trim() ? { password: mqttPass.trim() } : {}),
+        topic_prefix: mqttTopic.split("/").slice(0, 2).join("/") || "atlas/home",
+        default_topic: mqttTopic.trim() || "atlas/home/command",
+      });
+      setMqttCfg(saved);
+      setMqttPass("");
+      notify("Configurazione MQTT locale salvata (eventuale password nel Vault).", "ok");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handlePublishMqtt = async () => {
+    setBusyId("mqtt_pub");
+    try {
+      const res = await getTransport().publishMqttMessage(mqttTopic, mqttPayload);
+      notify(res.message, res.ok ? "ok" : "err");
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "err");
     } finally {
@@ -993,9 +1076,139 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 </label>
               </div>
 
-              <div>
+              <div className="smarthome-form-row">
                 <button type="submit" className="small-btn primary-mini" disabled={busyId === "cfg"}>
                   {busyId === "cfg" ? "Salvataggio..." : "Salva Hub & Sicurezza"}
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  disabled={busyId === "ha_ws"}
+                  onClick={() => void handleHaRealtimeSync()}
+                >
+                  {busyId === "ha_ws" ? "Connessione WS..." : "Sync WebSocket HA"}
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  disabled={busyId === "mdns"}
+                  onClick={() => void handleDiscoverLan()}
+                >
+                  {busyId === "mdns" ? "Scansione mDNS..." : "Auto-Discovery LAN (mDNS)"}
+                </button>
+              </div>
+            </form>
+
+            {discoveredLan.length > 0 && (
+              <section className="storage-section">
+                <span className="storage-section-title">DISPOSITIVI RILEVATI IN LAN ({discoveredLan.length})</span>
+                <div className="smarthome-scene-list">
+                  {discoveredLan.map((d) => (
+                    <div key={`${d.protocol}-${d.endpoint_url}`} className="smarthome-scene-card">
+                      <div>
+                        <div className="smarthome-dev-name">{d.name}</div>
+                        <div className="smarthome-dev-meta">
+                          {d.protocol.toUpperCase()} · {d.endpoint_url}
+                          {d.detail ? ` · ${d.detail}` : ""}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="small-btn primary-mini"
+                        onClick={() => {
+                          if (d.protocol === "home_assistant") {
+                            setCfgHaUrl(d.endpoint_url);
+                            notify(`URL Home Assistant impostato a ${d.endpoint_url}: salva la configurazione.`, "info");
+                          } else if (d.protocol === "hue") {
+                            setCfgHueIp(d.ip);
+                            notify(`IP Hue Bridge impostato a ${d.ip}: salva la configurazione.`, "info");
+                          } else {
+                            setDevName(d.name);
+                            setDevProtocol(d.protocol);
+                            setDevEndpoint(d.endpoint_url);
+                            notify(`Campi precompilati per '${d.name}': premi Aggiungi Dispositivo.`, "info");
+                          }
+                        }}
+                      >
+                        Usa Indirizzo
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <form className="storage-section" onSubmit={(e) => void handleSaveMqtt(e)}>
+              <span className="storage-section-title">CLIENT MQTT LOCALE (v3.1.1 — LAN)</span>
+              <label className="storage-check-label">
+                <input
+                  type="checkbox"
+                  checked={mqttEnabled}
+                  onChange={(e) => setMqttEnabled(e.target.checked)}
+                />
+                <span>Abilita pubblicazione/comandi verso broker MQTT locale</span>
+              </label>
+              <div className="smarthome-form-row">
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Host broker MQTT (es. 192.168.1.50)"
+                  value={mqttHost}
+                  onChange={(e) => setMqttHost(e.target.value)}
+                />
+                <input
+                  type="number"
+                  className="storage-input"
+                  placeholder="Porta (1883)"
+                  value={mqttPort}
+                  onChange={(e) => setMqttPort(Number(e.target.value))}
+                  style={{ maxWidth: 110 }}
+                />
+              </div>
+              <div className="smarthome-form-row">
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Username MQTT (opzionale)"
+                  value={mqttUser}
+                  onChange={(e) => setMqttUser(e.target.value)}
+                />
+                <input
+                  type="password"
+                  className="storage-input"
+                  placeholder={mqttCfg?.has_password ? "Password salvata nel Vault" : "Password MQTT (opzionale)"}
+                  value={mqttPass}
+                  onChange={(e) => setMqttPass(e.target.value)}
+                />
+              </div>
+              <div className="smarthome-form-row">
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Topic MQTT (es. cmnd/tasmota/POWER)"
+                  value={mqttTopic}
+                  onChange={(e) => setMqttTopic(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="storage-input"
+                  placeholder="Payload (es. ON / TOGGLE)"
+                  value={mqttPayload}
+                  onChange={(e) => setMqttPayload(e.target.value)}
+                  style={{ maxWidth: 150 }}
+                />
+              </div>
+              <div className="smarthome-form-row">
+                <button type="submit" className="small-btn primary-mini" disabled={busyId === "mqtt"}>
+                  {busyId === "mqtt" ? "Salvataggio..." : "Salva MQTT"}
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  disabled={busyId === "mqtt_pub" || !mqttEnabled}
+                  onClick={() => void handlePublishMqtt()}
+                >
+                  Pubblica Messaggio MQTT
                 </button>
               </div>
             </form>

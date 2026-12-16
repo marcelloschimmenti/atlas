@@ -1326,3 +1326,132 @@ export interface AgentPlanStep {
   status: "completed" | "awaiting_approval" | "error" | string;
   result_excerpt: string;
 }
+
+// ============================================================================
+// 12. Tipi Standard Aperti: CalDAV/CardDAV, IMAP/SMTP, RSS/iCal (Fase 18)
+// ============================================================================
+
+export interface OpenAccountConfig {
+  id: string;
+  name: string;
+  kind: "caldav_ics" | "carddav" | "rss_atom" | "imap_smtp" | string;
+  endpoint: string;
+  smtp_endpoint: string;
+  username: string;
+  enabled: boolean;
+  has_password: boolean;
+  last_sync?: string | null;
+  last_error?: string | null;
+}
+
+export interface OpenAccountInput {
+  id?: string | null;
+  name: string;
+  kind: string;
+  endpoint: string;
+  smtp_endpoint: string;
+  username: string;
+  password?: string | null;
+  enabled: boolean;
+}
+
+export interface OpenCalendarEvent {
+  account_name: string;
+  uid: string;
+  summary: string;
+  start: string;
+  end: string;
+  location: string;
+}
+
+export interface OpenContactEntry {
+  account_name: string;
+  full_name: string;
+  email: string;
+  phone: string;
+  org: string;
+}
+
+export interface OpenFeedItem {
+  account_name: string;
+  title: string;
+  link: string;
+  published: string;
+  summary: string;
+}
+
+export interface OpenEmailItem {
+  account_name: string;
+  uid: string;
+  from: string;
+  subject: string;
+  date: string;
+  unseen: boolean;
+}
+
+export interface OpenStandardsOverview {
+  accounts: OpenAccountConfig[];
+  events: OpenCalendarEvent[];
+  contacts: OpenContactEntry[];
+  feed_items: OpenFeedItem[];
+  emails: OpenEmailItem[];
+  status_message: string;
+}
+
+export interface OpenSmtpSendResult {
+  ok: boolean;
+  requires_confirmation: boolean;
+  message: string;
+}
+
+// ============================================================================
+// 13. Tipi Domotica Real-Time: WebSocket HA, MQTT & Auto-Discovery mDNS (Fase 18)
+// ============================================================================
+
+export interface MqttConfig {
+  enabled: boolean;
+  broker_host: string;
+  broker_port: number;
+  username: string;
+  has_password: boolean;
+  topic_prefix: string;
+  default_topic: string;
+}
+
+export interface MqttConfigInput {
+  enabled: boolean;
+  broker_host: string;
+  broker_port: number;
+  username: string;
+  password?: string | null;
+  topic_prefix: string;
+  default_topic: string;
+}
+
+export interface MqttPublishResult {
+  ok: boolean;
+  topic: string;
+  message: string;
+}
+
+export interface DiscoveredLanDevice {
+  ip: string;
+  name: string;
+  protocol: string;
+  endpoint_url: string;
+  detail: string;
+}
+
+export interface LanDiscoveryResult {
+  ok: boolean;
+  devices: DiscoveredLanDevice[];
+  mdns_packets: number;
+  message: string;
+}
+
+export interface HaRealtimeSyncResult {
+  ok: boolean;
+  transport_used: string;
+  devices_count: number;
+  message: string;
+}

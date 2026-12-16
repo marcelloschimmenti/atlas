@@ -34,8 +34,10 @@ import type {
   FormAutofillProfile,
   GoogleAuthStartResponse,
   HandoffActionResponse,
+  HaRealtimeSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
+  LanDiscoveryResult,
   LaunchAppResponse,
   LocalAiProbeResult,
   LocalFileReadResult,
@@ -51,10 +53,17 @@ import type {
   MessagingConfigPatch,
   MessagingContact,
   MessagingState,
+  MqttConfig,
+  MqttConfigInput,
+  MqttPublishResult,
   NetworkMonitorConfig,
   NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  OpenAccountConfig,
+  OpenAccountInput,
+  OpenSmtpSendResult,
+  OpenStandardsOverview,
   PcMaintenanceReport,
   PendingAction,
   ProactiveEvaluateResponse,
@@ -982,5 +991,53 @@ export class HttpTransport implements AtlasTransport {
       arguments: argumentsJson,
       confirmed,
     });
+  }
+
+  // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+
+  async listOpenAccounts(): Promise<OpenAccountConfig[]> {
+    return this.rpc("list_open_accounts");
+  }
+
+  async upsertOpenAccount(input: OpenAccountInput): Promise<OpenAccountConfig[]> {
+    return this.rpc("upsert_open_account", { input });
+  }
+
+  async deleteOpenAccount(id: string): Promise<OpenAccountConfig[]> {
+    return this.rpc("delete_open_account", { id });
+  }
+
+  async syncOpenStandards(): Promise<OpenStandardsOverview> {
+    return this.rpc("sync_open_standards");
+  }
+
+  async sendOpenSmtpEmail(
+    accountId: string,
+    to: string,
+    subject: string,
+    body: string,
+    confirmed = false,
+  ): Promise<OpenSmtpSendResult> {
+    return this.rpc("send_open_smtp_email", { accountId, to, subject, body, confirmed });
+  }
+
+  async getMqttConfig(): Promise<MqttConfig> {
+    return this.rpc("get_mqtt_config");
+  }
+
+  async saveMqttConfig(input: MqttConfigInput): Promise<MqttConfig> {
+    return this.rpc("save_mqtt_config", { input });
+  }
+
+  async publishMqttMessage(topic: string, payload: string): Promise<MqttPublishResult> {
+    return this.rpc("publish_mqtt_message", { topic, payload });
+  }
+
+  async discoverLanDevices(): Promise<LanDiscoveryResult> {
+    return this.rpc("discover_lan_devices");
+  }
+
+  async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
+    return this.rpc("sync_home_assistant_realtime");
   }
 }

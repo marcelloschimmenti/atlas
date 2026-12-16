@@ -15,6 +15,7 @@ import type {
   CloudDocumentReadResult,
   CloudProviderId,
   GoogleTaskItem,
+  OpenStandardsOverview,
   PendingAction,
   WorkspaceOverview,
 } from "../../core/types";
@@ -51,8 +52,16 @@ function defaultEventDateTimeLocal(): string {
 
 function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const { addFact, askAtlasPrompt } = useAtlasPluginData();
-  const [tab, setTab] = useState<"calendar" | "tasks" | "gmail" | "docs">("calendar");
+  const [tab, setTab] = useState<"calendar" | "tasks" | "gmail" | "docs" | "open">("calendar");
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
+  const [openOverview, setOpenOverview] = useState<OpenStandardsOverview | null>(null);
+  const [openName, setOpenName] = useState("");
+  const [openKind, setOpenKind] = useState<"caldav_ics" | "carddav" | "rss_atom" | "imap_smtp">("caldav_ics");
+  const [openEndpoint, setOpenEndpoint] = useState("");
+  const [openSmtpEndpoint, setOpenSmtpEndpoint] = useState("");
+  const [openUser, setOpenUser] = useState("");
+  const [openPwd, setOpenPwd] = useState("");
+  const [openBusy, setOpenBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -106,12 +115,24 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  const loadOpenStandards = useCallback(async () => {
+    setOpenBusy(true);
+    try {
+      setOpenOverview(await getTransport().syncOpenStandards());
+    } catch {
+      // Ignora se non ancora disponibile
+    } finally {
+      setOpenBusy(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (isOpen) {
       setFeedback("");
       void loadOverview();
+      void loadOpenStandards();
     }
-  }, [isOpen, loadOverview]);
+  }, [isOpen, loadOverview, loadOpenStandards]);
 
   const loadDocuments = useCallback(
     async (q = docQuery, prov = docProviderFilter) => {
@@ -296,6 +317,37 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     );
   };
 
+  const handleAddOpenAccount = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!openName.trim() || !openEndpoint.trim()) return;
+    setOpenBusy(true);
+    try {
+      await getTransport().upsertOpenAccount({
+        id: null,
+        name: openName.trim(),
+        kind: openKind,
+        endpoint: openEndpoint.trim(),
+        smtp_endpoint: openSmtpEndpoint.trim(),
+        username: openUser.trim(),
+        password: openPwd.trim() || null,
+        enabled: true,
+      });
+      setOpenName("");
+      setOpenEndpoint("");
+      setOpenSmtpEndpoint("");
+      setOpenUser("");
+      setOpenPwd("");
+      await loadOpenStandards();
+      setFeedbackKind("ok");
+      setFeedback("Sorgente standard aperto salvata (credenziali cifrate nel Vault).");
+    } catch (err) {
+      setFeedbackKind("err");
+      setFeedback(err instanceof Error ? err.message : "Errore configurazione sorgente aperta.");
+    } finally {
+      setOpenBusy(false);
+    }
+  };
+
   const isAnyConnected = Boolean(overview?.connected || overview?.microsoft_connected);
   const bothConnected = Boolean(overview?.connected && overview?.microsoft_connected);
 
@@ -312,20 +364,34 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </span>
       }
       headerActions={
-        <button type="button" className="small-btn" disabled={loading} onClick={loadOverview}>
-          {loading ? "..." : "Aggiorna"}
+        <button
+          type="button"
+          className="small-btn"
+          disabled={loading || openBusy}
+          onClick={() => {
+            void loadOverview();
+            void loadOpenStandards();
+          }}
+        >
+          {loading || openBusy ? "..." : "Aggiorna"}
         </button>
       }
     >
       <div className="workspace-modal-body">
-        {overview && !isAnyConnected ? (
+        {overview && !isAnyConnected && tab !== "open" ? (
           <div className="workspace-disconnected-box">
             <strong>Nessun account cloud collegato</strong>
             <p className="notes-hint">
-              Per abilitare Calendario, Attività/To Do ed Email su ATLAS apri{" "}
+              Per abilitare Calendario, Attività/To Do ed Email cloud apri{" "}
               <strong>Widget → Sistema → Backup</strong> e accedi con{" "}
-              <strong>Google</strong> o <strong>Microsoft</strong> con un clic.
+              <strong>Google</strong> o <strong>Microsoft</strong>, oppure usa direttamente{" "}
+              <strong>Standard Aperti</strong> (CalDAV/iCal, CardDAV, RSS, IMAP/SMTP).
             </p>
+            <div>
+              <button type="button" className="small-btn primary-mini" onClick={() => setTab("open")}>
+                Apri Standard Aperti
+              </button>
+            </div>
             {overview.calendar_error && (
               <div className="workspace-inline-err">{overview.calendar_error}</div>
             )}
@@ -360,41 +426,54 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 )}
               </div>
               <div className="workspace-tabs" role="tablist">
+                {isAnyConnected && (
+                  <>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === "calendar"}
+                      className={`small-btn workspace-tab-btn${tab === "calendar" ? " active" : ""}`}
+                      onClick={() => setTab("calendar")}
+                    >
+                      Calendario ({overview?.calendar_events.length ?? 0})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === "tasks"}
+                      className={`small-btn workspace-tab-btn${tab === "tasks" ? " active" : ""}`}
+                      onClick={() => setTab("tasks")}
+                    >
+                      Attività ({overview?.tasks.length ?? 0})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === "gmail"}
+                      className={`small-btn workspace-tab-btn${tab === "gmail" ? " active" : ""}`}
+                      onClick={() => setTab("gmail")}
+                    >
+                      Email ({overview?.recent_emails.length ?? 0})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === "docs"}
+                      className={`small-btn workspace-tab-btn${tab === "docs" ? " active" : ""}`}
+                      onClick={() => setTab("docs")}
+                    >
+                      Documenti ({docs.length})
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={tab === "calendar"}
-                  className={`small-btn workspace-tab-btn${tab === "calendar" ? " active" : ""}`}
-                  onClick={() => setTab("calendar")}
+                  aria-selected={tab === "open"}
+                  className={`small-btn workspace-tab-btn${tab === "open" ? " active" : ""}`}
+                  onClick={() => setTab("open")}
                 >
-                  Calendario ({overview?.calendar_events.length ?? 0})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "tasks"}
-                  className={`small-btn workspace-tab-btn${tab === "tasks" ? " active" : ""}`}
-                  onClick={() => setTab("tasks")}
-                >
-                  Attività ({overview?.tasks.length ?? 0})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "gmail"}
-                  className={`small-btn workspace-tab-btn${tab === "gmail" ? " active" : ""}`}
-                  onClick={() => setTab("gmail")}
-                >
-                  Email ({overview?.recent_emails.length ?? 0})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "docs"}
-                  className={`small-btn workspace-tab-btn${tab === "docs" ? " active" : ""}`}
-                  onClick={() => setTab("docs")}
-                >
-                  Documenti ({docs.length})
+                  Standard Aperti ({openOverview?.accounts.length ?? 0})
                 </button>
               </div>
             </div>
@@ -744,6 +823,189 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       </div>
                     )}
                     <pre className="workspace-doc-pre">{openedDoc.content}</pre>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === "open" && (
+              <div className="workspace-tab-pane">
+                <form className="workspace-form-grid" onSubmit={(e) => void handleAddOpenAccount(e)}>
+                  <div className="workspace-form-row">
+                    <input
+                      type="text"
+                      placeholder="Nome sorgente (es. Nextcloud, Feed Tech, Proton Bridge)"
+                      value={openName}
+                      onChange={(e) => setOpenName(e.target.value)}
+                    />
+                    <select
+                      value={openKind}
+                      onChange={(e) =>
+                        setOpenKind(
+                          e.target.value as "caldav_ics" | "carddav" | "rss_atom" | "imap_smtp",
+                        )
+                      }
+                    >
+                      <option value="caldav_ics">CalDAV / Feed iCal (.ics)</option>
+                      <option value="carddav">CardDAV / Rubrica (.vcf)</option>
+                      <option value="rss_atom">Feed RSS / Atom</option>
+                      <option value="imap_smtp">IMAP / SMTP (Bridge / LAN)</option>
+                    </select>
+                  </div>
+                  <div className="workspace-form-row">
+                    <input
+                      type="text"
+                      placeholder={
+                        openKind === "imap_smtp"
+                          ? "Host:porta IMAP (es. 127.0.0.1:1143)"
+                          : "URL feed .ics / CalDAV / CardDAV / RSS"
+                      }
+                      value={openEndpoint}
+                      onChange={(e) => setOpenEndpoint(e.target.value)}
+                    />
+                    {openKind === "imap_smtp" && (
+                      <input
+                        type="text"
+                        placeholder="Host:porta SMTP (opz. es. 127.0.0.1:1025)"
+                        value={openSmtpEndpoint}
+                        onChange={(e) => setOpenSmtpEndpoint(e.target.value)}
+                      />
+                    )}
+                  </div>
+                  {openKind !== "rss_atom" && (
+                    <div className="workspace-form-row">
+                      <input
+                        type="text"
+                        placeholder="Utente / Email (opz.)"
+                        value={openUser}
+                        onChange={(e) => setOpenUser(e.target.value)}
+                      />
+                      <input
+                        type="password"
+                        placeholder="App Password / Token (cifrato nel Vault)"
+                        value={openPwd}
+                        onChange={(e) => setOpenPwd(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <button
+                      type="submit"
+                      className="small-btn primary-mini"
+                      disabled={openBusy || !openName.trim() || !openEndpoint.trim()}
+                    >
+                      Salva &amp; Sincronizza Sorgente
+                    </button>
+                  </div>
+                </form>
+
+                {openOverview?.status_message && (
+                  <div className="notes-hint">{openOverview.status_message}</div>
+                )}
+
+                {(openOverview?.accounts || []).map((acc) => (
+                  <div key={acc.id} className="device-app-row">
+                    <div className="device-app-info">
+                      <span className="device-app-name">
+                        {acc.name} ({acc.kind})
+                      </span>
+                      <span className="device-app-cat">
+                        {acc.endpoint}
+                        {acc.last_error ? ` · Errore: ${acc.last_error}` : ""}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      onClick={() =>
+                        void getTransport()
+                          .deleteOpenAccount(acc.id)
+                          .then(() => loadOpenStandards())
+                      }
+                    >
+                      Rimuovi
+                    </button>
+                  </div>
+                ))}
+
+                {(openOverview?.events || []).length > 0 && (
+                  <div className="workspace-list">
+                    <strong>Eventi iCal / CalDAV ({openOverview?.events.length})</strong>
+                    {openOverview?.events.slice(0, 8).map((ev, i) => (
+                      <div key={`${ev.uid}-${i}`} className="device-app-row">
+                        <div className="device-app-info">
+                          <span className="device-app-name">{ev.summary}</span>
+                          <span className="device-app-cat">
+                            {ev.account_name} · {ev.start}
+                            {ev.location ? ` · ${ev.location}` : ""}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(openOverview?.feed_items || []).length > 0 && (
+                  <div className="workspace-list">
+                    <strong>Feed RSS / Atom ({openOverview?.feed_items.length})</strong>
+                    {openOverview?.feed_items.slice(0, 8).map((item, i) => (
+                      <div key={`${item.title}-${i}`} className="device-app-row">
+                        <div className="device-app-info">
+                          <span className="device-app-name">{item.title}</span>
+                          <span className="device-app-cat">
+                            {item.account_name}
+                            {item.published ? ` · ${item.published}` : ""}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="small-btn"
+                          onClick={() => {
+                            askAtlasPrompt(
+                              `Riassumi questa notizia RSS (${item.title}):\n${item.summary}\n${item.link}`,
+                            );
+                            onClose();
+                          }}
+                        >
+                          Chiedi ad ATLAS
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(openOverview?.emails || []).length > 0 && (
+                  <div className="workspace-list">
+                    <strong>Email IMAP ({openOverview?.emails.length})</strong>
+                    {openOverview?.emails.slice(0, 8).map((em, i) => (
+                      <div key={`${em.uid}-${i}`} className="device-app-row">
+                        <div className="device-app-info">
+                          <span className="device-app-name">
+                            {em.unseen ? "● " : ""}
+                            {em.subject}
+                          </span>
+                          <span className="device-app-cat">
+                            {em.from} · {em.date}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(openOverview?.contacts || []).length > 0 && (
+                  <div className="workspace-list">
+                    <strong>Contatti CardDAV ({openOverview?.contacts.length})</strong>
+                    {openOverview?.contacts.slice(0, 10).map((c, i) => (
+                      <div key={`${c.full_name}-${i}`} className="device-app-row">
+                        <div className="device-app-info">
+                          <span className="device-app-name">{c.full_name}</span>
+                          <span className="device-app-cat">
+                            {[c.email, c.phone, c.org].filter(Boolean).join(" · ")}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

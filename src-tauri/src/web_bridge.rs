@@ -1409,6 +1409,50 @@ async fn handle_rpc(
             )?
         }
 
+        // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+        "list_open_accounts" => to_val(core.list_open_accounts())?,
+        "upsert_open_account" => {
+            let input = arg_json(&params, &["input"])?;
+            to_val(
+                core.upsert_open_account(input)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "delete_open_account" => {
+            let id = arg_str(&params, &["id"])?;
+            to_val(
+                core.delete_open_account(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "sync_open_standards" => to_val(core.sync_open_standards().await)?,
+        "send_open_smtp_email" => {
+            let account_id = arg_str(&params, &["accountId", "account_id"])?;
+            let to = arg_str(&params, &["to"])?;
+            let subject = arg_str(&params, &["subject"])?;
+            let body = arg_opt_str(&params, &["body"]).unwrap_or_default();
+            let confirmed = arg_bool(&params, &["confirmed"]).unwrap_or(false);
+            to_val(
+                core.send_open_smtp_email(&account_id, &to, &subject, &body, confirmed)
+                    .await,
+            )?
+        }
+        "get_mqtt_config" => to_val(core.get_mqtt_config())?,
+        "save_mqtt_config" => {
+            let input = arg_json(&params, &["input"])?;
+            to_val(
+                core.save_mqtt_config(input)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "publish_mqtt_message" => {
+            let topic = arg_opt_str(&params, &["topic"]).unwrap_or_default();
+            let payload = arg_opt_str(&params, &["payload"]).unwrap_or_default();
+            to_val(core.publish_mqtt_message(&topic, &payload).await)?
+        }
+        "discover_lan_devices" => to_val(core.discover_lan_devices().await)?,
+        "sync_home_assistant_realtime" => to_val(core.sync_home_assistant_realtime().await)?,
+
         // --- Manutenzione Server & Stato Bridge ---
         "restart_app" => {
             if !is_loopback {

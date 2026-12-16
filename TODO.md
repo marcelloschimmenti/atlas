@@ -65,8 +65,8 @@
 - [x] (Completato in `v4.6.0` — Fase 17) `QuickOverlayModal` contestuale su Desktop con suggerimenti immediati da clipboard e ultimi comandi inviati.
 
 ## Fase 18 (`v4.7.0`) — Standard Aperti (CalDAV/IMAP) & Domotica Real-Time (`mDNS` / `MQTT`)
-- [ ] Connettori aperti **IMAP/SMTP**, **CalDAV/CardDAV** (Nextcloud, iCloud App Password, Proton Bridge, server self-hosted) e **feed RSS / iCal**.
-- [ ] Domotica in tempo reale via **WebSocket Home Assistant**, client **MQTT** locale leggero e auto-discovery `mDNS` in LAN per rilevare dispositivi Shelly, Hue Bridge, WLED e HA senza polling manuale.
+- [x] (Completato in `v4.7.0` — Fase 18) Connettori aperti **IMAP/SMTP** (compatibili Proton Bridge e LAN), **CalDAV/CardDAV** (Nextcloud, iCloud App Password, `.ics`/`.vcf`) e **feed RSS / iCal** in `open_standards.rs`.
+- [x] (Completato in `v4.7.0` — Fase 18) Domotica in tempo reale via **WebSocket Home Assistant** (`/api/websocket`), client **MQTT v3.1.1** locale leggero e auto-discovery `mDNS` (`224.0.0.251:5353`) in LAN per rilevare dispositivi Shelly, Hue Bridge, WLED e HA in `smarthome_realtime.rs`.
 
 ## Fase 19 (`v5.0.0`) — ATLAS Mesh (Sync P2P LAN), Plugin Utente & Test E2E UI
 - [ ] **ATLAS Mesh (Sync P2P LAN Cifrata):** sincronizzazione diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa Wi-Fi tramite `web_bridge.rs` + pairing QR/PIN senza passare dal cloud in rete locale.

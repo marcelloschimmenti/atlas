@@ -1952,3 +1952,186 @@ pub struct AgentPlanStep {
     pub status: String,
     pub result_excerpt: String,
 }
+
+// ============================================================================
+// 12. Tipi Standard Aperti: CalDAV/CardDAV, IMAP/SMTP, RSS/iCal (Fase 18)
+// ============================================================================
+
+/// Configurazione di un account/sorgente basato su standard aperti e gratuiti.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OpenAccountConfig {
+    pub id: String,
+    pub name: String,
+    /// Tipo: `caldav_ics` | `carddav` | `rss_atom` | `imap_smtp`
+    pub kind: String,
+    pub endpoint: String,
+    pub smtp_endpoint: String,
+    pub username: String,
+    pub enabled: bool,
+    pub has_password: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// Input creazione o aggiornamento configurazione sorgente standard aperti.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OpenAccountInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub kind: String,
+    pub endpoint: String,
+    pub smtp_endpoint: String,
+    pub username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    pub enabled: bool,
+}
+
+/// Evento letto da feed iCalendar (`.ics`) o server `CalDAV`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OpenCalendarEvent {
+    pub account_name: String,
+    pub uid: String,
+    pub summary: String,
+    pub start: String,
+    pub end: String,
+    pub location: String,
+}
+
+/// Contatto vCard letto da sorgente `CardDAV` / `.vcf`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OpenContactEntry {
+    pub account_name: String,
+    pub full_name: String,
+    pub email: String,
+    pub phone: String,
+    pub org: String,
+}
+
+/// Articolo estratto da un feed `RSS 2.0` o `Atom`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OpenFeedItem {
+    pub account_name: String,
+    pub title: String,
+    pub link: String,
+    pub published: String,
+    pub summary: String,
+}
+
+/// Intestazione messaggio email letta via `IMAP` (o Proton Bridge locale).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OpenEmailItem {
+    pub account_name: String,
+    pub uid: String,
+    pub from: String,
+    pub subject: String,
+    pub date: String,
+    pub unseen: bool,
+}
+
+/// Panoramica unificata delle sorgenti aperte sincronizzate localmente.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OpenStandardsOverview {
+    #[serde(default)]
+    pub accounts: Vec<OpenAccountConfig>,
+    #[serde(default)]
+    pub events: Vec<OpenCalendarEvent>,
+    #[serde(default)]
+    pub contacts: Vec<OpenContactEntry>,
+    #[serde(default)]
+    pub feed_items: Vec<OpenFeedItem>,
+    #[serde(default)]
+    pub emails: Vec<OpenEmailItem>,
+    pub status_message: String,
+}
+
+/// Esito invio email via `SMTP` protetto da conferma esplicita utente.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OpenSmtpSendResult {
+    pub ok: bool,
+    pub requires_confirmation: bool,
+    pub message: String,
+}
+
+// ============================================================================
+// 13. Tipi Domotica Real-Time: WebSocket HA, MQTT & Auto-Discovery mDNS (Fase 18)
+// ============================================================================
+
+/// Configurazione persistita del client MQTT locale leggero (v3.1.1).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MqttConfig {
+    pub enabled: bool,
+    pub broker_host: String,
+    pub broker_port: u16,
+    pub username: String,
+    pub has_password: bool,
+    pub topic_prefix: String,
+    pub default_topic: String,
+}
+
+/// Input configurazione MQTT dalla UI.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MqttConfigInput {
+    pub enabled: bool,
+    pub broker_host: String,
+    pub broker_port: u16,
+    pub username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    pub topic_prefix: String,
+    pub default_topic: String,
+}
+
+/// Esito pubblicazione di un messaggio MQTT verso il broker LAN.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MqttPublishResult {
+    pub ok: bool,
+    pub topic: String,
+    pub message: String,
+}
+
+/// Dispositivo domotico individuato in rete locale tramite mDNS o probe rapido.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DiscoveredLanDevice {
+    pub ip: String,
+    pub name: String,
+    pub protocol: String,
+    pub endpoint_url: String,
+    pub detail: String,
+}
+
+/// Risultato scansione mDNS / LAN domotica senza configurazione manuale.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LanDiscoveryResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub devices: Vec<DiscoveredLanDevice>,
+    pub mdns_packets: usize,
+    pub message: String,
+}
+
+/// Esito sincronizzazione stato real-time verso Home Assistant (`WebSocket` o fallback REST).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct HaRealtimeSyncResult {
+    pub ok: bool,
+    pub transport_used: String,
+    pub devices_count: usize,
+    pub message: String,
+}

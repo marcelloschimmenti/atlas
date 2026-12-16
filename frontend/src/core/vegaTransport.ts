@@ -34,8 +34,10 @@ import type {
   FormAutofillProfile,
   GoogleAuthStartResponse,
   HandoffActionResponse,
+  HaRealtimeSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
+  LanDiscoveryResult,
   LaunchAppResponse,
   LocalAiProbeResult,
   LocalFileReadResult,
@@ -50,10 +52,17 @@ import type {
   MemorySearchResult,
   MessagingContact,
   MessagingState,
+  MqttConfig,
+  MqttConfigInput,
+  MqttPublishResult,
   NetworkMonitorConfig,
   NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  OpenAccountConfig,
+  OpenAccountInput,
+  OpenSmtpSendResult,
+  OpenStandardsOverview,
   PcMaintenanceReport,
   PendingAction,
   ProactiveEvaluateResponse,
@@ -1184,5 +1193,70 @@ export class VegaTransport implements AtlasTransport {
       content: "",
       error: "Tool MCP non disponibili su runtime TV standalone.",
     };
+  }
+
+  // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+
+  async listOpenAccounts(): Promise<OpenAccountConfig[]> {
+    return [];
+  }
+
+  async upsertOpenAccount(): Promise<OpenAccountConfig[]> {
+    return [];
+  }
+
+  async deleteOpenAccount(): Promise<OpenAccountConfig[]> {
+    return [];
+  }
+
+  async syncOpenStandards(): Promise<OpenStandardsOverview> {
+    return {
+      accounts: [],
+      events: [],
+      contacts: [],
+      feed_items: [],
+      emails: [],
+      status_message: "Standard aperti non configurabili su runtime TV standalone.",
+    };
+  }
+
+  async sendOpenSmtpEmail(): Promise<OpenSmtpSendResult> {
+    return { ok: false, requires_confirmation: false, message: "Non disponibile su TV." };
+  }
+
+  async getMqttConfig(): Promise<MqttConfig> {
+    return {
+      enabled: false,
+      broker_host: "",
+      broker_port: 1883,
+      username: "",
+      has_password: false,
+      topic_prefix: "",
+      default_topic: "",
+    };
+  }
+
+  async saveMqttConfig(input: MqttConfigInput): Promise<MqttConfig> {
+    return {
+      enabled: input.enabled,
+      broker_host: input.broker_host,
+      broker_port: input.broker_port,
+      username: input.username,
+      has_password: false,
+      topic_prefix: input.topic_prefix,
+      default_topic: input.default_topic,
+    };
+  }
+
+  async publishMqttMessage(_topic: string): Promise<MqttPublishResult> {
+    return { ok: false, topic: _topic, message: "MQTT gestito dall'host Desktop." };
+  }
+
+  async discoverLanDevices(): Promise<LanDiscoveryResult> {
+    return { ok: false, devices: [], mdns_packets: 0, message: "mDNS non attivo su TV." };
+  }
+
+  async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
+    return { ok: false, transport_used: "none", devices_count: 0, message: "Non attivo su TV." };
   }
 }

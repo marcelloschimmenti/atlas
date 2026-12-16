@@ -10,12 +10,14 @@ pub mod knowledge_comms;
 pub mod mcp;
 pub mod models;
 pub mod notifications;
+pub mod open_standards;
 pub mod ops_automation;
 pub mod proactive;
 pub mod productivity;
 pub mod rag;
 pub mod routines;
 pub mod smarthome;
+pub mod smarthome_realtime;
 pub mod storage;
 pub mod system;
 pub mod types;
@@ -30,12 +32,14 @@ use crate::knowledge_comms::{extract_meeting_structure_offline, KnowledgeCommsSe
 use crate::mcp::McpService;
 use crate::models::ModelliService;
 use crate::notifications::RegistroNotifiche;
+use crate::open_standards::OpenStandardsService;
 use crate::ops_automation::OpsAutomationService;
 use crate::proactive::ProactiveService;
 use crate::productivity::{sanitize_image_base64, truncate_chars, ProductivityService};
 use crate::rag::RagService;
 use crate::routines::RoutinesFocusService;
 use crate::smarthome::SmartHomeService;
+use crate::smarthome_realtime::SmartHomeRealtimeService;
 use crate::storage::{
     chiave_valida, normalize_voice_id, ottieni_voci_disponibili, valida_nodo_meteo, MemoriaStore,
 };
@@ -47,21 +51,22 @@ use crate::types::{
     CloudSyncActionResponse, CloudSyncStatus, ContinuityState, DeleteChatResponse,
     DevWatchCheckResult, DevWatchTarget, DeviceContextOverride, DeviceControlResult,
     DeviceControlState, DeviceProfile, FattoMemoria, FocusSessionState, FormAutofillProfile,
-    GoogleAuthStartResponse, HandoffActionResponse, ImageAnalysisResult, ImpostazioniComplete,
-    ImpostazioniRisolte, LaunchAppResponse, LocalAiProbeResult, LocalFileReadResult, LocalFileSearchResult,
-    MaintenanceDeleteResult, MeetingExportResult, MeetingRecord, MemoriaPayload, MemorySearchResult,
-    McpServerConfig, McpServerInput, McpToolCallResult,
-    MessagingConfigPatch, MessagingContact, MessagingState, NetworkMonitorConfig,
-    NetworkSecuritySnapshot, NewChatResponse, NotifichePayload, NotificationFilterConfig,
-    OpenSavedChatResponse, PcMaintenanceReport, PendingAction, ProactiveEvaluateResponse,
-    ProactivePreferences, ProactiveState, ProvidersFlag, QuickAskResponse, RagIndexResult,
-    RagIndexStatus, RagSearchResult, RoutineRule,
-    RoutineRunResult, RoutinesFocusOverview, SavedChatsResponse, ScreenshotResult,
-    SelectVoiceResponse, SemanticQueryResult, SendMessageResult, SmartHomeCommandResult,
-    SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState,
-    SnippetGenerateResult, SnippetTemplate, StorageStatus, StreamEvent, SystemStats, VoicesPayload,
-    WeatherData, WeatherSuggestion, WebPageWatch, WorkspaceActionResult, WorkspaceOverview,
-    DEFAULT_GEMINI_MODEL,
+    GoogleAuthStartResponse, HandoffActionResponse, HaRealtimeSyncResult, ImageAnalysisResult,
+    ImpostazioniComplete, ImpostazioniRisolte, LanDiscoveryResult, LaunchAppResponse,
+    LocalAiProbeResult, LocalFileReadResult, LocalFileSearchResult, MaintenanceDeleteResult,
+    McpServerConfig, McpServerInput, McpToolCallResult, MeetingExportResult, MeetingRecord,
+    MemoriaPayload, MemorySearchResult, MessagingConfigPatch, MessagingContact, MessagingState,
+    MqttConfig, MqttConfigInput, MqttPublishResult, NetworkMonitorConfig, NetworkSecuritySnapshot,
+    NewChatResponse, NotifichePayload, NotificationFilterConfig, OpenAccountConfig,
+    OpenAccountInput, OpenSmtpSendResult, OpenStandardsOverview, OpenSavedChatResponse,
+    PcMaintenanceReport, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
+    ProactiveState, ProvidersFlag, QuickAskResponse, RagIndexResult, RagIndexStatus,
+    RagSearchResult, RoutineRule, RoutineRunResult, RoutinesFocusOverview, SavedChatsResponse,
+    ScreenshotResult, SelectVoiceResponse, SemanticQueryResult, SendMessageResult,
+    SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice,
+    SmartHomeScene, SmartHomeState, SnippetGenerateResult, SnippetTemplate, StorageStatus,
+    StreamEvent, SystemStats, VoicesPayload, WeatherData, WeatherSuggestion, WebPageWatch,
+    WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -89,6 +94,8 @@ pub struct AtlasCore {
     knowledge_comms: KnowledgeCommsService,
     ops_automation: OpsAutomationService,
     smarthome: SmartHomeService,
+    smarthome_rt: SmartHomeRealtimeService,
+    open_standards: OpenStandardsService,
     rag: RagService,
     mcp: McpService,
     http_client: reqwest::Client,
@@ -111,6 +118,8 @@ impl AtlasCore {
             ai: AiService::new(client.clone()),
             cloud_sync: CloudSyncService::new(client.clone()),
             smarthome: SmartHomeService::new(client.clone()),
+            smarthome_rt: SmartHomeRealtimeService::new(client.clone()),
+            open_standards: OpenStandardsService::new(client.clone()),
             knowledge_comms: KnowledgeCommsService::new(client.clone()),
             ops_automation: OpsAutomationService::new(client.clone()),
             rag: RagService::new(client.clone()),
@@ -2028,6 +2037,67 @@ impl AtlasCore {
     ) -> McpToolCallResult {
         self.mcp
             .call_tool(&self.store, server_id, tool_name, arguments, confirmed)
+            .await
+    }
+
+    // ========================================================================
+    // 11. Facciata Standard Aperti (CalDAV, CardDAV, RSS, IMAP/SMTP) — Fase 18
+    // ========================================================================
+
+    pub fn list_open_accounts(&self) -> Vec<OpenAccountConfig> {
+        self.open_standards.list_accounts(&self.store)
+    }
+
+    pub fn upsert_open_account(&self, input: OpenAccountInput) -> AtlasResult<Vec<OpenAccountConfig>> {
+        self.open_standards.upsert_account(&self.store, input)
+    }
+
+    pub fn delete_open_account(&self, id: &str) -> AtlasResult<Vec<OpenAccountConfig>> {
+        self.open_standards.delete_account(&self.store, id)
+    }
+
+    pub async fn sync_open_standards(&self) -> OpenStandardsOverview {
+        self.open_standards.sync_overview(&self.store).await
+    }
+
+    pub async fn send_open_smtp_email(
+        &self,
+        account_id: &str,
+        to: &str,
+        subject: &str,
+        body: &str,
+        confirmed: bool,
+    ) -> OpenSmtpSendResult {
+        self.open_standards
+            .send_smtp_email(&self.store, account_id, to, subject, body, confirmed)
+            .await
+    }
+
+    // ========================================================================
+    // 12. Facciata Domotica Real-Time (WebSocket HA, MQTT, mDNS) — Fase 18
+    // ========================================================================
+
+    pub fn get_mqtt_config(&self) -> MqttConfig {
+        self.smarthome_rt.get_mqtt_config(&self.store)
+    }
+
+    pub fn save_mqtt_config(&self, input: MqttConfigInput) -> AtlasResult<MqttConfig> {
+        self.smarthome_rt.save_mqtt_config(&self.store, input)
+    }
+
+    pub async fn publish_mqtt_message(&self, topic: &str, payload: &str) -> MqttPublishResult {
+        self.smarthome_rt
+            .publish_mqtt_message(&self.store, topic, payload)
+            .await
+    }
+
+    pub async fn discover_lan_devices(&self) -> LanDiscoveryResult {
+        self.smarthome_rt.discover_lan_devices().await
+    }
+
+    pub async fn sync_home_assistant_realtime(&self) -> HaRealtimeSyncResult {
+        self.smarthome_rt
+            .sync_home_assistant_realtime(&self.store)
             .await
     }
 }

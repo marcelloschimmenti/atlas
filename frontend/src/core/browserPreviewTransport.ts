@@ -34,8 +34,10 @@ import type {
   FormAutofillProfile,
   GoogleAuthStartResponse,
   HandoffActionResponse,
+  HaRealtimeSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
+  LanDiscoveryResult,
   LaunchAppResponse,
   LocalAiProbeResult,
   LocalFileReadResult,
@@ -53,11 +55,18 @@ import type {
   MessagingState,
   MessaggioChat,
   ModelloAi,
+  MqttConfig,
+  MqttConfigInput,
+  MqttPublishResult,
   NetworkMonitorConfig,
   NetworkSecuritySnapshot,
   NotificaSistema,
   NotifichePayload,
   NotificationFilterConfig,
+  OpenAccountConfig,
+  OpenAccountInput,
+  OpenSmtpSendResult,
+  OpenStandardsOverview,
   PcMaintenanceReport,
   PendingAction,
   ProactiveEvaluateResponse,
@@ -2266,6 +2275,167 @@ export class BrowserPreviewTransport implements AtlasTransport {
       requires_confirmation: false,
       content: `Risultato demo dal tool MCP '${toolName}'.`,
       error: null,
+    };
+  }
+
+  // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+
+  async listOpenAccounts(): Promise<OpenAccountConfig[]> {
+    return [
+      {
+        id: "demo-ical",
+        name: "Calendario Open (Nextcloud Demo)",
+        kind: "caldav_ics",
+        endpoint: "https://cloud.example.org/remote.php/dav/calendars/marco/personal?export",
+        smtp_endpoint: "",
+        username: "marco",
+        enabled: true,
+        has_password: true,
+        last_sync: new Date().toISOString(),
+        last_error: null,
+      },
+      {
+        id: "demo-rss",
+        name: "Feed Tech RSS",
+        kind: "rss_atom",
+        endpoint: "https://tauri.app/rss.xml",
+        smtp_endpoint: "",
+        username: "",
+        enabled: true,
+        has_password: false,
+        last_sync: new Date().toISOString(),
+        last_error: null,
+      },
+    ];
+  }
+
+  async upsertOpenAccount(input: OpenAccountInput): Promise<OpenAccountConfig[]> {
+    const base = await this.listOpenAccounts();
+    return [
+      ...base,
+      {
+        id: input.id || `open-${Date.now()}`,
+        name: input.name,
+        kind: input.kind,
+        endpoint: input.endpoint,
+        smtp_endpoint: input.smtp_endpoint,
+        username: input.username,
+        enabled: input.enabled,
+        has_password: Boolean(input.password?.trim()),
+        last_sync: null,
+        last_error: null,
+      },
+    ];
+  }
+
+  async deleteOpenAccount(): Promise<OpenAccountConfig[]> {
+    return [];
+  }
+
+  async syncOpenStandards(): Promise<OpenStandardsOverview> {
+    return {
+      accounts: await this.listOpenAccounts(),
+      events: [
+        {
+          account_name: "Calendario Open (Nextcloud Demo)",
+          uid: "ev-demo-1",
+          summary: "Allineamento ATLAS Open Standards",
+          start: "2026-12-17T10:00:00",
+          end: "2026-12-17T11:00:00",
+          location: "Locale",
+        },
+      ],
+      contacts: [
+        {
+          account_name: "CardDAV Demo",
+          full_name: "Elena Verdi",
+          email: "elena@example.org",
+          phone: "+39 333 112233",
+          org: "ATLAS Lab",
+        },
+      ],
+      feed_items: [
+        {
+          account_name: "Feed Tech RSS",
+          title: "Aggiornamento Protocolli Aperti & Local-First",
+          link: "https://tauri.app",
+          published: "16 Dec 2026",
+          summary: "Esempio di articolo letto in anteprima RSS senza tracciamento.",
+        },
+      ],
+      emails: [],
+      status_message: "Sincronizzati 1 evento, 1 contatto e 1 feed (anteprima).",
+    };
+  }
+
+  async sendOpenSmtpEmail(
+    _accountId: string,
+    to: string,
+    _subject: string,
+    _body: string,
+    confirmed = false,
+  ): Promise<OpenSmtpSendResult> {
+    if (!confirmed) {
+      return {
+        ok: false,
+        requires_confirmation: true,
+        message: `Confermi invio email via SMTP demo a ${to}?`,
+      };
+    }
+    return { ok: true, requires_confirmation: false, message: `Email demo inviata a ${to}.` };
+  }
+
+  async getMqttConfig(): Promise<MqttConfig> {
+    return {
+      enabled: false,
+      broker_host: "192.168.1.10",
+      broker_port: 1883,
+      username: "",
+      has_password: false,
+      topic_prefix: "atlas/home",
+      default_topic: "atlas/home/command",
+    };
+  }
+
+  async saveMqttConfig(input: MqttConfigInput): Promise<MqttConfig> {
+    return {
+      enabled: input.enabled,
+      broker_host: input.broker_host,
+      broker_port: input.broker_port,
+      username: input.username,
+      has_password: Boolean(input.password?.trim()),
+      topic_prefix: input.topic_prefix,
+      default_topic: input.default_topic,
+    };
+  }
+
+  async publishMqttMessage(topic: string): Promise<MqttPublishResult> {
+    return { ok: true, topic, message: `Messaggio MQTT demo pubblicato su ${topic}.` };
+  }
+
+  async discoverLanDevices(): Promise<LanDiscoveryResult> {
+    return {
+      ok: true,
+      devices: [
+        {
+          ip: "192.168.1.77",
+          name: "Shelly mDNS Demo",
+          protocol: "shelly",
+          endpoint_url: "http://192.168.1.77",
+          detail: "shelly1pm._http._tcp.local",
+        },
+      ],
+      mdns_packets: 2,
+      message: "Individuato 1 dispositivo mDNS demo in LAN.",
+    };
+  }
+
+  async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
+    return {
+      ok: true,
+      transport_used: "websocket",
+      devices_count: 6,
+      message: "Home Assistant WebSocket anteprima attivo (6 entità).",
     };
   }
 }
