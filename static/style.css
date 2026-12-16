@@ -3411,7 +3411,7 @@ body.mode-light .weather-suggestions {
 
 .customizer-body {
   overflow-y: auto;
-  padding-right: 4px;
+  padding-right: 8px;
 }
 
 .customizer-section-title {
@@ -3438,6 +3438,7 @@ body.mode-light .weather-suggestions {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
   transition: transform 0.15s ease, border-color 0.2s ease;
 }
 
@@ -3454,6 +3455,7 @@ body.mode-light .weather-suggestions {
 .mode-card-icon {
   font-size: 1.35rem;
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .color-grid {
@@ -3553,6 +3555,12 @@ body.mode-light .weather-suggestions {
   margin-top: 14px;
   padding-top: 10px;
   border-top: 1px solid var(--cyan-dim);
+}
+
+.theme-info {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .theme-info strong {
@@ -3831,8 +3839,29 @@ body.mode-light .weather-suggestions {
     left: calc(100% + 10px);
   }
 
-  .color-grid {
+  .mode-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .mode-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 9px;
+  }
+
+  .mode-card-icon {
+    font-size: 1.2rem;
+  }
+
+  .color-grid,
+  .font-grid {
     grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  }
+
+  .customizer-footer {
+    flex-wrap: wrap;
   }
 
   .model-picker {

@@ -22,4 +22,4 @@ A partire dalla **Variante 3C** (*Fluid Orbit*), ecco le **3 nuove evoluzioni Pr
 | **3C Pro — Edition 3 (`Prism Orbit`)** | Sfera cristallina scultorea con riflessi prismatici iridescenti e nastri lucidi | Qualità ottica HiDPI da icona flagship Apple/macOS con scie essenziali e nitidissime | **Eccellente** | **Stupenda** su schermi HiDPI / 4K / OLED |
 
 > [!NOTE]
-> Tutte e tre le `3C Pro` hanno punte orbitali esterne intorno al `~68–70%` della larghezza: al momento della generazione automatica dell'Adaptive Icon Android (`ic_launcher_foreground.png`), verrà applicato un padding calibrato su sfondo `#04090f` per rientrare perfettamente nella safe-area `61%` (`66dp / 108dp`), oltre all'esportazione scontornata trasparente per Windows/Linux `.ico` e versione squircle per macOS/iOS/PWA.
+> Tutte e tre le `3C Pro` hanno punte orbitali esterne intorno al `~68–70%` della larghezza: il set in produzione (*Obsidian Orbit 3C Pro*) è esportato **su sfondo trasparente** (`icon.png`, `icon.ico` multi-frame, `icon-*.png`, `icon.svg`, i 15 asset Android `mipmap-*` in safe-area e `ic_launcher_background.xml` impostato a `#00000000`).

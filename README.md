@@ -12,7 +12,7 @@
 
 ## Funzionalità principali
 
-- **Interfaccia HUD Olografica & Finestra Borderless:** nucleo animato *Fluid Orbit 3C* su Canvas 2D reattivo agli stati (`idle`, `active`, `thinking`), barra superiore borderless Desktop trascinabile con controlli finestra integrati, System Tray con *Richiamo Rapido (Overlay)* e *Riavvia / Reset cache*, tema **Chiaro / Scuro / Auto (Alba & Tramonto Open-Meteo)**, 5 palette colore e 5 preset tipografici.
+- **Interfaccia HUD Olografica & Finestra Borderless:** nucleo animato *Fluid Orbit 3C* su Canvas 2D reattivo agli stati (`idle`, `active`, `thinking`) e ai temi Scuro/Chiaro, barra superiore borderless Desktop trascinabile con controlli finestra integrati, System Tray con *Richiamo Rapido (Overlay)* e *Riavvia / Reset cache*, tema **Chiaro / Scuro / Auto (Alba & Tramonto Open-Meteo)**, 5 palette colore e 5 preset tipografici.
 - **AI Multi-Provider Live & Streaming SSE:** discovery dinamica senza liste statiche su **Google Gemini**, **Groq**, **OpenAI** e **Anthropic** (senza limiti CORS grazie al backend Rust), toggle **Rapido / Profondo**, ricerca web gratuita (DuckDuckGo + Wikipedia IT) con citazione delle fonti, chat full-screen con esportazione Markdown/PDF e sintesi vocale **Gemini TTS** con fallback di sistema.
 - **Voce Live Hands-Free (`"Hey ATLAS"`):** attivazione vocale continua dal pulsante **Live** nell'HUD, dettatura microfono e comandi vocali diretti.
 - **Memoria Persistente, Vault Cifrato & Continuità E2EE:** database locale **SQLite WAL + indice FTS5** (`atlas.db`), **Vault AES-256-GCM** (`vault.enc` + Portachiavi OS su desktop), backup portatili `.atlasbak`, sincronizzazione cloud cifrata End-to-End 1-click su **Google Drive** e **Microsoft OneDrive** con scheduler automatico, handoff cross-device e tombstones.
@@ -61,7 +61,7 @@ atlas/
 ├── integrations/
 │   ├── android-auto/           # Modulo Kotlin CarAppService + JNI
 │   └── vega-os/                # Kit C++17 TurboModule per Amazon Vega OS
-├── static/                     # CSS condiviso (`style.css`), manifest PWA, Service Worker e set icone SVG/PNG
+├── static/                     # CSS condiviso (`style.css`), manifest PWA, Service Worker e icone trasparenti SVG/PNG
 ├── samples/                    # Proposte grafiche archiviate per set icone e nucleo HUD
 ├── STATO.md                    # Stato tecnico dettagliato e storico completo delle release
 ├── TODO.md                     # Elenco spunti evolutivi e tracciamento completamenti

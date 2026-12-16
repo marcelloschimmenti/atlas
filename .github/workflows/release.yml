@@ -3,10 +3,9 @@
 # Verifica TypeScript/Rust/Unit Test, quindi compila i pacchetti nativi per:
 #   - Windows (.exe NSIS / .msi WiX)
 #   - Linux (.deb / .rpm / .AppImage)
-#   - macOS (.dmg)
+#   - Apple macOS (.dmg) + iOS (.ipa non firmato per sideloading)
 #   - Android + Amazon Fire TV (Leanback) + Android Auto (.apk firmato)
 #   - Amazon Vega OS / Kepler Kit ARM64 (libatlas_ffi.a + bridge C++ + dist)
-#   - iOS Tauri 2 (.ipa non firmato per sideloading)
 # ============================================================================
 
 name: Release ATLAS
@@ -27,9 +26,9 @@ permissions:
   actions: write
 
 jobs:
-  # === Job 1: Verifica TypeScript, Build Frontend, Patch Script & Unit Test Rust ===
+  # === Job 1: Gate rapido Frontend (TypeScript, Build UI, Dry-Run Android) & Bozza Release ===
   lint:
-    name: Verifica TypeScript & Workspace Rust
+    name: Verifica Frontend & Prepara Release
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.release_prep.outputs.tag }}
@@ -44,28 +43,12 @@ jobs:
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo workspace
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust-lint"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
-
-      - name: Dipendenze Linux per check workspace
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
-
-      - name: Verifica lint, build UI Tauri, dry-run Fire TV e unit test Rust
+      - name: Verifica lint, build UI Tauri e dry-run Fire TV
         run: |
           npm --prefix frontend ci --no-audit --no-fund
           npm run lint
           npm run build:ui:tauri
           node src-tauri/android-firetv/patch-android-manifest.mjs --check
-          cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture
 
       - name: Prepara bozza GitHub Release & libera quota artefatti
         id: release_prep
@@ -92,6 +75,43 @@ jobs:
             fi
           fi
 
+  # === Job 1b: Unit Test Workspace Rust (in parallelo alle build native) ===
+  test-rust:
+    name: Unit Test Workspace Rust
+    needs: [lint]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust-ubuntu-latest"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Dipendenze Linux per check workspace
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
+
+      - name: Esegui unit test workspace Rust
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm run build:ui:tauri
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture
+
   # === Job 2: Build Windows Tauri 2 (.exe NSIS / .msi WiX) ===
   build-windows:
     name: Build Windows Tauri 2 (.exe / .msi)
@@ -115,8 +135,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust-windows"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+          shared-key: "atlas-rust-windows-latest"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -190,8 +210,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust-linux"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+          shared-key: "atlas-rust-ubuntu-latest"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Installa dipendenze Tauri & packaging Linux
         run: |
@@ -246,9 +266,9 @@ jobs:
           done
           exit 1
 
-  # === Job 4: Build macOS Tauri 2 (.dmg) ===
-  build-macos:
-    name: Build macOS Tauri 2 (.dmg)
+  # === Job 4: Build Apple Tauri 2 (macOS .dmg + iOS .ipa non firmato su un singolo runner) ===
+  build-apple:
+    name: Build Apple Tauri 2 (macOS .dmg & iOS .ipa)
     needs: [lint]
     runs-on: macos-latest
     steps:
@@ -262,15 +282,17 @@ jobs:
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Setup Rust stable
+      - name: Setup Rust con target iOS (aarch64-apple-ios)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
 
       - name: Cache Cargo workspace
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust-macos"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+          shared-key: "atlas-rust-macos-apple"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -283,7 +305,7 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
 
-      - name: Compila immagine disco .dmg Tauri 2
+      - name: Installa dipendenze frontend & compila immagine disco .dmg Tauri 2
         env:
           ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
           ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
@@ -297,7 +319,87 @@ jobs:
           mkdir -p dists/macos
           cp src-tauri/target/release/bundle/dmg/*.dmg "dists/macos/Atlas-macOS-v${VER}-arm64.dmg"
 
-      - name: Carica artefatto macOS su GitHub Release
+      - name: Inizializza Tauri iOS e compila archivio Xcode non firmato
+        env:
+          CI: "true"
+          APPLE_DEVELOPMENT_TEAM: "0000000000"
+          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
+          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
+          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
+          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
+          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
+        run: |
+          node frontend/node_modules/@tauri-apps/cli/tauri.js ios init --ci
+
+          XCODE_PROJ="$(find src-tauri/gen/apple -maxdepth 2 -name '*.xcodeproj' -type d | head -n 1)"
+          if [ -z "$XCODE_PROJ" ]; then
+            echo "::error::Progetto Xcode Tauri iOS non generato in src-tauri/gen/apple."
+            exit 1
+          fi
+
+          # Precompila direttamente la staticlib Rust per evitare `tauri ios xcode-script`
+          # (che richiede `cli-options-server.json` di `tauri ios build` con firma attiva)
+          export IPHONEOS_DEPLOYMENT_TARGET=14.0
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          cargo build --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios --release --lib
+          mkdir -p src-tauri/gen/apple/Externals/arm64/release
+          cp src-tauri/target/aarch64-apple-ios/release/libatlas_tauri_lib.a src-tauri/gen/apple/Externals/arm64/release/libapp.a
+
+          PBXPROJ="${XCODE_PROJ}/project.pbxproj"
+          PBXPROJ="$PBXPROJ" node <<'EOF'
+          const fs = require('fs');
+          const p = process.env.PBXPROJ;
+          if (!p) throw new Error('Variabile PBXPROJ non impostata');
+          let s = fs.readFileSync(p, 'utf8');
+          let replaced = 0;
+          s = s.replace(/(shellScript\s*=\s*")((?:\\.|[^"\\])*)(";)/g, (full, pre, body, post) => {
+            if (body.includes('xcode-script')) {
+              replaced++;
+              console.log('Build phase neutralizzata:', body.slice(0, 160));
+              return `${pre}echo Rust staticlib precompilata per iOS arm64;\\n${post}`;
+            }
+            return full;
+          });
+          if (replaced === 0) {
+            const allScripts = [...s.matchAll(/shellScript\s*=\s*"(?:\\.|[^"\\])*";/g)].map((m) => m[0]);
+            console.error('shellScript trovati in project.pbxproj:', allScripts);
+            throw new Error('Build phase xcode-script non trovata in project.pbxproj');
+          }
+          s = s.replace(/[ \t]*"[^"]*x86_64[^"]*libapp\.a",?\r?\n/g, '');
+          fs.writeFileSync(p, s);
+          EOF
+
+          SCHEME="$(xcodebuild -list -project "$XCODE_PROJ" | awk '/Schemes:/{f=1;next} f && NF{gsub(/^[ \t]+|[ \t]+$/,""); print; exit}')"
+          SCHEME="${SCHEME:-ATLAS_iOS}"
+          echo "Compilazione Xcode Tauri iOS: progetto=${XCODE_PROJ} scheme=${SCHEME}"
+
+          mkdir -p build_ipa
+          xcodebuild archive \
+            -project "$XCODE_PROJ" \
+            -scheme "$SCHEME" \
+            -configuration release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build_ipa/Atlas.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+
+      - name: Impacchetta .ipa non firmato
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          APP_BUNDLE="$(find build_ipa/Atlas.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "::error::Nessun bundle .app trovato in build_ipa/Atlas.xcarchive/Products/Applications."
+            exit 1
+          fi
+          mkdir -p dists/ios build_ipa/Payload
+          cp -R "$APP_BUNDLE" build_ipa/Payload/
+          (cd build_ipa && zip -r "../dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" Payload)
+
+      - name: Carica artefatti macOS & iOS su GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -305,7 +407,10 @@ jobs:
           VER: ${{ steps.ver.outputs.version }}
         run: |
           for attempt in 1 2 3; do
-            if gh release upload "$TAG" "dists/macos/Atlas-macOS-v${VER}-arm64.dmg" --clobber; then
+            if gh release upload "$TAG" \
+              "dists/macos/Atlas-macOS-v${VER}-arm64.dmg" \
+              "dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" \
+              --clobber; then
               exit 0
             fi
             [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
@@ -375,10 +480,10 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-android"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Gradle Android
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -481,7 +586,7 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-vega"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Installa cross-compilatore ARM64
         run: |
@@ -537,148 +642,11 @@ jobs:
           done
           exit 1
 
-  # === Job 7: Build iOS Tauri 2 (.ipa non firmato per sideloading) ===
-  build-ios:
-    name: Build iOS Tauri 2 (.ipa non firmato)
-    needs: [lint]
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Setup Rust con target iOS (aarch64-apple-ios)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Cache Cargo workspace
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "src-tauri -> target"
-          shared-key: "atlas-rust-ios"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
-          cache-on-failure: true
-
-      - name: Determina versione SemVer e aggiorna manifest
-        id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VER="${{ github.event.inputs.version }}"
-          else
-            VER="${GITHUB_REF_NAME#v}"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
-
-      - name: Inizializza Tauri iOS e compila archivio Xcode non firmato
-        env:
-          CI: "true"
-          APPLE_DEVELOPMENT_TEAM: "0000000000"
-          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
-          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
-          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
-          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
-          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
-        run: |
-          npm --prefix frontend ci --no-audit --no-fund
-          npm run build:ui:tauri
-          node frontend/node_modules/@tauri-apps/cli/tauri.js ios init --ci
-
-          XCODE_PROJ="$(find src-tauri/gen/apple -maxdepth 2 -name '*.xcodeproj' -type d | head -n 1)"
-          if [ -z "$XCODE_PROJ" ]; then
-            echo "::error::Progetto Xcode Tauri iOS non generato in src-tauri/gen/apple."
-            exit 1
-          fi
-
-          # Precompila direttamente la staticlib Rust per evitare `tauri ios xcode-script`
-          # (che richiede `cli-options-server.json` di `tauri ios build` con firma attiva)
-          export IPHONEOS_DEPLOYMENT_TARGET=14.0
-          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
-          cargo build --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios --release --lib
-          mkdir -p src-tauri/gen/apple/Externals/arm64/release
-          cp src-tauri/target/aarch64-apple-ios/release/libatlas_tauri_lib.a src-tauri/gen/apple/Externals/arm64/release/libapp.a
-
-          PBXPROJ="${XCODE_PROJ}/project.pbxproj"
-          PBXPROJ="$PBXPROJ" node <<'EOF'
-          const fs = require('fs');
-          const p = process.env.PBXPROJ;
-          if (!p) throw new Error('Variabile PBXPROJ non impostata');
-          let s = fs.readFileSync(p, 'utf8');
-          let replaced = 0;
-          s = s.replace(/(shellScript\s*=\s*")((?:\\.|[^"\\])*)(";)/g, (full, pre, body, post) => {
-            if (body.includes('xcode-script')) {
-              replaced++;
-              console.log('Build phase neutralizzata:', body.slice(0, 160));
-              return `${pre}echo Rust staticlib precompilata per iOS arm64;\\n${post}`;
-            }
-            return full;
-          });
-          if (replaced === 0) {
-            const allScripts = [...s.matchAll(/shellScript\s*=\s*"(?:\\.|[^"\\])*";/g)].map((m) => m[0]);
-            console.error('shellScript trovati in project.pbxproj:', allScripts);
-            throw new Error('Build phase xcode-script non trovata in project.pbxproj');
-          }
-          s = s.replace(/[ \t]*"[^"]*x86_64[^"]*libapp\.a",?\r?\n/g, '');
-          fs.writeFileSync(p, s);
-          EOF
-
-          SCHEME="$(xcodebuild -list -project "$XCODE_PROJ" | awk '/Schemes:/{f=1;next} f && NF{gsub(/^[ \t]+|[ \t]+$/,""); print; exit}')"
-          SCHEME="${SCHEME:-ATLAS_iOS}"
-          echo "Compilazione Xcode Tauri iOS: progetto=${XCODE_PROJ} scheme=${SCHEME}"
-
-          mkdir -p build_ipa
-          xcodebuild archive \
-            -project "$XCODE_PROJ" \
-            -scheme "$SCHEME" \
-            -configuration release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build_ipa/Atlas.xcarchive \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER=""
-
-      - name: Impacchetta .ipa non firmato
-        run: |
-          VER="${{ steps.ver.outputs.version }}"
-          APP_BUNDLE="$(find build_ipa/Atlas.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -type d | head -n 1)"
-          if [ -z "$APP_BUNDLE" ]; then
-            echo "::error::Nessun bundle .app trovato in build_ipa/Atlas.xcarchive/Products/Applications."
-            exit 1
-          fi
-          mkdir -p dists/ios build_ipa/Payload
-          cp -R "$APP_BUNDLE" build_ipa/Payload/
-          (cd build_ipa && zip -r "../dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" Payload)
-
-      - name: Carica IPA iOS su GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.lint.outputs.tag }}
-          VER: ${{ steps.ver.outputs.version }}
-        run: |
-          for attempt in 1 2 3; do
-            if gh release upload "$TAG" "dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" --clobber; then
-              exit 0
-            fi
-            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
-          done
-          exit 1
-
-  # === Job 8: Pubblicazione Finale GitHub Release ===
+  # === Job 7: Pubblicazione Finale GitHub Release ===
   release:
     name: Pubblica GitHub Release
-    needs: [lint, build-windows, build-linux, build-macos, build-android, build-vega-core, build-ios]
-    if: always() && !cancelled() && needs.lint.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, test-rust, build-windows, build-linux, build-apple, build-android, build-vega-core]
+    if: always() && !cancelled() && needs.lint.result == 'success' && needs.test-rust.result == 'success' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Verifica asset & pubblica GitHub Release

@@ -366,53 +366,69 @@ function drawInternalPlasmaLoop(
   ctx.restore();
 }
 
-/** Disegna l'interno della sfera di cristallo: vetro profondo, correnti viola/oro/ciano e cuore a spirale. */
+/** Disegna l'interno della sfera di cristallo: vetro traslucido adattato al tema, correnti viola/oro/ciano e cuore a spirale. */
 function drawCrystalInterior(
   ctx: CanvasRenderingContext2D,
   t: number,
   stateBoost: number,
+  lightMode: boolean,
 ): void {
   ctx.save();
   ctx.beginPath();
   ctx.arc(CX, CY, SPHERE_R, 0, Math.PI * 2);
   ctx.clip();
 
-  // Base vetro ossidiana-zaffiro traslucido
+  // Base vetro cristallo: ossidiana-zaffiro in Scuro, cristallo ghiaccio traslucido in Chiaro
   const glassBase = ctx.createRadialGradient(CX - 14, CY - 14, 10, CX, CY, SPHERE_R);
-  glassBase.addColorStop(0, "rgba(42, 46, 98, 0.94)");
-  glassBase.addColorStop(0.42, "rgba(18, 29, 64, 0.92)");
-  glassBase.addColorStop(0.78, "rgba(9, 25, 52, 0.94)");
-  glassBase.addColorStop(1, "rgba(16, 72, 114, 0.96)");
+  if (lightMode) {
+    glassBase.addColorStop(0, "rgba(255, 255, 255, 0.92)");
+    glassBase.addColorStop(0.45, "rgba(224, 242, 254, 0.82)");
+    glassBase.addColorStop(0.8, "rgba(186, 230, 253, 0.76)");
+    glassBase.addColorStop(1, "rgba(125, 211, 252, 0.86)");
+  } else {
+    glassBase.addColorStop(0, "rgba(42, 46, 98, 0.94)");
+    glassBase.addColorStop(0.42, "rgba(18, 29, 64, 0.92)");
+    glassBase.addColorStop(0.78, "rgba(9, 25, 52, 0.94)");
+    glassBase.addColorStop(1, "rgba(16, 72, 114, 0.96)");
+  }
   ctx.fillStyle = glassBase;
   ctx.fillRect(CX - SPHERE_R, CY - SPHERE_R, SPHERE_R * 2, SPHERE_R * 2);
 
-  // Blending additivo interno per le correnti di plasma
-  ctx.globalCompositeOperation = "lighter";
+  // Blending interno: additivo in Scuro, source-over calibrato in Chiaro per evitare saturazione bianca
+  ctx.globalCompositeOperation = lightMode ? "source-over" : "lighter";
 
   // Loop viola / lavanda interni incrociati attorno al cuore
-  drawInternalPlasmaLoop(ctx, 64, 34, -0.22 + t * 0.14, "168, 85, 247", 7.2, 0.28, t * 1.1);
-  drawInternalPlasmaLoop(ctx, 64, 34, -0.22 + t * 0.14, "192, 132, 252", 2.4, 0.56, t * 1.1);
-  drawInternalPlasmaLoop(ctx, 60, 30, 0.78 - t * 0.18, "139, 92, 246", 6.2, 0.24, t * 1.3 + 1.8);
-  drawInternalPlasmaLoop(ctx, 60, 30, 0.78 - t * 0.18, "216, 180, 254", 1.9, 0.46, t * 1.3 + 1.8);
-  drawInternalPlasmaLoop(ctx, 50, 24, -1.05 + t * 0.22, "167, 139, 250", 4.6, 0.22, t * 1.5 + 3.4);
+  drawInternalPlasmaLoop(ctx, 64, 34, -0.22 + t * 0.14, lightMode ? "124, 58, 237" : "168, 85, 247", 7.2, lightMode ? 0.22 : 0.28, t * 1.1);
+  drawInternalPlasmaLoop(ctx, 64, 34, -0.22 + t * 0.14, lightMode ? "139, 92, 246" : "192, 132, 252", 2.4, lightMode ? 0.54 : 0.56, t * 1.1);
+  drawInternalPlasmaLoop(ctx, 60, 30, 0.78 - t * 0.18, lightMode ? "109, 40, 217" : "139, 92, 246", 6.2, lightMode ? 0.18 : 0.24, t * 1.3 + 1.8);
+  drawInternalPlasmaLoop(ctx, 60, 30, 0.78 - t * 0.18, lightMode ? "168, 85, 247" : "216, 180, 254", 1.9, lightMode ? 0.46 : 0.46, t * 1.3 + 1.8);
+  drawInternalPlasmaLoop(ctx, 50, 24, -1.05 + t * 0.22, lightMode ? "124, 58, 237" : "167, 139, 250", 4.6, lightMode ? 0.2 : 0.22, t * 1.5 + 3.4);
 
   // Correnti oro interno (arco sinistro e spirale verso il basso)
-  drawInternalPlasmaLoop(ctx, 74, 46, 0.96 + Math.sin(t * 0.4) * 0.05, "245, 158, 11", 8.5, 0.26, t * 1.2 + 0.6);
-  drawInternalPlasmaLoop(ctx, 74, 46, 0.96 + Math.sin(t * 0.4) * 0.05, "251, 191, 36", 3.1, 0.54, t * 1.2 + 0.6);
-  drawInternalPlasmaLoop(ctx, 72, 44, 0.99, "254, 243, 199", 1.3, 0.52, t * 1.2 + 0.6);
+  drawInternalPlasmaLoop(ctx, 74, 46, 0.96 + Math.sin(t * 0.4) * 0.05, lightMode ? "217, 119, 6" : "245, 158, 11", 8.5, lightMode ? 0.2 : 0.26, t * 1.2 + 0.6);
+  drawInternalPlasmaLoop(ctx, 74, 46, 0.96 + Math.sin(t * 0.4) * 0.05, lightMode ? "245, 158, 11" : "251, 191, 36", 3.1, lightMode ? 0.56 : 0.54, t * 1.2 + 0.6);
+  drawInternalPlasmaLoop(ctx, 72, 44, 0.99, lightMode ? "251, 191, 36" : "254, 243, 199", 1.3, lightMode ? 0.58 : 0.52, t * 1.2 + 0.6);
 
   // Correnti ciano interno (arco destro/inferiore e intersezione)
-  drawInternalPlasmaLoop(ctx, 76, 48, -0.52 - Math.sin(t * 0.35) * 0.05, "14, 165, 233", 8.5, 0.28, -t * 1.35 + 2.1);
-  drawInternalPlasmaLoop(ctx, 76, 48, -0.52 - Math.sin(t * 0.35) * 0.05, "56, 189, 248", 3.0, 0.58, -t * 1.35 + 2.1);
-  drawInternalPlasmaLoop(ctx, 74, 46, -0.49, "224, 250, 255", 1.3, 0.54, -t * 1.35 + 2.1);
+  drawInternalPlasmaLoop(ctx, 76, 48, -0.52 - Math.sin(t * 0.35) * 0.05, lightMode ? "2, 132, 199" : "14, 165, 233", 8.5, lightMode ? 0.22 : 0.28, -t * 1.35 + 2.1);
+  drawInternalPlasmaLoop(ctx, 76, 48, -0.52 - Math.sin(t * 0.35) * 0.05, lightMode ? "14, 165, 233" : "56, 189, 248", 3.0, lightMode ? 0.58 : 0.58, -t * 1.35 + 2.1);
+  drawInternalPlasmaLoop(ctx, 74, 46, -0.49, lightMode ? "56, 189, 248" : "224, 250, 255", 1.3, lightMode ? 0.56 : 0.54, -t * 1.35 + 2.1);
 
   // Alone centrale viola/ciano dietro la spirale bianca
   const centerNebula = ctx.createRadialGradient(CX, CY, 4, CX, CY, 62);
-  centerNebula.addColorStop(0, "rgba(255, 255, 255, 0.95)");
-  centerNebula.addColorStop(0.24, "rgba(186, 230, 253, 0.74)");
-  centerNebula.addColorStop(0.52, "rgba(139, 92, 246, 0.38)");
-  centerNebula.addColorStop(0.8, "rgba(56, 189, 248, 0.14)");
-  centerNebula.addColorStop(1, "rgba(0, 0, 0, 0)");
+  if (lightMode) {
+    centerNebula.addColorStop(0, "rgba(255, 255, 255, 0.96)");
+    centerNebula.addColorStop(0.26, "rgba(125, 211, 252, 0.62)");
+    centerNebula.addColorStop(0.55, "rgba(139, 92, 246, 0.28)");
+    centerNebula.addColorStop(0.82, "rgba(14, 165, 233, 0.1)");
+    centerNebula.addColorStop(1, "rgba(14, 165, 233, 0)");
+  } else {
+    centerNebula.addColorStop(0, "rgba(255, 255, 255, 0.95)");
+    centerNebula.addColorStop(0.24, "rgba(186, 230, 253, 0.74)");
+    centerNebula.addColorStop(0.52, "rgba(139, 92, 246, 0.38)");
+    centerNebula.addColorStop(0.8, "rgba(56, 189, 248, 0.14)");
+    centerNebula.addColorStop(1, "rgba(0, 0, 0, 0)");
+  }
   ctx.fillStyle = centerNebula;
   ctx.beginPath();
   ctx.arc(CX, CY, 62, 0, Math.PI * 2);
@@ -423,7 +439,13 @@ function drawCrystalInterior(
   const spinPhase = t * (0.95 + stateBoost * 0.55);
   for (let arm = 0; arm < armCount; arm++) {
     const baseAngle = spinPhase + (arm * Math.PI * 2) / armCount;
-    ctx.strokeStyle = arm % 2 === 0 ? "rgba(224, 250, 255, 0.52)" : "rgba(196, 181, 253, 0.42)";
+    ctx.strokeStyle = lightMode
+      ? arm % 2 === 0
+        ? "rgba(2, 132, 199, 0.64)"
+        : "rgba(124, 58, 237, 0.5)"
+      : arm % 2 === 0
+        ? "rgba(224, 250, 255, 0.52)"
+        : "rgba(196, 181, 253, 0.42)";
     ctx.lineWidth = arm % 2 === 0 ? 3.2 : 2.4;
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -442,10 +464,17 @@ function drawCrystalInterior(
   // Nucleo bianco incandescente compatto al centro
   const heartR = 23 + Math.sin(t * 2.1) * 1.8 + stateBoost * 2.5;
   const heartGrad = ctx.createRadialGradient(CX, CY, 0, CX, CY, heartR);
-  heartGrad.addColorStop(0, "rgba(255, 255, 255, 1)");
-  heartGrad.addColorStop(0.45, "rgba(235, 252, 255, 0.94)");
-  heartGrad.addColorStop(0.78, "rgba(125, 211, 252, 0.48)");
-  heartGrad.addColorStop(1, "rgba(56, 189, 248, 0)");
+  if (lightMode) {
+    heartGrad.addColorStop(0, "rgba(255, 255, 255, 1)");
+    heartGrad.addColorStop(0.45, "rgba(224, 242, 254, 0.95)");
+    heartGrad.addColorStop(0.78, "rgba(56, 189, 248, 0.52)");
+    heartGrad.addColorStop(1, "rgba(14, 165, 233, 0)");
+  } else {
+    heartGrad.addColorStop(0, "rgba(255, 255, 255, 1)");
+    heartGrad.addColorStop(0.45, "rgba(235, 252, 255, 0.94)");
+    heartGrad.addColorStop(0.78, "rgba(125, 211, 252, 0.48)");
+    heartGrad.addColorStop(1, "rgba(56, 189, 248, 0)");
+  }
   ctx.fillStyle = heartGrad;
   ctx.beginPath();
   ctx.arc(CX, CY, heartR, 0, Math.PI * 2);
@@ -458,9 +487,18 @@ function drawCrystalInterior(
     const dx = CX + radius * Math.cos(angle);
     const dy = CY + radius * Math.sin(angle);
     const tw = 0.38 + 0.62 * (0.5 + 0.5 * Math.sin(t * 2.4 + d.phase));
-    const dotRgb =
-      d.tint === "gold" ? "254, 240, 138" : d.tint === "violet" ? "216, 180, 254" : "240, 249, 255";
-    ctx.fillStyle = `rgba(${dotRgb}, ${(d.alpha * tw).toFixed(3)})`;
+    const dotRgb = lightMode
+      ? d.tint === "gold"
+        ? "217, 119, 6"
+        : d.tint === "violet"
+          ? "124, 58, 237"
+          : "2, 132, 199"
+      : d.tint === "gold"
+        ? "254, 240, 138"
+        : d.tint === "violet"
+          ? "216, 180, 254"
+          : "240, 249, 255";
+    ctx.fillStyle = `rgba(${dotRgb}, ${(d.alpha * tw * (lightMode ? 0.85 : 1)).toFixed(3)})`;
     ctx.beginPath();
     ctx.arc(dx, dy, d.r, 0, Math.PI * 2);
     ctx.fill();
@@ -478,10 +516,17 @@ function drawCrystalShell(ctx: CanvasRenderingContext2D, lightMode: boolean): vo
 
   // Bagliore Fresnel interno verso il perimetro del vetro
   const innerRim = ctx.createRadialGradient(CX, CY, SPHERE_R - 14, CX, CY, SPHERE_R);
-  innerRim.addColorStop(0, "rgba(56, 189, 248, 0)");
-  innerRim.addColorStop(0.55, "rgba(56, 189, 248, 0.18)");
-  innerRim.addColorStop(0.88, "rgba(125, 211, 252, 0.52)");
-  innerRim.addColorStop(1, "rgba(224, 242, 254, 0.85)");
+  if (lightMode) {
+    innerRim.addColorStop(0, "rgba(56, 189, 248, 0)");
+    innerRim.addColorStop(0.55, "rgba(56, 189, 248, 0.14)");
+    innerRim.addColorStop(0.88, "rgba(14, 165, 233, 0.34)");
+    innerRim.addColorStop(1, "rgba(255, 255, 255, 0.88)");
+  } else {
+    innerRim.addColorStop(0, "rgba(56, 189, 248, 0)");
+    innerRim.addColorStop(0.55, "rgba(56, 189, 248, 0.18)");
+    innerRim.addColorStop(0.88, "rgba(125, 211, 252, 0.52)");
+    innerRim.addColorStop(1, "rgba(224, 242, 254, 0.85)");
+  }
   ctx.fillStyle = innerRim;
   ctx.beginPath();
   ctx.arc(CX, CY, SPHERE_R, 0, Math.PI * 2);
@@ -497,9 +542,9 @@ function drawCrystalShell(ctx: CanvasRenderingContext2D, lightMode: boolean): vo
   ctx.clip("evenodd");
 
   const crescentGrad = ctx.createLinearGradient(CX - SPHERE_R, CY - SPHERE_R, CX + 10, CY + 10);
-  crescentGrad.addColorStop(0, "rgba(255, 255, 255, 0.52)");
-  crescentGrad.addColorStop(0.45, "rgba(224, 242, 254, 0.26)");
-  crescentGrad.addColorStop(0.85, "rgba(186, 230, 253, 0.04)");
+  crescentGrad.addColorStop(0, lightMode ? "rgba(255, 255, 255, 0.72)" : "rgba(255, 255, 255, 0.52)");
+  crescentGrad.addColorStop(0.45, lightMode ? "rgba(255, 255, 255, 0.38)" : "rgba(224, 242, 254, 0.26)");
+  crescentGrad.addColorStop(0.85, lightMode ? "rgba(224, 242, 254, 0.08)" : "rgba(186, 230, 253, 0.04)");
   crescentGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
   ctx.fillStyle = crescentGrad;
   ctx.fillRect(CX - SPHERE_R, CY - SPHERE_R, SPHERE_R * 2, SPHERE_R * 2);
@@ -509,7 +554,7 @@ function drawCrystalShell(ctx: CanvasRenderingContext2D, lightMode: boolean): vo
   ctx.save();
   ctx.beginPath();
   ctx.arc(CX, CY, SPHERE_R - 2, 0.15, 1.35);
-  ctx.strokeStyle = "rgba(186, 230, 253, 0.36)";
+  ctx.strokeStyle = lightMode ? "rgba(255, 255, 255, 0.58)" : "rgba(186, 230, 253, 0.36)";
   ctx.lineWidth = 4.5;
   ctx.lineCap = "round";
   ctx.stroke();
@@ -662,7 +707,7 @@ export function mountFluidOrbitCanvas(
     drawRibbonPass(ctx, GOLD_RIBBON, "back", simTime, stateBoost, lightMode);
     drawRibbonPass(ctx, CYAN_RIBBON, "back", simTime, stateBoost, lightMode);
     // 3. Interno cristallo + vortici viola/oro/ciano + cuore a spirale
-    drawCrystalInterior(ctx, simTime, stateBoost);
+    drawCrystalInterior(ctx, simTime, stateBoost, lightMode);
     // 4. Bordo Fresnel & riflesso vetroso lucido
     drawCrystalShell(ctx, lightMode);
     // 5. Nastri orbitali anteriori (sopra la sfera) + stelle a 4 punte concave
