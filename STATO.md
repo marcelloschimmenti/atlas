@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v5.0.0`)
+## 1. Architettura Attuale (`v5.0.1`)
 Il progetto adotta un'architettura multipiattaforma unificata basata interamente su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS su Desktop, Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser:
 
 - `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, `81` unit test offline):
@@ -31,7 +31,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - `integrations/android-auto/` — Modulo **Android Auto** (`CarAppService` con `minCarApiLevel=1`, `AtlasCarScreen` con schede proattive/Briefing, pulsante `ActionStrip` Aggiorna, `ListTemplate`/`MessageTemplate`, bridge Kotlin `AtlasCoreBridge.kt` su `libatlas_tauri_lib.so` / `libatlas_ffi.so`, `automotive_app_desc.xml`).
 - `integrations/vega-os/` — Kit **Amazon Vega OS (Kepler)** per i nuovi dispositivi Amazon Fire TV senza Android (`AtlasVegaTurboModule.h` / `.cpp` C++17 RAII su `libatlas_ffi.a`, `manifest.toml` e guida `README.md`).
 - `static/` — Asset HUD statici condivisi (`style.css`, icone multipiattaforma **Obsidian Orbit 3C Pro** a sfondo trasparente `icon*.png` / `icon.svg`, manifest PWA `manifest.json` e `sw.js`).
-- `.github/workflows/tauri-check.yml` & `.github/workflows/release.yml` — Verifica continua parallela su `main` (`lint`, build UI Tauri, dry-run Fire TV/Auto e `69` unit test Rust (`67` in `atlas-core` + `2` in `atlas-ffi`) su Linux e Windows, con cache Cargo allineata a `main`) e pipeline release multipiattaforma ottimizzata (`lint` gate rapido, `test-rust` in parallelo alle build, job Apple unificato `build-apple` su `macos-latest` per `.dmg` + `.ipa`, injection segreti OAuth compile-time e upload diretto sulla GitHub Release su tag `v*.*.*`).
+- `.github/workflows/tauri-check.yml` & `.github/workflows/release.yml` — Verifica continua parallela su `main` (`lint`, build UI Tauri, dry-run Fire TV/Auto e `87` unit test Rust (`81` in `atlas-core` + `2` in `atlas-ffi` + `4` in `atlas-tauri-lib`) su Linux e Windows, con cache Cargo allineata a `main`) e pipeline release multipiattaforma ottimizzata (`lint` gate rapido, `test-rust` in parallelo alle build, job Apple unificato `build-apple` su `macos-latest` per `.dmg` + `.ipa`, injection segreti OAuth compile-time e upload diretto sulla GitHub Release su tag `v*.*.*`).
 - `atlas.db` & `vault.enc` — Archiviano in locale fatti a lungo termine (`fatti`), cronologia recente, `chat_salvate`, preferenze HUD e segreti cifrati (con migrazione automatica dal vecchio `memoria_atlas.json`, esclusi da Git).
 
 ---
@@ -504,6 +504,11 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Ottimizzazione Sintesi Vocale (`ai.rs`, `models.rs`, `streamingTts.ts`, `browserPreviewTransport.ts`, `VoicesModal.tsx`, `App.tsx`):** rimosso il campo illegale `speechMetadata`, ripristinata la cascata `gemini-3.8-flash-lite-tts` → `gemini-3.8-flash-tts` → `gemini-3.1-flash-tts-preview` → `gemini-2.5-flash-preview-tts` + discovery `/v1beta/models`, introdotto `tts_client` HTTP/1.1 dedicato, cache WAV in RAM, cooldown `429` per-modello associato all'API key, formattazione leggibile del `retryDelay` (`17h 15m` anziché `62100s`), pulsante `"⏹ Ferma"` + banner `.voices-tts-notice` in `VoicesModal` e profili prosodici differenziati nel fallback Web Speech.
 - **Script Bootstrap Ollama (`integrations/ollama/`):** inseriti gli script ufficiali `install.ps1` (Windows) e `install.sh` (Linux/macOS) e pianificata in `TODO.md §5` l'architettura AI Locale multipiattaforma (Desktop + LAN Mesh/Bridge protetto da PIN + SLM Mobile on-device opzionale).
 
+## 3.64 Release `v5.0.1` — Consolidamento Ambiente Dev/E2E, `.gitattributes`, Fix `release.yml` & Pubblicazione Cumulativa `v5` (16/12/2026)
+- **Ambiente Locale & Test E2E:** allineate dipendenze `@playwright/test` + Chromium locale, configurato `http.sslBackend=openssl` sul repository locale, aggiunti script root `npm run test:e2e` e `npm run test:rust` in `package.json`, verificati localmente `87/87` unit test Rust (Visual Studio Build Tools 2026) e `4/4` test Playwright E2E (Desktop + Mobile).
+- **Igiene Repository & Line-Ending:** rimosso il file superfluo `integrations/ollama/prompt.txt`, introdotto `.gitattributes` per garantire `LF` su `.sh`/`.mjs` e `CRLF` su `.ps1`/`.bat`, normalizzati a `LF` `integrations/ollama/install.sh` e `src-tauri/android-firetv/patch-android-manifest.mjs`, aggiornati `integrations/vega-os/manifest.toml` e `README.md`.
+- **Pipeline `Release ATLAS` (`.github/workflows/release.yml`):** abilitata la pubblicazione automatica finale anche su `workflow_dispatch`, aggiunta la sincronizzazione automatica della versione in `integrations/vega-os/manifest.toml` e rilascio tramite singolo tag `v5.0.1` (risolvendo il limite GitHub Actions di max 3 tag per singolo push che aveva bloccato `v4.4.0`–`v5.0.0`).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -542,7 +547,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Supporto Browser & Web Companion (`axum` + `HttpTransport`):** è attivo il bridge HTTP/SSE locale in Rust (`src-tauri/src/web_bridge.rs`) sopra `atlas-core` abbinato a `HttpTransport` (`frontend/src/core/httpTransport.ts`) e al proxy `/api` su Vite dev (`localhost:5173`). Da `Sistema → Info` è possibile abilitare la modalità opt-in **Web Companion LAN** protetta da PIN/Token (`X-Atlas-Token` / schermata di sblocco in `main.tsx`). Fuori dai runtime nativi, se il bridge non è avviato, resta attivo il fallback automatico `BrowserPreviewTransport` in `localStorage`.
 - **File di tracciamento progetto:** gli avanzamenti tecnici, l'architettura e i changelog dettagliati sono tracciati in **`STATO.md`**, la panoramica pubblica e la guida rapida per sviluppatori in **`README.md`**, mentre **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.0.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.0.1`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto, tutti gli `87` unit test Rust (`81` in `atlas-core` + `2` in `atlas-ffi` + `4` in `atlas-tauri-lib`) su Linux/Windows e la suite **Playwright E2E** Desktop/Mobile Chromium.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) avvia il gate rapido `lint`, esegue in parallelo `test-rust` e i 5 job di compilazione (incluso `build-apple` unificato su `macos-latest` per macOS + iOS) e pubblica automaticamente nella GitHub Release:

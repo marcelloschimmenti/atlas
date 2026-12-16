@@ -19,7 +19,7 @@ on:
       version:
         description: "Versione SemVer (es. 3.5.0)"
         required: true
-        default: "3.5.0"
+        default: "5.0.1"
 
 permissions:
   contents: write
@@ -624,6 +624,7 @@ jobs:
           cp src-tauri/target/aarch64-unknown-linux-gnu/release/libatlas_ffi.a "${KIT_DIR}/lib/aarch64-linux-gnu/"
           cp src-tauri/crates/atlas-ffi/include/atlas_ffi.h "${KIT_DIR}/include/"
           cp -R integrations/vega-os/* "${KIT_DIR}/"
+          sed -i "s/^version = \".*\"/version = \"${VER}\"/" "${KIT_DIR}/manifest.toml"
           cp -R frontend/dist/* "${KIT_DIR}/ui/"
           tar -czf "dists/vega/Atlas-VegaOS-Kit-v${VER}.tar.gz" -C build_vega_tmp "Atlas-VegaOS-Kit-v${VER}"
 
@@ -646,7 +647,7 @@ jobs:
   release:
     name: Pubblica GitHub Release
     needs: [lint, test-rust, build-windows, build-linux, build-apple, build-android, build-vega-core]
-    if: always() && !cancelled() && needs.lint.result == 'success' && needs.test-rust.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    if: always() && !cancelled() && needs.lint.result == 'success' && needs.test-rust.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - name: Verifica asset & pubblica GitHub Release

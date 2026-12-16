@@ -60,6 +60,7 @@ atlas/
 │   └── android-firetv/         # Estensioni Android/Fire TV (MainActivity, Quick Tile, manifest Leanback)
 ├── integrations/
 │   ├── android-auto/           # Modulo Kotlin CarAppService + JNI
+│   ├── ollama/                 # Script bootstrap ufficiali Ollama (Windows/Linux/macOS)
 │   └── vega-os/                # Kit C++17 TurboModule per Amazon Vega OS
 ├── static/                     # CSS condiviso (`style.css`), manifest PWA, Service Worker e icone trasparenti SVG/PNG
 ├── samples/                    # Proposte grafiche archiviate per set icone e nucleo HUD
@@ -92,8 +93,11 @@ npm run dev
 npm run lint
 npm run build:ui:tauri
 
-# 5. Esegue tutti gli unit test Rust (atlas-core + atlas-ffi)
+# 5. Esegue tutti gli unit test Rust (atlas-core + atlas-ffi + atlas-tauri-lib)
 cargo test --manifest-path src-tauri/Cargo.toml --workspace
+
+# 6. Suite test End-to-End Playwright (Desktop + Mobile)
+npm run test:e2e
 ```
 
 ### Configurazione chiavi API e segreti

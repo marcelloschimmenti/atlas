@@ -1,6 +1,6 @@
 {
   "name": "atlas-hud",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,8 @@
     "build:ui:tauri": "npm --prefix frontend run build:tauri",
     "lint": "npm --prefix frontend run lint",
     "lint:ui": "npm --prefix frontend run lint",
+    "test:e2e": "npm --prefix frontend run test:e2e",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --workspace",
     "tauri": "node frontend/node_modules/@tauri-apps/cli/tauri.js",
     "tauri:dev": "node frontend/node_modules/@tauri-apps/cli/tauri.js dev",
     "tauri:build": "node frontend/node_modules/@tauri-apps/cli/tauri.js build",

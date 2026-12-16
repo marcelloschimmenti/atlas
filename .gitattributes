@@ -1,0 +1,10 @@
+# ============================================================================
+# ATLAS — Regole Line Ending Git Multipiattaforma
+# Garantisce LF sugli script POSIX/Node (.sh/.mjs) e CRLF sugli script Windows.
+# ============================================================================
+
+* text=auto
+*.sh text eol=lf
+*.mjs text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
