@@ -15,6 +15,7 @@ import {
 import { AtlasPluginContext, type AtlasPluginDataContext } from "../core/atlasContext";
 import { COLORI_HUD, DEFAULT_AI_UID, FONT_HUD } from "../core/constants";
 import { dispatchNativeNotification } from "../core/nativeNotifications";
+import { tryGenerateOnDeviceSlm } from "../core/onDeviceSlm";
 import { pluginRegistry } from "../core/pluginRegistry";
 import { createUserPluginComponent } from "./modals/UserPluginModal";
 import { getTransport } from "../core/transport";
@@ -85,6 +86,12 @@ const VoicesModal = lazy(() =>
 
 const MSG_CHIAVI_API_OFFLINE =
   "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
+
+// Intervalli scheduler aggiornamento meteo automatico e timeout GPS WebView2
+const WEATHER_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+const WEATHER_RETRY_INTERVAL_MS = 45 * 1000;
+const WEATHER_MIN_RESUME_GAP_MS = 30 * 1000;
+const WEATHER_GPS_TIMEOUT_MS = 4000;
 
 interface AtlasAndroidBridge {
   getLocation?: () => string;
@@ -298,10 +305,14 @@ export function App() {
   const [deviceProfile, setDeviceProfile] = useState<DeviceProfile | null>(null);
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [weatherRefreshing, setWeatherRefreshing] = useState(false);
+  const [weatherLastUpdated, setWeatherLastUpdated] = useState<number | null>(null);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
   const weatherModeRef = useRef<"auto" | "manual">("auto");
   const lastWeatherParamsRef = useRef("");
   const weatherRefreshingRef = useRef(false);
   const weatherGpsRef = useRef(false);
+  const lastWeatherAttemptTsRef = useRef(0);
+  const lastWeatherSuccessTsRef = useRef(0);
 
   // Stato Modali & Plugin Aperti
   const [activePluginModal, setActivePluginModal] = useState<string | null>(null);
@@ -692,51 +703,123 @@ export function App() {
   }, []);
 
   // Meteo & Geolocation
-  const fetchWeather = useCallback(async (params = "") => {
-    if (params) lastWeatherParamsRef.current = params;
-    try {
-      const w = await getTransport().getWeather(params);
-      if (params.includes("nome=") && !w.gps) w.manual = true;
-      weatherGpsRef.current = Boolean(w.gps);
-      setWeather(w);
-    } catch { }
-  }, []);
+  const fetchWeather = useCallback(
+    async (
+      params = "",
+      options?: { preserveValidOnError?: boolean; notifyOnError?: boolean },
+    ): Promise<WeatherData | null> => {
+      if (params) lastWeatherParamsRef.current = params;
+      lastWeatherAttemptTsRef.current = Date.now();
+      try {
+        const w = await getTransport().getWeather(params);
+        if (params.includes("nome=") && !w.gps) w.manual = true;
+        if (w.ok) {
+          const now = Date.now();
+          lastWeatherSuccessTsRef.current = now;
+          weatherGpsRef.current = Boolean(w.gps);
+          setWeather(w);
+          setWeatherLastUpdated(now);
+          setWeatherError(null);
+          return w;
+        }
+        const errMsg = `Impossibile recuperare il meteo per ${w.citta || "la località selezionata"}.`;
+        setWeatherError(errMsg);
+        if (!(options?.preserveValidOnError && weatherRef.current?.ok)) {
+          weatherGpsRef.current = Boolean(w.gps);
+          setWeather(w);
+        }
+        if (options?.notifyOnError) {
+          addClientNotification("warning", "Meteo", errMsg);
+        }
+        return w;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? `Errore aggiornamento meteo: ${err.message}`
+            : "Servizio meteo temporaneamente non raggiungibile.";
+        setWeatherError(msg);
+        if (options?.notifyOnError) {
+          addClientNotification("warning", "Meteo", msg);
+        }
+        return null;
+      }
+    },
+    [addClientNotification],
+  );
 
   const loadWeatherByGpsOrDefault = useCallback(
-    async (isRefresh = false) => {
-      if (!isRefresh) await fetchWeather();
+    async (
+      isRefresh = false,
+      options?: { preserveValidOnError?: boolean; notifyOnError?: boolean },
+    ) => {
+      if (!isRefresh) await fetchWeather("", options);
       const tryNativeLocation = async () => {
         const nativeLoc = readAndroidLocation();
         if (nativeLoc) {
           await fetchWeather(
             `lat=${encodeURIComponent(nativeLoc.lat.toFixed(4))}&lon=${encodeURIComponent(nativeLoc.lon.toFixed(4))}`,
+            options,
           );
           return true;
         }
         return false;
       };
-      if (!("geolocation" in navigator)) {
-        if (!(await tryNativeLocation()) && isRefresh) {
-          await fetchWeather(lastWeatherParamsRef.current);
+      if (await tryNativeLocation()) {
+        return;
+      }
+      // Su refresh desktop/web senza GPS precedentemente agganciato aggiorna subito la città attiva senza attendere timeout WebView2
+      if ((isRefresh && !weatherGpsRef.current) || !("geolocation" in navigator)) {
+        if (isRefresh || !weatherRef.current?.ok) {
+          await fetchWeather(lastWeatherParamsRef.current || "", options);
         }
         return;
       }
       await new Promise<void>((resolve) => {
-        navigator.geolocation.getCurrentPosition(
-          async (pos) => {
-            await fetchWeather(
-              `lat=${encodeURIComponent(pos.coords.latitude.toFixed(4))}&lon=${encodeURIComponent(pos.coords.longitude.toFixed(4))}`,
-            );
-            resolve();
-          },
-          async () => {
-            if (!(await tryNativeLocation()) && isRefresh) {
-              await fetchWeather(lastWeatherParamsRef.current);
-            }
-            resolve();
-          },
-          { enableHighAccuracy: false, timeout: 10000, maximumAge: isRefresh ? 60000 : 300000 },
-        );
+        let settled = false;
+        const finish = () => {
+          if (settled) return true;
+          settled = true;
+          window.clearTimeout(hardTimer);
+          return false;
+        };
+        const fallbackFetch = async () => {
+          if (isRefresh || !weatherRef.current?.ok) {
+            await fetchWeather(lastWeatherParamsRef.current || "", options);
+          }
+          resolve();
+        };
+        // Hard timeout di sicurezza per WebView2/browser in background che non invocano callback geolocation
+        const hardTimer = window.setTimeout(() => {
+          if (!finish()) {
+            void fallbackFetch();
+          }
+        }, WEATHER_GPS_TIMEOUT_MS + 400);
+
+        try {
+          navigator.geolocation.getCurrentPosition(
+            async (pos) => {
+              if (finish()) return;
+              await fetchWeather(
+                `lat=${encodeURIComponent(pos.coords.latitude.toFixed(4))}&lon=${encodeURIComponent(pos.coords.longitude.toFixed(4))}`,
+                options,
+              );
+              resolve();
+            },
+            async () => {
+              if (finish()) return;
+              await fallbackFetch();
+            },
+            {
+              enableHighAccuracy: false,
+              timeout: WEATHER_GPS_TIMEOUT_MS,
+              maximumAge: isRefresh ? 60_000 : 300_000,
+            },
+          );
+        } catch {
+          if (!finish()) {
+            void fallbackFetch();
+          }
+        }
       });
     },
     [fetchWeather],
@@ -763,25 +846,36 @@ export function App() {
     [fetchWeather, loadWeatherByGpsOrDefault],
   );
 
-  const refreshWeather = useCallback(async () => {
-    if (weatherRefreshingRef.current) return;
-    weatherRefreshingRef.current = true;
-    setWeatherRefreshing(true);
-    try {
-      if (weatherModeRef.current === "auto" || weatherGpsRef.current) {
-        await loadWeatherByGpsOrDefault(true);
-      } else {
-        await fetchWeather(lastWeatherParamsRef.current || "citta=Palermo");
+  const runWeatherRefresh = useCallback(
+    async (background = false) => {
+      if (weatherRefreshingRef.current) return;
+      weatherRefreshingRef.current = true;
+      setWeatherRefreshing(true);
+      const opts = {
+        preserveValidOnError: background,
+        notifyOnError: !background,
+      };
+      try {
+        if (weatherModeRef.current === "auto" || weatherGpsRef.current) {
+          await loadWeatherByGpsOrDefault(true, opts);
+        } else {
+          await fetchWeather(lastWeatherParamsRef.current || "citta=Palermo", opts);
+        }
+      } finally {
+        weatherRefreshingRef.current = false;
+        setWeatherRefreshing(false);
       }
-    } finally {
-      weatherRefreshingRef.current = false;
-      setWeatherRefreshing(false);
-    }
-  }, [loadWeatherByGpsOrDefault, fetchWeather]);
+    },
+    [loadWeatherByGpsOrDefault, fetchWeather],
+  );
 
-  // Ref stabile per il timer orario senza alterare le dipendenze del bootstrap
-  const refreshWeatherRef = useRef(refreshWeather);
-  refreshWeatherRef.current = refreshWeather;
+  const refreshWeather = useCallback(async () => {
+    await runWeatherRefresh(false);
+  }, [runWeatherRefresh]);
+
+  // Ref stabile per timer periodico e resume da background/rete senza alterare il bootstrap
+  const refreshWeatherRef = useRef((background = false) => runWeatherRefresh(background));
+  refreshWeatherRef.current = (background = false) => runWeatherRefresh(background);
 
   const refreshContinuity = useCallback(async () => {
     try {
@@ -1028,7 +1122,7 @@ export function App() {
         );
         loadWeatherFromSettings(imp.meteo || null);
 
-        const hasKey = Boolean(imp.resolved?.has_api_key);
+        const hasKey = Boolean(imp.resolved?.has_api_key) || Boolean(imp.resolved?.ai_online);
         setAiControlsEnabled(hasKey);
         const activeUid =
           imp.resolved?.ai_uid
@@ -1082,19 +1176,58 @@ export function App() {
       refreshStats();
       refreshNotifications();
     }, 4000);
-    const weatherTimer = window.setInterval(() => {
-      refreshWeatherRef.current();
-    }, 600000);
 
     return () => {
       active = false;
       window.clearInterval(statsTimer);
-      window.clearInterval(weatherTimer);
       if (autoSyncDebounceRef.current !== null) {
         window.clearTimeout(autoSyncDebounceRef.current);
       }
     };
   }, [fetchWeather, loadAiModels, loadMemory, loadProactiveState, loadWeatherFromSettings, refreshContinuity, refreshDeviceProfile, refreshNotifications, refreshProactive, refreshStats, triggerAutoSync, updateOnlineIndicator]);
+
+  // Scheduler meteo resiliente: refresh periodico ogni 10 min, retry rapido se fallito e recupero su focus/rete
+  useEffect(() => {
+    const maybeRefreshWeather = (forceOnlineRecovery = false) => {
+      if (weatherRefreshingRef.current) return;
+      const now = Date.now();
+      const hasValidWeather = Boolean(weatherRef.current?.ok);
+      if (!hasValidWeather) {
+        const minGap = forceOnlineRecovery ? 2000 : WEATHER_RETRY_INTERVAL_MS;
+        if (now - lastWeatherAttemptTsRef.current >= minGap) {
+          void refreshWeatherRef.current(true);
+        }
+        return;
+      }
+      if (now - lastWeatherSuccessTsRef.current >= WEATHER_REFRESH_INTERVAL_MS) {
+        void refreshWeatherRef.current(true);
+      }
+    };
+
+    const weatherTicker = window.setInterval(() => {
+      maybeRefreshWeather(false);
+    }, 60_000);
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState && document.visibilityState !== "visible") return;
+      if (Date.now() - lastWeatherAttemptTsRef.current < WEATHER_MIN_RESUME_GAP_MS) return;
+      maybeRefreshWeather(false);
+    };
+
+    const onNetworkOnline = () => {
+      maybeRefreshWeather(true);
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
+    window.addEventListener("online", onNetworkOnline);
+    return () => {
+      window.clearInterval(weatherTicker);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+      window.removeEventListener("online", onNetworkOnline);
+    };
+  }, []);
 
   // Aggiornamento periodico automatico di Briefing e alert proattivi
   useEffect(() => {
@@ -1381,6 +1514,9 @@ export function App() {
             const finalFonti = evt.fonti || fontiMeta;
             const finalSteps = evt.agent_steps && evt.agent_steps.length > 0 ? evt.agent_steps : agentStepsMeta;
             const pending = evt.pending_action ?? null;
+            const replyTime = nowTimeHHMM();
+            const slmCandidatePrompt =
+              evt.fallback_stage && evt.slm_prompt ? evt.slm_prompt : null;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === streamId
@@ -1388,7 +1524,7 @@ export function App() {
                       id: undefined,
                       role: "model",
                       text: fullReply,
-                      time: nowTimeHHMM(),
+                      time: replyTime,
                       fonti: finalFonti,
                       agent_steps: finalSteps.length > 0 ? finalSteps : undefined,
                       pending_action: pending,
@@ -1397,6 +1533,23 @@ export function App() {
                   : m,
               ),
             );
+            // Livello 3: se i livelli Cloud/Localhost/Mesh falliscono, tenta SLM On-Device OS prima del fallback deterministico
+            if (slmCandidatePrompt) {
+              void tryGenerateOnDeviceSlm(slmCandidatePrompt).then((slmRes) => {
+                if (!slmRes.ok || !slmRes.text) return;
+                const decorated = `${slmRes.text}\n\n_(Risposta offline on-device via ${slmRes.backend || "SLM"})_`;
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.role === "model" && m.time === replyTime && m.text === fullReply
+                      ? { ...m, text: decorated }
+                      : m,
+                  ),
+                );
+                if (speakNextReplyRef.current) {
+                  void speakText(slmRes.text);
+                }
+              });
+            }
             if (evt.azione?.startsWith("MEMORIZZA")) loadMemory(false);
             if (evt.azione?.startsWith("APRI_APP:")) {
               const appTarget = evt.azione.slice("APRI_APP:".length).trim();
@@ -1557,6 +1710,8 @@ export function App() {
       },
       weather,
       weatherRefreshing,
+      weatherLastUpdated,
+      weatherError,
       refreshWeather,
       selectWeatherCity: async (city: string) => {
         weatherModeRef.current = "manual";
@@ -1598,7 +1753,7 @@ export function App() {
       toggleHotkey,
       openQuickOverlay: () => openQuickOverlay("system"),
     }),
-    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault, proactiveState, proactiveBusy, refreshProactive, saveProactivePrefs, dismissProactiveAlert, resetProactiveHabits, sendMessage, speakText, isDesktopNative, autostartEnabled, toggleAutostart, hotkeyEnabled, hotkeyCombo, toggleHotkey, openQuickOverlay],
+    [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, weatherLastUpdated, weatherError, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault, proactiveState, proactiveBusy, refreshProactive, saveProactivePrefs, dismissProactiveAlert, resetProactiveHabits, sendMessage, speakText, isDesktopNative, autostartEnabled, toggleAutostart, hotkeyEnabled, hotkeyCombo, toggleHotkey, openQuickOverlay],
   );
 
   // Listener scorciatoia Ctrl+K, evento Tauri Overlay Rapido e trigger nativi Android (Assist / Tile)

@@ -67,6 +67,7 @@ import type {
   NotificaSistema,
   NotifichePayload,
   NotificationFilterConfig,
+  OnDeviceSlmStatus,
   OpenAccountConfig,
   OpenAccountInput,
   OpenSmtpSendResult,
@@ -2101,6 +2102,101 @@ export class BrowserPreviewTransport implements AtlasTransport {
       })),
       embedding_models: ["nomic-embed-text:latest"],
       message: `Anteprima browser connessa a ${endpoint} (2 modelli chat + 1 embedding demo).`,
+    };
+  }
+
+  async getLocalAiGuide() {
+    const state = loadState();
+    const probe = await this.probeLocalAi(state.settings.local_ai_url);
+    return {
+      platform: "desktop",
+      is_desktop: true,
+      ram_total_gb: 16,
+      ram_tier_label: "Desktop 12–16 GB RAM",
+      recommended_model: "qwen2.5:7b",
+      recommended_label: "Qwen 2.5 7B (Bilanciato Italiano)",
+      recommended_embed_model: "nomic-embed-text",
+      recommendation_notes: "Equilibrio ottimale tra qualità in italiano, velocità e memoria su PC da 12–16 GB.",
+      ollama_binary_installed: true,
+      ollama_binary_path: "C:\\Users\\Demo\\AppData\\Local\\Programs\\Ollama\\ollama.exe",
+      install_script_path: "integrations/ollama/install.ps1",
+      server_running: true,
+      endpoint: probe.endpoint,
+      backend_kind: probe.backend_kind,
+      installed_models: probe.models,
+      installed_embedding_models: probe.embedding_models,
+      mesh_nodes: [],
+      slm_status: await this.getOnDeviceSlmStatus(),
+    };
+  }
+
+  async installLocalOllama() {
+    return {
+      ok: true,
+      action: "install_ollama",
+      message: "Anteprima browser: esegue integrations/ollama/install.ps1 su Windows o install.sh su Linux/macOS.",
+    };
+  }
+
+  async startLocalOllama() {
+    return {
+      ok: true,
+      action: "start_ollama",
+      message: "Anteprima browser: demone Ollama avviato su http://localhost:11434.",
+    };
+  }
+
+  async pullLocalOllamaModel(model: string) {
+    return {
+      ok: true,
+      action: "pull_model",
+      model,
+      message: `Anteprima browser: modello ${model} pronto su Ollama.`,
+    };
+  }
+
+  async getOnDeviceSlmStatus(): Promise<OnDeviceSlmStatus> {
+    return {
+      supported: true,
+      embedded_feature_enabled: false,
+      backend: "gguf_on_demand",
+      device_ram_gb: 16,
+      eligible_for_slm: true,
+      active_model_id: null,
+      model_ready: false,
+      model_path: null,
+      status_message: "Dispositivo demo idoneo (16.0 GB RAM): catalogo Q4_K_M on-demand pronto.",
+      catalog: [
+        {
+          id: "llama-3.2-1b-q4",
+          name: "Llama 3.2 1B Instruct (Q4_K_M)",
+          size_mb: 808,
+          min_ram_gb: 5.5,
+          file_name: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+          download_url: "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF",
+          description: "Modello compatto 1B ideale offline per dispositivi >= 6 GB RAM.",
+          downloaded: false,
+          local_path: null,
+        },
+      ],
+    };
+  }
+
+  async downloadOnDeviceSlmModel(modelId: string) {
+    return {
+      ok: true,
+      action: "download_slm",
+      model: modelId,
+      message: `Anteprima browser: simulato download SLM ${modelId}.`,
+    };
+  }
+
+  async deleteOnDeviceSlmModel(modelId: string) {
+    return {
+      ok: true,
+      action: "delete_slm",
+      model: modelId,
+      message: `Anteprima browser: modello SLM ${modelId} rimosso.`,
     };
   }
 

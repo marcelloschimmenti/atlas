@@ -6,13 +6,15 @@
  * feedback visivo a casella (vuota / spunta / croce) e sync modelli al salvataggio.
  */
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { API_KEY_VALIDATORS, validateApiKeyValue } from "../../core/constants";
+import { detectNativeOsSlmStatus, type NativeSlmDeviceInfo } from "../../core/onDeviceSlm";
 import { getTransport } from "../../core/transport";
 import type {
   ApiKeyFieldId,
   ImpostazioniComplete,
   KeyValidationState,
+  LocalAiGuide,
   LocalAiProbeResult,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
@@ -82,9 +84,25 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
   const [localUrl, setLocalUrl] = useState("http://localhost:11434");
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeResult, setProbeResult] = useState<LocalAiProbeResult | null>(null);
+  const [aiGuide, setAiGuide] = useState<LocalAiGuide | null>(null);
+  const [nativeSlmInfo, setNativeSlmInfo] = useState<NativeSlmDeviceInfo | null>(null);
+  const [localOpBusy, setLocalOpBusy] = useState<string | null>(null);
+  const [localOpFeedback, setLocalOpFeedback] = useState("");
+  const [localOpError, setLocalOpError] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [statusKind, setStatusKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [saving, setSaving] = useState(false);
+
+  const refreshLocalGuide = useCallback(async () => {
+    try {
+      const [guide, nativeSlm] = await Promise.all([
+        getTransport().getLocalAiGuide(),
+        detectNativeOsSlmStatus(),
+      ]);
+      setAiGuide(guide);
+      setNativeSlmInfo(nativeSlm);
+    } catch { }
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -95,6 +113,9 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
       anthropic_api_key: false,
     });
     setProbeResult(null);
+    setLocalOpFeedback("");
+    setLocalOpError(false);
+    void refreshLocalGuide();
     if (initialMessage) {
       setStatusMsg(initialMessage);
       setStatusKind("err");
@@ -129,7 +150,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     return () => {
       active = false;
     };
-  }, [isOpen, initialMessage]);
+  }, [isOpen, initialMessage, refreshLocalGuide]);
 
   const states = API_KEY_VALIDATORS.map((meta) => ({
     meta,
@@ -138,13 +159,15 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
   const hasAnyFilled = states.some((s) => s.state !== "empty");
   const hasAnyInvalid = states.some((s) => s.state === "invalid");
   const localUrlValid = /^https?:\/\/.+/.test(localUrl.trim());
-  const canSave = (hasAnyFilled || (localEnabled && localUrlValid)) && !hasAnyInvalid && !saving;
+  const hasMeshModels = Boolean(aiGuide?.mesh_nodes.some((n) => n.ok && n.models.length > 0));
+  const canSave = (hasAnyFilled || (localEnabled && localUrlValid) || hasMeshModels) && !hasAnyInvalid && !saving;
 
   const handleProbeLocalAi = async () => {
     setProbeBusy(true);
     try {
       const res = await getTransport().probeLocalAi(localUrl.trim() || null);
       setProbeResult(res);
+      await refreshLocalGuide();
     } catch (err) {
       setProbeResult({
         ok: false,
@@ -156,6 +179,29 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
       });
     } finally {
       setProbeBusy(false);
+    }
+  };
+
+  const runLocalAction = async (
+    opKey: string,
+    fn: () => Promise<{ ok: boolean; message: string }>,
+  ) => {
+    setLocalOpBusy(opKey);
+    setLocalOpFeedback("");
+    setLocalOpError(false);
+    try {
+      const res = await fn();
+      setLocalOpFeedback(res.message);
+      setLocalOpError(!res.ok);
+      if (res.ok && (opKey === "start" || opKey === "pull")) {
+        setLocalEnabled(true);
+      }
+      await refreshLocalGuide();
+    } catch (err) {
+      setLocalOpFeedback(err instanceof Error ? err.message : "Operazione Ollama non riuscita.");
+      setLocalOpError(true);
+    } finally {
+      setLocalOpBusy(null);
     }
   };
 
@@ -310,6 +356,146 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
               {probeResult.embedding_models.length > 0 && (
                 <div className="local-ai-probe-meta">
                   Embedding RAG: {probeResult.embedding_models.join(", ")}
+                </div>
+              )}
+            </div>
+          )}
+
+          {aiGuide && (
+            <div className="local-ai-guide-box">
+              <div className="local-ai-guide-head">
+                <strong>Gestione Multipiattaforma Ollama & SLM</strong>
+                <span className="local-ai-ram-pill">
+                  {`${aiGuide.ram_total_gb.toFixed(1)} GB RAM · ${aiGuide.ram_tier_label}`}
+                </span>
+              </div>
+
+              <div className="local-ai-probe-meta">
+                Consigliato per questo dispositivo:{" "}
+                <strong>{aiGuide.recommended_label}</strong> (<code>{aiGuide.recommended_model}</code> +{" "}
+                <code>{aiGuide.recommended_embed_model}</code>). {aiGuide.recommendation_notes}
+              </div>
+
+              {aiGuide.is_desktop && (
+                <div className="local-ai-actions-row">
+                  {!aiGuide.ollama_binary_installed && (
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={localOpBusy !== null}
+                      onClick={() => void runLocalAction("install", () => getTransport().installLocalOllama())}
+                    >
+                      {localOpBusy === "install" ? "Installazione..." : "Installa Ollama"}
+                    </button>
+                  )}
+                  {aiGuide.ollama_binary_installed && !aiGuide.server_running && (
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={localOpBusy !== null}
+                      onClick={() => void runLocalAction("start", () => getTransport().startLocalOllama())}
+                    >
+                      {localOpBusy === "start" ? "Avvio..." : "Avvia Ollama"}
+                    </button>
+                  )}
+                  {aiGuide.server_running && (
+                    <button
+                      type="button"
+                      className="small-btn"
+                      disabled={localOpBusy !== null}
+                      onClick={() =>
+                        void runLocalAction("pull", () =>
+                          getTransport().pullLocalOllamaModel(aiGuide.recommended_model),
+                        )
+                      }
+                    >
+                      {localOpBusy === "pull"
+                        ? `Download ${aiGuide.recommended_model}...`
+                        : `Scarica ${aiGuide.recommended_model}`}
+                    </button>
+                  )}
+                  {aiGuide.server_running &&
+                    !aiGuide.installed_embedding_models.some((e) =>
+                      e.startsWith(aiGuide.recommended_embed_model),
+                    ) && (
+                      <button
+                        type="button"
+                        className="small-btn"
+                        disabled={localOpBusy !== null}
+                        onClick={() =>
+                          void runLocalAction("pull-emb", () =>
+                            getTransport().pullLocalOllamaModel(aiGuide.recommended_embed_model),
+                          )
+                        }
+                      >
+                        {localOpBusy === "pull-emb"
+                          ? "Download..."
+                          : `Scarica ${aiGuide.recommended_embed_model}`}
+                      </button>
+                    )}
+                </div>
+              )}
+
+              {aiGuide.mesh_nodes.length > 0 && (
+                <div className="local-ai-subblock">
+                  <div className="local-ai-subblock-title">Nodi Ollama ATLAS Mesh (LAN protetta con PIN)</div>
+                  {aiGuide.mesh_nodes.map((node) => (
+                    <div key={node.peer_id} className="local-ai-probe-meta">
+                      <strong>{node.peer_name}</strong>: {node.ok ? `${node.models.length} modelli disponibili` : node.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="local-ai-subblock">
+                <div className="local-ai-subblock-title">
+                  SLM 100% On-Device Offline ({nativeSlmInfo?.supported ? nativeSlmInfo.backend : aiGuide.slm_status.backend})
+                </div>
+                <div className="local-ai-probe-meta">{aiGuide.slm_status.status_message}</div>
+                {aiGuide.slm_status.eligible_for_slm && aiGuide.slm_status.catalog.length > 0 && (
+                  <div className="local-ai-slm-list">
+                    {aiGuide.slm_status.catalog.map((item) => (
+                      <div key={item.id} className="local-ai-slm-row">
+                        <div>
+                          <strong>{item.name}</strong>
+                          <small>{` · ~${item.size_mb} MB`}</small>
+                        </div>
+                        {item.downloaded ? (
+                          <button
+                            type="button"
+                            className="small-btn"
+                            disabled={localOpBusy !== null}
+                            onClick={() =>
+                              void runLocalAction(`del-${item.id}`, () =>
+                                getTransport().deleteOnDeviceSlmModel(item.id),
+                              )
+                            }
+                          >
+                            Rimuovi
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="small-btn"
+                            disabled={localOpBusy !== null}
+                            onClick={() =>
+                              void runLocalAction(`dl-${item.id}`, () =>
+                                getTransport().downloadOnDeviceSlmModel(item.id),
+                              )
+                            }
+                          >
+                            {localOpBusy === `dl-${item.id}` ? "Scarico..." : "Scarica Q4_K_M"}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {localOpFeedback && (
+                <div className={`settings-status ${localOpError ? "err" : "ok"}`}>
+                  {localOpFeedback}
                 </div>
               )}
             </div>

@@ -7,6 +7,7 @@ pub mod ai;
 pub mod cloud_sync;
 pub mod device_control;
 pub mod knowledge_comms;
+pub mod local_ai;
 pub mod mcp;
 pub mod mesh_plugins;
 pub mod models;
@@ -55,21 +56,22 @@ use crate::types::{
     DeviceControlState, DeviceProfile, FattoMemoria, FocusSessionState, FormAutofillProfile,
     GoogleAuthStartResponse, HandoffActionResponse, HaRealtimeSyncResult, ImageAnalysisResult,
     ImpostazioniComplete, ImpostazioniRisolte, LanDiscoveryResult, LaunchAppResponse,
-    LocalAiProbeResult, LocalFileReadResult, LocalFileSearchResult, MaintenanceDeleteResult,
-    McpServerConfig, McpServerInput, McpToolCallResult, MeetingExportResult, MeetingRecord,
-    MemoriaPayload, MemorySearchResult, MeshPairingInfo, MeshPeerConfig, MeshPeerInput,
-    MeshSyncResult, MessagingConfigPatch, MessagingContact, MessagingState,
-    MqttConfig, MqttConfigInput, MqttPublishResult, NetworkMonitorConfig, NetworkSecuritySnapshot,
-    NewChatResponse, NotifichePayload, NotificationFilterConfig, OpenAccountConfig,
-    OpenAccountInput, OpenSmtpSendResult, OpenStandardsOverview, OpenSavedChatResponse,
-    PcMaintenanceReport, PendingAction, ProactiveEvaluateResponse, ProactivePreferences,
-    ProactiveState, ProvidersFlag, QuickAskResponse, RagIndexResult, RagIndexStatus,
-    RagSearchResult, RoutineRule, RoutineRunResult, RoutinesFocusOverview, SavedChatsResponse,
-    ScreenshotResult, SelectVoiceResponse, SemanticQueryResult, SendMessageResult,
-    SmartHomeCommandResult, SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice,
-    SmartHomeScene, SmartHomeState, SnippetGenerateResult, SnippetTemplate, StorageStatus,
-    StreamEvent, SystemStats, UserPluginManifest, VoicesPayload, WeatherData, WeatherSuggestion,
-    WebPageWatch, WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
+    LocalAiActionResult, LocalAiGuide, LocalAiProbeResult, LocalFileReadResult,
+    LocalFileSearchResult, MaintenanceDeleteResult, McpServerConfig, McpServerInput,
+    McpToolCallResult, MeetingExportResult, MeetingRecord, MemoriaPayload, MemorySearchResult,
+    MeshPairingInfo, MeshPeerConfig, MeshPeerInput, MeshSyncResult, MessagingConfigPatch,
+    MessagingContact, MessagingState, MqttConfig, MqttConfigInput, MqttPublishResult,
+    NetworkMonitorConfig, NetworkSecuritySnapshot, NewChatResponse, NotifichePayload,
+    NotificationFilterConfig, OnDeviceSlmStatus, OpenAccountConfig, OpenAccountInput,
+    OpenSmtpSendResult, OpenStandardsOverview, OpenSavedChatResponse, PcMaintenanceReport,
+    PendingAction, ProactiveEvaluateResponse, ProactivePreferences, ProactiveState, ProvidersFlag,
+    QuickAskResponse, RagIndexResult, RagIndexStatus, RagSearchResult, RoutineRule,
+    RoutineRunResult, RoutinesFocusOverview, SavedChatsResponse, ScreenshotResult,
+    SelectVoiceResponse, SemanticQueryResult, SendMessageResult, SmartHomeCommandResult,
+    SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState,
+    SnippetGenerateResult, SnippetTemplate, StorageStatus, StreamEvent, SystemStats,
+    UserPluginManifest, VoicesPayload, WeatherData, WeatherSuggestion, WebPageWatch,
+    WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
 };
 use crate::weather::MeteoService;
 use crate::workspace::WorkspaceService;
@@ -215,11 +217,45 @@ impl AtlasCore {
         self.get_settings(keys_changed).await
     }
 
-    /** Sincronizza l'elenco modelli reali da tutti i provider configurati. */
+    /** Sincronizza l'elenco modelli reali da tutti i provider configurati e dagli eventuali nodi Ollama Mesh LAN. */
     pub async fn sync_models(&self, force_refresh: bool) -> CatalogoModelliAi {
-        self.modelli
+        let mut cat = self
+            .modelli
             .sync_all(&self.store, &self.notifiche, force_refresh)
-            .await
+            .await;
+        if !self.mesh.list_peers(&self.store).is_empty() {
+            let nodes = crate::local_ai::discover_mesh_nodes(
+                &self.store,
+                &self.mesh,
+                &self.http_client,
+            )
+            .await;
+            let mut mesh_models = Vec::new();
+            for node in nodes {
+                if node.ok {
+                    mesh_models.extend(node.models);
+                }
+            }
+            if !mesh_models.is_empty() {
+                let mesh_count = mesh_models.len();
+                for m in mesh_models {
+                    if !cat.models.iter().any(|x| x.uid == m.uid) {
+                        cat.models.push(m);
+                    }
+                }
+                cat.ai_online = true;
+                cat.providers_status.insert(
+                    "mesh_local".to_string(),
+                    crate::types::ProviderStato {
+                        configured: true,
+                        source: Some("mesh_lan".to_string()),
+                        count: mesh_count,
+                        error: None,
+                    },
+                );
+            }
+        }
+        cat
     }
 
     /** Elabora un messaggio utente in streaming SSE emettendo chunk e stato finale. */
@@ -242,6 +278,7 @@ impl AtlasCore {
                 &self.smarthome,
                 &self.rag,
                 &self.mcp,
+                &self.mesh,
                 &self.notifiche,
                 message,
                 weather_context,
@@ -1979,6 +2016,81 @@ impl AtlasCore {
                 message: err,
             },
         }
+    }
+
+    /** Restituisce diagnostica RAM, modello Ollama consigliato e stato SLM On-Device/Mesh. */
+    pub async fn get_local_ai_guide(&self) -> LocalAiGuide {
+        crate::local_ai::build_local_ai_guide(
+            &self.store,
+            &self.sistema,
+            &self.mesh,
+            &self.http_client,
+        )
+        .await
+    }
+
+    /** Avvia lo script leggero di installazione Ollama Desktop (`integrations/ollama/`). */
+    pub fn install_local_ollama(&self) -> LocalAiActionResult {
+        crate::local_ai::install_local_ollama()
+    }
+
+    /** Avvia il server locale `ollama serve` in background su Desktop. */
+    pub async fn start_local_ollama(&self) -> LocalAiActionResult {
+        crate::local_ai::start_local_ollama(&self.store, &self.http_client).await
+    }
+
+    /** Scarica un modello su Ollama Desktop via `/api/pull` e resetta la cache modelli se riuscito. */
+    pub async fn pull_local_ollama_model(&self, model: &str) -> LocalAiActionResult {
+        let res = crate::local_ai::pull_local_ollama_model(
+            &self.store,
+            &self.http_client,
+            model,
+        )
+        .await;
+        if res.ok {
+            self.modelli.reset_cache().await;
+        }
+        res
+    }
+
+    /** Restituisce stato e catalogo SLM `Q4_K_M` on-device (Livello 3). */
+    pub fn get_on_device_slm_status(&self) -> OnDeviceSlmStatus {
+        crate::local_ai::get_on_device_slm_status(&self.store, &self.sistema)
+    }
+
+    /** Scarica on-demand un modello SLM `Q4_K_M` (`>= 6 GB` RAM). */
+    pub async fn download_on_device_slm_model(&self, model_id: &str) -> LocalAiActionResult {
+        crate::local_ai::download_on_device_slm_model(
+            &self.store,
+            &self.sistema,
+            &self.http_client,
+            model_id,
+        )
+        .await
+    }
+
+    /** Rimuove dallo storage locale un modello SLM `Q4_K_M` scaricato. */
+    pub fn delete_on_device_slm_model(&self, model_id: &str) -> LocalAiActionResult {
+        crate::local_ai::delete_on_device_slm_model(&self.store, model_id)
+    }
+
+    /// Verifica un PIN ATLAS Mesh entrante per le route protette AI Locale in LAN.
+    pub fn verify_mesh_pin(&self, provided_pin: &str) -> bool {
+        self.mesh.verify_incoming_pin(&self.store, provided_pin)
+    }
+
+    /** Restituisce endpoint base locale e client HTTP condiviso per il proxy LAN protetto. */
+    pub fn local_ai_proxy_target(&self) -> Option<String> {
+        let imp = self.store.impostazioni();
+        if !imp.local_ai_enabled && imp.local_ai_url.trim().is_empty() {
+            return None;
+        }
+        Some(crate::models::normalize_local_api_base(&imp.local_ai_url))
+    }
+
+    /** Riferimento al client HTTP condiviso di `AtlasCore`. */
+    pub fn shared_http_client(&self) -> &reqwest::Client {
+        &self.http_client
     }
 
     /** Restituisce stato corrente e elenco documenti dell'indice RAG locale. */

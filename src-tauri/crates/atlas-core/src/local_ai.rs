@@ -1,0 +1,1133 @@
+//! ATLAS Core - AI Locale & Ollama Multipiattaforma (Livelli 1, 2 e 3)
+//!
+//! Gestisce l'ecosistema completo AI Locale 100% gratuito su tutte le piattaforme:
+//! - **Livello 1 (Desktop):** rilevamento binario Ollama / server `:11434`, consiglio modello
+//!   in base alla RAM fisica (`SistemaService`), avvio daemon, installazione via script
+//!   `integrations/ollama/` e download modelli via `/api/pull`;
+//! - **Livello 2 (LAN / Mesh):** discovery e interrogazione autenticata di nodi Ollama Desktop
+//!   esposti dai peer **ATLAS Mesh** tramite Web Bridge (`/api/local-ai/*`) e PIN condiviso;
+//! - **Livello 3 (On-Device Offline):** catalogo SLM `Q4_K_M` (`1B–1.5B`) on-demand per
+//!   dispositivi con RAM >= 6 GB, predisposizione feature flag `embedded-slm` e fallback
+//!   deterministico offline su SQLite/RAG/telemetria.
+
+use crate::mesh_plugins::MeshService;
+use crate::models::{discover_local_models, normalize_local_api_base, provider_label};
+use crate::notifications::RegistroNotifiche;
+use crate::rag::RagService;
+use crate::storage::MemoriaStore;
+use crate::system::SistemaService;
+use crate::types::{
+    AtlasError, AtlasResult, LocalAiActionResult, LocalAiGuide, MeshLocalAiNode, ModelloAi,
+    OnDeviceSlmCatalogItem, OnDeviceSlmStatus, ValoreMetrico, WeatherData,
+};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+// ============================================================================
+// 1. Costanti di Configurazione, Soglie RAM & Catalogo SLM Q4_K_M
+// ============================================================================
+
+/// Soglia pratica equivalente a 6 GB fisici (su Android/OS 6 GB spesso espongono ~5.5–5.8 GiB).
+pub const SLM_MIN_RAM_GB: f64 = 5.5;
+const SLM_MODELS_DIR: &str = "slm_models";
+const META_ACTIVE_SLM_ID: &str = "atlas_active_slm_model_id_v1";
+const OLLAMA_MODEL_MAX_LEN: usize = 96;
+
+#[derive(Clone, Copy)]
+struct SlmCatalogSpec {
+    id: &'static str,
+    name: &'static str,
+    size_mb: u64,
+    min_ram_gb: f64,
+    file_name: &'static str,
+    download_url: &'static str,
+    description: &'static str,
+}
+
+const SLM_CATALOG: &[SlmCatalogSpec] = &[
+    SlmCatalogSpec {
+        id: "llama-3.2-1b-q4",
+        name: "Llama 3.2 1B Instruct (Q4_K_M)",
+        size_mb: 808,
+        min_ram_gb: 5.5,
+        file_name: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        download_url: "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        description: "Modello compatto 1B ideale per smartphone >= 6 GB RAM offline, risposte rapide e consumo ridotto.",
+    },
+    SlmCatalogSpec {
+        id: "qwen2.5-1.5b-q4",
+        name: "Qwen 2.5 1.5B Instruct (Q4_K_M)",
+        size_mb: 986,
+        min_ram_gb: 5.5,
+        file_name: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        download_url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        description: "Modello 1.5B con buona resa in italiano e sintesi locale 100% offline.",
+    },
+];
+
+// ============================================================================
+// 2. Helper Puri: Consiglio Modello per RAM, Validazione & Rilevamento Binario
+// ============================================================================
+
+/** Restituisce `(modello_chat, etichetta, modello_embedding, fascia_ram, nota)` per la RAM rilevata. */
+pub fn recommend_ollama_model(
+    ram_total_gb: f64,
+) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+    if ram_total_gb >= 18.0 {
+        (
+            "qwen2.5:14b",
+            "Qwen 2.5 14B (Alta precisione)",
+            "nomic-embed-text",
+            "Workstation >= 18 GB RAM",
+            "RAM abbondante: supporta modelli 14B con contesto esteso ed embedding locali.",
+        )
+    } else if ram_total_gb >= 10.0 {
+        (
+            "qwen2.5:7b",
+            "Qwen 2.5 7B (Bilanciato Italiano)",
+            "nomic-embed-text",
+            "Desktop 12–16 GB RAM",
+            "Equilibrio ottimale tra qualità in italiano, velocità e memoria su PC da 12–16 GB.",
+        )
+    } else if ram_total_gb >= 6.0 {
+        (
+            "llama3.2:3b",
+            "Llama 3.2 3B (Veloce 8 GB)",
+            "nomic-embed-text",
+            "Laptop / Mini-PC 8 GB RAM",
+            "Taglia consigliata per sistemi con ~8 GB RAM senza saturare la memoria di sistema.",
+        )
+    } else {
+        (
+            "llama3.2:1b",
+            "Llama 3.2 1B (Ultra-leggero)",
+            "all-minilm",
+            "Hardware compatto < 6 GB RAM",
+            "Profilo ultra-leggero adatto a macchine con poca RAM disponibile.",
+        )
+    }
+}
+
+/** Valida un identificativo modello Ollama prevenendo path traversal o injection di flag CLI. */
+pub fn validate_ollama_model_tag(raw: &str) -> AtlasResult<String> {
+    let clean = raw.trim();
+    if clean.is_empty() || clean.len() > OLLAMA_MODEL_MAX_LEN {
+        return Err(AtlasError::Messaggio(
+            "Nome modello Ollama non valido o troppo lungo.".into(),
+        ));
+    }
+    if clean.starts_with('-') || clean.contains("..") || clean.contains('\\') {
+        return Err(AtlasError::Messaggio(
+            "Formato nome modello Ollama non consentito.".into(),
+        ));
+    }
+    if !clean
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+    {
+        return Err(AtlasError::Messaggio(
+            "Il nome del modello può contenere solo lettere, cifre e `._:/-`.".into(),
+        ));
+    }
+    Ok(clean.to_string())
+}
+
+/** Verifica se un file locale ha dimensione reale (>= 1 MB) e firma magica GGUF valida. */
+pub fn is_valid_gguf_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() < 1_024 * 1_024 {
+        return false;
+    }
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).is_ok() && &magic == b"GGUF"
+}
+
+/** Individua l'eventuale eseguibile `ollama` nei percorsi standard OS o nel `PATH`. */
+pub fn detect_ollama_binary() -> Option<String> {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return None;
+    }
+
+    let bin_name = if cfg!(target_os = "windows") {
+        "ollama.exe"
+    } else {
+        "ollama"
+    };
+
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let cand = dir.join(bin_name);
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "windows") {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local_app).join("Programs/Ollama/ollama.exe"));
+        }
+        if let Ok(prog) = std::env::var("ProgramFiles") {
+            candidates.push(PathBuf::from(prog).join("Ollama/ollama.exe"));
+        }
+    } else if cfg!(target_os = "macos") {
+        candidates.push(PathBuf::from(
+            "/Applications/Ollama.app/Contents/Resources/ollama",
+        ));
+        candidates.push(PathBuf::from("/opt/homebrew/bin/ollama"));
+        candidates.push(PathBuf::from("/usr/local/bin/ollama"));
+    } else {
+        candidates.push(PathBuf::from("/usr/local/bin/ollama"));
+        candidates.push(PathBuf::from("/usr/bin/ollama"));
+    }
+
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+/** Cerca lo script leggero ufficiale presente in `integrations/ollama/` (`install.ps1` / `install.sh`). */
+pub fn find_install_script_path() -> Option<String> {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return None;
+    }
+    let rel = if cfg!(target_os = "windows") {
+        Path::new("integrations").join("ollama").join("install.ps1")
+    } else {
+        Path::new("integrations").join("ollama").join("install.sh")
+    };
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.extend(cwd.ancestors().take(4).map(Path::to_path_buf));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            roots.extend(parent.ancestors().take(5).map(Path::to_path_buf));
+        }
+    }
+
+    for root in roots {
+        let cand = root.join(&rel);
+        if cand.is_file() {
+            return Some(cand.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+fn slm_models_dir(store: &MemoriaStore) -> PathBuf {
+    store
+        .file_path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(SLM_MODELS_DIR)
+}
+
+fn fmt_metric(v: &ValoreMetrico) -> String {
+    match v {
+        ValoreMetrico::Intero(n) => n.to_string(),
+        ValoreMetrico::Decimale(f) => format!("{f:.1}"),
+        ValoreMetrico::Testo(s) => s.clone(),
+    }
+}
+
+fn is_mobile_or_tv_kind(kind: &str) -> bool {
+    matches!(kind, "smartphone" | "tablet" | "fire_tv" | "smart_tv" | "car")
+}
+
+// ============================================================================
+// 3. Livello 1, 2 e 3: Diagnostica, Installazione, Mesh LAN & Download SLM
+// ============================================================================
+
+/** Costruisce lo stato SLM On-Device (Livello 3) controllando RAM fisica e modelli `Q4_K_M` locali. */
+pub fn get_on_device_slm_status(
+    store: &MemoriaStore,
+    sistema: &SistemaService,
+) -> OnDeviceSlmStatus {
+    let profile = sistema.ottieni_profilo_dispositivo(false);
+    let stats = sistema.ottieni_stato();
+    let ram_gb = if profile.ram_total_gb > 0.1 {
+        profile.ram_total_gb
+    } else {
+        stats.ram_total_gb
+    };
+    let eligible = ram_gb >= SLM_MIN_RAM_GB;
+    let dir = slm_models_dir(store);
+    let preferred_id = store.get_meta_value(META_ACTIVE_SLM_ID);
+
+    let mut catalog = Vec::with_capacity(SLM_CATALOG.len());
+    let mut ready_item: Option<OnDeviceSlmCatalogItem> = None;
+
+    for spec in SLM_CATALOG {
+        let local_file = dir.join(spec.file_name);
+        let downloaded = is_valid_gguf_file(&local_file);
+        let item = OnDeviceSlmCatalogItem {
+            id: spec.id.to_string(),
+            name: spec.name.to_string(),
+            size_mb: spec.size_mb,
+            min_ram_gb: spec.min_ram_gb,
+            file_name: spec.file_name.to_string(),
+            download_url: spec.download_url.to_string(),
+            description: spec.description.to_string(),
+            downloaded,
+            local_path: if downloaded {
+                Some(local_file.to_string_lossy().to_string())
+            } else {
+                None
+            },
+        };
+        if downloaded {
+            let is_pref = preferred_id.as_deref() == Some(spec.id);
+            if is_pref || ready_item.is_none() {
+                ready_item = Some(item.clone());
+            }
+        }
+        catalog.push(item);
+    }
+
+    let backend = if cfg!(target_os = "android") {
+        "android_aicore_or_gguf"
+    } else if cfg!(target_os = "ios") {
+        "ios_coreml_or_gguf"
+    } else if cfg!(feature = "embedded-slm") {
+        "embedded_slm_gguf"
+    } else {
+        "gguf_on_demand"
+    };
+
+    let embedded_feature_enabled = cfg!(feature = "embedded-slm");
+    let model_ready = ready_item.is_some();
+    let active_model_id = ready_item.as_ref().map(|i| i.id.clone());
+    let model_path = ready_item.and_then(|i| i.local_path);
+
+    let status_message = if !eligible {
+        format!(
+            "RAM rilevata ({ram_gb:.1} GB) inferiore alla soglia consigliata (>= 6 GB) per SLM GGUF locali; attivo solo fallback Mesh/Offline."
+        )
+    } else if model_ready {
+        format!(
+            "Modello on-device {} pronto localmente ({ram_gb:.1} GB RAM).",
+            active_model_id.as_deref().unwrap_or("SLM")
+        )
+    } else if cfg!(target_os = "android") {
+        format!(
+            "Dispositivo idoneo ({ram_gb:.1} GB RAM): pronto per bridge nativo Android AICore/MediaPipe o download Q4_K_M on-demand."
+        )
+    } else if cfg!(target_os = "ios") {
+        format!(
+            "Dispositivo idoneo ({ram_gb:.1} GB RAM): pronto per CoreML/Foundation Models o modello Q4_K_M on-demand."
+        )
+    } else {
+        format!(
+            "Dispositivo idoneo ({ram_gb:.1} GB RAM): puoi scaricare on-demand un modello Q4_K_M compatto (1B–1.5B)."
+        )
+    };
+
+    OnDeviceSlmStatus {
+        supported: eligible || cfg!(any(target_os = "android", target_os = "ios")),
+        embedded_feature_enabled,
+        backend: backend.to_string(),
+        device_ram_gb: ram_gb,
+        eligible_for_slm: eligible,
+        active_model_id,
+        model_ready,
+        model_path,
+        status_message,
+        catalog,
+    }
+}
+
+/** Esegue discovery autenticato (`X-Atlas-Mesh-Pin`) dei modelli Ollama su tutti i peer ATLAS Mesh in LAN. */
+pub async fn discover_mesh_nodes(
+    store: &MemoriaStore,
+    mesh: &MeshService,
+    client: &reqwest::Client,
+) -> Vec<MeshLocalAiNode> {
+    let peers = mesh.list_peers(store);
+    let mut out = Vec::new();
+    for peer in peers {
+        let Some(pin) = mesh.get_peer_pin(store, &peer.id) else {
+            out.push(MeshLocalAiNode {
+                peer_id: peer.id,
+                peer_name: peer.name,
+                endpoint_url: peer.endpoint_url,
+                ok: false,
+                models: Vec::new(),
+                embedding_models: Vec::new(),
+                message: "PIN pairing Mesh mancante.".to_string(),
+            });
+            continue;
+        };
+
+        let url = format!("{}/api/local-ai/status", peer.endpoint_url.trim_end_matches('/'));
+        match client
+            .get(&url)
+            .header("X-Atlas-Mesh-Pin", pin)
+            .header("Accept-Encoding", "identity")
+            .timeout(Duration::from_millis(1400))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(payload) = resp.json::<Value>().await {
+                    let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let mut models = Vec::new();
+                    if let Some(arr) = payload.get("models").and_then(|v| v.as_array()) {
+                        for m in arr {
+                            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                            if id.is_empty() {
+                                continue;
+                            }
+                            models.push(ModelloAi {
+                                uid: format!("mesh::{}::{}", peer.id, id),
+                                provider: "mesh_local".to_string(),
+                                provider_label: provider_label("mesh_local").to_string(),
+                                id: id.to_string(),
+                                label: format!("{id} (Mesh · {})", peer.name),
+                            });
+                        }
+                    }
+                    let embedding_models = payload
+                        .get("embedding_models")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let message = payload
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(if ok {
+                            "Host Ollama Mesh raggiungibile"
+                        } else {
+                            "Host Ollama spento sul peer"
+                        })
+                        .to_string();
+
+                    out.push(MeshLocalAiNode {
+                        peer_id: peer.id,
+                        peer_name: peer.name,
+                        endpoint_url: peer.endpoint_url,
+                        ok: ok && !models.is_empty(),
+                        models,
+                        embedding_models,
+                        message,
+                    });
+                } else {
+                    out.push(MeshLocalAiNode {
+                        peer_id: peer.id,
+                        peer_name: peer.name,
+                        endpoint_url: peer.endpoint_url,
+                        ok: false,
+                        models: Vec::new(),
+                        embedding_models: Vec::new(),
+                        message: "Risposta status Mesh non valida.".to_string(),
+                    });
+                }
+            }
+            Ok(resp) => {
+                out.push(MeshLocalAiNode {
+                    peer_id: peer.id,
+                    peer_name: peer.name,
+                    endpoint_url: peer.endpoint_url,
+                    ok: false,
+                    models: Vec::new(),
+                    embedding_models: Vec::new(),
+                    message: format!("Autorizzazione o endpoint Mesh HTTP {}", resp.status().as_u16()),
+                });
+            }
+            Err(err) => {
+                out.push(MeshLocalAiNode {
+                    peer_id: peer.id,
+                    peer_name: peer.name,
+                    endpoint_url: peer.endpoint_url,
+                    ok: false,
+                    models: Vec::new(),
+                    embedding_models: Vec::new(),
+                    message: format!("Peer non raggiungibile ({err})"),
+                });
+            }
+        }
+    }
+    out
+}
+
+/** Raccoglie la guida completa Ollama Multipiattaforma (Livello 1 Desktop, Livello 2 Mesh LAN, Livello 3 On-Device). */
+pub async fn build_local_ai_guide(
+    store: &MemoriaStore,
+    sistema: &SistemaService,
+    mesh: &MeshService,
+    client: &reqwest::Client,
+) -> LocalAiGuide {
+    let imp = store.impostazioni();
+    let profile = sistema.ottieni_profilo_dispositivo(false);
+    let stats = sistema.ottieni_stato();
+    let ram_total_gb = if profile.ram_total_gb > 0.1 {
+        profile.ram_total_gb
+    } else {
+        stats.ram_total_gb
+    };
+    let (rec_model, rec_label, rec_embed, ram_tier, rec_notes) =
+        recommend_ollama_model(ram_total_gb);
+
+    let binary_path = detect_ollama_binary();
+    let endpoint = normalize_local_api_base(&imp.local_ai_url);
+
+    let (server_running, backend_kind, installed_models, installed_embedding_models) =
+        match discover_local_models(client, &endpoint).await {
+            Ok((chat, emb, kind)) => (true, kind, chat, emb),
+            Err(_) => (false, "offline".to_string(), Vec::new(), Vec::new()),
+        };
+
+    let mesh_nodes = discover_mesh_nodes(store, mesh, client).await;
+    let slm_status = get_on_device_slm_status(store, sistema);
+
+    LocalAiGuide {
+        platform: profile.device_kind.clone(),
+        is_desktop: !is_mobile_or_tv_kind(&profile.device_kind),
+        ram_total_gb,
+        ram_tier_label: ram_tier.to_string(),
+        recommended_model: rec_model.to_string(),
+        recommended_label: rec_label.to_string(),
+        recommended_embed_model: rec_embed.to_string(),
+        recommendation_notes: rec_notes.to_string(),
+        ollama_binary_installed: binary_path.is_some(),
+        ollama_binary_path: binary_path,
+        install_script_path: find_install_script_path(),
+        server_running,
+        endpoint,
+        backend_kind,
+        installed_models,
+        installed_embedding_models,
+        mesh_nodes,
+        slm_status,
+    }
+}
+
+/** Avvia il demone `ollama serve` in background su Desktop se installato e non ancora attivo. */
+pub async fn start_local_ollama(
+    store: &MemoriaStore,
+    client: &reqwest::Client,
+) -> LocalAiActionResult {
+    let endpoint = normalize_local_api_base(&store.impostazioni().local_ai_url);
+    if discover_local_models(client, &endpoint).await.is_ok() {
+        return LocalAiActionResult {
+            ok: true,
+            action: "start_ollama".to_string(),
+            message: format!("Server Ollama già attivo su {endpoint}."),
+            model: None,
+        };
+    }
+
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return LocalAiActionResult {
+            ok: false,
+            action: "start_ollama".to_string(),
+            message: "L'avvio di Ollama è disponibile sui nodi Desktop; su mobile usa Ollama Mesh LAN o SLM On-Device.".to_string(),
+            model: None,
+        };
+    }
+
+    let Some(bin) = detect_ollama_binary() else {
+        return LocalAiActionResult {
+            ok: false,
+            action: "start_ollama".to_string(),
+            message: "Binario `ollama` non rilevato sul PC: usa 'Installa Ollama' prima di avviare il servizio.".to_string(),
+            model: None,
+        };
+    };
+
+    let mut cmd = Command::new(&bin);
+    cmd.arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+
+    if let Err(err) = cmd.spawn() {
+        return LocalAiActionResult {
+            ok: false,
+            action: "start_ollama".to_string(),
+            message: format!("Impossibile avviare `{bin} serve`: {err}"),
+            model: None,
+        };
+    }
+
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        if discover_local_models(client, &endpoint).await.is_ok() {
+            return LocalAiActionResult {
+                ok: true,
+                action: "start_ollama".to_string(),
+                message: format!("Ollama avviato e pronto su {endpoint}."),
+                model: None,
+            };
+        }
+    }
+
+    LocalAiActionResult {
+        ok: false,
+        action: "start_ollama".to_string(),
+        message: "Processo `ollama serve` avviato ma l'endpoint non risponde ancora; attendi qualche secondo e premi Verifica Connessione.".to_string(),
+        model: None,
+    }
+}
+
+/** Esegue lo script leggero `integrations/ollama/install.{ps1,sh}` per installare Ollama su Desktop. */
+pub fn install_local_ollama() -> LocalAiActionResult {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return LocalAiActionResult {
+            ok: false,
+            action: "install_ollama".to_string(),
+            message: "Ollama Desktop si installa solo su Windows, macOS o Linux.".to_string(),
+            model: None,
+        };
+    }
+
+    let Some(script_path) = find_install_script_path() else {
+        return LocalAiActionResult {
+            ok: false,
+            action: "install_ollama".to_string(),
+            message: "Script `integrations/ollama/install` non trovato nella directory dell'applicazione. Scarica Ollama da https://ollama.com/download.".to_string(),
+            model: None,
+        };
+    };
+
+    #[cfg(target_os = "windows")]
+    let spawn_res = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &script_path,
+        ])
+        .stdin(Stdio::null())
+        .spawn();
+
+    #[cfg(not(target_os = "windows"))]
+    let spawn_res = Command::new("sh")
+        .arg(&script_path)
+        .stdin(Stdio::null())
+        .spawn();
+
+    match spawn_res {
+        Ok(_) => LocalAiActionResult {
+            ok: true,
+            action: "install_ollama".to_string(),
+            message: format!(
+                "Installazione guidata avviata tramite `{script_path}`. Al termine premi 'Avvia Ollama' o 'Verifica Connessione'."
+            ),
+            model: None,
+        },
+        Err(err) => LocalAiActionResult {
+            ok: false,
+            action: "install_ollama".to_string(),
+            message: format!("Errore avvio script `{script_path}`: {err}"),
+            model: None,
+        },
+    }
+}
+
+/** Scarica un modello su Ollama Desktop tramite endpoint HTTP nativo `POST /api/pull`. */
+pub async fn pull_local_ollama_model(
+    store: &MemoriaStore,
+    client: &reqwest::Client,
+    raw_model: &str,
+) -> LocalAiActionResult {
+    let model = match validate_ollama_model_tag(raw_model) {
+        Ok(m) => m,
+        Err(e) => {
+            return LocalAiActionResult {
+                ok: false,
+                action: "pull_model".to_string(),
+                message: e.to_string(),
+                model: None,
+            }
+        }
+    };
+
+    let endpoint = normalize_local_api_base(&store.impostazioni().local_ai_url);
+    let root = endpoint.trim_end_matches("/v1");
+    let pull_url = format!("{root}/api/pull");
+
+    let resp = match client
+        .post(&pull_url)
+        .json(&json!({ "name": model, "stream": false }))
+        .timeout(Duration::from_secs(900))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return LocalAiActionResult {
+                ok: false,
+                action: "pull_model".to_string(),
+                message: format!("Impossibile contattare Ollama su {root}: {e}"),
+                model: Some(model),
+            }
+        }
+    };
+
+    let status = resp.status();
+    let body_txt = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return LocalAiActionResult {
+            ok: false,
+            action: "pull_model".to_string(),
+            message: format!("Download modello `{model}` fallito (HTTP {}): {body_txt}", status.as_u16()),
+            model: Some(model),
+        };
+    }
+
+    if let Ok(val) = serde_json::from_str::<Value>(&body_txt) {
+        if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+            return LocalAiActionResult {
+                ok: false,
+                action: "pull_model".to_string(),
+                message: format!("Errore Ollama durante pull `{model}`: {err}"),
+                model: Some(model),
+            };
+        }
+    }
+
+    LocalAiActionResult {
+        ok: true,
+        action: "pull_model".to_string(),
+        message: format!("Modello `{model}` scaricato e pronto su Ollama."),
+        model: Some(model),
+    }
+}
+
+/** Scarica on-demand un modello SLM `Q4_K_M` solo se la RAM del dispositivo è >= 6 GB (~5.5 GiB). */
+pub async fn download_on_device_slm_model(
+    store: &MemoriaStore,
+    sistema: &SistemaService,
+    client: &reqwest::Client,
+    model_id: &str,
+) -> LocalAiActionResult {
+    let clean_id = model_id.trim();
+    let Some(spec) = SLM_CATALOG.iter().find(|s| s.id == clean_id) else {
+        return LocalAiActionResult {
+            ok: false,
+            action: "download_slm".to_string(),
+            message: "Modello SLM non presente nel catalogo gratuito ATLAS.".to_string(),
+            model: Some(clean_id.to_string()),
+        };
+    };
+
+    let status = get_on_device_slm_status(store, sistema);
+    if !status.eligible_for_slm {
+        return LocalAiActionResult {
+            ok: false,
+            action: "download_slm".to_string(),
+            message: format!(
+                "Dispositivo con {:.1} GB RAM: il download GGUF on-demand richiede almeno 6 GB di RAM fisica.",
+                status.device_ram_gb
+            ),
+            model: Some(spec.id.to_string()),
+        };
+    }
+
+    let dir = slm_models_dir(store);
+    if let Err(err) = fs::create_dir_all(&dir) {
+        return LocalAiActionResult {
+            ok: false,
+            action: "download_slm".to_string(),
+            message: format!("Impossibile creare cartella SLM locali: {err}"),
+            model: Some(spec.id.to_string()),
+        };
+    }
+
+    let final_path = dir.join(spec.file_name);
+    if is_valid_gguf_file(&final_path) {
+        let _ = store.set_meta_value(META_ACTIVE_SLM_ID, spec.id);
+        return LocalAiActionResult {
+            ok: true,
+            action: "download_slm".to_string(),
+            message: format!("Modello `{}` già presente e pronto on-device.", spec.name),
+            model: Some(spec.id.to_string()),
+        };
+    }
+
+    let part_path = dir.join(format!("{}.part", spec.file_name));
+    let resp = match client
+        .get(spec.download_url)
+        .timeout(Duration::from_secs(1800))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return LocalAiActionResult {
+                ok: false,
+                action: "download_slm".to_string(),
+                message: format!("Download SLM fallito: {e}"),
+                model: Some(spec.id.to_string()),
+            }
+        }
+    };
+
+    if !resp.status().is_success() {
+        return LocalAiActionResult {
+            ok: false,
+            action: "download_slm".to_string(),
+            message: format!("Download SLM HTTP {}", resp.status().as_u16()),
+            model: Some(spec.id.to_string()),
+        };
+    }
+
+    let mut file = match File::create(&part_path) {
+        Ok(f) => f,
+        Err(e) => {
+            return LocalAiActionResult {
+                ok: false,
+                action: "download_slm".to_string(),
+                message: format!("Errore apertura file temporaneo SLM: {e}"),
+                model: Some(spec.id.to_string()),
+            }
+        }
+    };
+
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        match chunk_res {
+            Ok(bytes) => {
+                if let Err(e) = file.write_all(&bytes) {
+                    let _ = fs::remove_file(&part_path);
+                    return LocalAiActionResult {
+                        ok: false,
+                        action: "download_slm".to_string(),
+                        message: format!("Errore scrittura file SLM: {e}"),
+                        model: Some(spec.id.to_string()),
+                    };
+                }
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&part_path);
+                return LocalAiActionResult {
+                    ok: false,
+                    action: "download_slm".to_string(),
+                    message: format!("Connessione interrotta durante il download SLM: {e}"),
+                    model: Some(spec.id.to_string()),
+                };
+            }
+        }
+    }
+    let _ = file.flush();
+    drop(file);
+
+    if !is_valid_gguf_file(&part_path) {
+        let _ = fs::remove_file(&part_path);
+        return LocalAiActionResult {
+            ok: false,
+            action: "download_slm".to_string(),
+            message: "File scaricato non valido (header GGUF mancante).".to_string(),
+            model: Some(spec.id.to_string()),
+        };
+    }
+
+    if let Err(e) = fs::rename(&part_path, &final_path) {
+        let _ = fs::remove_file(&part_path);
+        return LocalAiActionResult {
+            ok: false,
+            action: "download_slm".to_string(),
+            message: format!("Errore salvataggio modello SLM: {e}"),
+            model: Some(spec.id.to_string()),
+        };
+    }
+
+    let _ = store.set_meta_value(META_ACTIVE_SLM_ID, spec.id);
+    LocalAiActionResult {
+        ok: true,
+        action: "download_slm".to_string(),
+        message: format!("Modello SLM `{}` scaricato on-device e pronto offline.", spec.name),
+        model: Some(spec.id.to_string()),
+    }
+}
+
+/** Rimuove dal dispositivo il file `.gguf` dell'SLM on-device liberando spazio. */
+pub fn delete_on_device_slm_model(store: &MemoriaStore, model_id: &str) -> LocalAiActionResult {
+    let clean_id = model_id.trim();
+    let Some(spec) = SLM_CATALOG.iter().find(|s| s.id == clean_id) else {
+        return LocalAiActionResult {
+            ok: false,
+            action: "delete_slm".to_string(),
+            message: "Modello SLM sconosciuto.".to_string(),
+            model: Some(clean_id.to_string()),
+        };
+    };
+    let target = slm_models_dir(store).join(spec.file_name);
+    if target.exists() {
+        if let Err(err) = fs::remove_file(&target) {
+            return LocalAiActionResult {
+                ok: false,
+                action: "delete_slm".to_string(),
+                message: format!("Impossibile rimuovere `{}`: {err}", spec.file_name),
+                model: Some(spec.id.to_string()),
+            };
+        }
+    }
+    LocalAiActionResult {
+        ok: true,
+        action: "delete_slm".to_string(),
+        message: format!("Modello `{}` rimosso dallo storage locale.", spec.name),
+        model: Some(spec.id.to_string()),
+    }
+}
+
+// ============================================================================
+// 4. Stadio 5: Fallback Deterministico 100% Offline su SQLite, RAG & Sistema
+// ============================================================================
+
+/** Costruisce una risposta offline deterministica sfruttando appunti SQLite, FTS5 RAG e telemetria reale. */
+pub async fn build_deterministic_offline_reply(
+    store: &MemoriaStore,
+    sistema: &SistemaService,
+    rag: &RagService,
+    notifiche: &Arc<RegistroNotifiche>,
+    messaggio: &str,
+    weather_context: Option<&WeatherData>,
+    upstream_error: &str,
+) -> String {
+    let q = messaggio.trim();
+    let low = q.to_lowercase();
+    let mut sections: Vec<String> = Vec::new();
+
+    if low.contains("ora") || low.contains("giorno") || low.contains("data") || low.contains("che ore") {
+        let now = chrono::Local::now();
+        sections.push(format!(
+            "Ora locale rilevata offline: **{}** del **{}**.",
+            now.format("%H:%M"),
+            now.format("%d/%m/%Y")
+        ));
+    }
+
+    if low.contains("cpu")
+        || low.contains("ram")
+        || low.contains("batteria")
+        || low.contains("disco")
+        || low.contains("stato pc")
+        || low.contains("sistema")
+    {
+        let st = sistema.ottieni_stato();
+        let batt = st
+            .battery_percent
+            .map(|p| format!(" · Batteria {:.0}%", p))
+            .unwrap_or_default();
+        sections.push(format!(
+            "Stato sistema locale: CPU **{:.1}%** · RAM **{:.1}/{:.1} GB** ({:.0}%) · Disco **{:.0}%**{batt}.",
+            st.cpu, st.ram_used_gb, st.ram_total_gb, st.ram_percent, st.disk_percent
+        ));
+    }
+
+    if low.contains("meteo") || low.contains("tempo") || low.contains("piov") || low.contains("temperatura") {
+        if let Some(w) = weather_context.filter(|w| w.ok) {
+            sections.push(format!(
+                "Ultimo meteo locale per **{}**: **{}°C**, {} (percepita {}°C, umidità {}%, vento {} km/h).",
+                w.citta,
+                fmt_metric(&w.temp_c),
+                w.desc,
+                fmt_metric(&w.feels_like_c),
+                fmt_metric(&w.humidity),
+                fmt_metric(&w.wind_kmph)
+            ));
+        }
+    }
+
+    // Ricerca deterministica in memoria locale (appunti / chat salvate con matching multi-keyword + FTS5)
+    let keywords: Vec<String> = q
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| {
+            s.chars().count() >= 4
+                && !matches!(
+                    s.as_str(),
+                    "quale" | "quali" | "quanto" | "quanta" | "come" | "dove" | "quando" | "sono"
+                        | "della" | "delle" | "dello" | "degli" | "nella" | "nelle" | "sulla"
+                        | "questo" | "questa" | "quello" | "quella" | "cosa" | "puoi" | "dimmi"
+                )
+        })
+        .collect();
+
+    let mem_data = store.carica();
+    let mut scored_facts: Vec<(usize, String)> = mem_data
+        .fatti
+        .iter()
+        .filter_map(|f| {
+            let low_fact = f.testo.to_lowercase();
+            let hits = keywords.iter().filter(|k| low_fact.contains(k.as_str())).count();
+            if hits > 0 {
+                Some((hits, f.testo.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored_facts.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut mem_lines: Vec<String> = scored_facts
+        .into_iter()
+        .take(3)
+        .map(|(_, txt)| format!("- [Appunto] {txt}"))
+        .collect();
+
+    if mem_lines.is_empty() {
+        let fts_hits = store.search_memory(q, 4);
+        for h in fts_hits.hits.into_iter().take(3) {
+            mem_lines.push(format!("- [{}] {}: {}", h.kind, h.title, h.snippet));
+        }
+    }
+    if !mem_lines.is_empty() {
+        sections.push(format!(
+            "**Riscontri trovati offline nella tua memoria locale:**\n{}",
+            mem_lines.join("\n")
+        ));
+    }
+
+    // Ricerca deterministica nei documenti locali indicizzati (FTS5) senza rete
+    let imp = store.impostazioni();
+    let mut offline_imp = imp.clone();
+    offline_imp.local_ai_enabled = false;
+    if let Ok(rag_res) = rag.search(store, &offline_imp, q, 3).await {
+        if !rag_res.hits.is_empty() {
+            let doc_lines: Vec<String> = rag_res
+                .hits
+                .iter()
+                .map(|h| format!("- **{} ({})**: {}", h.doc_name, h.page_label, h.snippet))
+                .collect();
+            sections.push(format!(
+                "**Frammenti dai tuoi documenti indicizzati offline:**\n{}",
+                doc_lines.join("\n")
+            ));
+        }
+    }
+
+    let _ = notifiche;
+    let body = if sections.is_empty() {
+        format!(
+            "Modalità Offline attiva: nessun provider Cloud, Ollama locale o nodo Mesh LAN ha risposto in questo momento ({upstream_error}).\n\n\
+Puoi comunque consultare i tuoi **Appunti**, i **Documenti RAG** già indicizzati e lo **Stato Sistema**, oppure attivare **Ollama / Mesh / SLM On-Device** in **Widget → Sistema → Chiavi**."
+        )
+    } else {
+        format!(
+            "**Modalità Offline Deterministica** _(modelli generativi non raggiungibili: {upstream_error})_\n\n{}",
+            sections.join("\n\n")
+        )
+    };
+    body
+}
+
+// ============================================================================
+// 5. Unit Test Livelli 1, 2 e 3
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_recommend_ollama_model_per_ram() {
+        assert_eq!(recommend_ollama_model(4.0).0, "llama3.2:1b");
+        assert_eq!(recommend_ollama_model(8.0).0, "llama3.2:3b");
+        assert_eq!(recommend_ollama_model(16.0).0, "qwen2.5:7b");
+        assert_eq!(recommend_ollama_model(32.0).0, "qwen2.5:14b");
+    }
+
+    #[test]
+    fn test_validate_ollama_model_tag_sicurezza() {
+        assert_eq!(
+            validate_ollama_model_tag("qwen2.5:7b").unwrap(),
+            "qwen2.5:7b"
+        );
+        assert_eq!(
+            validate_ollama_model_tag("hf.co/user/model-q4:latest").unwrap(),
+            "hf.co/user/model-q4:latest"
+        );
+        assert!(validate_ollama_model_tag("").is_err());
+        assert!(validate_ollama_model_tag("--help").is_err());
+        assert!(validate_ollama_model_tag("llama3; rm -rf /").is_err());
+        assert!(validate_ollama_model_tag("../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn test_slm_gguf_validation_e_soglia_ram() {
+        let dir = std::env::temp_dir().join(format!("atlas-slm-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let store = MemoriaStore::new(&dir);
+        let sistema = SistemaService::new();
+
+        let status = get_on_device_slm_status(&store, &sistema);
+        assert!(!status.catalog.is_empty());
+        assert!(!status.model_ready);
+
+        // File troppo piccolo / senza header GGUF deve fallire
+        let bad = dir.join(SLM_MODELS_DIR).join(SLM_CATALOG[0].file_name);
+        let _ = fs::create_dir_all(bad.parent().unwrap());
+        fs::write(&bad, b"NOT_GGUF").unwrap();
+        assert!(!is_valid_gguf_file(&bad));
+
+        // File >= 1 MB con magic "GGUF" deve risultare valido
+        let mut ok_bytes = Vec::with_capacity(1_048_600);
+        ok_bytes.extend_from_slice(b"GGUF");
+        ok_bytes.resize(1_048_600, 0);
+        fs::write(&bad, ok_bytes).unwrap();
+        assert!(is_valid_gguf_file(&bad));
+
+        let del = delete_on_device_slm_model(&store, SLM_CATALOG[0].id);
+        assert!(del.ok);
+        assert!(!bad.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_deterministic_offline_reply_usa_memoria_e_sistema() {
+        let dir = std::env::temp_dir().join(format!("atlas-offline-rep-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let store = MemoriaStore::new(&dir);
+        store.aggiungi_fatto("Codice Wi-Fi ufficio Palermo: ATLAS-2026");
+        let sistema = SistemaService::new();
+        let rag = RagService::new(reqwest::Client::new());
+        let notifiche = Arc::new(RegistroNotifiche::new());
+
+        let reply = build_deterministic_offline_reply(
+            &store,
+            &sistema,
+            &rag,
+            &notifiche,
+            "Qual è il codice Wi-Fi e quanta RAM usa il sistema?",
+            None,
+            "Rete assente",
+        )
+        .await;
+
+        assert!(reply.contains("ATLAS-2026"));
+        assert!(reply.contains("RAM"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

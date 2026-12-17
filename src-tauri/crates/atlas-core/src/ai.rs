@@ -6,7 +6,9 @@
 
 use crate::cloud_sync::CloudSyncService;
 use crate::device_control::{parse_pending_device_action, DeviceControlService};
+use crate::local_ai::{build_deterministic_offline_reply, discover_mesh_nodes};
 use crate::mcp::McpService;
+use crate::mesh_plugins::MeshService;
 use crate::models::{discover_local_models, normalize_local_api_base, ModelliService};
 use crate::notifications::RegistroNotifiche;
 use crate::proactive::ProactiveService;
@@ -233,13 +235,15 @@ fn stile_per_dispositivo(device_kind: &str) -> &'static str {
 
 const MAX_AGENT_ROUNDS: usize = 3;
 
-fn stream_event_done(
+fn stream_event_done_with_fallback(
     risposta: String,
     fonti: Vec<FonteWeb>,
     azione: Option<String>,
     pending_action: Option<PendingAction>,
     agent_steps: Vec<AgentPlanStep>,
     nome_utente: String,
+    fallback_stage: Option<String>,
+    slm_prompt: Option<String>,
 ) -> StreamEvent {
     StreamEvent {
         event_type: "done".to_string(),
@@ -255,7 +259,29 @@ fn stream_event_done(
         },
         nome_utente: Some(nome_utente),
         message: None,
+        fallback_stage,
+        slm_prompt,
     }
+}
+
+fn stream_event_done(
+    risposta: String,
+    fonti: Vec<FonteWeb>,
+    azione: Option<String>,
+    pending_action: Option<PendingAction>,
+    agent_steps: Vec<AgentPlanStep>,
+    nome_utente: String,
+) -> StreamEvent {
+    stream_event_done_with_fallback(
+        risposta,
+        fonti,
+        azione,
+        pending_action,
+        agent_steps,
+        nome_utente,
+        None,
+        None,
+    )
 }
 
 fn stream_event_delta(text: String) -> StreamEvent {
@@ -269,6 +295,8 @@ fn stream_event_delta(text: String) -> StreamEvent {
         agent_steps: None,
         nome_utente: None,
         message: None,
+        fallback_stage: None,
+        slm_prompt: None,
     }
 }
 
@@ -287,6 +315,8 @@ fn stream_event_meta(fonti: Option<Vec<FonteWeb>>, agent_steps: Vec<AgentPlanSte
         },
         nome_utente: None,
         message: None,
+        fallback_stage: None,
+        slm_prompt: None,
     }
 }
 
@@ -1432,6 +1462,30 @@ impl AiService {
         turns: &[TurnoAi],
         on_chunk: &mut (dyn FnMut(&str) + Send),
     ) -> AtlasResult<bool> {
+        let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+        self.stream_openai_compatible_url(
+            &url,
+            api_key,
+            None,
+            model,
+            system_instruction,
+            turns,
+            on_chunk,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stream_openai_compatible_url(
+        &self,
+        url: &str,
+        api_key: &str,
+        extra_header: Option<(&str, &str)>,
+        model: &str,
+        system_instruction: &str,
+        turns: &[TurnoAi],
+        on_chunk: &mut (dyn FnMut(&str) + Send),
+    ) -> AtlasResult<bool> {
         let mut messages = vec![json!({ "role": "system", "content": system_instruction })];
         for t in turns {
             if t.text.is_empty() {
@@ -1443,10 +1497,12 @@ impl AiService {
             }));
         }
 
-        let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-        let mut req = self.client.post(&url);
+        let mut req = self.client.post(url);
         if !api_key.trim().is_empty() {
             req = req.bearer_auth(api_key);
+        }
+        if let Some((k, v)) = extra_header {
+            req = req.header(k, v);
         }
         let resp = req
             .json(&json!({
@@ -1583,6 +1639,7 @@ impl AiService {
         &self,
         store: &MemoriaStore,
         modelli: &ModelliService,
+        mesh: Option<&MeshService>,
         notifiche: &Arc<RegistroNotifiche>,
         system_instruction: &str,
         turns: &[TurnoAi],
@@ -1603,6 +1660,7 @@ impl AiService {
                 }
             }
         }
+        // Livello 1: fallback automatico verso Ollama/LM Studio locale
         if provider != "local" && imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty() {
             if let Ok((local_models, _, _)) = discover_local_models(&self.client, &imp.local_ai_url).await {
                 if let Some(first_local) = local_models.first() {
@@ -1610,6 +1668,27 @@ impl AiService {
                 }
             }
         }
+
+        // Livello 2: fallback verso nodi Ollama Desktop su rete ATLAS Mesh autenticati con PIN
+        let mesh_nodes = if let Some(m_svc) = mesh {
+            let nodes = discover_mesh_nodes(store, m_svc, &self.client).await;
+            for node in &nodes {
+                if node.ok {
+                    if let Some(first_m) = node.models.first() {
+                        let mesh_model_key = format!("{}::{}", node.peer_id, first_m.id);
+                        if !tentativi
+                            .iter()
+                            .any(|(p, m)| p == "mesh_local" && m == &mesh_model_key)
+                        {
+                            tentativi.push(("mesh_local".to_string(), mesh_model_key));
+                        }
+                    }
+                }
+            }
+            nodes
+        } else {
+            Vec::new()
+        };
 
         let local_v1_base = {
             let base = normalize_local_api_base(&imp.local_ai_url);
@@ -1671,6 +1750,43 @@ impl AiService {
                         &local_v1_base,
                         "",
                         &mod_id,
+                        system_instruction,
+                        turns,
+                        &mut on_chunk,
+                    )
+                    .await
+                }
+                "mesh_local" => {
+                    let Some((peer_id, remote_model)) = mod_id.split_once("::") else {
+                        continue;
+                    };
+                    let Some(m_svc) = mesh else {
+                        continue;
+                    };
+                    let Some(pin) = m_svc.get_peer_pin(store, peer_id) else {
+                        continue;
+                    };
+                    let Some(node_url) = mesh_nodes
+                        .iter()
+                        .find(|n| n.peer_id == peer_id)
+                        .map(|n| n.endpoint_url.clone())
+                        .or_else(|| {
+                            m_svc
+                                .list_peers(store)
+                                .into_iter()
+                                .find(|p| p.id == peer_id)
+                                .map(|p| p.endpoint_url)
+                        })
+                    else {
+                        continue;
+                    };
+                    let mesh_stream_url =
+                        format!("{}/api/local-ai/chat/stream", node_url.trim_end_matches('/'));
+                    self.stream_openai_compatible_url(
+                        &mesh_stream_url,
+                        "",
+                        Some(("X-Atlas-Mesh-Pin", pin.as_str())),
+                        remote_model,
                         system_instruction,
                         turns,
                         &mut on_chunk,
@@ -1864,6 +1980,7 @@ impl AiService {
         self.stream_with_fallback(
             store,
             modelli,
+            None,
             notifiche,
             system_prompt,
             &[TurnoAi {
@@ -1917,19 +2034,23 @@ impl AiService {
         smarthome: &SmartHomeService,
         rag: &RagService,
         mcp: &McpService,
+        mesh: &MeshService,
         notifiche: &Arc<RegistroNotifiche>,
         messaggio_utente: &str,
         weather_context: Option<WeatherData>,
         mut emit: impl FnMut(StreamEvent) + Send,
     ) {
-        if !store.has_any_ai_backend() {
-            emit(stream_event_done(
+        let has_mesh_peers = !mesh.list_peers(store).is_empty();
+        if !store.has_any_ai_backend() && !has_mesh_peers {
+            emit(stream_event_done_with_fallback(
                 "Non risulta configurata nessuna API Key o AI Locale. Apri Widget → Sistema → Chiavi per inserire una chiave o abilitare Ollama/LM Studio locale.".to_string(),
                 Vec::new(),
                 None,
                 None,
                 Vec::new(),
                 store.impostazioni().nome_utente.trim().to_string(),
+                Some("unconfigured".to_string()),
+                Some(messaggio_utente.to_string()),
             ));
             return;
         }
@@ -1996,6 +2117,7 @@ impl AiService {
                 .stream_with_fallback(
                     store,
                     modelli,
+                    Some(mesh),
                     notifiche,
                     &system_instruction,
                     &turns,
@@ -2035,6 +2157,30 @@ impl AiService {
             if let Err(err) = stream_res {
                 let msg = err.to_string();
                 notifiche.registra("error", "AI Stream", &msg);
+                // Stadio 4/5: fallback offline deterministico (e segnalazione SLM on-device al client mobile/OS)
+                if !has_streamed_text && round == 0 {
+                    let offline_reply = build_deterministic_offline_reply(
+                        store,
+                        sistema,
+                        rag,
+                        notifiche,
+                        messaggio_utente,
+                        weather_context.as_ref(),
+                        &msg,
+                    )
+                    .await;
+                    emit(stream_event_done_with_fallback(
+                        offline_reply,
+                        fonti,
+                        ultima_azione,
+                        pending_action,
+                        agent_steps,
+                        store.impostazioni().nome_utente.trim().to_string(),
+                        Some("slm_or_deterministic".to_string()),
+                        Some(messaggio_utente.to_string()),
+                    ));
+                    return;
+                }
                 emit(stream_event_done(
                     format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}"),
                     fonti,

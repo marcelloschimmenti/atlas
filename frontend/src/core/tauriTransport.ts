@@ -41,6 +41,8 @@ import type {
   ImpostazioniComplete,
   LanDiscoveryResult,
   LaunchAppResponse,
+  LocalAiActionResult,
+  LocalAiGuide,
   LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
@@ -66,6 +68,7 @@ import type {
   NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  OnDeviceSlmStatus,
   OpenAccountConfig,
   OpenAccountInput,
   OpenSmtpSendResult,
@@ -865,6 +868,34 @@ export class TauriTransport implements AtlasTransport {
 
   async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
     return invoke("probe_local_ai", { url: url ?? null });
+  }
+
+  async getLocalAiGuide(): Promise<LocalAiGuide> {
+    return invoke("get_local_ai_guide");
+  }
+
+  async installLocalOllama(): Promise<LocalAiActionResult> {
+    return invoke("install_local_ollama");
+  }
+
+  async startLocalOllama(): Promise<LocalAiActionResult> {
+    return invoke("start_local_ollama");
+  }
+
+  async pullLocalOllamaModel(model: string): Promise<LocalAiActionResult> {
+    return invoke("pull_local_ollama_model", { model });
+  }
+
+  async getOnDeviceSlmStatus(): Promise<OnDeviceSlmStatus> {
+    return invoke("get_on_device_slm_status");
+  }
+
+  async downloadOnDeviceSlmModel(modelId: string): Promise<LocalAiActionResult> {
+    return invoke("download_on_device_slm_model", { modelId });
+  }
+
+  async deleteOnDeviceSlmModel(modelId: string): Promise<LocalAiActionResult> {
+    return invoke("delete_on_device_slm_model", { modelId });
   }
 
   async getRagStatus(): Promise<RagIndexStatus> {

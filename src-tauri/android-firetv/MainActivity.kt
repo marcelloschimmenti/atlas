@@ -634,5 +634,95 @@ class MainActivity : TauriActivity() {
                 false
             }
         }
+
+        // ====================================================================
+        // 3. Bridge Livello 3: SLM On-Device Offline (AICore / MediaPipe / GGUF)
+        // ====================================================================
+
+        /** Rileva RAM fisica reale, presenza Google AICore (Gemini Nano) ed eventuali modelli SLM locali. */
+        @JavascriptInterface
+        fun getOnDeviceLlmStatus(): String {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(memInfo)
+            val totalRamGb = memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+            val eligible = totalRamGb >= 5.5
+
+            val hasAiCore = try {
+                packageManager.getPackageInfo("com.google.android.aicore", 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+
+            val slmDir = File(filesDir, "atlas_slm")
+            val localTaskModel = slmDir.listFiles()?.firstOrNull { f ->
+                f.isFile && (f.name.endsWith(".task") || f.name.endsWith(".bin") || f.name.endsWith(".gguf")) && f.length() > 1_048_576
+            }
+
+            val hasMediaPipe = try {
+                Class.forName("com.google.mediapipe.tasks.genai.llminference.LlmInference")
+                true
+            } catch (_: Exception) {
+                false
+            }
+
+            val backend = when {
+                hasMediaPipe && localTaskModel != null -> "android_mediapipe_llm"
+                hasAiCore -> "android_aicore_gemini_nano"
+                localTaskModel != null -> "android_local_gguf"
+                else -> "unavailable"
+            }
+
+            return JSONObject()
+                .put("supported", hasAiCore || hasMediaPipe || localTaskModel != null)
+                .put("backend", backend)
+                .put("ram_total_gb", Math.round(totalRamGb * 10.0) / 10.0)
+                .put("eligible_for_slm", eligible)
+                .put("has_aicore", hasAiCore)
+                .put("has_mediapipe", hasMediaPipe)
+                .put("local_model_path", localTaskModel?.absolutePath ?: JSONObject.NULL)
+                .toString()
+        }
+
+        /** Tenta l'inferenza 100% on-device tramite MediaPipe LlmInference se presente nell'APK e modello locale pronto. */
+        @JavascriptInterface
+        fun generateOnDeviceLlm(prompt: String, systemPrompt: String): String {
+            val slmDir = File(filesDir, "atlas_slm")
+            val localTaskModel = slmDir.listFiles()?.firstOrNull { f ->
+                f.isFile && (f.name.endsWith(".task") || f.name.endsWith(".bin")) && f.length() > 1_048_576
+            }
+            if (localTaskModel == null) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("reason", "Modello MediaPipe/AICore on-device non ancora scaricato.")
+                    .toString()
+            }
+            return try {
+                val llmCls = Class.forName("com.google.mediapipe.tasks.genai.llminference.LlmInference")
+                val optsCls = Class.forName("com.google.mediapipe.tasks.genai.llminference.LlmInference\$LlmInferenceOptions")
+                val builderMethod = optsCls.getMethod("builder")
+                val builder = builderMethod.invoke(null)
+                builder.javaClass.getMethod("setModelPath", String::class.java).invoke(builder, localTaskModel.absolutePath)
+                val opts = builder.javaClass.getMethod("build").invoke(builder)
+                val instance = llmCls.getMethod("createFromOptions", Context::class.java, optsCls).invoke(null, applicationContext, opts)
+                val fullPrompt = if (systemPrompt.isBlank()) prompt else "$systemPrompt\n\nUtente: $prompt\nATLAS:"
+                val result = llmCls.getMethod("generateResponse", String::class.java).invoke(instance, fullPrompt) as? String
+                try {
+                    llmCls.getMethod("close").invoke(instance)
+                } catch (_: Exception) {
+                }
+                JSONObject()
+                    .put("ok", !result.isNullOrBlank())
+                    .put("text", result ?: "")
+                    .put("backend", "android_mediapipe_llm")
+                    .toString()
+            } catch (e: Exception) {
+                JSONObject()
+                    .put("ok", false)
+                    .put("reason", e.message ?: "Runtime SLM nativo non inizializzato.")
+                    .toString()
+            }
+        }
     }
 }

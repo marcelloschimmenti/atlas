@@ -86,6 +86,8 @@ export interface StreamEvent {
   agent_steps?: AgentPlanStep[];
   nome_utente?: string;
   message?: string;
+  fallback_stage?: string;
+  slm_prompt?: string;
 }
 
 // ============================================================================
@@ -1216,6 +1218,69 @@ export interface LocalAiProbeResult {
   models: ModelloAi[];
   embedding_models: string[];
   message: string;
+}
+
+export interface MeshLocalAiNode {
+  peer_id: string;
+  peer_name: string;
+  endpoint_url: string;
+  ok: boolean;
+  models: ModelloAi[];
+  embedding_models: string[];
+  message: string;
+}
+
+export interface OnDeviceSlmCatalogItem {
+  id: string;
+  name: string;
+  size_mb: number;
+  min_ram_gb: number;
+  file_name: string;
+  download_url: string;
+  description: string;
+  downloaded: boolean;
+  local_path?: string | null;
+}
+
+export interface OnDeviceSlmStatus {
+  supported: boolean;
+  embedded_feature_enabled: boolean;
+  backend: string;
+  device_ram_gb: number;
+  eligible_for_slm: boolean;
+  active_model_id?: string | null;
+  model_ready: boolean;
+  model_path?: string | null;
+  status_message: string;
+  catalog: OnDeviceSlmCatalogItem[];
+}
+
+export interface LocalAiGuide {
+  platform: string;
+  is_desktop: boolean;
+  ram_total_gb: number;
+  ram_tier_label: string;
+  recommended_model: string;
+  recommended_label: string;
+  recommended_embed_model: string;
+  recommendation_notes: string;
+  ollama_binary_installed: boolean;
+  ollama_binary_path?: string | null;
+  install_script_path?: string | null;
+  server_running: boolean;
+  endpoint: string;
+  backend_kind: string;
+  installed_models: ModelloAi[];
+  installed_embedding_models: string[];
+  mesh_nodes: MeshLocalAiNode[];
+  slm_status: OnDeviceSlmStatus;
+}
+
+export interface LocalAiActionResult {
+  ok: boolean;
+  action: string;
+  message: string;
+  model?: string | null;
 }
 
 export interface RagDocumentInfo {

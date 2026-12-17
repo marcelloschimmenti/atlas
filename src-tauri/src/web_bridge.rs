@@ -15,7 +15,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::stream;
+use futures_util::{stream, StreamExt};
 use rand::Rng;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -215,6 +215,31 @@ fn check_peer_auth(
         return Err(RpcError::unauthorized("Token di accesso non valido."));
     }
     Ok(false)
+}
+
+/** Autorizza richieste peer LAN verso il proxy Ollama (`/api/local-ai/...`) tramite Web Token o PIN ATLAS Mesh. */
+fn check_local_ai_peer_auth(
+    addr: SocketAddr,
+    headers: &HeaderMap,
+    expected_token: &str,
+    core: &AtlasCore,
+) -> Result<bool, RpcError> {
+    if is_direct_loopback(addr, headers) {
+        return Ok(true);
+    }
+    if let Some(pin) = headers.get("x-atlas-mesh-pin").and_then(|h| h.to_str().ok()) {
+        if core.verify_mesh_pin(pin) {
+            return Ok(false);
+        }
+    }
+    if let Some(tok) = extract_token_from_headers(headers) {
+        if verify_token_constant_time(expected_token, &tok) {
+            return Ok(false);
+        }
+    }
+    Err(RpcError::unauthorized(
+        "Autorizzazione Mesh PIN o Web Token richiesta per AI Locale LAN.",
+    ))
 }
 
 /** Rileva gli URL LAN raggiungibili sulla rete locale senza dipendenze esterne. */
@@ -505,6 +530,10 @@ fn build_router(state: Arc<BridgeHttpState>) -> Router {
         .route("/api/chat/stream", post(handle_chat_stream))
         .route("/api/tts", post(handle_tts))
         .route("/api/mesh/exchange", post(handle_mesh_exchange))
+        .route("/api/local-ai/status", get(handle_local_ai_status))
+        .route("/api/local-ai/chat", post(handle_local_ai_chat))
+        .route("/api/local-ai/chat/stream", post(handle_local_ai_chat_stream))
+        .route("/api/local-ai/embeddings", post(handle_local_ai_embeddings))
         .route("/", get(handle_index_asset))
         .route("/{*path}", get(handle_static_asset))
         .with_state(state)
@@ -635,6 +664,144 @@ async fn handle_tts(
     resp.headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mpeg"));
     Ok(resp)
+}
+
+async fn handle_local_ai_status(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, RpcError> {
+    let expected = state.manager.current_config().access_token;
+    check_local_ai_peer_auth(addr, &headers, &expected, &state.core)?;
+    let probe = state.core.probe_local_ai(None).await;
+    Ok(Json(serde_json::to_value(probe).map_err(|e| {
+        RpcError::internal(e.to_string())
+    })?))
+}
+
+async fn handle_local_ai_chat(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Result<Json<Value>, RpcError> {
+    let expected = state.manager.current_config().access_token;
+    check_local_ai_peer_auth(addr, &headers, &expected, &state.core)?;
+    let base = state
+        .core
+        .local_ai_proxy_target()
+        .ok_or_else(|| RpcError::bad_request("AI Locale non configurata su questo nodo Desktop."))?;
+    let v1_base = if base.ends_with("/v1") {
+        base
+    } else {
+        format!("{base}/v1")
+    };
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("stream".to_string(), json!(false));
+    }
+    let upstream_url = format!("{v1_base}/chat/completions");
+    let resp = state
+        .core
+        .shared_http_client()
+        .post(&upstream_url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| RpcError::internal(format!("Errore proxy Ollama LAN: {e}")))?;
+    let status = resp.status();
+    let payload: Value = resp
+        .json()
+        .await
+        .unwrap_or_else(|_| json!({ "error": "Risposta non JSON dal nodo Ollama" }));
+    if !status.is_success() {
+        return Err(RpcError::internal(format!(
+            "Ollama Desktop HTTP {}: {}",
+            status.as_u16(),
+            payload
+        )));
+    }
+    Ok(Json(payload))
+}
+
+async fn handle_local_ai_chat_stream(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Result<Response, RpcError> {
+    let expected = state.manager.current_config().access_token;
+    check_local_ai_peer_auth(addr, &headers, &expected, &state.core)?;
+    let base = state
+        .core
+        .local_ai_proxy_target()
+        .ok_or_else(|| RpcError::bad_request("AI Locale non configurata su questo nodo Desktop."))?;
+    let v1_base = if base.ends_with("/v1") {
+        base
+    } else {
+        format!("{base}/v1")
+    };
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("stream".to_string(), json!(true));
+    }
+    let upstream_url = format!("{v1_base}/chat/completions");
+    let resp = state
+        .core
+        .shared_http_client()
+        .post(&upstream_url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| RpcError::internal(format!("Errore stream proxy Ollama LAN: {e}")))?;
+
+    if !resp.status().is_success() {
+        let st = resp.status().as_u16();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(RpcError::internal(format!("Ollama Desktop HTTP {st}: {txt}")));
+    }
+
+    let upstream_stream = resp.bytes_stream().map(|item| {
+        item.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+    });
+    let mut out = Response::new(axum::body::Body::from_stream(upstream_stream));
+    out.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    Ok(out)
+}
+
+async fn handle_local_ai_embeddings(
+    State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, RpcError> {
+    let expected = state.manager.current_config().access_token;
+    check_local_ai_peer_auth(addr, &headers, &expected, &state.core)?;
+    let base = state
+        .core
+        .local_ai_proxy_target()
+        .ok_or_else(|| RpcError::bad_request("AI Locale non configurata su questo nodo Desktop."))?;
+    let root = base.trim_end_matches("/v1");
+    let upstream_url = format!("{root}/api/embed");
+    let resp = state
+        .core
+        .shared_http_client()
+        .post(&upstream_url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| RpcError::internal(format!("Errore embedding proxy LAN: {e}")))?;
+    let status = resp.status();
+    let payload: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        return Err(RpcError::internal(format!(
+            "Ollama embed HTTP {}: {}",
+            status.as_u16(),
+            payload
+        )));
+    }
+    Ok(Json(payload))
 }
 
 async fn handle_index_asset(State(state): State<Arc<BridgeHttpState>>) -> Response {
@@ -1368,10 +1535,26 @@ async fn handle_rpc(
             )?
         }
 
-        // --- AI Locale & RAG Documenti (Fase 15) ---
+        // --- AI Locale & RAG Documenti (Fase 15 + Roadmap Ollama v5.1) ---
         "probe_local_ai" => {
             let url = arg_opt_str(&params, &["url"]);
             to_val(core.probe_local_ai(url.as_deref()).await)?
+        }
+        "get_local_ai_guide" => to_val(core.get_local_ai_guide().await)?,
+        "install_local_ollama" => to_val(core.install_local_ollama())?,
+        "start_local_ollama" => to_val(core.start_local_ollama().await)?,
+        "pull_local_ollama_model" => {
+            let model = arg_str(&params, &["model"])?;
+            to_val(core.pull_local_ollama_model(&model).await)?
+        }
+        "get_on_device_slm_status" => to_val(core.get_on_device_slm_status())?,
+        "download_on_device_slm_model" => {
+            let model_id = arg_str(&params, &["modelId", "model_id"])?;
+            to_val(core.download_on_device_slm_model(&model_id).await)?
+        }
+        "delete_on_device_slm_model" => {
+            let model_id = arg_str(&params, &["modelId", "model_id"])?;
+            to_val(core.delete_on_device_slm_model(&model_id))?
         }
         "get_rag_status" => to_val(
             core.get_rag_status()

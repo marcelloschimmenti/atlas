@@ -32,6 +32,8 @@ export interface AtlasPluginDataContext {
   deleteFact: (id: number) => Promise<void>;
   weather: WeatherData | null;
   weatherRefreshing: boolean;
+  weatherLastUpdated: number | null;
+  weatherError: string | null;
   refreshWeather: () => Promise<void>;
   selectWeatherCity: (query: string) => Promise<void>;
   selectWeatherSuggestion: (item: WeatherSuggestion) => Promise<void>;
@@ -70,6 +72,8 @@ const defaultCtx: AtlasPluginDataContext = {
   deleteFact: async () => {},
   weather: null,
   weatherRefreshing: false,
+  weatherLastUpdated: null,
+  weatherError: null,
   refreshWeather: async () => {},
   selectWeatherCity: async () => {},
   selectWeatherSuggestion: async () => {},

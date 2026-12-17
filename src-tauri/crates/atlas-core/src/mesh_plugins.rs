@@ -151,6 +151,29 @@ impl MeshService {
         self.get_pairing_info(store, "http://127.0.0.1:47821", "ATLAS")
     }
 
+    /** Restituisce il PIN salvato nel Vault per un peer ATLAS Mesh configurato. */
+    pub fn get_peer_pin(&self, store: &MemoriaStore, peer_id: &str) -> Option<String> {
+        store
+            .get_secret(&secret_key_for_peer(peer_id.trim()))
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+    }
+
+    /** Verifica in tempo costante il PIN pairing di un peer LAN autorizzato su route protette. */
+    pub fn verify_incoming_pin(&self, store: &MemoriaStore, provided_pin: &str) -> bool {
+        let expected = self.ensure_local_pin(store);
+        let a = expected.as_bytes();
+        let b = provided_pin.trim().as_bytes();
+        if a.is_empty() || a.len() != b.len() {
+            return false;
+        }
+        let mut diff: u8 = 0;
+        for (x, y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
     /** Restituisce stato completo pairing Mesh, stringa QR URI e peer configurati. */
     pub fn get_pairing_info(
         &self,

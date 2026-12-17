@@ -39,6 +39,8 @@ import type {
   ImpostazioniComplete,
   LanDiscoveryResult,
   LaunchAppResponse,
+  LocalAiActionResult,
+  LocalAiGuide,
   LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
@@ -63,6 +65,7 @@ import type {
   NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  OnDeviceSlmStatus,
   OpenAccountConfig,
   OpenAccountInput,
   OpenSmtpSendResult,
@@ -1116,6 +1119,85 @@ export class VegaTransport implements AtlasTransport {
       models: [],
       embedding_models: [],
       message: "Endpoint AI locale configurato via LAN nelle impostazioni di sistema.",
+    };
+  }
+
+  async getLocalAiGuide(): Promise<LocalAiGuide> {
+    return {
+      platform: "fire_tv",
+      is_desktop: false,
+      ram_total_gb: 2,
+      ram_tier_label: "Vega OS / TV",
+      recommended_model: "llama3.2:1b",
+      recommended_label: "Usa nodo Ollama Mesh su PC in LAN",
+      recommended_embed_model: "nomic-embed-text",
+      recommendation_notes: "Su Vega OS / Fire TV esegui Ollama sul PC e abbinalo via ATLAS Mesh LAN.",
+      ollama_binary_installed: false,
+      ollama_binary_path: null,
+      install_script_path: null,
+      server_running: false,
+      endpoint: "http://localhost:11434",
+      backend_kind: "vega_unavailable",
+      installed_models: [],
+      installed_embedding_models: [],
+      mesh_nodes: [],
+      slm_status: await this.getOnDeviceSlmStatus(),
+    };
+  }
+
+  async installLocalOllama(): Promise<LocalAiActionResult> {
+    return {
+      ok: false,
+      action: "install_ollama",
+      message: "Su Amazon Vega OS usa un nodo Ollama Desktop su rete ATLAS Mesh LAN.",
+    };
+  }
+
+  async startLocalOllama(): Promise<LocalAiActionResult> {
+    return {
+      ok: false,
+      action: "start_ollama",
+      message: "Su Amazon Vega OS avvia Ollama dal nodo PC Desktop.",
+    };
+  }
+
+  async pullLocalOllamaModel(model: string): Promise<LocalAiActionResult> {
+    return {
+      ok: false,
+      action: "pull_model",
+      model,
+      message: "Scarica i modelli dal PC Desktop host.",
+    };
+  }
+
+  async getOnDeviceSlmStatus(): Promise<OnDeviceSlmStatus> {
+    return {
+      supported: false,
+      embedded_feature_enabled: false,
+      backend: "vega_unavailable",
+      device_ram_gb: 2,
+      eligible_for_slm: false,
+      model_ready: false,
+      status_message: "SLM on-device non disponibile su Amazon Vega OS: usa Ollama Mesh LAN.",
+      catalog: [],
+    };
+  }
+
+  async downloadOnDeviceSlmModel(modelId: string): Promise<LocalAiActionResult> {
+    return {
+      ok: false,
+      action: "download_slm",
+      model: modelId,
+      message: "Download GGUF on-device non disponibile su Vega OS.",
+    };
+  }
+
+  async deleteOnDeviceSlmModel(modelId: string): Promise<LocalAiActionResult> {
+    return {
+      ok: false,
+      action: "delete_slm",
+      model: modelId,
+      message: "Nessun modello GGUF locale su Vega OS.",
     };
   }
 

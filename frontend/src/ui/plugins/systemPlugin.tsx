@@ -811,7 +811,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             {meshInfo && <span className="proactive-chip">PIN {meshInfo.pairing_pin}</span>}
           </div>
           <div className="storage-muted">
-            Sincronizzazione diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa Wi-Fi con AES-256-GCM e PIN condiviso (zero cloud).
+            Sincronizzazione diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa Wi-Fi con AES-256-GCM e PIN condiviso (zero cloud). Espone anche Ollama Desktop ai peer LAN via <code>/api/local-ai/*</code> protetto da PIN senza aprire la porta <code>:11434</code>.
           </div>
           {meshInfo && (
             <div className="device-context-row">

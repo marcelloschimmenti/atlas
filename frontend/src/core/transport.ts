@@ -40,6 +40,8 @@ import type {
   ImpostazioniComplete,
   LanDiscoveryResult,
   LaunchAppResponse,
+  LocalAiActionResult,
+  LocalAiGuide,
   LocalFileReadResult,
   LocalFileSearchResult,
   LocalAiProbeResult,
@@ -65,6 +67,7 @@ import type {
   NetworkSecuritySnapshot,
   NotifichePayload,
   NotificationFilterConfig,
+  OnDeviceSlmStatus,
   OpenAccountConfig,
   OpenAccountInput,
   OpenSmtpSendResult,
@@ -338,8 +341,15 @@ export interface AtlasTransport {
   checkWebWatch(id: string): Promise<WebPageWatch>;
   upsertFormProfile(profile: FormAutofillProfile): Promise<FormAutofillProfile[]>;
   deleteFormProfile(id: string): Promise<FormAutofillProfile[]>;
-  // AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+  // AI Locale Offline-First, Ollama Multipiattaforma & RAG Documenti Locali (Fasi 15 / v5.1)
   probeLocalAi(url?: string | null): Promise<LocalAiProbeResult>;
+  getLocalAiGuide(): Promise<LocalAiGuide>;
+  installLocalOllama(): Promise<LocalAiActionResult>;
+  startLocalOllama(): Promise<LocalAiActionResult>;
+  pullLocalOllamaModel(model: string): Promise<LocalAiActionResult>;
+  getOnDeviceSlmStatus(): Promise<OnDeviceSlmStatus>;
+  downloadOnDeviceSlmModel(modelId: string): Promise<LocalAiActionResult>;
+  deleteOnDeviceSlmModel(modelId: string): Promise<LocalAiActionResult>;
   getRagStatus(): Promise<RagIndexStatus>;
   indexRagDocuments(force?: boolean): Promise<RagIndexResult>;
   searchRagDocuments(query: string, limit?: number): Promise<RagSearchResult>;

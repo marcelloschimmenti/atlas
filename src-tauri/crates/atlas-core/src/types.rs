@@ -273,6 +273,10 @@ pub struct StreamEvent {
     pub nome_utente: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slm_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1795,6 +1799,96 @@ pub struct LocalAiProbeResult {
     #[serde(default)]
     pub embedding_models: Vec<String>,
     pub message: String,
+}
+
+/// Nodo Ollama Desktop esposto ai peer ATLAS Mesh / LAN tramite Web Bridge autenticato.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeshLocalAiNode {
+    pub peer_id: String,
+    pub peer_name: String,
+    pub endpoint_url: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub models: Vec<ModelloAi>,
+    #[serde(default)]
+    pub embedding_models: Vec<String>,
+    pub message: String,
+}
+
+/// Voce di catalogo per modello SLM compatto `Q4_K_M` (`1B–1.5B`) on-device.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OnDeviceSlmCatalogItem {
+    pub id: String,
+    pub name: String,
+    pub size_mb: u64,
+    pub min_ram_gb: f64,
+    pub file_name: String,
+    pub download_url: String,
+    pub description: String,
+    pub downloaded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_path: Option<String>,
+}
+
+/// Stato e capacità del motore SLM 100% On-Device Offline (Livello 3).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OnDeviceSlmStatus {
+    pub supported: bool,
+    pub embedded_feature_enabled: bool,
+    pub backend: String,
+    pub device_ram_gb: f64,
+    pub eligible_for_slm: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_model_id: Option<String>,
+    pub model_ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_path: Option<String>,
+    pub status_message: String,
+    #[serde(default)]
+    pub catalog: Vec<OnDeviceSlmCatalogItem>,
+}
+
+/// Diagnostica hardware-aware e guida operativa Ollama Multipiattaforma (Livelli 1, 2 e 3).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalAiGuide {
+    pub platform: String,
+    pub is_desktop: bool,
+    pub ram_total_gb: f64,
+    pub ram_tier_label: String,
+    pub recommended_model: String,
+    pub recommended_label: String,
+    pub recommended_embed_model: String,
+    pub recommendation_notes: String,
+    pub ollama_binary_installed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ollama_binary_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_script_path: Option<String>,
+    pub server_running: bool,
+    pub endpoint: String,
+    pub backend_kind: String,
+    #[serde(default)]
+    pub installed_models: Vec<ModelloAi>,
+    #[serde(default)]
+    pub installed_embedding_models: Vec<String>,
+    #[serde(default)]
+    pub mesh_nodes: Vec<MeshLocalAiNode>,
+    pub slm_status: OnDeviceSlmStatus,
+}
+
+/// Esito di un'azione operativa su Ollama / SLM locale (install, start, pull, download, delete).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalAiActionResult {
+    pub ok: bool,
+    pub action: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// Metadati di un documento locale indicizzato nella base RAG SQLite.

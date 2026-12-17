@@ -37,6 +37,8 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const {
     weather,
     weatherRefreshing,
+    weatherLastUpdated,
+    weatherError,
     refreshWeather,
     selectWeatherCity,
     selectWeatherSuggestion,
@@ -49,6 +51,10 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [suggestions, setSuggestions] = useState<WeatherSuggestion[]>([]);
   const timerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const weatherOkRef = useRef(false);
+  weatherOkRef.current = Boolean(weather?.ok);
+  const refreshWeatherRef = useRef(refreshWeather);
+  refreshWeatherRef.current = refreshWeather;
 
   useEffect(() => {
     if (!isOpen) {
@@ -56,10 +62,11 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setSuggestions([]);
       return;
     }
-    if (!weather || !weather.ok) {
-      refreshWeather();
+    // Ritenta al massimo una volta all'apertura se mancano dati validi, evitando loop reattivi su weather.ok === false
+    if (!weatherOkRef.current) {
+      void refreshWeatherRef.current();
     }
-  }, [isOpen, weather, refreshWeather]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (searchOpen) {
@@ -101,6 +108,10 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const isGpsLocation = Boolean(weather?.gps);
   const forecast = weather?.forecast || [];
 
+  const updatedLabel = weatherLastUpdated
+    ? new Date(weatherLastUpdated).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })
+    : null;
+
   return (
     <DraggableModal
       id="weather-modal"
@@ -128,7 +139,10 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             className={`small-btn${weatherRefreshing ? " is-refreshing" : ""}`}
             id="btn-weather-refresh"
             title="Aggiorna meteo"
-            onClick={refreshWeather}
+            disabled={weatherRefreshing}
+            onClick={() => {
+              void refreshWeather();
+            }}
           >
             <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -188,7 +202,11 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               <ul className="weather-suggestions" id="weather-suggestions">
                 {suggestions.map((item, idx) => {
                   const dettagli = [item.admin1, item.country].filter(Boolean).join(", ");
-                  return (
+                  const updatedLabel = weatherLastUpdated
+    ? new Date(weatherLastUpdated).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })
+    : null;
+
+  return (
                     <li
                       key={`${item.name}-${item.lat}-${item.lon}-${idx}`}
                       onClick={() => {
@@ -219,9 +237,17 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
           <div className="weather-desc-wrap">
             <div className="weather-desc" id="weather-desc">{weather?.desc || "Caricamento..."}</div>
-            <div className="weather-phase-badge" id="weather-phase-badge">{phase.label}</div>
+            <div className="weather-phase-badge" id="weather-phase-badge">
+              {updatedLabel ? `${phase.label} · Agg. ${updatedLabel}` : phase.label}
+            </div>
           </div>
         </div>
+
+        {(weatherError || (weather && !weather.ok)) && (
+          <div className="settings-status err" role="status">
+            {weatherError || "Servizio meteo temporaneamente non disponibile: verifica la connessione o premi Aggiorna."}
+          </div>
+        )}
 
         <div className="mini-metrics">
           <div className="mini-box">

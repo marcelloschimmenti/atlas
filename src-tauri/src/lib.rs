@@ -2109,6 +2109,58 @@ async fn probe_local_ai(
 }
 
 #[tauri::command]
+async fn get_local_ai_guide(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::LocalAiGuide, String> {
+    Ok(state.core.get_local_ai_guide().await)
+}
+
+#[tauri::command]
+fn install_local_ollama(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::LocalAiActionResult, String> {
+    Ok(state.core.install_local_ollama())
+}
+
+#[tauri::command]
+async fn start_local_ollama(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::LocalAiActionResult, String> {
+    Ok(state.core.start_local_ollama().await)
+}
+
+#[tauri::command]
+async fn pull_local_ollama_model(
+    state: State<'_, AppState>,
+    model: String,
+) -> Result<atlas_core::types::LocalAiActionResult, String> {
+    Ok(state.core.pull_local_ollama_model(&model).await)
+}
+
+#[tauri::command]
+fn get_on_device_slm_status(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::OnDeviceSlmStatus, String> {
+    Ok(state.core.get_on_device_slm_status())
+}
+
+#[tauri::command]
+async fn download_on_device_slm_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<atlas_core::types::LocalAiActionResult, String> {
+    Ok(state.core.download_on_device_slm_model(&model_id).await)
+}
+
+#[tauri::command]
+fn delete_on_device_slm_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<atlas_core::types::LocalAiActionResult, String> {
+    Ok(state.core.delete_on_device_slm_model(&model_id))
+}
+
+#[tauri::command]
 fn get_rag_status(
     state: State<'_, AppState>,
 ) -> Result<atlas_core::types::RagIndexStatus, String> {
@@ -2571,6 +2623,13 @@ pub fn run() {
             upsert_form_profile,
             delete_form_profile,
             probe_local_ai,
+            get_local_ai_guide,
+            install_local_ollama,
+            start_local_ollama,
+            pull_local_ollama_model,
+            get_on_device_slm_status,
+            download_on_device_slm_model,
+            delete_on_device_slm_model,
             get_rag_status,
             index_rag_documents,
             search_rag_documents,

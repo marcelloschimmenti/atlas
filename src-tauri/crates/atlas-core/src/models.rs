@@ -129,6 +129,7 @@ pub fn provider_label(provider: &str) -> &'static str {
         "openai" => "ChatGPT (OpenAI)",
         "anthropic" => "Claude (Anthropic)",
         "local" => "AI Locale (Ollama / LM Studio)",
+        "mesh_local" => "Ollama Mesh (LAN)",
         _ => "Google Gemini",
     }
 }
@@ -912,7 +913,7 @@ impl ModelliService {
         let mut provider = imp.ai_provider.trim().to_lowercase();
         if !matches!(
             provider.as_str(),
-            "gemini" | "groq" | "openai" | "anthropic" | "local"
+            "gemini" | "groq" | "openai" | "anthropic" | "local" | "mesh_local"
         ) {
             provider = "gemini".to_string();
         }

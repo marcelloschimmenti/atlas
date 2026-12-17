@@ -74,6 +74,7 @@ test.describe("ATLAS HUD E2E", () => {
 
     await page.locator(".local-ai-toggle input[type='checkbox']").check();
     await page.click("button:has-text('Verifica Connessione')");
+    await expect(page.locator(".local-ai-guide-box")).toBeVisible();
     await expect(page.locator(".local-ai-probe-meta").first()).toBeVisible();
     await page.click("#btn-save-settings");
     await expect(settingsModal).toHaveCount(0);
