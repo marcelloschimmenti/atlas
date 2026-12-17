@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v5.1.0`)
+## 1. Architettura Attuale (`v5.1.1`)
 Il progetto adotta un'architettura multipiattaforma unificata basata interamente su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS su Desktop, Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser:
 
 - `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, `81` unit test offline):
@@ -517,6 +517,9 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Livello 2 — Mobile / Tablet / TV via Web Bridge / ATLAS Mesh (`web_bridge.rs`, `mesh_plugins.rs`, `local_ai.rs`, `models.rs`, `ai.rs`, `systemPlugin.tsx`):** aggiunte route protette in `web_bridge.rs` (`/api/local-ai/status`, `/api/local-ai/chat`, `/api/local-ai/chat/stream`, `/api/local-ai/embeddings`) autenticate via token Web Companion o `X-Atlas-Mesh-Pin` (`verify_incoming_pin` in tempo costante) senza esporre la porta `:11434`; discovery automatico dei nodi Mesh LAN in `sync_models` (`mesh_local::...`) e routing SSE in `stream_with_fallback`.
 - **Livello 3 — On-Device Offline & Catena Fallback a 5 Stadi (`local_ai.rs`, `Cargo.toml`, `ai.rs`, `MainActivity.kt`, `onDeviceSlm.ts`, `App.tsx`, `types.ts`):** implementata catena completa `Cloud → Localhost → Nodo Ollama Mesh/LAN → SLM On-Device → Offline deterministico`, aggiunti feature flag `embedded-slm` in `atlas-core`, catalogo/download on-demand `Q4_K_M` (`1B–1.5B`) solo su RAM >= `6 GB` (`SLM_MIN_RAM_GB = 5.5`) con verifica header `GGUF`, bridge nativo Android `AtlasAndroid.getOnDeviceLlmStatus`/`generateOnDeviceLlm` (AICore Gemini Nano / MediaPipe LLM), hook `AtlasIos` e fallback deterministico offline `build_deterministic_offline_reply` su appunti/RAG FTS5/telemetria. Verificati localmente `93` unit test Rust, `cargo check --features embedded-slm`, `tsc --noEmit`, `vite build --mode tauri`, `check:android` e `4/4` test Playwright E2E.
 
+## 3.66 Patch `v5.1.1` — Fix Compilazione Kotlin Android (`MainActivity.kt`) (17/12/2026)
+- **Fix Build Android (`src-tauri/android-firetv/MainActivity.kt`):** aggiunto `import java.io.File` mancante per `getOnDeviceLlmStatus()` e `generateOnDeviceLlm()` che aveva causato il fallimento del solo job Kotlin Android nella release `v5.1.0`. Verificati localmente `check:android`, `lint`, `vite build --mode tauri`, `cargo test --workspace` (`93` test) ed E2E Playwright (`4/4`).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -555,7 +558,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Supporto Browser & Web Companion (`axum` + `HttpTransport`):** è attivo il bridge HTTP/SSE locale in Rust (`src-tauri/src/web_bridge.rs`) sopra `atlas-core` abbinato a `HttpTransport` (`frontend/src/core/httpTransport.ts`) e al proxy `/api` su Vite dev (`localhost:5173`). Da `Sistema → Info` è possibile abilitare la modalità opt-in **Web Companion LAN** protetta da PIN/Token (`X-Atlas-Token` / schermata di sblocco in `main.tsx`). Fuori dai runtime nativi, se il bridge non è avviato, resta attivo il fallback automatico `BrowserPreviewTransport` in `localStorage`.
 - **File di tracciamento progetto:** gli avanzamenti tecnici, l'architettura e i changelog dettagliati sono tracciati in **`STATO.md`**, la panoramica pubblica e la guida rapida per sviluppatori in **`README.md`**, mentre **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.1.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.1.1`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Auto, tutti gli unit test Rust del workspace (`93` test totali: `87` in `atlas-core` + `2` in `atlas-ffi` + `4` in `atlas-tauri-lib`) su Linux/Windows e la suite **Playwright E2E** Desktop/Mobile Chromium.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) avvia il gate rapido `lint`, esegue in parallelo `test-rust` e i 5 job di compilazione (incluso `build-apple` unificato su `macos-latest` per macOS + iOS) e pubblica automaticamente nella GitHub Release:
