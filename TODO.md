@@ -1,6 +1,6 @@
 # ATLAS — Spunti e idee per espandere/migliorare
 
-# 1. Nuove funzionalità
+## 1. Nuove funzionalità
 
 - [x] (Completato in `v3.9.0` — Fase 7) Controllo multimediale e di sistema avanzato, come regolare volume, luminosità o gestire file e screenshot locali su comando _(controlli media/volume/luminosità, blocco/sospensione con conferma, cattura screenshot + analisi Vision AI e ricerca/lettura/riassunto/rinomina/spostamento file locali in whitelist protetta)_
 - [x] (Completato in `v3.8.0` — Fase 6) Briefing mattutino proattivo che incroci meteo, impegni del giorno ed email urgenti _(con classificazione locale email urgenti, mittenti prioritari, incrocio meteo × agenda, "Ascolta Briefing" e refresh periodico configurabile)_
@@ -25,7 +25,7 @@
 - [x] (Completato — Fase 11) Generatore rapido di snippet e template personalizzati per creare al volo email ricorrenti, documenti o blocchi di codice semplicemente dettando poche parole chiave
 - [x] (Completato — Estensione Browser/Web reale) Introdurre un **Bridge HTTP/SSE locale in Rust (`axum`) sopra `atlas-core` + `HttpTransport`** lato frontend (Opzione 2): abilita funzionamento reale da browser in sviluppo (`localhost:5173` con SQLite/Vault reali e zero limiti CORS) e modalità opzionale **Web Companion LAN / Self-Hosted** protetta da PIN/token per accedere ad ATLAS da qualunque browser (iPhone Safari, tablet, Chromebook, Smart TV, PC bloccati), con fallback automatico su `BrowserPreviewTransport` quando il backend locale non è avviato.
 
-# 2. Miglioramenti e modifiche
+## 2. Miglioramenti e modifiche
 
 - [x] (Completato in `v3.8.0` — Fase 6) Scheduling della sincronizzazione automatica periodica sui cloud connessi _(frequenza configurabile, backup giornaliero, pausa batteria scarica, background/tray, sync multi-provider su `"auto"` e storico ultimi 10 sync)_
 - [x] (Completato — Fase 10) Aumentare la fluidità dell'App su dispositivi mobili: funziona bene ma si potrebbe migliorare l'esperienza rendendo l'interfaccia un po' più reattiva e meno "scattosa" specialmente nella visualizzazione delle modali più o meno complesse _(mount condizionale delle modali aperte, pausa animazioni orb dietro modali, disattivazione `backdrop-filter` su mobile, `contain` + `React.memo` + debounce ricerca file)_
@@ -44,53 +44,61 @@
 - [x] (Completato — Fase 10) La sincronizzazione, oltre alla schedulazione automatica periodica ed a quella manuale tramite appositi tasti presenti nella modale, deve essere fatta automaticamente ad ofni avvio di ATLAS e, se possibile, prima di ogni chiusura. Nessun messaggio deve essere perso in tutte le fasi e nei cambi di dispositivo
 - [x] (Completato — Fase 10) Rinominare la Pipeline CI/CD "Release Multipiattaforma ATLAS" in "Release ATLAS"
 
-# 3. Bugfix
+## 3. Bugfix
 
 - [x] (Risolto in `v3.7.1`) Su dispositivo mobile (Android) l'accesso con Google o Microsoft non funziona: cliccando su Accedi con Google e su Accedi con Microsoft si apre il pop-up per l'inserimento delle credenziali ma il processo di login si interrompe prima della scelta dei servizi da collegare mostrando pagina nera vuota. _(Risolto aprendo OAuth nel browser di sistema Android tramite `AtlasAndroid.openExternalUrl` con `Intent.ACTION_VIEW` + `BROWSABLE` e pagina callback mobile-friendly)._
 - [x] (Risolto in `v3.8.0`) L'auto-sync in modalità `Automatico` saltava Google Drive quando OneDrive risultava il provider attivo; inoltre il banner cross-device e il banner Briefing su mobile sforavano lateralmente i bordi della chat. _(Risolto sincronizzando in `"auto"` tutti i provider connessi e applicando wrapping/vincoli `max-width`/`min-width: 0` su mobile per `.handoff-banner` e `.proactive-banner`)._
 
-# 4. Nuova Roadmap Evolutiva `v4.4+ → v5.0` (100% gratuita)
+## 4. Nuova Roadmap Evolutiva `v4.4+ → v5.0` (100% gratuita)
 
-## Fase 15 (`v4.4.0`) — AI Locale Offline-First & RAG sui Documenti
+### Fase 15 (`v4.4.0`) — AI Locale Offline-First & RAG sui Documenti
+
 - [x] (Completato in `v4.4.0` — Fase 15) Connettore AI Locale gratuito (`Ollama` / `LM Studio` / endpoint OpenAI-compatibili locali): discovery automatica modelli (`localhost:11434`), streaming nativo Rust in `ai.rs` e fallback automatico offline.
 - [x] (Completato in `v4.4.0` — Fase 15) RAG Locale su cartelle autorizzate: chunking e indicizzazione incrementale di PDF, DOCX, Markdown e codice in `storage.rs` + `rag.rs` (SQLite FTS5 + embedding locali opzionali) con citazione precisa di file e pagina.
 
-## Fase 16 (`v4.5.0`) — Motore Agentico Multi-Step & Supporto `MCP`
+### Fase 16 (`v4.5.0`) — Motore Agentico Multi-Step & Supporto `MCP`
+
 - [x] (Completato in `v4.5.0` — Fase 16) Client nativo Model Context Protocol (`MCP` stdio / HTTP SSE) in Rust per collegare tool esterni gratuiti configurabili dalla UI con controllo permessi granulare.
 - [x] (Completato in `v4.5.0` — Fase 16) Loop agentico `Pianifica → Esegui → Verifica` in chat per concatenare più azioni in un solo task con card interattiva di approvazione prima delle scritture o operazioni critiche.
 
-## Fase 17 (`v4.6.0`) — Voce Streaming a Bassa Latenza, TV & Android Auto Evoluto
+### Fase 17 (`v4.6.0`) — Voce Streaming a Bassa Latenza, TV & Android Auto Evoluto
+
 - [x] (Completato in `v4.6.0` — Fase 17) TTS progressivo per frasi durante lo streaming SSE (`streamingTts.ts`) con interruzione immediata ("Barge-in") quando l'utente riprende a parlare in modalità **Live**.
 - [x] (Completato in `v4.6.0` — Fase 17) Comandi vocali, sintesi Android `TextToSpeech` e azioni rapide Domotica/Briefing su Android Auto (`AtlasCarScreen.kt`) e modalità 10-foot Cinema potenziata su Fire TV / Vega OS (D-pad, tasto Indietro e anelli focus high-contrast).
 - [x] (Completato in `v4.6.0` — Fase 17) `QuickOverlayModal` contestuale su Desktop con suggerimenti immediati da clipboard e ultimi comandi inviati.
 
-## Fase 18 (`v4.7.0`) — Standard Aperti (CalDAV/IMAP) & Domotica Real-Time (`mDNS` / `MQTT`)
+### Fase 18 (`v4.7.0`) — Standard Aperti (CalDAV/IMAP) & Domotica Real-Time (`mDNS` / `MQTT`)
+
 - [x] (Completato in `v4.7.0` — Fase 18) Connettori aperti **IMAP/SMTP** (compatibili Proton Bridge e LAN), **CalDAV/CardDAV** (Nextcloud, iCloud App Password, `.ics`/`.vcf`) e **feed RSS / iCal** in `open_standards.rs`.
 - [x] (Completato in `v4.7.0` — Fase 18) Domotica in tempo reale via **WebSocket Home Assistant** (`/api/websocket`), client **MQTT v3.1.1** locale leggero e auto-discovery `mDNS` (`224.0.0.251:5353`) in LAN per rilevare dispositivi Shelly, Hue Bridge, WLED e HA in `smarthome_realtime.rs`.
 
-## Fase 19 (`v5.0.0`) — ATLAS Mesh (Sync P2P LAN), Plugin Utente & Test E2E UI
+### Fase 19 (`v5.0.0`) — ATLAS Mesh (Sync P2P LAN), Plugin Utente & Test E2E UI
+
 - [x] (Completato in `v5.0.0` — Fase 19) **ATLAS Mesh (Sync P2P LAN Cifrata):** sincronizzazione diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa Wi-Fi tramite `web_bridge.rs` (`/api/mesh/exchange`) + `mesh_plugins.rs` (AES-256-GCM + pairing QR/PIN) senza passare dal cloud in rete locale.
 - [x] (Completato in `v5.0.0` — Fase 19) Loader sicuro per **plugin utente esterni** da cartella locale (`<data_dir>/plugins/*.json`) basati su manifest JSON dichiarativi (`UserPluginModal.tsx`) senza ricompilare l'applicazione.
 - [x] (Completato in `v5.0.0` — Fase 19) Suite di **test End-to-End (Playwright)** (`frontend/e2e/atlas.spec.ts`) su tema Chiaro/Scuro/Auto, layout Desktop/Mobile, modali e chat integrata nella CI di `.github/workflows/tauri-check.yml`.
 
-# 5. Roadmap Integrata AI Locale / Ollama Multipiattaforma (`v5.1+`, 100% gratuita)
+## 5. Roadmap Integrata AI Locale / Ollama Multipiattaforma (`v5.1+`, 100% gratuita)
 
 - [x] (Completato — Roadmap Ollama Livello 1) **Livello 1 — Desktop (Gestione guidata Ollama senza clonare i sorgenti):** mantenuti i soli script leggeri di installazione in `integrations/ollama/` (`install.ps1` Windows, `install.sh` Linux/macOS); rilevamento da `atlas-core` binario/`localhost:11434`, consiglio modello in base a `ram_total_gb` rilevata da `SistemaService` e avvio/download guidato (`/api/pull`) dalla UI (`Widget → Sistema → Chiavi`).
 - [x] (Completato — Roadmap Ollama Livello 2) **Livello 2 — Mobile / Tablet / TV in LAN (Host Ollama su PC via Web Bridge / ATLAS Mesh):** esposto Ollama Desktop ai peer Mobile/TV sulla stessa Wi-Fi tramite route autenticate con PIN in `web_bridge.rs` (`/api/local-ai/status`, `/api/local-ai/chat`, `/api/local-ai/chat/stream`, `/api/local-ai/embeddings`) abbinate al pairing **ATLAS Mesh** (`mesh_plugins.rs` + `X-Atlas-Mesh-Pin`), evitando di aprire la porta `:11434` priva di autenticazione in rete locale.
 - [x] (Completato — Roadmap Ollama Livello 3) **Livello 3 — Mobile 100% On-Device Offline (fuori casa senza PC né Internet):** fallback su Small Language Models (`1B–1.5B`) tramite bridge nativi OS (`AtlasAndroid.getOnDeviceLlmStatus`/`generateOnDeviceLlm` per Gemini Nano/AICore/MediaPipe su Android e hook `AtlasIos` CoreML/Foundation Models su iOS), feature flag opzionale `embedded-slm` in `atlas-core` con catalogo/download `Q4_K_M` on-demand solo su RAM ≥ 6 GB (`~5.5 GiB`) e fallback deterministico offline su appunti/RAG FTS5/telemetria (ordine: `Cloud → Localhost → Nodo Ollama Mesh/LAN → SLM On-Device → Offline deterministico`).
 
-# 6. Nuova Roadmap Evolutiva `v5.2+` e Rifiniture (100% gratuita)
+## 6. Nuova Roadmap Evolutiva `v5.2+` e Rifiniture (100% gratuita)
 
-## Fase 20 (`v5.2.0`) — Pulizia Repository, Zero-Warning Rust & Parità Vega OS / FFI
+### Fase 20 (`v5.2.0`) — Pulizia Repository, Zero-Warning Rust & Parità Vega OS / FFI
+
 - [x] (Completato — Fase 20) Rimozione file obsoleti/transitori (`samples/`, `debug.log`), regole CSS orfane (`static/style.css`) e commenti legacy; aggiornamento `README.md`.
 - [x] (Completato — Fase 20) Azzeramento warning `cargo clippy` (`atlas-core`, `atlas-tauri`, `atlas-ffi`) e warning cross-compilazione Android (`device_control.rs`, `system.rs`), integrando `cargo clippy` in `.github/workflows/tauri-check.yml`.
 - [x] (Completato — Fase 20) Estensione `atlas-ffi` (`include/atlas_ffi.h`, `src/lib.rs`), `AtlasVegaTurboModule` (`integrations/vega-os/`) e `VegaTransport` per supportare AI Locale/Ollama Mesh LAN, `probe_local_ai`, `get_local_ai_guide`, chat JSON unificata, suggest città, pairing Mesh e stato proattivo anche su Amazon Vega OS.
 
-## Fase 21 (`v5.3.0`) — Motore SLM On-Device Reale & Auto-Discovery Mesh LAN
+### Fase 21 (`v5.3.0`) — Motore SLM On-Device Reale & Auto-Discovery Mesh LAN
+
 - [x] (Completato — Fase 21) Auto-discovery `mDNS` in Wi-Fi dei nodi **ATLAS Mesh + Ollama LAN** riutilizzando `smarthome_realtime.rs` senza inserire manualmente l'IP locale.
 - [x] (Completato — Fase 21) Runtime SLM On-Device reale dietro feature `embedded-slm` (runner `Q4_K_M` Desktop) e bridge nativo Swift (`AtlasIos` CoreML / Foundation Models) + runtime Android ML Kit GenAI / MediaPipe.
 - [x] (Completato — Fase 21) Badge diagnostico in chat/HUD che mostra lo stadio AI effettivo usato (`Cloud`, `Localhost`, `Ollama Mesh`, `SLM On-Device`, `Offline deterministico`).
 
-## Fase 22 (`v5.4.0`) — Rifiniture UX Quotidiane & Copertura E2E Completa
+### Fase 22 (`v5.4.0`) — Rifiniture UX Quotidiane & Copertura E2E Completa
+
 - [x] (Completato — Fase 22) Pillola Meteo HUD con stato cached/offline chiaro e condivisione automatica meteo verso `ProactiveService` al boot (evitando doppie richieste di rete).
 - [x] (Completato — Fase 22) Estensione suite **Playwright E2E** (`Meteo`, `Voci`, `Notifiche`, `Studio`, `Backup`) e test di integrazione HTTP reali contro `web_bridge.rs` avviato in CI.

@@ -5,6 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -12,9 +13,10 @@ import react from "@vitejs/plugin-react";
 // 1. Plugin Asset Statici & Guard Proxy Tauri Dev
 // ============================================================================
 
-const STATIC_ROOT = path.resolve(__dirname, "../static");
-const TAURI_ICO_PATH = path.resolve(__dirname, "../src-tauri/icons/icon.ico");
-const DIST_ROOT = path.resolve(__dirname, "dist");
+const FRONTEND_DIR = path.dirname(fileURLToPath(import.meta.url));
+const STATIC_ROOT = path.resolve(FRONTEND_DIR, "../static");
+const TAURI_ICO_PATH = path.resolve(FRONTEND_DIR, "../src-tauri/icons/icon.ico");
+const DIST_ROOT = path.resolve(FRONTEND_DIR, "dist");
 
 const MIME_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",

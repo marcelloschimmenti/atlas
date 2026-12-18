@@ -1,12 +1,10 @@
-<div align="center">
-  <img src="static/icon.svg" alt="ATLAS Logo" width="96" height="96" />
-  <h1>ATLAS — Assistente Personale Olografico Multipiattaforma</h1>
-  <p>
-    Assistente AI personale stile HUD costruito con <strong>Tauri 2 (Rust)</strong> e
-    <strong>React 19 + TypeScript + Vite</strong>.<br />
-    100% gratuito · Privacy-first locale · Unico backend condiviso senza limiti CORS
-  </p>
-</div>
+# ATLAS — Assistente Personale Olografico Multipiattaforma
+
+![ATLAS Logo](static/icon.svg)
+
+Assistente AI personale stile HUD costruito con **Tauri 2 (Rust)** e **React 19 + TypeScript + Vite**.
+
+100% gratuito · Privacy-first locale · Unico backend condiviso senza limiti CORS
 
 ---
 
@@ -73,6 +71,7 @@ atlas/
 ## Avvio rapido per sviluppatori
 
 ### Prerequisiti
+
 - **Node.js 22+** (`npm`)
 - **Rust** (`rustup`, toolchain stabile + build tools C++ di sistema; per Android/iOS servono rispettivamente Android SDK/NDK o Xcode)
 
@@ -100,11 +99,13 @@ npm run test:e2e
 ```
 
 ### Configurazione chiavi API e segreti
+
 ATLAS non usa file `.env` per i dati utente: avvia l'app e apri **Widget → Sistema → Chiavi** per inserire la chiave gratuita **Google Gemini** (e le chiavi opzionali Groq, OpenAI, Anthropic). Tutti i segreti e i token OAuth vengono cifrati localmente nel **Vault AES-256-GCM** (`vault.enc`).
 
 ---
 
 ## Privacy, costi e documentazione tecnica
+
 - **100% gratuito:** usa esclusivamente SDK, librerie open-source, Open-Meteo, DuckDuckGo/Wikipedia e piani gratuiti dei provider collegati dall'utente.
 - **Privacy locale:** chat, appunti, abitudini, notifiche e segreti restano sul dispositivo (`atlas.db` e `vault.enc`); la sincronizzazione cloud avviene solo su richiesta dell'utente con cifratura End-to-End protetta da passphrase.
 - Per la storia completa delle versioni, i dettagli sui moduli Rust e le istruzioni CI/CD consulta [`STATO.md`](STATO.md) e [`AGENTS.md`](AGENTS.md).

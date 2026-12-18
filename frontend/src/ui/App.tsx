@@ -247,7 +247,13 @@ function applyAppearanceToDom(cfg: AppearanceConfig, sun?: SunSchedule | null): 
   const bgHex =
     window.getComputedStyle(document.body).getPropertyValue("--bg-dark").trim() ||
     (isLight ? "#eef4fb" : "#04090f");
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", bgHex);
+  let metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (!metaTheme) {
+    metaTheme = document.createElement("meta");
+    metaTheme.setAttribute("name", "theme-color");
+    document.head.appendChild(metaTheme);
+  }
+  metaTheme.setAttribute("content", bgHex);
   const androidBridge = (window as unknown as {
     AtlasAndroid?: { setSystemBarsTheme?: (light: boolean, bg: string) => void };
   }).AtlasAndroid;

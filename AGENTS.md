@@ -3,6 +3,7 @@
 Questo file definisce le linee guida permanenti che ogni agente e collaboratore deve rispettare su questo repository.
 
 ## 1. Commenti e Documentazione (Standard Obbligatorio)
+
 - **Lingua:** tutti i commenti nel codice e nelle intestazioni devono essere scritti in **italiano**, chiari e sintetici.
 - **Intestazione di modulo:** ogni file sorgente, script o configurazione deve aprirsi con un breve commento che descriva il ruolo del file e i componenti principali gestiti.
 - **Separatori di sezione uniformi:** organizzare i file lunghi in sezioni logiche numerate usando la sintassi nativa del linguaggio:
@@ -16,7 +17,9 @@ Questo file definisce le linee guida permanenti che ogni agente e collaboratore 
 - **Qualità dei commenti:** spiegare *perché* e *cosa fa un blocco/funzione*, evitando commenti banali riga per riga su istruzioni autoevidenti.
 
 ## 2. Ordine Strutturale dei File
+
 Mantenere sempre questa sequenza logica dall'alto verso il basso:
+
 1. Intestazione del file e importazioni.
 2. Costanti di configurazione e variabili d'ambiente.
 3. Tipi, interfacce o riferimenti DOM.
@@ -26,6 +29,7 @@ Mantenere sempre questa sequenza logica dall'alto verso il basso:
 7. Bootstrap / avvio applicazione.
 
 ## 3. Vincoli Specifici del Progetto ATLAS
+
 - **100% gratuito:** utilizzare esclusivamente API, SDK e strumenti senza costi.
 - **Build multipiattaforma:** non generare pacchetti locali in `dists/` dopo le modifiche al codice; le distribuzioni ufficiali vengono compilate su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
 - **Line ending:** mantenere `LF` (`\n`) su tutti gli script `.sh` / `.mjs` e `CRLF` su eventuali script Windows (`.bat`, `.ps1`).
