@@ -23,6 +23,13 @@ const NOMINATIM_BASE: &str = "https://nominatim.openstreetmap.org";
 const BIGDATACLOUD_BASE: &str = "https://api.bigdatacloud.net";
 const WTTR_BASE: &str = "https://wttr.in";
 const ATLAS_WEATHER_UA: &str = "ATLAS-Assistant/5.0 (weather-module)";
+const META_WEATHER_CACHE_KEY: &str = "atlas_weather_cache_v1";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WeatherCacheSnapshot {
+    saved_at_epoch: i64,
+    weather: WeatherData,
+}
 
 pub struct MeteoService {
     client: reqwest::Client,
@@ -234,6 +241,8 @@ fn parse_open_meteo_forecast_json(
         sunset,
         forecast,
         ok: true,
+        cached: false,
+        cached_at: None,
     })
 }
 
@@ -330,6 +339,8 @@ fn parse_wttr_json(data: &Value, nome_citta: String, is_gps: bool) -> Result<Wea
         sunset,
         forecast,
         ok: true,
+        cached: false,
+        cached_at: None,
     })
 }
 
@@ -684,6 +695,43 @@ impl MeteoService {
         parse_wttr_json(&data, nome_citta, is_gps)
     }
 
+    /** Salva in SQLite `kv_meta` l'ultimo snapshot meteo valido per uso offline/proattivo. */
+    fn persist_weather_cache(&self, store: &MemoriaStore, weather: &WeatherData) {
+        if !weather.ok {
+            return;
+        }
+        let snap = WeatherCacheSnapshot {
+            saved_at_epoch: chrono::Utc::now().timestamp(),
+            weather: WeatherData {
+                cached: false,
+                cached_at: None,
+                ..weather.clone()
+            },
+        };
+        if let Ok(raw) = serde_json::to_string(&snap) {
+            let _ = store.set_meta_value(META_WEATHER_CACHE_KEY, &raw);
+        }
+    }
+
+    /** Restituisce l'ultimo meteo salvato in SQLite se più recente di `max_age_secs` marcandolo `cached = true`. */
+    pub fn cached_weather_if_fresh(
+        &self,
+        store: &MemoriaStore,
+        max_age_secs: i64,
+    ) -> Option<WeatherData> {
+        let raw = store.get_meta_value(META_WEATHER_CACHE_KEY)?;
+        let snap = serde_json::from_str::<WeatherCacheSnapshot>(&raw).ok()?;
+        let age = chrono::Utc::now().timestamp() - snap.saved_at_epoch;
+        if age > max_age_secs {
+            return None;
+        }
+        let mut out = snap.weather;
+        out.cached = true;
+        out.cached_at = chrono::DateTime::from_timestamp(snap.saved_at_epoch, 0)
+            .map(|dt| dt.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string());
+        Some(out)
+    }
+
     /** Recupera il meteo corrente e le previsioni 3 giorni usando query string (`lat`, `lon`, `citta`, `nome`). */
     pub async fn ottieni_meteo(
         &self,
@@ -818,6 +866,7 @@ impl MeteoService {
                                 *self.ultima_posizione_gps.lock().await =
                                     Some((lat, lon, resolved_name));
                             }
+                            self.persist_weather_cache(store, &weather);
                             return weather;
                         }
                         Err(e) => {
@@ -840,6 +889,7 @@ impl MeteoService {
                     if has_coords && !resolved_name.is_empty() {
                         *self.ultima_posizione_gps.lock().await = Some((lat, lon, resolved_name));
                     }
+                    self.persist_weather_cache(store, &weather);
                     return weather;
                 }
                 Err(wttr_err) => {
@@ -856,7 +906,10 @@ impl MeteoService {
                 .fetch_wttr_weather(&city_slug, fallback_label.clone(), false)
                 .await
             {
-                Ok(weather) => return weather,
+                Ok(weather) => {
+                    self.persist_weather_cache(store, &weather);
+                    return weather;
+                }
                 Err(wttr_err) => {
                     last_error_detail = Some(match last_error_detail {
                         Some(prev) => format!("{prev} · wttr.in: {wttr_err}"),
@@ -880,6 +933,16 @@ impl MeteoService {
             &format!("Dati meteo non disponibili per {fallback_label}{detail}"),
         );
 
+        if let Some(mut cached) = self.cached_weather_if_fresh(store, 72 * 3600) {
+            let generic_lookup = citta_arg.is_none() && nome_arg.is_none();
+            let same_city = cached.citta.eq_ignore_ascii_case(fallback_label.trim());
+            if generic_lookup || same_city {
+                cached.ok = false;
+                cached.cached = true;
+                return cached;
+            }
+        }
+
         WeatherData {
             citta: fallback_label,
             temp_c: ValoreMetrico::Testo("--".to_string()),
@@ -894,6 +957,8 @@ impl MeteoService {
             sunset: None,
             forecast: Vec::new(),
             ok: false,
+            cached: false,
+            cached_at: None,
         }
     }
 }
@@ -1038,6 +1103,11 @@ mod tests {
         assert_eq!(res.sunrise.as_deref(), Some("07:17"));
         assert_eq!(res.sunset.as_deref(), Some("16:48"));
         assert_eq!(res.forecast.len(), 1);
+        assert!(!res.cached);
+
+        let cached = svc.cached_weather_if_fresh(&store, 60).expect("cache salvata");
+        assert!(cached.cached);
+        assert_eq!(cached.citta, "Palermo");
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&dir);

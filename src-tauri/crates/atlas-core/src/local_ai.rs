@@ -572,7 +572,7 @@ pub async fn discover_lan_mesh_candidates(
                     if let Ok(val) = resp.json::<Value>().await {
                         if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
                             let host = val
-                                .get("service")
+                                .get("app")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("ATLAS Peer");
                             let cand = MeshLanDiscoveryCandidate {

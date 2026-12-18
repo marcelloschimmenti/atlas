@@ -92,5 +92,5 @@
 - [x] (Completato — Fase 21) Badge diagnostico in chat/HUD che mostra lo stadio AI effettivo usato (`Cloud`, `Localhost`, `Ollama Mesh`, `SLM On-Device`, `Offline deterministico`).
 
 ## Fase 22 (`v5.4.0`) — Rifiniture UX Quotidiane & Copertura E2E Completa
-- [ ] Pillola Meteo HUD con stato cached/offline chiaro e condivisione automatica meteo verso `ProactiveService` al boot (evitando doppie richieste di rete).
-- [ ] Estensione suite **Playwright E2E** (`Meteo`, `Voci`, `Notifiche`, `Studio`, `Backup`) e test di integrazione HTTP reali contro `web_bridge.rs` avviato in CI.
+- [x] (Completato — Fase 22) Pillola Meteo HUD con stato cached/offline chiaro e condivisione automatica meteo verso `ProactiveService` al boot (evitando doppie richieste di rete).
+- [x] (Completato — Fase 22) Estensione suite **Playwright E2E** (`Meteo`, `Voci`, `Notifiche`, `Studio`, `Backup`) e test di integrazione HTTP reali contro `web_bridge.rs` avviato in CI.

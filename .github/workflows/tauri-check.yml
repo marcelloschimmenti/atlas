@@ -68,6 +68,7 @@ jobs:
       - run: npm --prefix frontend ci --no-audit --no-fund
       - run: npm run build:ui:tauri
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo check --manifest-path src-tauri/Cargo.toml -p atlas-core --features embedded-slm
       - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture
 
   # === 3. Suite Test End-to-End UI (Playwright Desktop + Mobile) ===

@@ -68,7 +68,7 @@ struct BridgeRuntime {
 
 struct BridgeHttpState {
     core: Arc<AtlasCore>,
-    app: AppHandle,
+    app: Option<AppHandle>,
     manager: Arc<WebBridgeManager>,
 }
 
@@ -464,7 +464,7 @@ impl WebBridgeManager {
 
         let state = Arc::new(BridgeHttpState {
             core: self.core.clone(),
-            app,
+            app: Some(app),
             manager: self.clone(),
         });
         let router = build_router(state);
@@ -818,14 +818,20 @@ async fn handle_local_ai_embeddings(
 }
 
 async fn handle_index_asset(State(state): State<Arc<BridgeHttpState>>) -> Response {
-    serve_embedded_asset(&state.app, "index.html")
+    match state.app.as_ref() {
+        Some(app) => serve_embedded_asset(app, "index.html"),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn handle_static_asset(
     State(state): State<Arc<BridgeHttpState>>,
     Path(path): Path<String>,
 ) -> Response {
-    serve_embedded_asset(&state.app, &path)
+    match state.app.as_ref() {
+        Some(app) => serve_embedded_asset(app, &path),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /** Normalizza il Content-Type per icone, manifest e asset statici serviti dal bridge. */
@@ -1860,5 +1866,99 @@ mod tests {
         assert_eq!(resolve_asset_mime("manifest.json", "application/octet-stream"), "application/manifest+json; charset=utf-8");
         assert_eq!(resolve_asset_mime("sw.js", "text/plain"), "application/javascript; charset=utf-8");
         assert_eq!(resolve_asset_mime("assets/font.woff2", "font/woff2"), "font/woff2");
+    }
+
+    async fn send_raw_http_request(addr: SocketAddr, req_raw: &str) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connessione TCP web_bridge");
+        stream
+            .write_all(req_raw.as_bytes())
+            .await
+            .expect("scrittura HTTP request");
+        stream.flush().await.ok();
+
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.expect("lettura HTTP response");
+        let full = String::from_utf8_lossy(&buf).into_owned();
+        let (head, body) = full.split_once("\r\n\r\n").unwrap_or((full.as_str(), ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status, body.to_string())
+    }
+
+    #[tokio::test]
+    async fn test_integrazione_http_reale_web_bridge() {
+        let dir = std::env::temp_dir().join(format!("atlas_web_bridge_http_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let core = Arc::new(AtlasCore::new(&dir));
+        let manager = Arc::new(WebBridgeManager::new(core.clone()));
+        let state = Arc::new(BridgeHttpState {
+            core: core.clone(),
+            app: None,
+            manager,
+        });
+        let router = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind porta HTTP libera");
+        let addr = listener.local_addr().expect("local_addr");
+        let (tx, rx) = oneshot::channel::<()>();
+
+        let srv = tokio::spawn(async move {
+            let svc = router.into_make_service_with_connect_info::<SocketAddr>();
+            let _ = axum::serve(listener, svc)
+                .with_graceful_shutdown(async move {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+
+        // 1. Verifica GET /api/health
+        let req_health = format!(
+            "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        );
+        let (st_health, body_health) = send_raw_http_request(addr, &req_health).await;
+        assert_eq!(st_health, 200);
+        let v_health: Value = serde_json::from_str(&body_health).expect("JSON health");
+        assert_eq!(v_health["app"], "ATLAS");
+        assert_eq!(v_health["is_loopback"], true);
+
+        // 2. Verifica POST /api/rpc/get_stats e discover_mesh_lan_candidates
+        let rpc_body = "{}";
+        let req_rpc = format!(
+            "POST /api/rpc/get_stats HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            rpc_body.len(),
+            rpc_body
+        );
+        let (st_rpc, body_rpc) = send_raw_http_request(addr, &req_rpc).await;
+        assert_eq!(st_rpc, 200);
+        let v_rpc: Value = serde_json::from_str(&body_rpc).expect("JSON stats RPC");
+        assert!(v_rpc["cpu"].as_f64().is_some());
+
+        // 3. Verifica auth PIN ATLAS Mesh su GET /api/local-ai/status (401 con proxy non-loopback senza PIN, 200 con PIN valido)
+        let req_unauth = format!(
+            "GET /api/local-ai/status HTTP/1.1\r\nHost: {addr}\r\nX-Forwarded-For: 192.168.1.99\r\nConnection: close\r\n\r\n"
+        );
+        let (st_unauth, _) = send_raw_http_request(addr, &req_unauth).await;
+        assert_eq!(st_unauth, 401);
+
+        let mesh_pin = core.get_mesh_info("http://127.0.0.1").pairing_pin;
+        let req_mesh = format!(
+            "GET /api/local-ai/status HTTP/1.1\r\nHost: {addr}\r\nX-Forwarded-For: 192.168.1.99\r\nX-Atlas-Mesh-Pin: {mesh_pin}\r\nConnection: close\r\n\r\n"
+        );
+        let (st_mesh, body_mesh) = send_raw_http_request(addr, &req_mesh).await;
+        assert_eq!(st_mesh, 200);
+        let v_mesh: Value = serde_json::from_str(&body_mesh).expect("JSON local-ai status");
+        assert!(v_mesh["endpoint"].as_str().is_some());
+
+        let _ = tx.send(());
+        let _ = srv.await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

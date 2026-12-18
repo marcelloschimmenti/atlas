@@ -1117,13 +1117,16 @@ impl ProactiveService {
             };
         }
 
-        // 1. Meteo locale (riusa il contesto già presente in UI se valido)
+        // 1. Meteo locale (riusa contesto UI valido o cache SQLite < 20 min evitando doppie richieste di rete)
         let resolved_weather = match weather_context {
-            Some(w) if w.ok => Some(w),
-            _ => {
-                let w = meteo.ottieni_meteo(store, notifiche, "").await;
-                if w.ok { Some(w) } else { None }
-            }
+            Some(w) if w.ok || w.cached => Some(w),
+            _ => match meteo.cached_weather_if_fresh(store, 1200) {
+                Some(cached) => Some(cached),
+                None => {
+                    let w = meteo.ottieni_meteo(store, notifiche, "").await;
+                    if w.ok || w.cached { Some(w) } else { None }
+                }
+            },
         };
 
         // 2. Workspace (solo se Google o Microsoft risultano effettivamente collegati)
@@ -1208,6 +1211,8 @@ mod tests {
                 wind_kmph: ValoreMetrico::Intero(20),
             }],
             ok: true,
+            cached: false,
+            cached_at: None,
         }
     }
 

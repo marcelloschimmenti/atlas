@@ -2845,6 +2845,8 @@ mod tests {
             sunset: None,
             forecast: Vec::new(),
             ok: true,
+            cached: false,
+            cached_at: None,
         };
         let device = DeviceProfile {
             device_kind: "desktop".to_string(),

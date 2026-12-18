@@ -722,7 +722,9 @@ export function App() {
           setWeatherError(null);
           return w;
         }
-        const errMsg = `Impossibile recuperare il meteo per ${w.citta || "la località selezionata"}.`;
+        const errMsg = w.cached
+          ? `Modalità offline: mostrato ultimo meteo in cache${w.cached_at ? ` (${w.cached_at})` : ""}.`
+          : `Impossibile recuperare il meteo per ${w.citta || "la località selezionata"}.`;
         setWeatherError(errMsg);
         if (!(options?.preserveValidOnError && weatherRef.current?.ok)) {
           weatherGpsRef.current = Boolean(w.gps);
@@ -1103,6 +1105,7 @@ export function App() {
       }
       if (!active) return;
 
+      let bootWeatherPromise: Promise<void> = Promise.resolve();
       if (imp) {
         if (imp.resolved) {
           (window as unknown as { NOME_UTENTE?: string }).NOME_UTENTE = imp.resolved.nome_utente || "";
@@ -1120,7 +1123,7 @@ export function App() {
           appCfg,
           weatherRef.current ? { sunrise: weatherRef.current.sunrise, sunset: weatherRef.current.sunset } : null,
         );
-        loadWeatherFromSettings(imp.meteo || null);
+        bootWeatherPromise = loadWeatherFromSettings(imp.meteo || null);
 
         const hasKey = Boolean(imp.resolved?.has_api_key) || Boolean(imp.resolved?.ai_online);
         setAiControlsEnabled(hasKey);
@@ -1139,7 +1142,7 @@ export function App() {
         }
       } else {
         setAiControlsEnabled(false);
-        await fetchWeather();
+        bootWeatherPromise = fetchWeather().then(() => undefined);
         await loadAiModels(DEFAULT_AI_UID, null, true);
         updateOnlineIndicator(false);
       }
@@ -1164,9 +1167,13 @@ export function App() {
       lastAutoCheckTsRef.current = Date.now();
       if (active) {
         void triggerAutoSync("startup");
-        window.setTimeout(() => {
+        // Handoff automatico del meteo di avvio verso ProactiveService evitando doppie chiamate di rete
+        void Promise.race([
+          bootWeatherPromise.catch(() => undefined),
+          new Promise<void>((r) => window.setTimeout(r, 2500)),
+        ]).then(() => {
           if (active) void refreshProactive(false);
-        }, 4000);
+        });
       }
     };
 

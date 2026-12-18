@@ -8318,3 +8318,39 @@ body.mode-light .msg-ai-stage-badge.stage-offline {
   gap: 6px;
   margin-top: 6px;
 }
+
+/* Pillola Meteo cached/offline in HUD (Fase 22) */
+.hud-weather-pill.is-cached {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.hud-weather-pill.is-offline {
+  border-color: rgba(148, 163, 184, 0.35);
+  opacity: 0.88;
+}
+
+.weather-mini-tag {
+  font-size: 0.64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+  letter-spacing: 0.03em;
+}
+
+.weather-mini-tag.is-off {
+  background: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
+
+body.mode-light .weather-mini-tag {
+  background: rgba(217, 119, 6, 0.14);
+  color: #92400e;
+}
+
+body.mode-light .weather-mini-tag.is-off {
+  background: rgba(100, 116, 139, 0.14);
+  color: #475569;
+}

@@ -1099,27 +1099,44 @@ export const HudControls = memo(function HudControls({
       )}
 
       {/* Indicatore Meteo in alto a destra, sotto i controlli finestra */}
-      <button
-        type="button"
-        className="weather-mini hud-weather-pill"
-        id="weather-mini"
-        title={
-          weather && weather.citta
+      {(() => {
+        const hasWeatherCity = Boolean(weather && weather.citta);
+        const isWeatherCached = Boolean(weather && !weather.ok && weather.cached);
+        const isWeatherOffline = Boolean(!weather || (!weather.ok && !weather.cached));
+        const weatherStateClass = isWeatherCached
+          ? " is-cached"
+          : isWeatherOffline
+            ? " is-offline"
+            : "";
+        const weatherTitle = isWeatherCached && weather
+          ? `${weather.citta}: ${weather.temp_c}°C (dati in cache${weather.cached_at ? ` · ${weather.cached_at}` : ""} — offline)`
+          : weather && weather.ok && weather.citta
             ? `${weather.citta}: ${weather.temp_c}°C — apri dettagli meteo e previsioni`
-            : "Apri dettagli meteo e previsioni"
-        }
-        onClick={onOpenWeather}
-      >
-        <span className="weather-mini-ico" aria-hidden="true">
-          {weather && weather.citta ? miniEmoji : "🌡️"}
-        </span>
-        <span className="weather-mini-temp">
-          {weather && weather.citta ? `${weather.temp_c}°C` : "--°C"}
-        </span>
-        {weather && weather.citta && (
-          <span className="weather-mini-city">{weather.citta}</span>
-        )}
-      </button>
+            : "Meteo offline o non disponibile — clicca per dettagli o aggiorna";
+        return (
+          <button
+            type="button"
+            className={`weather-mini hud-weather-pill${weatherStateClass}`}
+            id="weather-mini"
+            title={weatherTitle}
+            onClick={onOpenWeather}
+          >
+            <span className="weather-mini-ico" aria-hidden="true">
+              {hasWeatherCity ? miniEmoji : "🌡️"}
+            </span>
+            <span className="weather-mini-temp">
+              {hasWeatherCity && weather ? `${weather.temp_c}°C` : "--°C"}
+            </span>
+            {hasWeatherCity && weather && (
+              <span className="weather-mini-city">{weather.citta}</span>
+            )}
+            {isWeatherCached && <span className="weather-mini-tag">Cache</span>}
+            {isWeatherOffline && !hasWeatherCity && (
+              <span className="weather-mini-tag is-off">Offline</span>
+            )}
+          </button>
+        );
+      })()}
     </>
   );
 });

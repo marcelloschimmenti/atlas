@@ -125,5 +125,54 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(page.locator("#system-modal")).toContainText("ATLAS MESH");
     await expect(page.locator("#btn-scan-mesh-mdns")).toBeVisible();
     await expect(page.locator("#system-modal")).toContainText("PLUGIN UTENTE ESTERNI JSON");
+    await page.locator("#system-modal button[aria-label='Chiudi']").click();
+  });
+
+  test("flussi quotidiani: Meteo HUD, Notifiche, Voci, Studio e Backup", async ({ page }) => {
+    await page.goto("/");
+
+    const settingsModal = page.locator("#settings-modal");
+    await expect(settingsModal).toBeVisible({ timeout: 10_000 });
+    await page.locator(".local-ai-toggle input[type='checkbox']").check();
+    await page.click("#btn-save-settings");
+    await expect(settingsModal).toHaveCount(0);
+
+    // 1. Pillola Meteo HUD -> modale Meteo con ricerca citta' e refresh
+    const weatherMini = page.locator("#weather-mini");
+    await expect(weatherMini).toBeVisible();
+    await weatherMini.click();
+    await expect(page.locator("#weather-modal")).toBeVisible();
+    await page.click("#btn-toggle-weather-search");
+    await expect(page.locator("#weather-city-input")).toBeVisible();
+    await page.click("#btn-weather-refresh");
+    await page.locator("#weather-modal button[aria-label='Chiudi']").click();
+
+    // 2. Centro Notifiche
+    await page.click("#btn-notifications");
+    await expect(page.locator("#notif-dropdown")).toBeVisible();
+    await page.click("#btn-notifications");
+
+    // 3. Modale Voci TTS (Sistema -> Voci)
+    await page.click("#btn-widgets-menu");
+    await page.click("#btn-system-submenu");
+    await page.click("#btn-open-voices");
+    await expect(page.locator("#voice-modal")).toBeVisible();
+    await expect(page.locator("#voice-list")).toContainText("Attiva");
+    await page.locator("#voice-modal button[aria-label='Chiudi']").click();
+
+    // 4. Modale Studio (Widget -> Studio)
+    await page.click("#btn-widgets-menu");
+    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Studio" }).click();
+    await expect(page.locator("#studio-modal")).toBeVisible();
+    await expect(page.locator("#studio-modal")).toContainText(/Visione/i);
+    await page.locator("#studio-modal button[aria-label='Chiudi']").click();
+
+    // 5. Modale Backup (Sistema -> Backup)
+    await page.click("#btn-widgets-menu");
+    await page.click("#btn-system-submenu");
+    await page.click("#btn-open-storage");
+    await expect(page.locator("#storage-modal")).toBeVisible();
+    await expect(page.locator("#storage-modal")).toContainText("ARCHIVIO & SICUREZZA LOCALE");
+    await page.locator("#storage-modal button[aria-label='Chiudi']").click();
   });
 });

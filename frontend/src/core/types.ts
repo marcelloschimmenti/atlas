@@ -137,6 +137,8 @@ export interface WeatherData {
   sunset?: string;
   forecast: WeatherForecastDay[];
   ok: boolean;
+  cached?: boolean;
+  cached_at?: string;
 }
 
 export interface WeatherSuggestion {
