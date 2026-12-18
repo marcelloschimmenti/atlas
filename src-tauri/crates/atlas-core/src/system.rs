@@ -6,7 +6,9 @@
 
 use crate::types::{DeviceContextOverride, DeviceProfile, InstalledApp, LaunchAppResponse, SystemStats};
 use std::collections::HashSet;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::fs;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::process::Command;

@@ -11,13 +11,16 @@ use crate::types::{
     LocalFileEntry, LocalFileReadResult, LocalFileSearchResult, PendingAction, ScreenshotResult,
     WorkspaceActionResult,
 };
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use base64::Engine as _;
 use chrono::{DateTime, Local};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 use uuid::Uuid;
 

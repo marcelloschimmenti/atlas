@@ -479,7 +479,12 @@ impl ProductivityService {
             }
         }
 
-        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+        #[cfg(all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "android"),
+            not(target_os = "ios")
+        ))]
         {
             for (cmd, args) in [
                 ("wl-paste", vec!["-n"]),

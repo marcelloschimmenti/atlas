@@ -43,12 +43,13 @@ jobs:
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Verifica lint, build UI Tauri e dry-run Fire TV
+      - name: Verifica lint, build UI Tauri e dry-run Android / iOS
         run: |
           npm --prefix frontend ci --no-audit --no-fund
           npm run lint
           npm run build:ui:tauri
           node src-tauri/android-firetv/patch-android-manifest.mjs --check
+          node src-tauri/ios-assistant/patch-ios-project.mjs --check
 
       - name: Prepara bozza GitHub Release & libera quota artefatti
         id: release_prep
@@ -99,7 +100,7 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-ubuntu-latest"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Dipendenze Linux per check workspace
         run: |
@@ -136,7 +137,7 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-windows-latest"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -211,7 +212,7 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-ubuntu-latest"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Installa dipendenze Tauri & packaging Linux
         run: |
@@ -292,7 +293,7 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-macos-apple"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
@@ -481,7 +482,7 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-android"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Cache Gradle Android
         uses: actions/cache@v5
@@ -489,7 +490,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('src-tauri/Cargo.lock', 'frontend/package-lock.json') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('src-tauri/android-firetv/**', 'src-tauri/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
 
@@ -587,7 +588,7 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-vega"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Installa cross-compilatore ARM64
         run: |
@@ -648,7 +649,7 @@ jobs:
   release:
     name: Pubblica GitHub Release
     needs: [lint, test-rust, build-windows, build-linux, build-apple, build-android, build-vega-core]
-    if: always() && !cancelled() && needs.lint.result == 'success' && needs.test-rust.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: Verifica asset & pubblica GitHub Release

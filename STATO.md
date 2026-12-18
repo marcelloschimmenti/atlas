@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v5.4.3`)
+## 1. Architettura Attuale (`v5.4.4`)
 
 Il progetto adotta un'architettura multipiattaforma unificata basata interamente su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS su Desktop, Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser:
 
@@ -621,6 +621,11 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Fix Grafici UI (`static/style.css`):** aumentata l'altezza utile di `.font-sample` (`min-height: 62px`, `padding: 8px 6px`, `gap: 4px`) con layout `flex` su `.font-card` e spaziatura verticale coerente per evitare taglio/schiacciamento dei testi in `AppearanceModal`; corretto inoltre lo shorthand `background:` e la specificità `:is(...)` → `:where(...)` su `<select>` in `static/style.css` eliminando la ripetizione a piastrella della chevron SVG e ripristinando `padding-right: 30px/34px` in Light Mode (es. `.workspace-provider-select` e `.settings-field select`).
 - **Allineamento IDE, HTML5 & Markdown (`frontend/index.html`, `App.tsx`, `frontend/tsconfig.json`, `frontend/vite.config.ts`, `@types/node`, `cspell.json`, `*.md`):** rimossi slash self-closing HTML5, `maximum-scale`/`user-scalable` e `<meta name="theme-color">` statico (gestito dinamicamente in `App.tsx`), aggiunto `@types/node` + `forceConsistentCasingInFileNames` in `tsconfig.json` e azzerati tutti gli avvisi `markdownlint` (`MD022`, `MD025`, `MD031`, `MD032`, `MD033`, `MD038`, `MD041`) su tutti i file Markdown del repository.
 
+## 3.73 Patch `v5.4.4` — Fix Build iOS, Zero-Warning Apple & Ottimizzazione Pipeline CI/CD (18/12/2026)
+
+- **Fix Compilazione & Warning iOS (`productivity.rs`, `device_control.rs`, `system.rs`):** escluso `target_os = "ios"` dal blocco Unix desktop di `read_system_clipboard` (che causava errore `E0308` su `aarch64-apple-ios`) e applicato `#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]` agli import desktop in `device_control.rs` e `system.rs` azzerando i 5 warning emersi su iOS.
+- **Ottimizzazione CI/CD (`.github/workflows/tauri-check.yml`, `.github/workflows/release.yml`):** aggiunto il job `apple-check` su `macos-latest` (`clippy` desktop + `aarch64-apple-ios`) in `tauri-check.yml`; abilitato `save-if` sui tag `v*.*.*` per `Swatinem/rust-cache@v2` in `release.yml`, ottimizzata la chiave cache Gradle Android, aggiunto `patch-ios-project.mjs --check` in `lint` e rimosso `always()` da `Pubblica GitHub Release` affinché le release vengano pubblicate solo a esito positivo di tutte le piattaforme.
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -664,7 +669,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Supporto Browser & Web Companion (`axum` + `HttpTransport`):** è attivo il bridge HTTP/SSE locale in Rust (`src-tauri/src/web_bridge.rs`) sopra `atlas-core` abbinato a `HttpTransport` (`frontend/src/core/httpTransport.ts`) e al proxy `/api` su Vite dev (`localhost:5173`). Da `Sistema → Info` è possibile abilitare la modalità opt-in **Web Companion LAN** protetta da PIN/Token (`X-Atlas-Token` / schermata di sblocco in `main.tsx`). Fuori dai runtime nativi, se il bridge non è avviato, resta attivo il fallback automatico `BrowserPreviewTransport` in `localStorage`.
 - **File di tracciamento progetto:** gli avanzamenti tecnici, l'architettura e i changelog dettagliati sono tracciati in **`STATO.md`**, la panoramica pubblica e la guida rapida per sviluppatori in **`README.md`**, mentre **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.4.3`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.4.4`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Android Auto e iOS (`check:android`, `check:ios`), `cargo clippy --all-targets -- -D warnings`, check `--features embedded-slm`, tutti gli unit test Rust del workspace (`97` test totali: `89` in `atlas-core` + `3` in `atlas-ffi` + `5` in `atlas-tauri-lib` incluso test HTTP reale `web_bridge.rs`) su Linux/Windows e la suite **Playwright E2E** Desktop/Mobile Chromium.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) avvia il gate rapido `lint`, esegue in parallelo `test-rust` e i 5 job di compilazione (incluso `build-apple` unificato su `macos-latest` per macOS + iOS) e pubblica automaticamente nella GitHub Release:
