@@ -53,6 +53,7 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshLanDiscoveryCandidate,
   MeshPairingInfo,
   MeshPeerConfig,
   MeshPeerInput,
@@ -385,6 +386,7 @@ export interface AtlasTransport {
   // ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
   getMeshInfo(): Promise<MeshPairingInfo>;
   regenerateMeshPin(): Promise<MeshPairingInfo>;
+  discoverMeshLanCandidates(): Promise<MeshLanDiscoveryCandidate[]>;
   upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]>;
   deleteMeshPeer(id: string): Promise<MeshPeerConfig[]>;
   syncMeshPeer(peerId: string): Promise<MeshSyncResult>;

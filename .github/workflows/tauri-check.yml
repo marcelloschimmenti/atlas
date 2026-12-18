@@ -39,6 +39,7 @@ jobs:
       - run: npm run lint
       - run: npm run build:ui:tauri
       - run: node src-tauri/android-firetv/patch-android-manifest.mjs --check
+      - run: node src-tauri/ios-assistant/patch-ios-project.mjs --check
 
   # === 2. Verifica Compilazione Workspace Rust (atlas-tauri + atlas-core + atlas-ffi) ===
   tauri-check:

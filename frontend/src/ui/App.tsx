@@ -1517,6 +1517,8 @@ export function App() {
             const replyTime = nowTimeHHMM();
             const slmCandidatePrompt =
               evt.fallback_stage && evt.slm_prompt ? evt.slm_prompt : null;
+            const resolvedAiStage = evt.ai_stage;
+            const resolvedAiLabel = evt.ai_provider_label;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === streamId
@@ -1529,6 +1531,8 @@ export function App() {
                       agent_steps: finalSteps.length > 0 ? finalSteps : undefined,
                       pending_action: pending,
                       pending_action_status: pending ? "pending" : undefined,
+                      ai_stage: resolvedAiStage,
+                      ai_provider_label: resolvedAiLabel,
                     }
                   : m,
               ),
@@ -1537,11 +1541,17 @@ export function App() {
             if (slmCandidatePrompt) {
               void tryGenerateOnDeviceSlm(slmCandidatePrompt).then((slmRes) => {
                 if (!slmRes.ok || !slmRes.text) return;
+                const slmStageLabel = `SLM On-Device · ${slmRes.backend || "OS"}`;
                 const decorated = `${slmRes.text}\n\n_(Risposta offline on-device via ${slmRes.backend || "SLM"})_`;
                 setMessages((prev) =>
                   prev.map((m) =>
                     m.role === "model" && m.time === replyTime && m.text === fullReply
-                      ? { ...m, text: decorated }
+                      ? {
+                          ...m,
+                          text: decorated,
+                          ai_stage: "slm_on_device",
+                          ai_provider_label: slmStageLabel,
+                        }
                       : m,
                   ),
                 );

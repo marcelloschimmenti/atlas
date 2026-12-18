@@ -16,6 +16,7 @@ import type {
   KeyValidationState,
   LocalAiGuide,
   LocalAiProbeResult,
+  MeshLanDiscoveryCandidate,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconKey } from "../icons";
@@ -89,6 +90,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
   const [localOpBusy, setLocalOpBusy] = useState<string | null>(null);
   const [localOpFeedback, setLocalOpFeedback] = useState("");
   const [localOpError, setLocalOpError] = useState(false);
+  const [lanOllamaCandidates, setLanOllamaCandidates] = useState<MeshLanDiscoveryCandidate[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
   const [statusKind, setStatusKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [saving, setSaving] = useState(false);
@@ -340,7 +342,55 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
             >
               {probeBusy ? "Verifica..." : "Verifica Connessione"}
             </button>
+            <button
+              type="button"
+              className="small-btn key-toggle-btn"
+              disabled={probeBusy}
+              onClick={async () => {
+                setProbeBusy(true);
+                setLocalOpError(false);
+                try {
+                  const found = await getTransport().discoverMeshLanCandidates();
+                  const ollamaOnly = found.filter((c) => c.kind === "ollama_lan" || c.kind === "atlas_mesh");
+                  setLanOllamaCandidates(ollamaOnly);
+                  setLocalOpFeedback(
+                    ollamaOnly.length > 0
+                      ? `Individuati ${ollamaOnly.length} nodi AI in rete Wi-Fi.`
+                      : "Nessun nodo Ollama/Mesh rilevato via mDNS sulla Wi-Fi corrente.",
+                  );
+                } catch (err) {
+                  setLocalOpError(true);
+                  setLocalOpFeedback(err instanceof Error ? err.message : "Errore scansione Wi-Fi mDNS.");
+                } finally {
+                  setProbeBusy(false);
+                }
+              }}
+            >
+              Cerca Wi-Fi (mDNS)
+            </button>
           </div>
+          {lanOllamaCandidates.length > 0 && (
+            <div className="mesh-mdns-list">
+              {lanOllamaCandidates.map((cand) => (
+                <div key={`${cand.kind}-${cand.endpoint_url}`} className="device-app-row">
+                  <div className="device-app-info">
+                    <span className="device-app-name">{cand.name}</span>
+                    <span className="device-app-cat">{cand.endpoint_url}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="small-btn primary-mini"
+                    onClick={() => {
+                      setLocalEnabled(true);
+                      setLocalUrl(cand.endpoint_url);
+                    }}
+                  >
+                    Usa URL
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <small className={`settings-hint${localEnabled && !localUrlValid ? " err" : ""}`}>
             Compatibile con Ollama (`11434`) e LM Studio (`1234/v1`). Usato anche come fallback offline automatico.
           </small>

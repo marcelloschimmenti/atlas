@@ -2366,6 +2366,13 @@ fn regenerate_mesh_pin(state: State<'_, AppState>) -> atlas_core::types::MeshPai
 }
 
 #[tauri::command]
+async fn discover_mesh_lan_candidates(
+    state: State<'_, AppState>,
+) -> Result<Vec<atlas_core::types::MeshLanDiscoveryCandidate>, String> {
+    Ok(state.core.discover_mesh_lan_candidates().await)
+}
+
+#[tauri::command]
 fn upsert_mesh_peer(
     state: State<'_, AppState>,
     input: atlas_core::types::MeshPeerInput,
@@ -2651,6 +2658,7 @@ pub fn run() {
             sync_home_assistant_realtime,
             get_mesh_info,
             regenerate_mesh_pin,
+            discover_mesh_lan_candidates,
             upsert_mesh_peer,
             delete_mesh_peer,
             sync_mesh_peer,

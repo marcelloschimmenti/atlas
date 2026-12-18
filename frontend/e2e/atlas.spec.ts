@@ -86,6 +86,8 @@ test.describe("ATLAS HUD E2E", () => {
     await page.click("#btn-send-chat");
     await expect(page.locator("#chat-card")).toBeVisible();
     await expect(page.locator("#chat-messages")).toContainText("Verifica stato sistema e documenti");
+    await expect(page.locator(".msg-ai-stage-badge").first()).toBeVisible();
+    await expect(page.locator("#chat-ai-stage-pill")).toBeVisible();
 
     await page.click("#btn-minimize-chat");
     await expect(page.locator("#btn-restore-chat")).toBeVisible();
@@ -121,6 +123,7 @@ test.describe("ATLAS HUD E2E", () => {
     await page.click("#btn-open-info");
     await expect(page.locator("#system-modal")).toBeVisible();
     await expect(page.locator("#system-modal")).toContainText("ATLAS MESH");
+    await expect(page.locator("#btn-scan-mesh-mdns")).toBeVisible();
     await expect(page.locator("#system-modal")).toContainText("PLUGIN UTENTE ESTERNI JSON");
   });
 });

@@ -53,6 +53,7 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshLanDiscoveryCandidate,
   MeshPairingInfo,
   MeshPeerConfig,
   MeshPeerInput,
@@ -138,6 +139,7 @@ export interface AtlasVegaBridge {
   getLocalAiGuideJson?(): string | Promise<string>;
   getMeshInfoJson?(primaryUrl?: string): string | Promise<string>;
   regenerateMeshPinJson?(): string | Promise<string>;
+  discoverMeshLanJson?(): string | Promise<string>;
   upsertMeshPeerJson?(inputJson: string): string | Promise<string>;
   deleteMeshPeerJson?(peerId: string): string | Promise<string>;
   syncMeshPeerJson?(peerId: string): string | Promise<string>;
@@ -232,6 +234,8 @@ export class VegaTransport implements AtlasTransport {
         nome_utente?: string;
         fallback_stage?: string;
         slm_prompt?: string;
+        ai_stage?: string;
+        ai_provider_label?: string;
       }>(this.bridge.chatJson(message, weatherPayload));
 
       if ((res.fonti && res.fonti.length > 0) || (res.agent_steps && res.agent_steps.length > 0)) {
@@ -250,6 +254,8 @@ export class VegaTransport implements AtlasTransport {
         nome_utente: res.nome_utente,
         fallback_stage: res.fallback_stage,
         slm_prompt: res.slm_prompt,
+        ai_stage: res.ai_stage,
+        ai_provider_label: res.ai_provider_label,
       });
       return;
     }
@@ -1452,6 +1458,13 @@ export class VegaTransport implements AtlasTransport {
       return resolveBridgeJson<MeshPairingInfo>(this.bridge.regenerateMeshPinJson());
     }
     return this.getMeshInfo();
+  }
+
+  async discoverMeshLanCandidates(): Promise<MeshLanDiscoveryCandidate[]> {
+    if (this.bridge.discoverMeshLanJson) {
+      return resolveBridgeJson<MeshLanDiscoveryCandidate[]>(this.bridge.discoverMeshLanJson());
+    }
+    return [];
   }
 
   async upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]> {

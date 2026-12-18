@@ -6,7 +6,9 @@
 
 use crate::cloud_sync::CloudSyncService;
 use crate::device_control::{parse_pending_device_action, DeviceControlService};
-use crate::local_ai::{build_deterministic_offline_reply, discover_mesh_nodes};
+use crate::local_ai::{
+    build_deterministic_offline_reply, discover_mesh_nodes, try_generate_embedded_slm_for_chat,
+};
 use crate::mcp::McpService;
 use crate::mesh_plugins::MeshService;
 use crate::models::{discover_local_models, normalize_local_api_base, ModelliService};
@@ -235,8 +237,14 @@ fn stile_per_dispositivo(device_kind: &str) -> &'static str {
 
 const MAX_AGENT_ROUNDS: usize = 3;
 
+#[derive(Debug, Clone)]
+struct AiExecutionMeta {
+    stage: String,
+    provider_label: String,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn stream_event_done_with_fallback(
+fn stream_event_done_with_stage(
     risposta: String,
     fonti: Vec<FonteWeb>,
     azione: Option<String>,
@@ -245,6 +253,8 @@ fn stream_event_done_with_fallback(
     nome_utente: String,
     fallback_stage: Option<String>,
     slm_prompt: Option<String>,
+    ai_stage: Option<String>,
+    ai_provider_label: Option<String>,
 ) -> StreamEvent {
     StreamEvent {
         event_type: "done".to_string(),
@@ -262,9 +272,12 @@ fn stream_event_done_with_fallback(
         message: None,
         fallback_stage,
         slm_prompt,
+        ai_stage,
+        ai_provider_label,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stream_event_done(
     risposta: String,
     fonti: Vec<FonteWeb>,
@@ -272,8 +285,10 @@ fn stream_event_done(
     pending_action: Option<PendingAction>,
     agent_steps: Vec<AgentPlanStep>,
     nome_utente: String,
+    ai_stage: Option<String>,
+    ai_provider_label: Option<String>,
 ) -> StreamEvent {
-    stream_event_done_with_fallback(
+    stream_event_done_with_stage(
         risposta,
         fonti,
         azione,
@@ -282,6 +297,8 @@ fn stream_event_done(
         nome_utente,
         None,
         None,
+        ai_stage,
+        ai_provider_label,
     )
 }
 
@@ -298,6 +315,8 @@ fn stream_event_delta(text: String) -> StreamEvent {
         message: None,
         fallback_stage: None,
         slm_prompt: None,
+        ai_stage: None,
+        ai_provider_label: None,
     }
 }
 
@@ -318,6 +337,8 @@ fn stream_event_meta(fonti: Option<Vec<FonteWeb>>, agent_steps: Vec<AgentPlanSte
         message: None,
         fallback_stage: None,
         slm_prompt: None,
+        ai_stage: None,
+        ai_provider_label: None,
     }
 }
 
@@ -1646,7 +1667,7 @@ impl AiService {
         system_instruction: &str,
         turns: &[TurnoAi],
         mut on_chunk: impl FnMut(&str) + Send,
-    ) -> AtlasResult<()> {
+    ) -> AtlasResult<AiExecutionMeta> {
         let imp = store.impostazioni();
         let (provider, model) = modelli.modello_attivo(store, notifiche, None).await;
         let fast_mode = imp.ragionamento_rapido;
@@ -1703,6 +1724,7 @@ impl AiService {
 
         let mut ultimo_errore = "Nessun provider AI disponibile".to_string();
         for (prov, mod_id) in tentativi {
+            let mut mesh_node_name: Option<String> = None;
             let res = match prov.as_str() {
                 "gemini" if chiave_valida(&imp.gemini_api_key) => {
                     self.stream_gemini(
@@ -1768,9 +1790,9 @@ impl AiService {
                     let Some(pin) = m_svc.get_peer_pin(store, peer_id) else {
                         continue;
                     };
-                    let Some(node_url) = mesh_nodes
-                        .iter()
-                        .find(|n| n.peer_id == peer_id)
+                    let matched_node = mesh_nodes.iter().find(|n| n.peer_id == peer_id);
+                    mesh_node_name = matched_node.map(|n| n.peer_name.clone());
+                    let Some(node_url) = matched_node
                         .map(|n| n.endpoint_url.clone())
                         .or_else(|| {
                             m_svc
@@ -1799,7 +1821,30 @@ impl AiService {
             };
 
             match res {
-                Ok(true) => return Ok(()),
+                Ok(true) => {
+                    let (stage, provider_label) = match prov.as_str() {
+                        "local" => (
+                            "localhost".to_string(),
+                            format!("Localhost · {mod_id}"),
+                        ),
+                        "mesh_local" => {
+                            let peer_tag = mesh_node_name.unwrap_or_else(|| "LAN".to_string());
+                            let short_m = mod_id.split_once("::").map(|(_, m)| m).unwrap_or(&mod_id);
+                            (
+                                "ollama_mesh".to_string(),
+                                format!("Ollama Mesh ({peer_tag}) · {short_m}"),
+                            )
+                        }
+                        _ => (
+                            "cloud".to_string(),
+                            format!("{} · {mod_id}", crate::models::provider_label(&prov)),
+                        ),
+                    };
+                    return Ok(AiExecutionMeta {
+                        stage,
+                        provider_label,
+                    });
+                }
                 Ok(false) => {}
                 Err(e) => {
                     ultimo_errore = e.to_string();
@@ -2044,7 +2089,30 @@ impl AiService {
     ) {
         let has_mesh_peers = !mesh.list_peers(store).is_empty();
         if !store.has_any_ai_backend() && !has_mesh_peers {
-            emit(stream_event_done_with_fallback(
+            if let Some((slm_reply, slm_id)) =
+                try_generate_embedded_slm_for_chat(store, sistema, "Sei ATLAS, assistente personale sintetico in italiano.", messaggio_utente).await
+            {
+                let label = format!("SLM On-Device · {slm_id}");
+                store.registra_turno_chat_con_stadio(
+                    messaggio_utente,
+                    &slm_reply,
+                    Some("slm_on_device".to_string()),
+                    Some(label.clone()),
+                );
+                emit(stream_event_delta(slm_reply.clone()));
+                emit(stream_event_done(
+                    slm_reply,
+                    Vec::new(),
+                    None,
+                    None,
+                    Vec::new(),
+                    store.impostazioni().nome_utente.trim().to_string(),
+                    Some("slm_on_device".to_string()),
+                    Some(label),
+                ));
+                return;
+            }
+            emit(stream_event_done_with_stage(
                 "Non risulta configurata nessuna API Key o AI Locale. Apri Widget → Sistema → Chiavi per inserire una chiave o abilitare Ollama/LM Studio locale.".to_string(),
                 Vec::new(),
                 None,
@@ -2053,6 +2121,8 @@ impl AiService {
                 store.impostazioni().nome_utente.trim().to_string(),
                 Some("unconfigured".to_string()),
                 Some(messaggio_utente.to_string()),
+                Some("offline_deterministic".to_string()),
+                Some("Offline · Nessun provider".to_string()),
             ));
             return;
         }
@@ -2105,6 +2175,7 @@ impl AiService {
         let mut ultima_azione: Option<String> = None;
         let mut risposta_finale = String::new();
         let mut has_streamed_text = false;
+        let mut exec_meta: Option<AiExecutionMeta> = None;
 
         for round in 0..MAX_AGENT_ROUNDS {
             let mut raw_buf = String::new();
@@ -2156,43 +2227,79 @@ impl AiService {
                 )
                 .await;
 
-            if let Err(err) = stream_res {
-                let msg = err.to_string();
-                notifiche.registra("error", "AI Stream", &msg);
-                // Stadio 4/5: fallback offline deterministico (e segnalazione SLM on-device al client mobile/OS)
-                if !has_streamed_text && round == 0 {
-                    let offline_reply = build_deterministic_offline_reply(
-                        store,
-                        sistema,
-                        rag,
-                        notifiche,
-                        messaggio_utente,
-                        weather_context.as_ref(),
-                        &msg,
-                    )
-                    .await;
-                    emit(stream_event_done_with_fallback(
-                        offline_reply,
+            let meta_out = match stream_res {
+                Ok(meta) => meta,
+                Err(err) => {
+                    let msg = err.to_string();
+                    notifiche.registra("error", "AI Stream", &msg);
+                    // Stadio 4/5: prima tenta runner SLM on-device reale (`embedded-slm`), altrimenti fallback offline deterministico
+                    if !has_streamed_text && round == 0 {
+                        if let Some((slm_reply, slm_id)) = try_generate_embedded_slm_for_chat(
+                            store,
+                            sistema,
+                            &system_instruction,
+                            messaggio_utente,
+                        )
+                        .await
+                        {
+                            let label = format!("SLM On-Device · {slm_id}");
+                            store.registra_turno_chat_con_stadio(
+                                messaggio_utente,
+                                &slm_reply,
+                                Some("slm_on_device".to_string()),
+                                Some(label.clone()),
+                            );
+                            emit(stream_event_delta(slm_reply.clone()));
+                            emit(stream_event_done(
+                                slm_reply,
+                                fonti,
+                                ultima_azione,
+                                pending_action,
+                                agent_steps,
+                                store.impostazioni().nome_utente.trim().to_string(),
+                                Some("slm_on_device".to_string()),
+                                Some(label),
+                            ));
+                            return;
+                        }
+                        let offline_reply = build_deterministic_offline_reply(
+                            store,
+                            sistema,
+                            rag,
+                            notifiche,
+                            messaggio_utente,
+                            weather_context.as_ref(),
+                            &msg,
+                        )
+                        .await;
+                        emit(stream_event_done_with_stage(
+                            offline_reply,
+                            fonti,
+                            ultima_azione,
+                            pending_action,
+                            agent_steps,
+                            store.impostazioni().nome_utente.trim().to_string(),
+                            Some("slm_or_deterministic".to_string()),
+                            Some(messaggio_utente.to_string()),
+                            Some("offline_deterministic".to_string()),
+                            Some("Offline deterministico".to_string()),
+                        ));
+                        return;
+                    }
+                    emit(stream_event_done(
+                        format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}"),
                         fonti,
                         ultima_azione,
                         pending_action,
                         agent_steps,
                         store.impostazioni().nome_utente.trim().to_string(),
-                        Some("slm_or_deterministic".to_string()),
-                        Some(messaggio_utente.to_string()),
+                        exec_meta.as_ref().map(|m| m.stage.clone()),
+                        exec_meta.as_ref().map(|m| m.provider_label.clone()),
                     ));
                     return;
                 }
-                emit(stream_event_done(
-                    format!("Mi dispiace, si è verificato un errore nei sistemi: {msg}"),
-                    fonti,
-                    ultima_azione,
-                    pending_action,
-                    agent_steps,
-                    store.impostazioni().nome_utente.trim().to_string(),
-                ));
-                return;
-            }
+            };
+            exec_meta = Some(meta_out);
 
             if allow_search_gate {
                 if let Some(cap) = re_ricerca().captures(&raw_buf) {
@@ -2369,7 +2476,14 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
             });
         }
 
-        store.registra_turno_chat(messaggio_utente, &risposta_finale);
+        let final_stage = exec_meta.as_ref().map(|m| m.stage.clone());
+        let final_label = exec_meta.as_ref().map(|m| m.provider_label.clone());
+        store.registra_turno_chat_con_stadio(
+            messaggio_utente,
+            &risposta_finale,
+            final_stage.clone(),
+            final_label.clone(),
+        );
 
         emit(stream_event_done(
             risposta_finale,
@@ -2378,6 +2492,8 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
             pending_action,
             agent_steps,
             store.impostazioni().nome_utente.trim().to_string(),
+            final_stage,
+            final_label,
         ));
     }
 

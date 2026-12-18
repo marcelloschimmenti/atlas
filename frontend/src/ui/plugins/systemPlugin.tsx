@@ -14,6 +14,7 @@ import type {
   DeviceControlState,
   LocalFileEntry,
   LocalFileReadResult,
+  MeshLanDiscoveryCandidate,
   MeshPairingInfo,
   ScreenshotResult,
   UserPluginManifest,
@@ -183,6 +184,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [meshPeerPin, setMeshPeerPin] = useState("");
   const [meshBusy, setMeshBusy] = useState(false);
   const [meshFeedback, setMeshFeedback] = useState("");
+  const [meshCandidates, setMeshCandidates] = useState<MeshLanDiscoveryCandidate[]>([]);
   const [userPlugins, setUserPlugins] = useState<UserPluginManifest[]>([]);
   const [upTitle, setUpTitle] = useState("");
   const [upDesc, setUpDesc] = useState("");
@@ -838,6 +840,56 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               >
                 Rigenera PIN Mesh
               </button>
+              <button
+                type="button"
+                className="small-btn primary-mini"
+                id="btn-scan-mesh-mdns"
+                disabled={meshBusy}
+                onClick={async () => {
+                  setMeshBusy(true);
+                  setMeshFeedback("Scansione mDNS Wi-Fi in corso...");
+                  try {
+                    const found = await getTransport().discoverMeshLanCandidates();
+                    setMeshCandidates(found);
+                    setMeshFeedback(
+                      found.length > 0
+                        ? `Rilevati ${found.length} servizi LAN tramite mDNS.`
+                        : "Nessun peer mDNS trovato al momento (assicurati che Web Companion LAN sia attivo sul PC).",
+                    );
+                  } catch (err) {
+                    setMeshFeedback(err instanceof Error ? err.message : "Errore scansione mDNS.");
+                  } finally {
+                    setMeshBusy(false);
+                  }
+                }}
+              >
+                Scansiona Wi-Fi (mDNS)
+              </button>
+            </div>
+          )}
+          {meshCandidates.length > 0 && (
+            <div className="mesh-mdns-list">
+              {meshCandidates.map((cand) => (
+                <div key={`${cand.kind}-${cand.endpoint_url}`} className="device-app-row">
+                  <div className="device-app-info">
+                    <span className="device-app-name">{cand.name}</span>
+                    <span className="device-app-cat">
+                      {cand.endpoint_url} · {cand.detail}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="small-btn primary-mini"
+                    onClick={() => {
+                      setMeshPeerName(cand.name);
+                      setMeshPeerUrl(cand.endpoint_url);
+                      setMeshFeedback(`Endpoint ${cand.endpoint_url} pronto: inserisci il PIN e premi Aggiungi Peer.`);
+                    }}
+                  >
+                    Seleziona
+                  </button>
+                </div>
+              ))}
             </div>
           )}
           <div className="smarthome-form-row">

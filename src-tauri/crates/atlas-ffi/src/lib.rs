@@ -375,6 +375,8 @@ pub unsafe extern "C" fn atlas_ffi_chat_json(
             "nome_utente": done.nome_utente,
             "fallback_stage": done.fallback_stage,
             "slm_prompt": done.slm_prompt,
+            "ai_stage": done.ai_stage,
+            "ai_provider_label": done.ai_provider_label,
         });
         return into_raw_c_string(payload.to_string());
     }
@@ -472,6 +474,21 @@ pub unsafe extern "C" fn atlas_ffi_regenerate_mesh_pin_json(
         Err(err_ptr) => return err_ptr,
     };
     serialize_json_ptr(&core.regenerate_mesh_pin())
+}
+
+/** Esegue auto-discovery mDNS Wi-Fi di nodi ATLAS Mesh e Ollama LAN (`Vec<MeshLanDiscoveryCandidate>`). */
+#[no_mangle]
+pub unsafe extern "C" fn atlas_ffi_discover_mesh_lan_json(
+    handle: *const AtlasHandle,
+) -> *mut c_char {
+    let core = match core_ref(handle) {
+        Ok(c) => c,
+        Err(err_ptr) => return err_ptr,
+    };
+    let Some(rt) = shared_runtime() else {
+        return json_error_ptr("Runtime Tokio non disponibile");
+    };
+    serialize_json_ptr(&rt.block_on(core.discover_mesh_lan_candidates()))
 }
 
 /** Salva o aggiorna un peer ATLAS Mesh e restituisce l'elenco aggiornato. */

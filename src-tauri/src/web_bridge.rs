@@ -4,6 +4,7 @@
 //! l'esecuzione reale di ATLAS anche via browser (sviluppo Vite `localhost:5173` o
 //! accesso opt-in da dispositivi sulla rete LAN protetto da PIN/Token).
 
+use atlas_core::smarthome_realtime::{build_mdns_service_announcement, extract_mdns_ascii_tokens};
 use atlas_core::types::{
     CloudDocumentReadResult, CloudDocumentSearchResult, DeviceContextOverride, PendingAction,
     ProactivePreferences, SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, WeatherData,
@@ -468,14 +469,26 @@ impl WebBridgeManager {
         });
         let router = build_router(state);
         let manager_weak = Arc::downgrade(self);
+        let lan_enabled_flag = cfg.lan_enabled;
+        let bridge_port = cfg.port;
+        let core_for_mdns = self.core.clone();
 
         tauri::async_runtime::spawn(async move {
+            let (mdns_stop_tx, mdns_stop_rx) = oneshot::channel::<()>();
+            if lan_enabled_flag {
+                tauri::async_runtime::spawn(run_mesh_mdns_responder(
+                    core_for_mdns,
+                    bridge_port,
+                    mdns_stop_rx,
+                ));
+            }
             let svc = router.into_make_service_with_connect_info::<SocketAddr>();
             let res = axum::serve(listener, svc)
                 .with_graceful_shutdown(async move {
                     let _ = shutdown_rx.await;
                 })
                 .await;
+            let _ = mdns_stop_tx.send(());
             if let Some(mgr) = manager_weak.upgrade() {
                 if let Ok(mut rt) = mgr.runtime.lock() {
                     rt.running = false;
@@ -1668,6 +1681,7 @@ async fn handle_rpc(
             to_val(core.get_mesh_info(&url))?
         }
         "regenerate_mesh_pin" => to_val(core.regenerate_mesh_pin())?,
+        "discover_mesh_lan_candidates" => to_val(core.discover_mesh_lan_candidates().await)?,
         "upsert_mesh_peer" => {
             let input = arg_json(&params, &["input"])?;
             to_val(
@@ -1728,6 +1742,54 @@ async fn handle_rpc(
 
 fn to_val<T: Serialize>(value: T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+/** Responder mDNS best-effort su `224.0.0.251:5353` per annunciare ATLAS Mesh + Ollama LAN in Wi-Fi. */
+async fn run_mesh_mdns_responder(
+    core: Arc<AtlasCore>,
+    bridge_port: u16,
+    mut stop_rx: oneshot::Receiver<()>,
+) {
+    let Ok(sock) = tokio::net::UdpSocket::bind("0.0.0.0:5353").await else {
+        return;
+    };
+    let _ = sock.join_multicast_v4(Ipv4Addr::new(224, 0, 0, 251), Ipv4Addr::UNSPECIFIED);
+
+    let mut buf = [0u8; 1500];
+    loop {
+        tokio::select! {
+            _ = &mut stop_rx => break,
+            recv_res = sock.recv_from(&mut buf) => {
+                let Ok((n, src)) = recv_res else { break; };
+                let tokens = extract_mdns_ascii_tokens(&buf[..n]);
+                let joined = tokens.join(" ").to_ascii_lowercase();
+                let wants_mesh = joined.contains("_atlas-mesh") || joined.contains("_http");
+                let wants_ollama = joined.contains("_ollama");
+                if !wants_mesh && !wants_ollama {
+                    continue;
+                }
+                if wants_mesh {
+                    let pkt = build_mdns_service_announcement(
+                        "_atlas-mesh._tcp.local",
+                        "atlas-peer._atlas-mesh._tcp.local",
+                        bridge_port,
+                        &["kind=atlas_mesh", "proto=atlas-v1"],
+                    );
+                    let _ = sock.send_to(&pkt, src).await;
+                    let _ = sock.send_to(&pkt, "224.0.0.251:5353").await;
+                }
+                if wants_ollama && core.is_local_ai_enabled() {
+                    let pkt = build_mdns_service_announcement(
+                        "_ollama._tcp.local",
+                        "atlas-ollama._ollama._tcp.local",
+                        11434,
+                        &["kind=ollama_lan"],
+                    );
+                    let _ = sock.send_to(&pkt, src).await;
+                }
+            }
+        }
+    }
 }
 
 // ============================================================================

@@ -124,6 +124,10 @@ std::string AtlasVegaTurboModule::regenerateMeshPinJson() const {
     return consumeFfiString(atlas_ffi_regenerate_mesh_pin_json(handle_.get()));
 }
 
+std::string AtlasVegaTurboModule::discoverMeshLanJson() const {
+    return consumeFfiString(atlas_ffi_discover_mesh_lan_json(handle_.get()));
+}
+
 std::string AtlasVegaTurboModule::upsertMeshPeerJson(const std::string& inputJson) const {
     return consumeFfiString(
         atlas_ffi_upsert_mesh_peer_json(handle_.get(), inputJson.c_str())

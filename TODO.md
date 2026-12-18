@@ -87,9 +87,9 @@
 - [x] (Completato — Fase 20) Estensione `atlas-ffi` (`include/atlas_ffi.h`, `src/lib.rs`), `AtlasVegaTurboModule` (`integrations/vega-os/`) e `VegaTransport` per supportare AI Locale/Ollama Mesh LAN, `probe_local_ai`, `get_local_ai_guide`, chat JSON unificata, suggest città, pairing Mesh e stato proattivo anche su Amazon Vega OS.
 
 ## Fase 21 (`v5.3.0`) — Motore SLM On-Device Reale & Auto-Discovery Mesh LAN
-- [ ] Auto-discovery `mDNS` in Wi-Fi dei nodi **ATLAS Mesh + Ollama LAN** riutilizzando `smarthome_realtime.rs` senza inserire manualmente l'IP locale.
-- [ ] Runtime SLM On-Device reale dietro feature `embedded-slm` (runner `Q4_K_M` Desktop) e bridge nativo Swift (`AtlasIos` CoreML / Foundation Models) + runtime Android ML Kit GenAI / MediaPipe.
-- [ ] Badge diagnostico in chat/HUD che mostra lo stadio AI effettivo usato (`Cloud`, `Localhost`, `Ollama Mesh`, `SLM On-Device`, `Offline deterministico`).
+- [x] (Completato — Fase 21) Auto-discovery `mDNS` in Wi-Fi dei nodi **ATLAS Mesh + Ollama LAN** riutilizzando `smarthome_realtime.rs` senza inserire manualmente l'IP locale.
+- [x] (Completato — Fase 21) Runtime SLM On-Device reale dietro feature `embedded-slm` (runner `Q4_K_M` Desktop) e bridge nativo Swift (`AtlasIos` CoreML / Foundation Models) + runtime Android ML Kit GenAI / MediaPipe.
+- [x] (Completato — Fase 21) Badge diagnostico in chat/HUD che mostra lo stadio AI effettivo usato (`Cloud`, `Localhost`, `Ollama Mesh`, `SLM On-Device`, `Offline deterministico`).
 
 ## Fase 22 (`v5.4.0`) — Rifiniture UX Quotidiane & Copertura E2E Completa
 - [ ] Pillola Meteo HUD con stato cached/offline chiaro e condivisione automatica meteo verso `ProactiveService` al boot (evitando doppie richieste di rete).

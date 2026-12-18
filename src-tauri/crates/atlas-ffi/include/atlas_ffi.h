@@ -89,6 +89,9 @@ char* atlas_ffi_get_mesh_info_json(const AtlasHandle* handle, const char* primar
 /** Rigenera il PIN temporaneo locale per il pairing ATLAS Mesh (`MeshPairingInfo`). */
 char* atlas_ffi_regenerate_mesh_pin_json(const AtlasHandle* handle);
 
+/** Esegue auto-discovery mDNS Wi-Fi per nodi ATLAS Mesh e Ollama LAN (`Vec<MeshLanDiscoveryCandidate>`). */
+char* atlas_ffi_discover_mesh_lan_json(const AtlasHandle* handle);
+
 /** Aggiunge o aggiorna un nodo peer ATLAS Mesh da JSON `MeshPeerInput` (`Vec<MeshPeerConfig>`). */
 char* atlas_ffi_upsert_mesh_peer_json(const AtlasHandle* handle, const char* input_json_utf8);
 

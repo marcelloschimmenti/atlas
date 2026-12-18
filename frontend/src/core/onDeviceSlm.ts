@@ -17,6 +17,7 @@ export interface NativeSlmDeviceInfo {
   eligibleForSlm?: boolean;
   hasAiCore?: boolean;
   hasMediaPipe?: boolean;
+  hasMlKitGenAi?: boolean;
   localModelPath?: string | null;
 }
 
@@ -62,6 +63,7 @@ export async function detectNativeOsSlmStatus(): Promise<NativeSlmDeviceInfo> {
         eligible_for_slm?: boolean;
         has_aicore?: boolean;
         has_mediapipe?: boolean;
+        has_mlkit_genai?: boolean;
         local_model_path?: string | null;
       };
       return {
@@ -71,6 +73,7 @@ export async function detectNativeOsSlmStatus(): Promise<NativeSlmDeviceInfo> {
         eligibleForSlm: parsed.eligible_for_slm,
         hasAiCore: parsed.has_aicore,
         hasMediaPipe: parsed.has_mediapipe,
+        hasMlKitGenAi: parsed.has_mlkit_genai,
         localModelPath: parsed.local_model_path ?? null,
       };
     } catch { }

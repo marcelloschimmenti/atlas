@@ -8238,3 +8238,83 @@ body.mode-light .knowledge-action-row {
     width: 100%;
   }
 }
+
+/* ========================================================================== */
+/* Badge Diagnostico Stadio AI & Auto-Discovery mDNS (Fase 21)                */
+/* ========================================================================== */
+
+.chat-ai-stage-pill,
+.msg-ai-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(14, 165, 233, 0.14);
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
+.chat-ai-stage-pill.stage-localhost,
+.msg-ai-stage-badge.stage-localhost,
+.chat-ai-stage-pill.stage-ollama-mesh,
+.msg-ai-stage-badge.stage-ollama-mesh {
+  border-color: rgba(52, 211, 153, 0.42);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.chat-ai-stage-pill.stage-slm,
+.msg-ai-stage-badge.stage-slm {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: rgba(147, 51, 234, 0.16);
+  color: #d8b4fe;
+}
+
+.chat-ai-stage-pill.stage-offline,
+.msg-ai-stage-badge.stage-offline {
+  border-color: rgba(251, 191, 36, 0.42);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+}
+
+body.mode-light .chat-ai-stage-pill,
+body.mode-light .msg-ai-stage-badge {
+  background: rgba(2, 132, 199, 0.1);
+  color: #0369a1;
+  border-color: rgba(2, 132, 199, 0.28);
+}
+
+body.mode-light .chat-ai-stage-pill.stage-localhost,
+body.mode-light .msg-ai-stage-badge.stage-localhost,
+body.mode-light .chat-ai-stage-pill.stage-ollama-mesh,
+body.mode-light .msg-ai-stage-badge.stage-ollama-mesh {
+  background: rgba(5, 150, 105, 0.1);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.3);
+}
+
+body.mode-light .chat-ai-stage-pill.stage-slm,
+body.mode-light .msg-ai-stage-badge.stage-slm {
+  background: rgba(126, 34, 206, 0.1);
+  color: #6b21a8;
+  border-color: rgba(126, 34, 206, 0.28);
+}
+
+body.mode-light .chat-ai-stage-pill.stage-offline,
+body.mode-light .msg-ai-stage-badge.stage-offline {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.32);
+}
+
+.mesh-mdns-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}

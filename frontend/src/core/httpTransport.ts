@@ -52,6 +52,7 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshLanDiscoveryCandidate,
   MeshPairingInfo,
   MeshPeerConfig,
   MeshPeerInput,
@@ -1085,6 +1086,10 @@ export class HttpTransport implements AtlasTransport {
 
   async regenerateMeshPin(): Promise<MeshPairingInfo> {
     return this.rpc("regenerate_mesh_pin");
+  }
+
+  async discoverMeshLanCandidates(): Promise<MeshLanDiscoveryCandidate[]> {
+    return this.rpc("discover_mesh_lan_candidates");
   }
 
   async upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]> {

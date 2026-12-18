@@ -330,6 +330,7 @@ jobs:
           ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
         run: |
           node frontend/node_modules/@tauri-apps/cli/tauri.js ios init --ci
+          node src-tauri/ios-assistant/patch-ios-project.mjs
 
           XCODE_PROJ="$(find src-tauri/gen/apple -maxdepth 2 -name '*.xcodeproj' -type d | head -n 1)"
           if [ -z "$XCODE_PROJ" ]; then

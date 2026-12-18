@@ -54,6 +54,7 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshLanDiscoveryCandidate,
   MeshPairingInfo,
   MeshPeerConfig,
   MeshPeerInput,
@@ -1002,6 +1003,10 @@ export class TauriTransport implements AtlasTransport {
 
   async regenerateMeshPin(): Promise<MeshPairingInfo> {
     return invoke("regenerate_mesh_pin");
+  }
+
+  async discoverMeshLanCandidates(): Promise<MeshLanDiscoveryCandidate[]> {
+    return invoke("discover_mesh_lan_candidates");
   }
 
   async upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]> {

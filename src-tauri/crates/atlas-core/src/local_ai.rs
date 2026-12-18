@@ -14,14 +14,17 @@ use crate::mesh_plugins::MeshService;
 use crate::models::{discover_local_models, normalize_local_api_base, provider_label};
 use crate::notifications::RegistroNotifiche;
 use crate::rag::RagService;
+use crate::smarthome_realtime::scan_mdns_lan_packets;
 use crate::storage::MemoriaStore;
 use crate::system::SistemaService;
 use crate::types::{
-    AtlasError, AtlasResult, LocalAiActionResult, LocalAiGuide, MeshLocalAiNode, ModelloAi,
-    OnDeviceSlmCatalogItem, OnDeviceSlmStatus, ValoreMetrico, WeatherData,
+    AtlasError, AtlasResult, LocalAiActionResult, LocalAiGuide, MeshLanDiscoveryCandidate,
+    MeshLocalAiNode, ModelloAi, OnDeviceSlmCatalogItem, OnDeviceSlmStatus, ValoreMetrico,
+    WeatherData,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -468,6 +471,161 @@ pub async fn discover_mesh_nodes(
     out
 }
 
+fn parse_mdns_txt_port(tokens: &[String]) -> Option<u16> {
+    for t in tokens {
+        if let Some(raw) = t.strip_prefix("port=") {
+            if let Ok(p) = raw.trim().parse::<u16>() {
+                if p > 0 {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/** Classifica un pacchetto mDNS grezzo come candidato ATLAS Mesh o Ollama LAN. */
+pub fn classify_mdns_mesh_packet(
+    ip: &str,
+    tokens: &[String],
+) -> Option<MeshLanDiscoveryCandidate> {
+    let clean_ip = ip.trim();
+    if clean_ip.is_empty() {
+        return None;
+    }
+    let joined = tokens.join(" ").to_ascii_lowercase();
+    let txt_port = parse_mdns_txt_port(tokens);
+
+    if joined.contains("atlas-mesh") || joined.contains("atlas_mesh") {
+        let port = txt_port.unwrap_or(47821);
+        let detail = tokens.iter().take(4).cloned().collect::<Vec<_>>().join(" · ");
+        return Some(MeshLanDiscoveryCandidate {
+            name: format!("ATLAS Mesh ({clean_ip})"),
+            kind: "atlas_mesh".to_string(),
+            endpoint_url: format!("http://{clean_ip}:{port}"),
+            ip: clean_ip.to_string(),
+            port,
+            detail,
+        });
+    }
+
+    if joined.contains("_ollama") || joined.contains("ollama") {
+        let port = txt_port.unwrap_or(11434);
+        let detail = tokens.iter().take(4).cloned().collect::<Vec<_>>().join(" · ");
+        return Some(MeshLanDiscoveryCandidate {
+            name: format!("Ollama LAN ({clean_ip})"),
+            kind: "ollama_lan".to_string(),
+            endpoint_url: format!("http://{clean_ip}:{port}"),
+            ip: clean_ip.to_string(),
+            port,
+            detail,
+        });
+    }
+
+    None
+}
+
+/** Esegue auto-discovery mDNS Wi-Fi (`224.0.0.251:5353`) per nodi ATLAS Mesh e Ollama LAN con probe HTTP rapido. */
+pub async fn discover_lan_mesh_candidates(
+    client: &reqwest::Client,
+) -> Vec<MeshLanDiscoveryCandidate> {
+    let packets = tokio::task::spawn_blocking(|| {
+        scan_mdns_lan_packets(
+            &[
+                "_atlas-mesh._tcp.local",
+                "_ollama._tcp.local",
+                "_http._tcp.local",
+            ],
+            650,
+        )
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut candidates: Vec<MeshLanDiscoveryCandidate> = Vec::new();
+    let mut seen_endpoints: HashSet<String> = HashSet::new();
+    let mut discovered_ips: Vec<String> = Vec::new();
+
+    for (ip, tokens) in &packets {
+        if !ip.is_empty() && !discovered_ips.contains(ip) {
+            discovered_ips.push(ip.clone());
+        }
+        if let Some(cand) = classify_mdns_mesh_packet(ip, tokens) {
+            if seen_endpoints.insert(format!("{}|{}", cand.kind, cand.endpoint_url)) {
+                candidates.push(cand);
+            }
+        }
+    }
+
+    // Probe HTTP rapido best-effort su eventuali IP mDNS individuati per confermare Mesh (:47821) o Ollama (:11434)
+    for ip in discovered_ips.into_iter().take(12) {
+        let mesh_url = format!("http://{ip}:47821");
+        if !seen_endpoints.contains(&format!("atlas_mesh|{mesh_url}")) {
+            if let Ok(resp) = client
+                .get(format!("{mesh_url}/api/health"))
+                .header("Accept-Encoding", "identity")
+                .timeout(Duration::from_millis(450))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            let host = val
+                                .get("service")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("ATLAS Peer");
+                            let cand = MeshLanDiscoveryCandidate {
+                                name: format!("{host} ({ip})"),
+                                kind: "atlas_mesh".to_string(),
+                                endpoint_url: mesh_url.clone(),
+                                ip: ip.clone(),
+                                port: 47821,
+                                detail: "Confermato via /api/health mDNS".to_string(),
+                            };
+                            seen_endpoints.insert(format!("atlas_mesh|{mesh_url}"));
+                            candidates.push(cand);
+                        }
+                    }
+                }
+            }
+        }
+
+        let ollama_url = format!("http://{ip}:11434");
+        if !seen_endpoints.contains(&format!("ollama_lan|{ollama_url}")) {
+            if let Ok(resp) = client
+                .get(format!("{ollama_url}/api/tags"))
+                .header("Accept-Encoding", "identity")
+                .timeout(Duration::from_millis(450))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        let count = val
+                            .get("models")
+                            .and_then(|v| v.as_array())
+                            .map(Vec::len)
+                            .unwrap_or(0);
+                        let cand = MeshLanDiscoveryCandidate {
+                            name: format!("Ollama LAN ({ip})"),
+                            kind: "ollama_lan".to_string(),
+                            endpoint_url: ollama_url.clone(),
+                            ip: ip.clone(),
+                            port: 11434,
+                            detail: format!("{count} modelli Ollama disponibili"),
+                        };
+                        seen_endpoints.insert(format!("ollama_lan|{ollama_url}"));
+                        candidates.push(cand);
+                    }
+                }
+            }
+        }
+    }
+
+    candidates
+}
+
 /** Raccoglie la guida completa Ollama Multipiattaforma (Livello 1 Desktop, Livello 2 Mesh LAN, Livello 3 On-Device). */
 pub async fn build_local_ai_guide(
     store: &MemoriaStore,
@@ -899,6 +1057,128 @@ pub fn delete_on_device_slm_model(store: &MemoriaStore, model_id: &str) -> Local
     }
 }
 
+/// Rileva un runner locale compatibile `llama.cpp` (`llama-cli` / `llamafile`) per SLM GGUF off-line.
+pub fn detect_embedded_slm_runner(store: &MemoriaStore) -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("ATLAS_SLM_RUNNER") {
+        let p = PathBuf::from(custom.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    let bin_dir = store
+        .file_path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("slm_bin");
+    let exe_names = if cfg!(target_os = "windows") {
+        ["llama-cli.exe", "main.exe", "llamafile.exe"]
+    } else {
+        ["llama-cli", "llama", "llamafile"]
+    };
+
+    for exe in exe_names {
+        let in_data = bin_dir.join(exe);
+        if in_data.is_file() {
+            return Some(in_data);
+        }
+    }
+
+    for exe in exe_names {
+        if let Some(found) = find_binary_in_path(exe) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_binary_in_path(bin: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let full = dir.join(bin);
+        if full.is_file() {
+            return Some(full);
+        }
+    }
+    None
+}
+
+/// Costruisce gli argomenti CLI sicuri per eseguire un'inferenza GGUF one-shot tramite runner locale.
+pub fn build_embedded_slm_cli_args(model_path: &str, full_prompt: &str) -> Vec<String> {
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 8))
+        .unwrap_or(4);
+    vec![
+        "--model".to_string(),
+        model_path.to_string(),
+        "--prompt".to_string(),
+        full_prompt.to_string(),
+        "--n-predict".to_string(),
+        "256".to_string(),
+        "--ctx-size".to_string(),
+        "2048".to_string(),
+        "--threads".to_string(),
+        threads.to_string(),
+        "--temp".to_string(),
+        "0.6".to_string(),
+        "--no-display-prompt".to_string(),
+    ]
+}
+
+/** Tenta l'inferenza locale on-device sul modello GGUF `Q4_K_M` tramite runner `embedded-slm` / `llama-cli`. */
+pub async fn try_generate_embedded_slm_for_chat(
+    store: &MemoriaStore,
+    sistema: &SistemaService,
+    system_instruction: &str,
+    user_message: &str,
+) -> Option<(String, String)> {
+    let status = get_on_device_slm_status(store, sistema);
+    if !status.model_ready {
+        return None;
+    }
+    if !(cfg!(feature = "embedded-slm") || std::env::var("ATLAS_SLM_RUNNER").is_ok()) {
+        return None;
+    }
+    let model_path = status.model_path?;
+    let model_id = status
+        .active_model_id
+        .unwrap_or_else(|| "slm_gguf".to_string());
+    let runner = detect_embedded_slm_runner(store)?;
+
+    let compact_sys: String = system_instruction.chars().take(1200).collect();
+    let prompt_text = format!(
+        "<|system|>\n{compact_sys}\n<|user|>\n{}\n<|assistant|>\n",
+        user_message.trim()
+    );
+    let args = build_embedded_slm_cli_args(&model_path, &prompt_text);
+
+    let out = tokio::task::spawn_blocking(move || {
+        let mut cmd = Command::new(&runner);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.output().ok()
+    })
+    .await
+    .ok()??;
+
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    Some((text, model_id))
+}
+
 // ============================================================================
 // 4. Stadio 5: Fallback Deterministico 100% Offline su SQLite, RAG & Sistema
 // ============================================================================
@@ -1129,5 +1409,35 @@ mod tests {
         assert!(reply.contains("RAM"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_mdns_mesh_and_ollama_packet_parsing() {
+        let tokens_mesh = vec![
+            "pc-studio".to_string(),
+            "_atlas-mesh._tcp.local".to_string(),
+            "port=47821".to_string(),
+            "kind=atlas_mesh".to_string(),
+        ];
+        let cand = classify_mdns_mesh_packet("192.168.1.44", &tokens_mesh).expect("mesh candidate");
+        assert_eq!(cand.kind, "atlas_mesh");
+        assert_eq!(cand.endpoint_url, "http://192.168.1.44:47821");
+
+        let tokens_ollama = vec![
+            "_ollama._tcp.local".to_string(),
+            "port=11434".to_string(),
+        ];
+        let cand2 = classify_mdns_mesh_packet("192.168.1.80", &tokens_ollama).expect("ollama cand");
+        assert_eq!(cand2.kind, "ollama_lan");
+        assert_eq!(cand2.endpoint_url, "http://192.168.1.80:11434");
+
+        assert!(classify_mdns_mesh_packet("192.168.1.2", &["printer.local".into()]).is_none());
+    }
+
+    #[test]
+    fn test_embedded_slm_cli_args_and_guardrail() {
+        let args = build_embedded_slm_cli_args("/tmp/model.gguf", "Ciao ATLAS");
+        assert!(args.windows(2).any(|w| w[0] == "--model" && w[1] == "/tmp/model.gguf"));
+        assert!(args.contains(&"--no-display-prompt".to_string()));
     }
 }

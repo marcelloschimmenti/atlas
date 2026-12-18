@@ -63,6 +63,10 @@ pub struct MessaggioChat {
     pub fonti: Option<Vec<FonteWeb>>,
     #[serde(rename = "isSystem", default, skip_serializing_if = "Option::is_none")]
     pub is_system: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_provider_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +281,10 @@ pub struct StreamEvent {
     pub fallback_stage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slm_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_provider_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2270,6 +2278,19 @@ pub struct MeshPairingInfo {
     #[serde(default)]
     pub peers: Vec<MeshPeerConfig>,
     pub last_sync_message: String,
+}
+
+/// Nodo ATLAS Mesh o Ollama LAN rilevato tramite auto-discovery mDNS Wi-Fi (Fase 21).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeshLanDiscoveryCandidate {
+    pub name: String,
+    /// `atlas_mesh` | `ollama_lan`
+    pub kind: String,
+    pub endpoint_url: String,
+    pub ip: String,
+    pub port: u16,
+    pub detail: String,
 }
 
 /// Esito di una sincronizzazione bidirezionale P2P cifrata tra nodi ATLAS sulla LAN.

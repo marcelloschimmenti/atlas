@@ -668,7 +668,15 @@ class MainActivity : TauriActivity() {
                 false
             }
 
+            val hasMlKitGenAi = try {
+                Class.forName("com.google.mlkit.genai.prompt.Generation")
+                true
+            } catch (_: Exception) {
+                false
+            }
+
             val backend = when {
+                hasMlKitGenAi && hasAiCore -> "android_mlkit_genai_gemini_nano"
                 hasMediaPipe && localTaskModel != null -> "android_mediapipe_llm"
                 hasAiCore -> "android_aicore_gemini_nano"
                 localTaskModel != null -> "android_local_gguf"
@@ -676,19 +684,47 @@ class MainActivity : TauriActivity() {
             }
 
             return JSONObject()
-                .put("supported", hasAiCore || hasMediaPipe || localTaskModel != null)
+                .put("supported", hasMlKitGenAi || hasAiCore || hasMediaPipe || localTaskModel != null)
                 .put("backend", backend)
                 .put("ram_total_gb", Math.round(totalRamGb * 10.0) / 10.0)
                 .put("eligible_for_slm", eligible)
                 .put("has_aicore", hasAiCore)
                 .put("has_mediapipe", hasMediaPipe)
+                .put("has_mlkit_genai", hasMlKitGenAi)
                 .put("local_model_path", localTaskModel?.absolutePath ?: JSONObject.NULL)
                 .toString()
         }
 
-        /** Tenta l'inferenza 100% on-device tramite MediaPipe LlmInference se presente nell'APK e modello locale pronto. */
+        /** Tenta l'inferenza 100% on-device tramite ML Kit GenAI (Gemini Nano) o MediaPipe LlmInference. */
         @JavascriptInterface
         fun generateOnDeviceLlm(prompt: String, systemPrompt: String): String {
+            val fullPrompt = if (systemPrompt.isBlank()) prompt else "$systemPrompt\n\nUtente: $prompt\nATLAS:"
+
+            // 1. Tentativo ML Kit GenAI Prompt API (Gemini Nano / AICore via reflection opzionale)
+            try {
+                val genCls = Class.forName("com.google.mlkit.genai.prompt.Generation")
+                val client = genCls.getMethod("getClient").invoke(null)
+                val reqCls = Class.forName("com.google.mlkit.genai.prompt.GenerateContentRequest\$Builder")
+                val reqBuilder = reqCls.getConstructor(String::class.java).newInstance(fullPrompt)
+                val req = reqCls.getMethod("build").invoke(reqBuilder)
+                val taskOrFuture = client.javaClass.getMethod("generateContent", req.javaClass).invoke(client, req)
+                val respObj = try {
+                    taskOrFuture?.javaClass?.getMethod("get")?.invoke(taskOrFuture)
+                } catch (_: Exception) {
+                    null
+                }
+                val mlkitText = respObj?.javaClass?.getMethod("getText")?.invoke(respObj) as? String
+                if (!mlkitText.isNullOrBlank()) {
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("text", mlkitText.trim())
+                        .put("backend", "android_mlkit_genai_gemini_nano")
+                        .toString()
+                }
+            } catch (_: Exception) {
+            }
+
+            // 2. Fallback su MediaPipe LlmInference con file `.task` / `.bin` locale
             val slmDir = File(filesDir, "atlas_slm")
             val localTaskModel = slmDir.listFiles()?.firstOrNull { f ->
                 f.isFile && (f.name.endsWith(".task") || f.name.endsWith(".bin")) && f.length() > 1_048_576
@@ -707,7 +743,6 @@ class MainActivity : TauriActivity() {
                 builder.javaClass.getMethod("setModelPath", String::class.java).invoke(builder, localTaskModel.absolutePath)
                 val opts = builder.javaClass.getMethod("build").invoke(builder)
                 val instance = llmCls.getMethod("createFromOptions", Context::class.java, optsCls).invoke(null, applicationContext, opts)
-                val fullPrompt = if (systemPrompt.isBlank()) prompt else "$systemPrompt\n\nUtente: $prompt\nATLAS:"
                 val result = llmCls.getMethod("generateResponse", String::class.java).invoke(instance, fullPrompt) as? String
                 try {
                     llmCls.getMethod("close").invoke(instance)

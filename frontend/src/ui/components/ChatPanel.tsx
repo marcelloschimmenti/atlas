@@ -79,6 +79,26 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/** Mappa lo stadio AI emesso dal backend in etichetta compatta e classe semantica HUD. */
+function formatAiStageBadge(stage: string): {
+  label: string;
+  shortLabel: string;
+  cssMod: string;
+} {
+  switch (stage) {
+    case "localhost":
+      return { label: "Localhost", shortLabel: "Localhost", cssMod: "localhost" };
+    case "ollama_mesh":
+      return { label: "Ollama Mesh", shortLabel: "Ollama Mesh", cssMod: "ollama-mesh" };
+    case "slm_on_device":
+      return { label: "SLM On-Device", shortLabel: "SLM On-Device", cssMod: "slm" };
+    case "offline_deterministic":
+      return { label: "Offline deterministico", shortLabel: "Offline", cssMod: "offline" };
+    default:
+      return { label: "Cloud", shortLabel: "Cloud", cssMod: "cloud" };
+  }
+}
+
 function downloadMarkdown(text: string, fonti: FonteWeb[] = []): void {
   let md = `# Risposta ATLAS\n\n${text}\n`;
   if (fonti.length > 0) {
@@ -233,6 +253,10 @@ export const ChatPanel = memo(function ChatPanel({
 
   const hasMessages = messages.length > 0;
   const isConversationOpen = hasMessages && !isMinimized;
+  const lastStageMsg = [...messages]
+    .reverse()
+    .find((m) => m.role === "model" && !m.isSystem && m.ai_stage);
+  const headerStageMeta = lastStageMsg?.ai_stage ? formatAiStageBadge(lastStageMsg.ai_stage) : null;
 
   return (
     <section className={`panel-col right-col chat-stage${isConversationOpen ? " is-active" : " is-idle"}`}>
@@ -256,6 +280,15 @@ export const ChatPanel = memo(function ChatPanel({
                     title="Continuità cross-device E2EE attiva"
                   >
                     E2EE
+                  </span>
+                )}
+                {headerStageMeta && (
+                  <span
+                    id="chat-ai-stage-pill"
+                    className={`chat-ai-stage-pill stage-${headerStageMeta.cssMod}`}
+                    title={lastStageMsg?.ai_provider_label || headerStageMeta.label}
+                  >
+                    {headerStageMeta.shortLabel}
                   </span>
                 )}
               </span>
@@ -429,6 +462,17 @@ export const ChatPanel = memo(function ChatPanel({
                 {!isStreamingMsg && (
                   <div className="msg-footer">
                     <span className="msg-time">{m.time}</span>
+                    {!isUser && !m.isSystem && m.ai_stage && (() => {
+                      const stageMeta = formatAiStageBadge(m.ai_stage);
+                      return (
+                        <span
+                          className={`msg-ai-stage-badge stage-${stageMeta.cssMod}`}
+                          title={m.ai_provider_label || stageMeta.label}
+                        >
+                          {stageMeta.label}
+                        </span>
+                      );
+                    })()}
                     {!m.isSystem && (
                       <div className="msg-actions">
                         {isUser ? (

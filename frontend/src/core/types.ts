@@ -9,6 +9,13 @@
 // 1. Tipi Conversazione, Memoria & AI
 // ============================================================================
 
+export type AiExecutionStage =
+  | "cloud"
+  | "localhost"
+  | "ollama_mesh"
+  | "slm_on_device"
+  | "offline_deterministic";
+
 export interface FonteWeb {
   title: string;
   url: string;
@@ -25,6 +32,8 @@ export interface MessaggioChat {
   pending_action_status?: "pending" | "executing" | "confirmed" | "cancelled" | "error";
   pending_action_result?: string;
   agent_steps?: AgentPlanStep[];
+  ai_stage?: AiExecutionStage | string;
+  ai_provider_label?: string;
 }
 
 export interface ChatSalvataMeta {
@@ -88,6 +97,8 @@ export interface StreamEvent {
   message?: string;
   fallback_stage?: string;
   slm_prompt?: string;
+  ai_stage?: AiExecutionStage | string;
+  ai_provider_label?: string;
 }
 
 // ============================================================================
@@ -1547,6 +1558,15 @@ export interface MeshPairingInfo {
   device_name: string;
   peers: MeshPeerConfig[];
   last_sync_message: string;
+}
+
+export interface MeshLanDiscoveryCandidate {
+  name: string;
+  kind: "atlas_mesh" | "ollama_lan" | string;
+  endpoint_url: string;
+  ip: string;
+  port: number;
+  detail: string;
 }
 
 export interface MeshSyncResult {

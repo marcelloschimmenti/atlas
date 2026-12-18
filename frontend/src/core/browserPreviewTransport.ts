@@ -8,6 +8,7 @@
 
 import type { AtlasTransport, AutoSyncConfigOptions } from "./transport";
 import type {
+  AiExecutionStage,
   AutoSyncResponse,
   AutomationOverview,
   BackupExportResponse,
@@ -50,6 +51,7 @@ import type {
   MeetingRecord,
   MemoriaPayload,
   MemorySearchResult,
+  MeshLanDiscoveryCandidate,
   MeshPairingInfo,
   MeshPeerConfig,
   MeshPeerInput,
@@ -714,9 +716,32 @@ export class BrowserPreviewTransport implements AtlasTransport {
       onEvent({ type: "delta", text: chunk });
     }
 
-    state.conversation.push({ role: "model", text: built, time: nowHHMM() });
+    const provs = resolved.resolved?.providers;
+    const previewStage: AiExecutionStage = state.settings.local_ai_enabled
+      ? "localhost"
+      : provs?.gemini || provs?.groq || provs?.openai || provs?.anthropic
+        ? "cloud"
+        : "offline_deterministic";
+    const previewLabel =
+      previewStage === "offline_deterministic"
+        ? "Offline · Anteprima Browser"
+        : `${resolved.ai_provider} · ${resolved.ai_model}`;
+
+    state.conversation.push({
+      role: "model",
+      text: built,
+      time: nowHHMM(),
+      ai_stage: previewStage,
+      ai_provider_label: previewLabel,
+    });
     persistState(state);
-    onEvent({ type: "done", risposta: built, nome_utente: state.settings.nome_utente || "Utente" });
+    onEvent({
+      type: "done",
+      risposta: built,
+      nome_utente: state.settings.nome_utente || "Utente",
+      ai_stage: previewStage,
+      ai_provider_label: previewLabel,
+    });
   }
 
   async clearChat(): Promise<void> {
@@ -2566,6 +2591,10 @@ export class BrowserPreviewTransport implements AtlasTransport {
   async regenerateMeshPin(): Promise<MeshPairingInfo> {
     const info = await this.getMeshInfo();
     return { ...info, pairing_pin: "739104" };
+  }
+
+  async discoverMeshLanCandidates(): Promise<MeshLanDiscoveryCandidate[]> {
+    return [];
   }
 
   async upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]> {

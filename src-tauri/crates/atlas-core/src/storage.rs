@@ -1275,6 +1275,17 @@ impl MemoriaStore {
 
     /** Appende un turno utente/modello alla conversazione attiva (max 60 messaggi). */
     pub fn registra_turno_chat(&self, user_msg: &str, model_reply: &str) {
+        self.registra_turno_chat_con_stadio(user_msg, model_reply, None, None);
+    }
+
+    /** Appende un turno utente/modello registrando opzionalmente lo stadio AI utilizzato (Fase 21). */
+    pub fn registra_turno_chat_con_stadio(
+        &self,
+        user_msg: &str,
+        model_reply: &str,
+        ai_stage: Option<String>,
+        ai_provider_label: Option<String>,
+    ) {
         let mut mem = self.carica();
         let ora = format_time_now();
         mem.conversazione.push(MessaggioChat {
@@ -1284,6 +1295,8 @@ impl MemoriaStore {
             time: ora.clone(),
             fonti: None,
             is_system: None,
+            ai_stage: None,
+            ai_provider_label: None,
         });
         mem.conversazione.push(MessaggioChat {
             id: None,
@@ -1292,6 +1305,8 @@ impl MemoriaStore {
             time: ora,
             fonti: None,
             is_system: None,
+            ai_stage,
+            ai_provider_label,
         });
         if mem.conversazione.len() > 60 {
             let drain_len = mem.conversazione.len() - 60;

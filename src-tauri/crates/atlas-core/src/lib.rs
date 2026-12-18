@@ -59,7 +59,8 @@ use crate::types::{
     LocalAiActionResult, LocalAiGuide, LocalAiProbeResult, LocalFileReadResult,
     LocalFileSearchResult, MaintenanceDeleteResult, McpServerConfig, McpServerInput,
     McpToolCallResult, MeetingExportResult, MeetingRecord, MemoriaPayload, MemorySearchResult,
-    MeshPairingInfo, MeshPeerConfig, MeshPeerInput, MeshSyncResult, MessagingConfigPatch,
+    MeshLanDiscoveryCandidate, MeshPairingInfo, MeshPeerConfig, MeshPeerInput, MeshSyncResult,
+    MessagingConfigPatch,
     MessagingContact, MessagingState, MqttConfig, MqttConfigInput, MqttPublishResult,
     NetworkMonitorConfig, NetworkSecuritySnapshot, NewChatResponse, NotifichePayload,
     NotificationFilterConfig, OnDeviceSlmStatus, OpenAccountConfig, OpenAccountInput,
@@ -2228,6 +2229,16 @@ impl AtlasCore {
         let prof = self.sistema.ottieni_profilo_dispositivo(false);
         self.mesh
             .get_pairing_info(&self.store, primary_url, &prof.device_label)
+    }
+
+    /** Esegue auto-discovery mDNS Wi-Fi per individuare nodi ATLAS Mesh e Ollama LAN. */
+    pub async fn discover_mesh_lan_candidates(&self) -> Vec<MeshLanDiscoveryCandidate> {
+        crate::local_ai::discover_lan_mesh_candidates(&self.http_client).await
+    }
+
+    /** Verifica se l'endpoint Ollama / AI Locale è abilitato nelle impostazioni. */
+    pub fn is_local_ai_enabled(&self) -> bool {
+        self.store.impostazioni().local_ai_enabled
     }
 
     pub fn regenerate_mesh_pin(&self) -> MeshPairingInfo {

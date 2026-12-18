@@ -59,6 +59,7 @@ public:
     std::string getLocalAiGuideJson() const;
     std::string getMeshInfoJson(const std::string& primaryUrl = "") const;
     std::string regenerateMeshPinJson() const;
+    std::string discoverMeshLanJson() const;
     std::string upsertMeshPeerJson(const std::string& inputJson) const;
     std::string deleteMeshPeerJson(const std::string& peerId) const;
     std::string syncMeshPeerJson(const std::string& peerId) const;

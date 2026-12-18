@@ -108,6 +108,18 @@ pub fn encode_mqtt_publish(topic: &str, payload: &str) -> Vec<u8> {
     pkt
 }
 
+fn encode_dns_name(name: &str, out: &mut Vec<u8>) {
+    for label in name.trim_matches('.').split('.') {
+        let bytes = label.as_bytes();
+        if bytes.is_empty() || bytes.len() > 63 {
+            continue;
+        }
+        out.push(bytes.len() as u8);
+        out.extend_from_slice(bytes);
+    }
+    out.push(0x00);
+}
+
 /** Costruisce una query DNS-SD mDNS PTR (`_http._tcp.local` o simili). */
 pub fn build_mdns_ptr_query(service_name: &str) -> Vec<u8> {
     let mut pkt = vec![
@@ -118,26 +130,68 @@ pub fn build_mdns_ptr_query(service_name: &str) -> Vec<u8> {
         0x00, 0x00, // NSCOUNT
         0x00, 0x00, // ARCOUNT
     ];
-    for label in service_name.trim_matches('.').split('.') {
-        let bytes = label.as_bytes();
-        if bytes.is_empty() || bytes.len() > 63 {
-            continue;
-        }
-        pkt.push(bytes.len() as u8);
-        pkt.extend_from_slice(bytes);
-    }
-    pkt.push(0x00); // End of QNAME
+    encode_dns_name(service_name, &mut pkt);
     pkt.extend_from_slice(&12u16.to_be_bytes()); // QTYPE = PTR
     pkt.extend_from_slice(&1u16.to_be_bytes()); // QCLASS = IN
     pkt
 }
 
-/** Estrae stringhe testuali leggibili (`.local`, nomi dispositivo) da un pacchetto risposta mDNS. */
+/** Costruisce una risposta/annuncio DNS-SD mDNS PTR + TXT per pubblicare servizi LAN (`_atlas-mesh._tcp.local` / `_ollama._tcp.local`). */
+pub fn build_mdns_service_announcement(
+    service_type: &str,
+    instance_fqdn: &str,
+    port: u16,
+    txt_entries: &[&str],
+) -> Vec<u8> {
+    let mut pkt = vec![
+        0x00, 0x00, // Transaction ID
+        0x84, 0x00, // Flags: Response (0x8000) + Authoritative Answer (0x0400)
+        0x00, 0x00, // QDCOUNT = 0
+        0x00, 0x02, // ANCOUNT = 2 (PTR + TXT)
+        0x00, 0x00, // NSCOUNT = 0
+        0x00, 0x00, // ARCOUNT = 0
+    ];
+
+    // Record 1: PTR service_type -> instance_fqdn
+    encode_dns_name(service_type, &mut pkt);
+    pkt.extend_from_slice(&12u16.to_be_bytes()); // TYPE PTR
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+    pkt.extend_from_slice(&120u32.to_be_bytes()); // TTL 120s
+    let mut rdata_ptr = Vec::new();
+    encode_dns_name(instance_fqdn, &mut rdata_ptr);
+    pkt.extend_from_slice(&(rdata_ptr.len() as u16).to_be_bytes());
+    pkt.extend_from_slice(&rdata_ptr);
+
+    // Record 2: TXT instance_fqdn -> port + metadata key=value
+    encode_dns_name(instance_fqdn, &mut pkt);
+    pkt.extend_from_slice(&16u16.to_be_bytes()); // TYPE TXT
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+    pkt.extend_from_slice(&120u32.to_be_bytes()); // TTL 120s
+    let mut rdata_txt = Vec::new();
+    let port_entry = format!("port={port}");
+    let mut all_entries: Vec<&str> = Vec::with_capacity(txt_entries.len() + 1);
+    all_entries.push(&port_entry);
+    all_entries.extend_from_slice(txt_entries);
+    for entry in all_entries {
+        let bytes = entry.as_bytes();
+        if bytes.is_empty() || bytes.len() > 255 {
+            continue;
+        }
+        rdata_txt.push(bytes.len() as u8);
+        rdata_txt.extend_from_slice(bytes);
+    }
+    pkt.extend_from_slice(&(rdata_txt.len() as u16).to_be_bytes());
+    pkt.extend_from_slice(&rdata_txt);
+
+    pkt
+}
+
+/** Estrae stringhe testuali leggibili (`.local`, nomi dispositivo, `key=val` TXT) da un pacchetto mDNS. */
 pub fn extract_mdns_ascii_tokens(packet: &[u8]) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
     for &b in packet {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'=') {
             cur.push(b as char);
         } else {
             if cur.len() >= 4 {
@@ -150,6 +204,37 @@ pub fn extract_mdns_ascii_tokens(packet: &[u8]) -> Vec<String> {
         tokens.push(cur);
     }
     tokens
+}
+
+/** Esegue una scansione UDP multicast mDNS (`224.0.0.251:5353`) per i servizi indicati e restituisce `(ip, tokens)`. */
+pub fn scan_mdns_lan_packets(services: &[&str], listen_ms: u64) -> Vec<(String, Vec<String>)> {
+    let mut packets = Vec::new();
+    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+        return packets;
+    };
+    let read_ms = listen_ms.clamp(250, 1500);
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(read_ms)));
+
+    for svc in services {
+        let q = build_mdns_ptr_query(svc);
+        let _ = sock.send_to(&q, "224.0.0.251:5353");
+    }
+
+    let mut buf = [0u8; 1500];
+    let deadline = std::time::Instant::now() + Duration::from_millis(read_ms + 250);
+    while std::time::Instant::now() < deadline {
+        match sock.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                let ip = src.ip().to_string();
+                let tokens = extract_mdns_ascii_tokens(&buf[..n]);
+                if !tokens.is_empty() {
+                    packets.push((ip, tokens));
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    packets
 }
 
 /** Codifica un frame WebSocket text client mascherato conforme a RFC 6455. */
@@ -356,61 +441,45 @@ impl SmartHomeRealtimeService {
         let mut devices: Vec<DiscoveredLanDevice> = Vec::new();
         let mut seen_urls = HashSet::<String>::new();
 
-        // 1. Ascolto mDNS UDP (best-effort su 224.0.0.251:5353)
+        // 1. Ascolto mDNS UDP (best-effort su 224.0.0.251:5353 tramite helper condiviso)
         let mdns_res = tokio::task::spawn_blocking(move || -> (Vec<DiscoveredLanDevice>, usize) {
+            let packets = scan_mdns_lan_packets(
+                &[
+                    "_home-assistant._tcp.local",
+                    "_shelly._tcp.local",
+                    "_wled._tcp.local",
+                    "_hue._tcp.local",
+                    "_http._tcp.local",
+                ],
+                650,
+            );
+            let packet_count = packets.len();
             let mut found = Vec::new();
-            let mut packet_count = 0usize;
-            let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
-                return (found, 0);
-            };
-            let _ = sock.set_read_timeout(Some(Duration::from_millis(650)));
-
-            for svc in [
-                "_home-assistant._tcp.local",
-                "_shelly._tcp.local",
-                "_wled._tcp.local",
-                "_hue._tcp.local",
-                "_http._tcp.local",
-            ] {
-                let q = build_mdns_ptr_query(svc);
-                let _ = sock.send_to(&q, "224.0.0.251:5353");
-            }
-
-            let mut buf = [0u8; 1500];
-            let deadline = std::time::Instant::now() + Duration::from_millis(900);
-            while std::time::Instant::now() < deadline {
-                match sock.recv_from(&mut buf) {
-                    Ok((n, src)) => {
-                        packet_count += 1;
-                        let ip = src.ip().to_string();
-                        let tokens = extract_mdns_ascii_tokens(&buf[..n]);
-                        let joined = tokens.join(" ").to_ascii_lowercase();
-                        let (proto, name, port) = if joined.contains("shelly") {
-                            ("shelly", "Shelly mDNS", 80)
-                        } else if joined.contains("wled") {
-                            ("wled", "WLED Controller", 80)
-                        } else if joined.contains("hue") || joined.contains("philips") {
-                            ("hue", "Philips Hue Bridge", 80)
-                        } else if joined.contains("homeassistant") || joined.contains("home-assistant") {
-                            ("home_assistant", "Home Assistant", 8123)
-                        } else {
-                            continue;
-                        };
-                        let url = if port == 80 {
-                            format!("http://{ip}")
-                        } else {
-                            format!("http://{ip}:{port}")
-                        };
-                        found.push(DiscoveredLanDevice {
-                            ip,
-                            name: name.to_string(),
-                            protocol: proto.to_string(),
-                            endpoint_url: url,
-                            detail: tokens.into_iter().take(4).collect::<Vec<_>>().join(" · "),
-                        });
-                    }
-                    Err(_) => break,
-                }
+            for (ip, tokens) in packets {
+                let joined = tokens.join(" ").to_ascii_lowercase();
+                let (proto, name, port) = if joined.contains("shelly") {
+                    ("shelly", "Shelly mDNS", 80)
+                } else if joined.contains("wled") {
+                    ("wled", "WLED Controller", 80)
+                } else if joined.contains("hue") || joined.contains("philips") {
+                    ("hue", "Philips Hue Bridge", 80)
+                } else if joined.contains("homeassistant") || joined.contains("home-assistant") {
+                    ("home_assistant", "Home Assistant", 8123)
+                } else {
+                    continue;
+                };
+                let url = if port == 80 {
+                    format!("http://{ip}")
+                } else {
+                    format!("http://{ip}:{port}")
+                };
+                found.push(DiscoveredLanDevice {
+                    ip,
+                    name: name.to_string(),
+                    protocol: proto.to_string(),
+                    endpoint_url: url,
+                    detail: tokens.into_iter().take(4).collect::<Vec<_>>().join(" · "),
+                });
             }
             (found, packet_count)
         })
@@ -623,6 +692,16 @@ mod tests {
         assert_eq!(q[5], 1);
         let tokens = extract_mdns_ascii_tokens(&q);
         assert!(tokens.iter().any(|t| t.contains("shelly")));
+
+        let ann = build_mdns_service_announcement(
+            "_atlas-mesh._tcp.local",
+            "pc-studio._atlas-mesh._tcp.local",
+            47821,
+            &["kind=atlas_mesh", "ollama=1"],
+        );
+        let ann_tokens = extract_mdns_ascii_tokens(&ann);
+        assert!(ann_tokens.iter().any(|t| t == "port=47821"));
+        assert!(ann_tokens.iter().any(|t| t == "kind=atlas_mesh"));
 
         let frame = encode_ws_client_text_frame("{\"type\":\"auth\"}", [9, 8, 7, 6]);
         assert_eq!(frame[0], 0x81);
