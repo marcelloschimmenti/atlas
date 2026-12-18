@@ -30,6 +30,8 @@
   --input-bg: rgba(4, 11, 20, 0.88);
   --cyan: #00e5ff;
   --cyan-dim: rgba(0, 229, 255, 0.22);
+  --cyan-soft: rgba(0, 229, 255, 0.14);
+  --cyan-border: rgba(0, 229, 255, 0.62);
   --accent: var(--cyan);
   --border: var(--cyan-dim);
   --hud-border: var(--border);
@@ -72,8 +74,6 @@ body.font-high-readability {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  scrollbar-width: thin;
-  scrollbar-color: var(--cyan-dim) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -110,7 +110,6 @@ body {
   color: var(--text);
   font-family: var(--font-body);
   min-height: 100vh;
-  min-height: 100dvh;
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
@@ -119,9 +118,15 @@ body {
 #root {
   flex: 1 1 auto;
   min-height: 100vh;
-  min-height: 100dvh;
   display: flex;
   flex-direction: column;
+}
+
+@supports (min-height: 100dvh) {
+  body,
+  #root {
+    min-height: 100dvh;
+  }
 }
 
 .hud-bg-grid {
@@ -187,8 +192,8 @@ body {
   background: var(--bg-panel);
   border: 1px solid var(--cyan-dim);
   color: var(--text);
-  backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   transition: border-color 0.2s, box-shadow 0.2s, background 0.2s, color 0.2s, transform 0.15s;
 }
 
@@ -210,7 +215,7 @@ body {
 .hud-corner-left .top-menu-trigger[aria-expanded="true"],
 .hud-corner-left .notif-trigger[aria-expanded="true"] {
   border-color: var(--cyan);
-  background: color-mix(in srgb, var(--cyan) 16%, var(--bg-panel));
+  background: var(--cyan-soft);
   color: var(--cyan);
   box-shadow: 0 0 12px var(--cyan-dim);
 }
@@ -228,8 +233,8 @@ body {
   font-size: 0.84rem;
   font-weight: 600;
   line-height: 1;
-  backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   transition: border-color 0.2s, box-shadow 0.2s, background 0.2s, color 0.2s;
 }
 
@@ -256,7 +261,7 @@ body {
 
 .hud-corner-right .model-picker.open .model-picker-trigger {
   border-color: var(--cyan);
-  background: color-mix(in srgb, var(--cyan) 16%, var(--bg-panel));
+  background: var(--cyan-soft);
   color: var(--cyan);
   box-shadow: 0 0 12px var(--cyan-dim);
 }
@@ -300,8 +305,8 @@ body {
   margin-right: 0;
   white-space: nowrap;
   flex-shrink: 0;
-  backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
 }
 
 /* Fascia superiore trasparente trascinabile e controlli finestra Desktop borderless */
@@ -312,8 +317,8 @@ body {
   right: 0;
   height: 52px;
   z-index: 30;
-  user-select: none;
   -webkit-user-select: none;
+  user-select: none;
 }
 
 .hud-win-divider {
@@ -345,8 +350,8 @@ body {
   background: var(--bg-panel);
   border: 1px solid var(--cyan-dim);
   color: var(--text);
-  backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   cursor: pointer;
   transition: border-color 0.2s, box-shadow 0.2s, background 0.2s, color 0.2s;
 }
@@ -435,6 +440,7 @@ body {
   background: rgba(6, 15, 28, 0.96);
   border: 1px solid var(--cyan);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55), 0 0 18px rgba(0, 229, 255, 0.22);
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   display: flex;
   flex-direction: column;
@@ -611,9 +617,9 @@ body.mode-light .top-menu-dropdown {
   padding: 8px;
   border-radius: 12px;
   background: rgba(6, 15, 28, 0.96);
-  background: color-mix(in srgb, var(--bg-dark) 95%, transparent);
   border: 1px solid var(--cyan);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55), 0 0 18px var(--cyan-dim);
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   display: flex;
   flex-direction: column;
@@ -699,6 +705,7 @@ body.mode-light .top-menu-dropdown {
   border: 1px solid var(--border-bright);
   background: rgba(6, 15, 28, 0.94);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), 0 0 18px rgba(0, 229, 255, 0.22);
+  -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   animation: briefingToastIn 0.22s ease-out;
 }
@@ -828,8 +835,6 @@ body.has-open-modal .orb-wrapper {
   gap: 6px;
   overflow-y: auto;
   max-height: 350px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--cyan-dim) transparent;
 }
 
 .notif-empty {
@@ -1086,6 +1091,7 @@ body.mode-light .notif-item.warning .notif-level-tag {
   border-radius: 14px;
   padding: 14px 16px;
   box-shadow: inset 0 0 20px rgba(0, 229, 255, 0.04);
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   min-width: 0;
   max-width: 100%;
@@ -1201,6 +1207,7 @@ body.mode-light .notif-item.warning .notif-level-tag {
   color: var(--text);
   background: var(--bg-panel);
   border: 1px solid var(--cyan-dim);
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   cursor: pointer;
   transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
@@ -1211,7 +1218,7 @@ body.mode-light .notif-item.warning .notif-level-tag {
 .model-picker.open .model-picker-trigger {
   border-color: var(--cyan);
   box-shadow: 0 0 12px var(--cyan-dim);
-  background: color-mix(in srgb, var(--cyan) 15%, var(--bg-panel));
+  background: var(--cyan-soft);
   outline: none;
 }
 
@@ -1251,17 +1258,15 @@ body.mode-light .notif-item.warning .notif-level-tag {
   padding: 6px;
   border-radius: 12px;
   background: rgba(6, 15, 28, 0.96);
-  background: color-mix(in srgb, var(--bg-dark) 94%, transparent);
   border: 1px solid var(--cyan);
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.58), 0 0 18px var(--cyan-dim);
+  -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--cyan-dim) transparent;
 }
 
 .model-picker-menu::-webkit-scrollbar {
@@ -1352,14 +1357,12 @@ body.mode-light .notif-item.warning .notif-level-tag {
 .model-option:hover,
 .model-option:focus-visible {
   background: rgba(0, 229, 255, 0.12);
-  background: color-mix(in srgb, var(--cyan) 14%, transparent);
   border-color: var(--cyan-dim);
   outline: none;
 }
 
 .model-option.selected {
   background: rgba(0, 229, 255, 0.18);
-  background: color-mix(in srgb, var(--cyan) 18%, transparent);
   border-color: var(--cyan);
 }
 
@@ -1380,11 +1383,11 @@ body.mode-light .model-picker-menu {
 
 body.mode-light .model-option:hover,
 body.mode-light .model-option:focus-visible {
-  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  background: var(--cyan-soft);
 }
 
 body.mode-light .model-option.selected {
-  background: color-mix(in srgb, var(--cyan) 16%, transparent);
+  background: var(--cyan-dim);
 }
 
 /* ========================================================================== */
@@ -1643,8 +1646,6 @@ body.mode-light .model-option.selected {
   overflow-y: auto;
   min-height: 0;
   padding-right: 2px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--cyan-dim) transparent;
 }
 
 .weather-forecast-section {
@@ -1684,8 +1685,8 @@ body.mode-light .model-option.selected {
 }
 
 .small-btn {
-  background: color-mix(in srgb, var(--cyan) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--cyan) 68%, transparent);
+  background: var(--cyan-soft);
+  border: 1px solid var(--cyan-border);
   color: var(--cyan);
   border-radius: 8px;
   padding: 5px 11px;
@@ -1700,13 +1701,13 @@ body.mode-light .model-option.selected {
 }
 
 .small-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--cyan) 22%, transparent);
+  background: var(--cyan-dim);
   border-color: var(--cyan);
   box-shadow: 0 0 10px var(--cyan-dim);
 }
 
 .small-btn.active {
-  background: color-mix(in srgb, var(--cyan) 24%, transparent);
+  background: var(--cyan-dim);
   border-color: var(--cyan);
   color: var(--cyan);
   font-weight: 700;
@@ -2110,6 +2111,7 @@ body.mode-light .wave-bars span {
   cursor: pointer;
   font-family: var(--font-body);
   outline: none;
+  -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
   transition:
     padding 0.28s cubic-bezier(0.22, 1, 0.36, 1),
@@ -2172,7 +2174,6 @@ body.mode-light .wave-bars span {
 .orb-indicator.orb-status {
   color: var(--cyan);
   background: rgba(0, 229, 255, 0.12);
-  background: color-mix(in srgb, var(--cyan) 12%, var(--bg-panel));
   border: 1px solid var(--cyan-dim);
   box-shadow: 0 0 12px var(--cyan-dim);
   font-size: 0.86rem;
@@ -2224,7 +2225,6 @@ body.mode-light .wave-bars span {
 .orb-indicator.orb-status.expanded,
 .orb-indicator.orb-status.auto-expanded {
   background: rgba(6, 15, 28, 0.92);
-  background: color-mix(in srgb, var(--bg-dark) 92%, transparent);
   border-color: var(--cyan);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), 0 0 14px var(--cyan-dim);
 }
@@ -2873,6 +2873,7 @@ body.mode-light .msg-edit-box textarea {
   position: fixed;
   inset: 0;
   background: rgba(2, 6, 12, 0.78);
+  -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
@@ -2900,6 +2901,7 @@ body.mode-light .msg-edit-box textarea {
 @media (min-width: 1025px) {
   .modal-card > .card-header {
     cursor: grab;
+    -webkit-user-select: none;
     user-select: none;
     touch-action: none;
   }
@@ -2919,6 +2921,7 @@ body.mode-light .msg-edit-box textarea {
   }
 
   body.modal-dragging {
+    -webkit-user-select: none;
     user-select: none;
     cursor: grabbing;
   }
@@ -3320,10 +3323,14 @@ body.mode-light .settings-status.err {
     grid-template-areas: "memory core chat";
     height: 100vh;
     max-height: 100vh;
-    height: 100dvh;
-    max-height: 100dvh;
     padding: calc(54px + env(safe-area-inset-top, 0px)) 20px 18px;
     overflow: hidden;
+  }
+  @supports (height: 100dvh) {
+    .hud-grid {
+      height: 100dvh;
+      max-height: 100dvh;
+    }
   }
 
   /* Layout senza sidebar laterale */
@@ -3346,6 +3353,8 @@ body.color-mark-gold {
   --bg-card: var(--bg-panel);
   --cyan: #fbbf24;
   --cyan-dim: rgba(251, 191, 36, 0.28);
+  --cyan-soft: rgba(251, 191, 36, 0.14);
+  --cyan-border: rgba(251, 191, 36, 0.62);
   --accent: var(--cyan);
   --border: var(--cyan-dim);
   --hud-border: var(--border);
@@ -3366,6 +3375,8 @@ body.color-quantum-green {
   --bg-card: var(--bg-panel);
   --cyan: #10b981;
   --cyan-dim: rgba(16, 185, 129, 0.28);
+  --cyan-soft: rgba(16, 185, 129, 0.14);
+  --cyan-border: rgba(16, 185, 129, 0.62);
   --accent: var(--cyan);
   --border: var(--cyan-dim);
   --hud-border: var(--border);
@@ -3393,6 +3404,8 @@ body.color-ultron-crimson {
   --bg-card: var(--bg-panel);
   --cyan: #f43f5e;
   --cyan-dim: rgba(244, 63, 94, 0.3);
+  --cyan-soft: rgba(244, 63, 94, 0.15);
+  --cyan-border: rgba(244, 63, 94, 0.62);
   --accent: var(--cyan);
   --border: var(--cyan-dim);
   --hud-border: var(--border);
@@ -3419,6 +3432,8 @@ body.color-aether-minimal {
   --bg-card: var(--bg-panel);
   --cyan: #a5b4fc;
   --cyan-dim: rgba(165, 180, 252, 0.22);
+  --cyan-soft: rgba(165, 180, 252, 0.14);
+  --cyan-border: rgba(165, 180, 252, 0.56);
   --accent: var(--cyan);
   --border: var(--cyan-dim);
   --hud-border: var(--border);
@@ -3438,6 +3453,7 @@ body.color-aether-minimal .hud-bg-grid {
 
 body.color-aether-minimal .hud-card {
   border-radius: 20px;
+  -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
 }
 
@@ -3453,6 +3469,8 @@ body.mode-light {
   --input-bg: #ffffff;
   --cyan: #0284c7;
   --cyan-dim: rgba(2, 132, 199, 0.25);
+  --cyan-soft: rgba(2, 132, 199, 0.12);
+  --cyan-border: rgba(2, 132, 199, 0.58);
   --accent: var(--cyan);
   --border: rgba(15, 23, 42, 0.14);
   --hud-border: var(--border);
@@ -3472,6 +3490,8 @@ body.mode-light.color-mark-gold {
   --bg-card: var(--bg-panel);
   --cyan: #b45309;
   --cyan-dim: rgba(180, 83, 9, 0.24);
+  --cyan-soft: rgba(180, 83, 9, 0.12);
+  --cyan-border: rgba(180, 83, 9, 0.56);
   --accent: var(--cyan);
   --border-bright: var(--cyan);
   --blue: #dc2626;
@@ -3489,6 +3509,8 @@ body.mode-light.color-quantum-green {
   --bg-card: var(--bg-panel);
   --cyan: #059669;
   --cyan-dim: rgba(5, 150, 105, 0.24);
+  --cyan-soft: rgba(5, 150, 105, 0.12);
+  --cyan-border: rgba(5, 150, 105, 0.56);
   --accent: var(--cyan);
   --border-bright: var(--cyan);
   --blue: #047857;
@@ -3506,6 +3528,8 @@ body.mode-light.color-ultron-crimson {
   --bg-card: var(--bg-panel);
   --cyan: #e11d48;
   --cyan-dim: rgba(225, 29, 72, 0.24);
+  --cyan-soft: rgba(225, 29, 72, 0.12);
+  --cyan-border: rgba(225, 29, 72, 0.56);
   --accent: var(--cyan);
   --border-bright: var(--cyan);
   --blue: #be123c;
@@ -3523,6 +3547,8 @@ body.mode-light.color-aether-minimal {
   --bg-card: var(--bg-panel);
   --cyan: #4f46e5;
   --cyan-dim: rgba(79, 70, 229, 0.22);
+  --cyan-soft: rgba(79, 70, 229, 0.12);
+  --cyan-border: rgba(79, 70, 229, 0.56);
   --accent: var(--cyan);
   --border-bright: var(--cyan);
   --blue: #4338ca;
@@ -3815,7 +3841,11 @@ body.mode-light .weather-suggestions {
 
   #root {
     height: 100vh;
-    height: 100dvh;
+  }
+  @supports (height: 100dvh) {
+    #root {
+      height: 100dvh;
+    }
   }
 
   .hud-grid {
@@ -3837,8 +3867,8 @@ body.mode-light .weather-suggestions {
   .notif-dropdown,
   .briefing-toast,
   .quick-overlay-card {
-    backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
 
   .hud-card,
@@ -3856,7 +3886,6 @@ body.mode-light .weather-suggestions {
   .storage-modal-body,
   .chat-messages,
   .device-apps-list {
-    -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
     contain: layout style;
   }
@@ -5668,6 +5697,7 @@ body.mode-light .proactive-chip {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
 }
 
@@ -5786,6 +5816,7 @@ body.tv-mode .quick-overlay-card {
   cursor: pointer;
   color: var(--cyan);
   font-weight: 600;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -6427,8 +6458,8 @@ body.mode-light .smarthome-err-inline {
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   transition: border-color 0.2s, box-shadow 0.2s, background 0.2s, color 0.2s, transform 0.15s;
 }
 
@@ -6449,7 +6480,7 @@ body.mode-light .smarthome-err-inline {
 
 .hud-live-btn.active {
   border-color: var(--cyan);
-  background: color-mix(in srgb, var(--cyan) 16%, var(--bg-panel));
+  background: var(--cyan-soft);
   color: var(--cyan);
   box-shadow: 0 0 12px var(--cyan-dim);
 }
@@ -6794,7 +6825,7 @@ body.mode-light .hud-corner-left .top-menu-trigger[aria-expanded="true"],
 body.mode-light .hud-corner-left .notif-trigger[aria-expanded="true"],
 body.mode-light .hud-live-btn.active,
 body.mode-light .hud-corner-right .model-picker.open .model-picker-trigger {
-  background: color-mix(in srgb, var(--cyan) 14%, var(--bg-panel));
+  background: var(--cyan-soft);
   color: var(--cyan);
   border-color: var(--cyan);
   box-shadow: 0 0 12px var(--cyan-dim);
@@ -7239,12 +7270,17 @@ body.mode-light .ops-vpn-badge.active {
 
 .web-auth-gate {
   min-height: 100vh;
-  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
   background: var(--bg-dark);
+}
+
+@supports (min-height: 100dvh) {
+  .web-auth-gate {
+    min-height: 100dvh;
+  }
 }
 
 .web-auth-card {
@@ -7321,11 +7357,16 @@ body.mode-light .web-auth-card {
   position: relative;
   width: 100%;
   height: 100vh;
-  height: 100dvh;
   max-height: 100vh;
-  max-height: 100dvh;
   padding: 0;
   overflow: hidden;
+}
+
+@supports (height: 100dvh) {
+  .hud-grid.hud-stage {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
 }
 
 .hud-stage .center-col {
@@ -7400,8 +7441,8 @@ body.mode-light .orb-greeting {
   border: none;
   box-shadow: none;
   padding: 0;
-  backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
   overflow: visible;
 }
 
@@ -7415,8 +7456,8 @@ body.mode-light .orb-greeting {
   padding: 10px 16px;
   background: rgba(6, 15, 28, 0.86);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.34), 0 0 16px rgba(0, 229, 255, 0.12);
-  backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
 }
 
 body.mode-light .chat-card.chat-dock-only .chat-input-bar input {
@@ -7467,8 +7508,8 @@ body.mode-light .chat-card.chat-dock-only .chat-input-bar input {
   height: 100%;
   min-height: 0;
   background: rgba(4, 11, 22, 0.62);
-  backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--cyan-dim);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35), inset 0 0 24px rgba(0, 229, 255, 0.05);
 }
@@ -7500,8 +7541,8 @@ body.mode-light .chat-card.chat-fullscreen {
   .chat-card.chat-dock-only .chat-input-bar input {
     min-height: 44px;
     padding: 9px 13px;
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .chat-card.chat-dock-only .send-btn {
@@ -7861,7 +7902,7 @@ body.mode-tv .quick-overlay-card {
 
 .studio-tab-btn.active {
   border-color: var(--cyan);
-  background: color-mix(in srgb, var(--cyan) 16%, transparent);
+  background: var(--cyan-soft);
   color: var(--cyan);
   font-weight: 700;
   box-shadow: 0 0 10px var(--cyan-dim);
@@ -7914,7 +7955,7 @@ body.mode-tv .quick-overlay-card {
 .studio-select:focus,
 .studio-textarea:focus {
   border-color: var(--cyan);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cyan) 18%, transparent);
+  box-shadow: 0 0 0 2px var(--cyan-dim);
 }
 
 :where(.modal-card) textarea,
@@ -7929,8 +7970,8 @@ body.mode-tv .quick-overlay-card {
 .storage-section select,
 .workspace-tab-pane select,
 .proactive-select-field select {
-  appearance: none;
   -webkit-appearance: none;
+  appearance: none;
   padding-right: 34px;
   text-overflow: ellipsis;
   cursor: pointer;
@@ -7973,8 +8014,8 @@ body.mode-tv .quick-overlay-card {
 .storage-check-label input[type="checkbox"],
 .studio-check-label input[type="checkbox"],
 .wakeword-toggle-row input[type="checkbox"] {
-  appearance: none;
   -webkit-appearance: none;
+  appearance: none;
   position: relative;
   display: inline-grid;
   place-content: center;
@@ -7986,7 +8027,7 @@ body.mode-tv .quick-overlay-card {
   padding: 0 !important;
   margin: 0;
   border-radius: 5px;
-  border: 1.5px solid color-mix(in srgb, var(--cyan) 55%, transparent);
+  border: 1.5px solid var(--cyan-border);
   background: var(--input-bg);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
@@ -8013,7 +8054,7 @@ body.mode-tv .quick-overlay-card {
 .modal-card input[type="checkbox"]:checked,
 .hud-card input[type="checkbox"]:checked {
   border-color: var(--cyan);
-  background: color-mix(in srgb, var(--cyan) 22%, transparent);
+  background: var(--cyan-dim);
   box-shadow: 0 0 8px var(--cyan-dim);
 }
 
@@ -8208,7 +8249,7 @@ body.mode-light .studio-tab-btn {
 }
 
 body.mode-light .studio-tab-btn.active {
-  background: color-mix(in srgb, var(--cyan) 12%, #ffffff);
+  background: var(--cyan-soft);
   color: var(--cyan);
   border-color: var(--cyan);
 }

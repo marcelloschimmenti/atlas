@@ -378,12 +378,12 @@ impl DeviceControlService {
                     "Impossibile regolare la luminosità tramite brightnessctl.".to_string(),
                 ));
             }
-            return Ok(DeviceControlResult {
+            Ok(DeviceControlResult {
                 ok: true,
                 action: "brightness".to_string(),
                 message: format!("Luminosità schermo impostata al {level}%."),
                 brightness_percent: Some(level),
-            });
+            })
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
@@ -514,12 +514,12 @@ impl DeviceControlService {
             if !out.status.success() {
                 return Err(AtlasError::Messaggio(format!("Comando {cmd} non riuscito.")));
             }
-            return Ok(DeviceControlResult {
+            Ok(DeviceControlResult {
                 ok: true,
                 action: norm,
                 message: msg,
                 brightness_percent: None,
-            });
+            })
         }
         #[cfg(target_os = "macos")]
         {
@@ -556,12 +556,12 @@ impl DeviceControlService {
             if !out.status.success() {
                 return Err(AtlasError::Messaggio("Comando osascript fallito.".to_string()));
             }
-            return Ok(DeviceControlResult {
+            Ok(DeviceControlResult {
                 ok: true,
                 action: norm,
                 message: msg,
                 brightness_percent: None,
-            });
+            })
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
@@ -623,12 +623,12 @@ impl DeviceControlService {
                 .arg(arg)
                 .status()
                 .map_err(|e| AtlasError::Messaggio(format!("Errore {cmd}: {e}")))?;
-            return Ok(DeviceControlResult {
+            Ok(DeviceControlResult {
                 ok: true,
                 action: norm,
                 message: msg.to_string(),
                 brightness_percent: None,
-            });
+            })
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {

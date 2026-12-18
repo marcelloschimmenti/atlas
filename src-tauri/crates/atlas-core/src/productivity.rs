@@ -457,7 +457,7 @@ impl ProductivityService {
                 Ok(out) if out.status.success() => {
                     let raw = String::from_utf8_lossy(&out.stdout).to_string();
                     let chars = raw.chars().count();
-                    return ClipboardTextResult {
+                    ClipboardTextResult {
                         ok: true,
                         supported: true,
                         text: truncate_chars(&raw, MAX_CLIPBOARD_INPUT_CHARS),
@@ -467,17 +467,15 @@ impl ProductivityService {
                         } else {
                             format!("Letti {chars} caratteri da pbpaste.")
                         },
-                    };
+                    }
                 }
-                Ok(_) | Err(_) => {
-                    return ClipboardTextResult {
-                        ok: false,
-                        supported: true,
-                        text: String::new(),
-                        chars: 0,
-                        message: "Impossibile leggere la clipboard tramite pbpaste.".to_string(),
-                    };
-                }
+                Ok(_) | Err(_) => ClipboardTextResult {
+                    ok: false,
+                    supported: true,
+                    text: String::new(),
+                    chars: 0,
+                    message: "Impossibile leggere la clipboard tramite pbpaste.".to_string(),
+                },
             }
         }
 
@@ -506,14 +504,14 @@ impl ProductivityService {
                     }
                 }
             }
-            return ClipboardTextResult {
+            ClipboardTextResult {
                 ok: false,
                 supported: false,
                 text: String::new(),
                 chars: 0,
                 message: "Nessuna utility clipboard trovata (wl-paste/xclip/xsel). Incolla il testo manualmente."
                     .to_string(),
-            };
+            }
         }
 
         #[cfg(any(target_os = "android", target_os = "ios"))]

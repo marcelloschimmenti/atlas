@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v5.4.0`)
+## 1. Architettura Attuale (`v5.4.1`)
 Il progetto adotta un'architettura multipiattaforma unificata basata interamente su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS su Desktop, Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser:
 
 - `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, `81` unit test offline):
@@ -534,6 +534,10 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Pillola Meteo HUD Cached/Offline & Handoff Boot (`weather.rs`, `proactive.rs`, `types.{rs,ts}`, `App.tsx`, `HudControls.tsx`, `style.css`):** persistenza su SQLite `kv_meta` (`atlas_weather_cache_v1` / `cached_weather_if_fresh`), restituzione dell'ultimo meteo valido con `cached: true, cached_at` in caso di avvio/refresh offline, stati visivi `.is-cached` (`Cache`) e `.is-offline` (`Offline`) su `#weather-mini`, riuso diretto della cache `< 20 min` in `ProactiveService::evaluate` e handoff coordinato al boot in `App.tsx` per evitare doppie richieste di rete.
 - **Test Reali HTTP Bridge & Suite E2E Completa (`web_bridge.rs`, `tauri-check.yml`, `atlas.spec.ts`):** aggiunto `test_integrazione_http_reale_web_bridge` su server `axum` reale con `TcpListener` effimero (verifica `/api/health`, `/api/rpc/get_stats` e enforcement PIN Mesh su `/api/local-ai/status`), check `embedded-slm` in CI e 3° scenario Playwright Desktop+Mobile su `Meteo`, `Notifiche`, `Voci`, `Studio` e `Backup`.
 
+## 3.70 Patch `v5.4.1` — Fix Clippy Cross-Platform & Compatibilità CSS (18/12/2026)
+- **Fix `clippy::needless_return` Linux / macOS / Android (`device_control.rs`, `productivity.rs`, `system.rs`, `src-tauri/src/lib.rs`):** rimossi i `return` superflui a fine blocco `#[cfg(...)]` rilevati dalla pipeline `ubuntu-latest` (`device_control.rs`, `productivity.rs`) e allineati preventivamente i rami `macos` e `android` (`system.rs`, `lib.rs`).
+- **Compatibilità CSS Cross-Browser (`static/style.css`):** rimosso `-webkit-overflow-scrolling: touch`, ordinati i prefissi `-webkit-*` prima delle proprietà standard ed eliminati `scrollbar-width`/`scrollbar-color` e `color-mix()` sostituendoli con `--cyan-soft` e `--cyan-border` nei 10 preset tema (`0` warning esbuild/IDE).
+
 ---
 
 ## 4. Prossimi Obiettivi Concordati
@@ -576,7 +580,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Supporto Browser & Web Companion (`axum` + `HttpTransport`):** è attivo il bridge HTTP/SSE locale in Rust (`src-tauri/src/web_bridge.rs`) sopra `atlas-core` abbinato a `HttpTransport` (`frontend/src/core/httpTransport.ts`) e al proxy `/api` su Vite dev (`localhost:5173`). Da `Sistema → Info` è possibile abilitare la modalità opt-in **Web Companion LAN** protetta da PIN/Token (`X-Atlas-Token` / schermata di sblocco in `main.tsx`). Fuori dai runtime nativi, se il bridge non è avviato, resta attivo il fallback automatico `BrowserPreviewTransport` in `localStorage`.
 - **File di tracciamento progetto:** gli avanzamenti tecnici, l'architettura e i changelog dettagliati sono tracciati in **`STATO.md`**, la panoramica pubblica e la guida rapida per sviluppatori in **`README.md`**, mentre **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.4.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.4.1`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Android Auto e iOS (`check:android`, `check:ios`), `cargo clippy --all-targets -- -D warnings`, check `--features embedded-slm`, tutti gli unit test Rust del workspace (`97` test totali: `89` in `atlas-core` + `3` in `atlas-ffi` + `5` in `atlas-tauri-lib` incluso test HTTP reale `web_bridge.rs`) su Linux/Windows e la suite **Playwright E2E** Desktop/Mobile Chromium.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) avvia il gate rapido `lint`, esegue in parallelo `test-rust` e i 5 job di compilazione (incluso `build-apple` unificato su `macos-latest` per macOS + iOS) e pubblica automaticamente nella GitHub Release:

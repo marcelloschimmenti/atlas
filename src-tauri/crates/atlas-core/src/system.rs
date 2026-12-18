@@ -742,13 +742,13 @@ impl SistemaService {
                 .as_ref()
                 .map(|a| a.name.clone())
                 .unwrap_or_else(|| trimmed.to_string());
-            return LaunchAppResponse {
+            LaunchAppResponse {
                 ok: true,
                 app_name: app_name.clone(),
                 message: format!("Avvio di {app_name} su Android..."),
                 target: Some(target),
                 delegated_to_client: true,
-            };
+            }
         }
 
         #[cfg(not(target_os = "android"))]

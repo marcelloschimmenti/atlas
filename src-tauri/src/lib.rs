@@ -378,7 +378,7 @@ fn apply_autostart(enabled: bool) -> AutostartStatus {
         } else {
             Ok(())
         };
-        return match res {
+        match res {
             Ok(()) => AutostartStatus {
                 ok: true,
                 enabled,
@@ -391,7 +391,7 @@ fn apply_autostart(enabled: bool) -> AutostartStatus {
                 supported: true,
                 error: Some(e.to_string()),
             },
-        };
+        }
     }
 
     #[cfg(all(
@@ -422,7 +422,7 @@ fn apply_autostart(enabled: bool) -> AutostartStatus {
         } else {
             Ok(())
         };
-        return match res {
+        match res {
             Ok(()) => AutostartStatus {
                 ok: true,
                 enabled,
@@ -435,7 +435,7 @@ fn apply_autostart(enabled: bool) -> AutostartStatus {
                 supported: true,
                 error: Some(e.to_string()),
             },
-        };
+        }
     }
 }
 
@@ -941,7 +941,7 @@ fn open_external_url(url: String) -> Result<bool, String> {
             .arg(clean)
             .spawn()
             .map_err(|e| format!("Impossibile aprire il browser: {e}"))?;
-        return Ok(true);
+        Ok(true)
     }
     #[cfg(all(
         unix,
@@ -954,7 +954,7 @@ fn open_external_url(url: String) -> Result<bool, String> {
             .arg(clean)
             .spawn()
             .map_err(|e| format!("Impossibile aprire il browser: {e}"))?;
-        return Ok(true);
+        Ok(true)
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -1461,7 +1461,7 @@ fn send_native_notification(app: AppHandle, title: String, body: String) -> Resu
                 .args(["-e", &script])
                 .status();
         });
-        return Ok(true);
+        Ok(true)
     }
 
     #[cfg(all(
@@ -1486,7 +1486,7 @@ fn send_native_notification(app: AppHandle, title: String, body: String) -> Resu
             }
             let _ = cmd.args(["--", &t_lin, &b_lin]).status();
         });
-        return Ok(true);
+        Ok(true)
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
