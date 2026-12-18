@@ -78,3 +78,19 @@
 - [x] (Completato — Roadmap Ollama Livello 1) **Livello 1 — Desktop (Gestione guidata Ollama senza clonare i sorgenti):** mantenuti i soli script leggeri di installazione in `integrations/ollama/` (`install.ps1` Windows, `install.sh` Linux/macOS); rilevamento da `atlas-core` binario/`localhost:11434`, consiglio modello in base a `ram_total_gb` rilevata da `SistemaService` e avvio/download guidato (`/api/pull`) dalla UI (`Widget → Sistema → Chiavi`).
 - [x] (Completato — Roadmap Ollama Livello 2) **Livello 2 — Mobile / Tablet / TV in LAN (Host Ollama su PC via Web Bridge / ATLAS Mesh):** esposto Ollama Desktop ai peer Mobile/TV sulla stessa Wi-Fi tramite route autenticate con PIN in `web_bridge.rs` (`/api/local-ai/status`, `/api/local-ai/chat`, `/api/local-ai/chat/stream`, `/api/local-ai/embeddings`) abbinate al pairing **ATLAS Mesh** (`mesh_plugins.rs` + `X-Atlas-Mesh-Pin`), evitando di aprire la porta `:11434` priva di autenticazione in rete locale.
 - [x] (Completato — Roadmap Ollama Livello 3) **Livello 3 — Mobile 100% On-Device Offline (fuori casa senza PC né Internet):** fallback su Small Language Models (`1B–1.5B`) tramite bridge nativi OS (`AtlasAndroid.getOnDeviceLlmStatus`/`generateOnDeviceLlm` per Gemini Nano/AICore/MediaPipe su Android e hook `AtlasIos` CoreML/Foundation Models su iOS), feature flag opzionale `embedded-slm` in `atlas-core` con catalogo/download `Q4_K_M` on-demand solo su RAM ≥ 6 GB (`~5.5 GiB`) e fallback deterministico offline su appunti/RAG FTS5/telemetria (ordine: `Cloud → Localhost → Nodo Ollama Mesh/LAN → SLM On-Device → Offline deterministico`).
+
+# 6. Nuova Roadmap Evolutiva `v5.2+` e Rifiniture (100% gratuita)
+
+## Fase 20 (`v5.2.0`) — Pulizia Repository, Zero-Warning Rust & Parità Vega OS / FFI
+- [x] (Completato — Fase 20) Rimozione file obsoleti/transitori (`samples/`, `debug.log`), regole CSS orfane (`static/style.css`) e commenti legacy; aggiornamento `README.md`.
+- [x] (Completato — Fase 20) Azzeramento warning `cargo clippy` (`atlas-core`, `atlas-tauri`, `atlas-ffi`) e warning cross-compilazione Android (`device_control.rs`, `system.rs`), integrando `cargo clippy` in `.github/workflows/tauri-check.yml`.
+- [x] (Completato — Fase 20) Estensione `atlas-ffi` (`include/atlas_ffi.h`, `src/lib.rs`), `AtlasVegaTurboModule` (`integrations/vega-os/`) e `VegaTransport` per supportare AI Locale/Ollama Mesh LAN, `probe_local_ai`, `get_local_ai_guide`, chat JSON unificata, suggest città, pairing Mesh e stato proattivo anche su Amazon Vega OS.
+
+## Fase 21 (`v5.3.0`) — Motore SLM On-Device Reale & Auto-Discovery Mesh LAN
+- [ ] Auto-discovery `mDNS` in Wi-Fi dei nodi **ATLAS Mesh + Ollama LAN** riutilizzando `smarthome_realtime.rs` senza inserire manualmente l'IP locale.
+- [ ] Runtime SLM On-Device reale dietro feature `embedded-slm` (runner `Q4_K_M` Desktop) e bridge nativo Swift (`AtlasIos` CoreML / Foundation Models) + runtime Android ML Kit GenAI / MediaPipe.
+- [ ] Badge diagnostico in chat/HUD che mostra lo stadio AI effettivo usato (`Cloud`, `Localhost`, `Ollama Mesh`, `SLM On-Device`, `Offline deterministico`).
+
+## Fase 22 (`v5.4.0`) — Rifiniture UX Quotidiane & Copertura E2E Completa
+- [ ] Pillola Meteo HUD con stato cached/offline chiaro e condivisione automatica meteo verso `ProactiveService` al boot (evitando doppie richieste di rete).
+- [ ] Estensione suite **Playwright E2E** (`Meteo`, `Voci`, `Notifiche`, `Studio`, `Backup`) e test di integrazione HTTP reali contro `web_bridge.rs` avviato in CI.

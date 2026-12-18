@@ -264,7 +264,7 @@ impl RagService {
                     fetch_ollama_embeddings(&self.client, &imp.local_ai_url, em_model, &texts).await
                 {
                     if vectors.len() == prepared.len() {
-                        for (c, vec_val) in prepared.iter_mut().zip(vectors.into_iter()) {
+                        for (c, vec_val) in prepared.iter_mut().zip(vectors) {
                             if !vec_val.is_empty() {
                                 used_embeddings = true;
                                 c.embedding = Some(vec_val);
@@ -489,8 +489,8 @@ impl RagService {
                 }
 
                 // 2. Candidati con vettore o fallback TF locale (max 250 chunk recenti)
-                let mut all_rows: Vec<(i64, String, String, String, usize, String, Option<String>)> =
-                    Vec::new();
+                type RagChunkRow = (i64, String, String, String, usize, String, Option<String>);
+                let mut all_rows: Vec<RagChunkRow> = Vec::new();
                 if let Ok(mut stmt) = conn.prepare(
                     "SELECT c.id, c.doc_path, d.name, c.page_label, c.chunk_index, c.content, c.embedding_json
                      FROM rag_chunks c

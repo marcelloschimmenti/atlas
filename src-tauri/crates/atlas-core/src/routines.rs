@@ -764,7 +764,7 @@ impl RoutinesFocusService {
         } else {
             Vec::new()
         };
-        digest_groups.sort_by(|a, b| b.count.cmp(&a.count));
+        digest_groups.sort_by_key(|g| std::cmp::Reverse(g.count));
 
         NotificationDigestSummary {
             effective_mode,

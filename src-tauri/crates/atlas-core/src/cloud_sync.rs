@@ -331,14 +331,13 @@ fn normalize_auto_sync_provider(raw: &str) -> AtlasResult<&'static str> {
 }
 
 fn read_auto_sync_prefs(store: &MemoriaStore) -> (bool, &'static str) {
-    let enabled = match store
-        .get_meta_value(META_AUTO_SYNC_ENABLED)
-        .map(|s| s.trim().to_lowercase())
-        .as_deref()
-    {
-        Some("0" | "false" | "off" | "no") => false,
-        _ => true,
-    };
+    let enabled = !matches!(
+        store
+            .get_meta_value(META_AUTO_SYNC_ENABLED)
+            .map(|s| s.trim().to_lowercase())
+            .as_deref(),
+        Some("0" | "false" | "off" | "no")
+    );
     let pref = store
         .get_meta_value(META_AUTO_SYNC_PROVIDER)
         .and_then(|s| normalize_auto_sync_provider(&s).ok())
@@ -2140,7 +2139,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
                     )
                 }
             }
-            "push" | _ => {
+            _ => {
                 let local_session = store.build_local_active_session(device_kind, device_label);
                 let local_dev = store.get_or_create_device_id();
                 let preserve_remote = match (&remote_session, &local_session) {

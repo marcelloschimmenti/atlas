@@ -197,7 +197,7 @@ impl ProductivityService {
         } else {
             let new_id = format!(
                 "snip_{}",
-                Uuid::new_v4().to_string().replace('-', "")[..10].to_string()
+                &Uuid::new_v4().to_string().replace('-', "")[..10]
             );
             items.push(SnippetTemplate {
                 id: new_id,
@@ -415,7 +415,7 @@ impl ProductivityService {
                         .to_string();
                     let chars = raw.chars().count();
                     let clipped = truncate_chars(&raw, MAX_CLIPBOARD_INPUT_CHARS);
-                    return ClipboardTextResult {
+                    ClipboardTextResult {
                         ok: true,
                         supported: true,
                         text: clipped,
@@ -425,11 +425,11 @@ impl ProductivityService {
                         } else {
                             format!("Letti {chars} caratteri dagli appunti Windows.")
                         },
-                    };
+                    }
                 }
                 Ok(out) => {
                     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    return ClipboardTextResult {
+                    ClipboardTextResult {
                         ok: false,
                         supported: true,
                         text: String::new(),
@@ -439,17 +439,15 @@ impl ProductivityService {
                         } else {
                             format!("Errore lettura appunti: {err}")
                         },
-                    };
+                    }
                 }
-                Err(e) => {
-                    return ClipboardTextResult {
-                        ok: false,
-                        supported: true,
-                        text: String::new(),
-                        chars: 0,
-                        message: format!("PowerShell non disponibile per la clipboard: {e}"),
-                    };
-                }
+                Err(e) => ClipboardTextResult {
+                    ok: false,
+                    supported: true,
+                    text: String::new(),
+                    chars: 0,
+                    message: format!("PowerShell non disponibile per la clipboard: {e}"),
+                },
             }
         }
 

@@ -759,9 +759,9 @@ async fn handle_local_ai_chat_stream(
         return Err(RpcError::internal(format!("Ollama Desktop HTTP {st}: {txt}")));
     }
 
-    let upstream_stream = resp.bytes_stream().map(|item| {
-        item.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
-    });
+    let upstream_stream = resp
+        .bytes_stream()
+        .map(|item| item.map_err(|e| std::io::Error::other(e.to_string())));
     let mut out = Response::new(axum::body::Body::from_stream(upstream_stream));
     out.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -1664,11 +1664,7 @@ async fn handle_rpc(
         // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
         "get_mesh_info" => {
             let st = state.manager.status();
-            let url = st
-                .lan_urls
-                .first()
-                .cloned()
-                .unwrap_or_else(|| st.local_url);
+            let url = st.lan_urls.first().cloned().unwrap_or(st.local_url);
             to_val(core.get_mesh_info(&url))?
         }
         "regenerate_mesh_pin" => to_val(core.regenerate_mesh_pin())?,
@@ -1773,7 +1769,7 @@ mod tests {
         let lan_addr: SocketAddr = "192.168.1.42:55555".parse().unwrap();
         let empty = HeaderMap::new();
 
-        assert_eq!(check_peer_auth(loop_addr, &empty, "ATLS-1234").unwrap(), true);
+        assert!(check_peer_auth(loop_addr, &empty, "ATLS-1234").unwrap());
 
         let err_missing = check_peer_auth(lan_addr, &empty, "ATLS-1234").unwrap_err();
         assert_eq!(err_missing.status, StatusCode::UNAUTHORIZED);
@@ -1787,11 +1783,11 @@ mod tests {
 
         let mut ok_headers = HeaderMap::new();
         ok_headers.insert("x-atlas-token", HeaderValue::from_static("atls-1234"));
-        assert_eq!(check_peer_auth(lan_addr, &ok_headers, "ATLS-1234").unwrap(), false);
+        assert!(!check_peer_auth(lan_addr, &ok_headers, "ATLS-1234").unwrap());
 
         let mut bearer_headers = HeaderMap::new();
         bearer_headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer ATLS-1234"));
-        assert_eq!(check_peer_auth(lan_addr, &bearer_headers, "ATLS-1234").unwrap(), false);
+        assert!(!check_peer_auth(lan_addr, &bearer_headers, "ATLS-1234").unwrap());
     }
 
     #[test]

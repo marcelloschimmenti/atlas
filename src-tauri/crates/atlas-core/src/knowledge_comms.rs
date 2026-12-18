@@ -598,6 +598,7 @@ impl KnowledgeCommsService {
     }
 
     /** Salva una nuova riunione sintetizzata in SQLite (in testa alla lista). */
+    #[allow(clippy::too_many_arguments)]
     pub fn save_meeting_record(
         &self,
         store: &MemoriaStore,

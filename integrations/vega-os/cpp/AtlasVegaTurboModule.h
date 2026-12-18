@@ -50,6 +50,26 @@ public:
         const std::string& text,
         const std::string& voiceOpt = ""
     ) const;
+    std::string chatJson(
+        const std::string& message,
+        const std::string& weatherJson = ""
+    ) const;
+    std::string suggestCitiesJson(const std::string& query) const;
+    std::string probeLocalAiJson(const std::string& url = "") const;
+    std::string getLocalAiGuideJson() const;
+    std::string getMeshInfoJson(const std::string& primaryUrl = "") const;
+    std::string regenerateMeshPinJson() const;
+    std::string upsertMeshPeerJson(const std::string& inputJson) const;
+    std::string deleteMeshPeerJson(const std::string& peerId) const;
+    std::string syncMeshPeerJson(const std::string& peerId) const;
+    std::string getProactiveStateJson() const;
+    std::string saveProactivePrefsJson(const std::string& prefsJson) const;
+    std::string evaluateProactiveJson(
+        const std::string& weatherJson = "",
+        bool forceBriefing = false
+    ) const;
+    std::string dismissProactiveAlertJson(const std::string& alertId) const;
+    std::string resetProactiveHabitsJson() const;
 
 private:
     std::unique_ptr<AtlasHandle, AtlasHandleDeleter> handle_;

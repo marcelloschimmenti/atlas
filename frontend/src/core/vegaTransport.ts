@@ -8,6 +8,7 @@
 
 import type { AtlasTransport } from "./transport";
 import type {
+  AgentPlanStep,
   AutoSyncResponse,
   AutomationOverview,
   BackupExportResponse,
@@ -132,6 +133,19 @@ export interface AtlasVegaBridge {
   getVoicesJson?(): string | Promise<string>;
   selectVoiceJson?(voiceId: string): string | Promise<string>;
   clearNotificationsJson?(): string | Promise<string>;
+  chatJson?(message: string, weatherJson?: string): string | Promise<string>;
+  probeLocalAiJson?(url?: string): string | Promise<string>;
+  getLocalAiGuideJson?(): string | Promise<string>;
+  getMeshInfoJson?(primaryUrl?: string): string | Promise<string>;
+  regenerateMeshPinJson?(): string | Promise<string>;
+  upsertMeshPeerJson?(inputJson: string): string | Promise<string>;
+  deleteMeshPeerJson?(peerId: string): string | Promise<string>;
+  syncMeshPeerJson?(peerId: string): string | Promise<string>;
+  getProactiveStateJson?(): string | Promise<string>;
+  saveProactivePrefsJson?(prefsJson: string): string | Promise<string>;
+  evaluateProactiveJson?(weatherJson?: string, forceBriefing?: boolean): string | Promise<string>;
+  dismissProactiveAlertJson?(alertId: string): string | Promise<string>;
+  resetProactiveHabitsJson?(): string | Promise<string>;
 }
 
 declare global {
@@ -203,9 +217,43 @@ export class VegaTransport implements AtlasTransport {
 
   async streamChat(
     message: string,
-    _weatherContext: WeatherData | null,
+    weatherContext: WeatherData | null,
     onEvent: (evt: StreamEvent) => void,
   ): Promise<void> {
+    if (this.bridge.chatJson) {
+      const weatherPayload = weatherContext ? JSON.stringify(weatherContext) : undefined;
+      const res = await resolveBridgeJson<{
+        ok: boolean;
+        risposta: string;
+        fonti?: FonteWeb[];
+        azione?: string | null;
+        pending_action?: PendingAction | null;
+        agent_steps?: AgentPlanStep[];
+        nome_utente?: string;
+        fallback_stage?: string;
+        slm_prompt?: string;
+      }>(this.bridge.chatJson(message, weatherPayload));
+
+      if ((res.fonti && res.fonti.length > 0) || (res.agent_steps && res.agent_steps.length > 0)) {
+        onEvent({ type: "meta", fonti: res.fonti, agent_steps: res.agent_steps });
+      }
+      if (res.risposta) {
+        onEvent({ type: "delta", text: res.risposta });
+      }
+      onEvent({
+        type: "done",
+        risposta: res.risposta,
+        fonti: res.fonti || [],
+        azione: res.azione ?? null,
+        pending_action: res.pending_action ?? null,
+        agent_steps: res.agent_steps,
+        nome_utente: res.nome_utente,
+        fallback_stage: res.fallback_stage,
+        slm_prompt: res.slm_prompt,
+      });
+      return;
+    }
+
     const res = await resolveBridgeJson<{
       ok: boolean;
       risposta: string;
@@ -618,6 +666,9 @@ export class VegaTransport implements AtlasTransport {
   }
 
   async getProactiveState(): Promise<ProactiveState> {
+    if (this.bridge.getProactiveStateJson) {
+      return resolveBridgeJson<ProactiveState>(this.bridge.getProactiveStateJson());
+    }
     return {
       prefs: {
         enabled: false,
@@ -645,19 +696,39 @@ export class VegaTransport implements AtlasTransport {
     };
   }
 
-  async saveProactivePrefs(_prefs: ProactivePreferences): Promise<ProactiveState> {
+  async saveProactivePrefs(prefs: ProactivePreferences): Promise<ProactiveState> {
+    if (this.bridge.saveProactivePrefsJson) {
+      return resolveBridgeJson<ProactiveState>(
+        this.bridge.saveProactivePrefsJson(JSON.stringify(prefs)),
+      );
+    }
     return this.getProactiveState();
   }
 
-  async evaluateProactive(): Promise<ProactiveEvaluateResponse> {
+  async evaluateProactive(
+    forceBriefing = false,
+    weatherContext: WeatherData | null = null,
+  ): Promise<ProactiveEvaluateResponse> {
+    if (this.bridge.evaluateProactiveJson) {
+      const weatherPayload = weatherContext ? JSON.stringify(weatherContext) : undefined;
+      return resolveBridgeJson<ProactiveEvaluateResponse>(
+        this.bridge.evaluateProactiveJson(weatherPayload, forceBriefing),
+      );
+    }
     return { state: await this.getProactiveState(), new_alerts: [] };
   }
 
-  async dismissProactiveAlert(): Promise<ProactiveState> {
+  async dismissProactiveAlert(alertId: string): Promise<ProactiveState> {
+    if (this.bridge.dismissProactiveAlertJson) {
+      return resolveBridgeJson<ProactiveState>(this.bridge.dismissProactiveAlertJson(alertId));
+    }
     return this.getProactiveState();
   }
 
   async resetProactiveHabits(): Promise<ProactiveState> {
+    if (this.bridge.resetProactiveHabitsJson) {
+      return resolveBridgeJson<ProactiveState>(this.bridge.resetProactiveHabitsJson());
+    }
     return this.getProactiveState();
   }
 
@@ -1112,6 +1183,11 @@ export class VegaTransport implements AtlasTransport {
   // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
 
   async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
+    if (this.bridge.probeLocalAiJson) {
+      return resolveBridgeJson<LocalAiProbeResult>(
+        this.bridge.probeLocalAiJson(url?.trim() || undefined),
+      );
+    }
     return {
       ok: false,
       endpoint: (url || "http://localhost:11434").trim(),
@@ -1123,6 +1199,13 @@ export class VegaTransport implements AtlasTransport {
   }
 
   async getLocalAiGuide(): Promise<LocalAiGuide> {
+    if (this.bridge.getLocalAiGuideJson) {
+      const nativeGuide = await resolveBridgeJson<LocalAiGuide>(this.bridge.getLocalAiGuideJson());
+      return {
+        ...nativeGuide,
+        slm_status: nativeGuide.slm_status ?? (await this.getOnDeviceSlmStatus()),
+      };
+    }
     return {
       platform: "fire_tv",
       is_desktop: false,
@@ -1350,6 +1433,11 @@ export class VegaTransport implements AtlasTransport {
   // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
 
   async getMeshInfo(): Promise<MeshPairingInfo> {
+    if (this.bridge.getMeshInfoJson) {
+      return resolveBridgeJson<MeshPairingInfo>(
+        this.bridge.getMeshInfoJson(typeof window !== "undefined" ? window.location.origin : ""),
+      );
+    }
     return {
       pairing_pin: "000000",
       qr_payload: "",
@@ -1360,18 +1448,32 @@ export class VegaTransport implements AtlasTransport {
   }
 
   async regenerateMeshPin(): Promise<MeshPairingInfo> {
+    if (this.bridge.regenerateMeshPinJson) {
+      return resolveBridgeJson<MeshPairingInfo>(this.bridge.regenerateMeshPinJson());
+    }
     return this.getMeshInfo();
   }
 
-  async upsertMeshPeer(): Promise<MeshPeerConfig[]> {
+  async upsertMeshPeer(input: MeshPeerInput): Promise<MeshPeerConfig[]> {
+    if (this.bridge.upsertMeshPeerJson) {
+      return resolveBridgeJson<MeshPeerConfig[]>(
+        this.bridge.upsertMeshPeerJson(JSON.stringify(input)),
+      );
+    }
     return [];
   }
 
-  async deleteMeshPeer(): Promise<MeshPeerConfig[]> {
+  async deleteMeshPeer(id: string): Promise<MeshPeerConfig[]> {
+    if (this.bridge.deleteMeshPeerJson) {
+      return resolveBridgeJson<MeshPeerConfig[]>(this.bridge.deleteMeshPeerJson(id));
+    }
     return [];
   }
 
   async syncMeshPeer(peerId: string): Promise<MeshSyncResult> {
+    if (this.bridge.syncMeshPeerJson) {
+      return resolveBridgeJson<MeshSyncResult>(this.bridge.syncMeshPeerJson(peerId));
+    }
     return {
       ok: false,
       peer_id: peerId,

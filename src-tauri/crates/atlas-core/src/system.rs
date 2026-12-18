@@ -8,6 +8,7 @@ use crate::types::{DeviceContextOverride, DeviceProfile, InstalledApp, LaunchApp
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

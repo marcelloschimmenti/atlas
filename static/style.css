@@ -5632,16 +5632,6 @@ body.mode-light .cloud-sync-summary {
   color: var(--text-dim);
 }
 
-body.mode-light .proactive-banner {
-  background: rgba(2, 132, 199, 0.08);
-  border-color: rgba(2, 132, 199, 0.35);
-}
-
-body.mode-light .proactive-banner.is-warning {
-  background: rgba(217, 119, 6, 0.1);
-  border-color: rgba(217, 119, 6, 0.45);
-}
-
 body.mode-light .proactive-alert-item {
   background: #ffffff;
   border-color: rgba(15, 23, 42, 0.14);

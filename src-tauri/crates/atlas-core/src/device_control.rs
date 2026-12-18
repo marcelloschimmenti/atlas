@@ -34,30 +34,29 @@ const DEFAULT_READ_MAX_CHARS: usize = 12_000;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(target_os = "windows")]
 fn run_hidden_powershell(script: &str) -> AtlasResult<std::process::Output> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                script,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| AtlasError::Messaggio(format!("Errore avvio PowerShell: {e}")))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = script;
-        Err(AtlasError::Messaggio(
-            "PowerShell è disponibile solo su Windows.".to_string(),
-        ))
-    }
+    use std::os::windows::process::CommandExt;
+    Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| AtlasError::Messaggio(format!("Errore avvio PowerShell: {e}")))
+}
+
+#[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
+fn run_hidden_powershell(_script: &str) -> AtlasResult<std::process::Output> {
+    Err(AtlasError::Messaggio(
+        "PowerShell è disponibile solo su Windows.".to_string(),
+    ))
 }
 
 fn is_sensitive_filename(name: &str) -> bool {
@@ -317,7 +316,7 @@ impl DeviceControlService {
                 return None;
             }
             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            return text.parse::<u8>().ok().map(|v| v.clamp(0, 100));
+            text.parse::<u8>().ok().map(|v| v.clamp(0, 100))
         }
         #[cfg(target_os = "linux")]
         {
@@ -343,6 +342,7 @@ impl DeviceControlService {
 
     /** Imposta la luminosità dello schermo tra 10% e 100%. */
     pub fn set_brightness(&self, percent: u8) -> AtlasResult<DeviceControlResult> {
+        #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(unused_variables))]
         let level = percent.clamp(10, 100);
         #[cfg(target_os = "windows")]
         {
@@ -360,12 +360,12 @@ impl DeviceControlService {
                     brightness_percent: self.get_brightness_percent(),
                 });
             }
-            return Ok(DeviceControlResult {
+            Ok(DeviceControlResult {
                 ok: true,
                 action: "brightness".to_string(),
                 message: format!("Luminosità schermo impostata al {level}%."),
                 brightness_percent: Some(level),
-            });
+            })
         }
         #[cfg(target_os = "linux")]
         {
@@ -464,12 +464,12 @@ impl DeviceControlService {
                     "Errore invio comando multimediale Windows: {err}"
                 )));
             }
-            return Ok(DeviceControlResult {
+            Ok(DeviceControlResult {
                 ok: true,
                 action: norm,
                 message: msg,
                 brightness_percent: None,
-            });
+            })
         }
         #[cfg(target_os = "linux")]
         {
@@ -601,12 +601,12 @@ impl DeviceControlService {
                     "Comando di alimentazione non riuscito.".to_string(),
                 ));
             }
-            return Ok(DeviceControlResult {
+            Ok(DeviceControlResult {
                 ok: true,
                 action: norm,
                 message: msg.to_string(),
                 brightness_percent: None,
-            });
+            })
         }
         #[cfg(target_os = "linux")]
         {
@@ -646,6 +646,16 @@ impl DeviceControlService {
         &self,
         store: &MemoriaStore,
     ) -> AtlasResult<(ScreenshotResult, Option<String>)> {
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        {
+            let _ = store;
+            return Err(AtlasError::Messaggio(
+                "Cattura screenshot diretta supportata su PC Desktop.".to_string(),
+            ));
+        }
+
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        {
         let shots_dir = data_dir_from_store(store).join("screenshots");
         fs::create_dir_all(&shots_dir)?;
 
@@ -707,12 +717,6 @@ impl DeviceControlService {
                 return Err(AtlasError::Messaggio("Cattura screenshot macOS fallita.".to_string()));
             }
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-        {
-            return Err(AtlasError::Messaggio(
-                "Cattura screenshot diretta supportata su PC Desktop.".to_string(),
-            ));
-        }
 
         // Mantiene al massimo MAX_SCREENSHOTS_KEPT file recenti
         if let Ok(entries) = fs::read_dir(&shots_dir) {
@@ -757,6 +761,7 @@ impl DeviceControlService {
             },
             b64_opt,
         ))
+        }
     }
 
     /** Cerca file nelle sole cartelle locali autorizzate (profondità max 4). */

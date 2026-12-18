@@ -1,13 +1,11 @@
-/**
- * ATLAS Core - Connettori Standard Aperti: CalDAV/iCal, CardDAV, RSS/Atom & IMAP/SMTP (Fase 18)
- *
- * Offre integrazioni 100% gratuite e indipendenti da vendor cloud tramite protocolli aperti:
- * - Feed calendari iCalendar (`.ics` / `webcal://`) e server `CalDAV` (Nextcloud, Radicale, iCloud);
- * - Rubriche `CardDAV` / vCard (`.vcf`);
- * - Feed `RSS 2.0` / `Atom` per notizie e aggiornamenti locali;
- * - Client `IMAP` (sola lettura header) e `SMTP` (invio protetto da conferma esplicita) compatibili
- *   con Proton Mail Bridge (`127.0.0.1:1143/1025`) e server mail locali/LAN.
- */
+//! ATLAS Core - Connettori Standard Aperti: CalDAV/iCal, CardDAV, RSS/Atom & IMAP/SMTP (Fase 18)
+//!
+//! Offre integrazioni 100% gratuite e indipendenti da vendor cloud tramite protocolli aperti:
+//! - Feed calendari iCalendar (`.ics` / `webcal://`) e server `CalDAV` (Nextcloud, Radicale, iCloud);
+//! - Rubriche `CardDAV` / vCard (`.vcf`);
+//! - Feed `RSS 2.0` / `Atom` per notizie e aggiornamenti locali;
+//! - Client `IMAP` (sola lettura header) e `SMTP` (invio protetto da conferma esplicita) compatibili
+//!   con Proton Mail Bridge (`127.0.0.1:1143/1025`) e server mail locali/LAN.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;

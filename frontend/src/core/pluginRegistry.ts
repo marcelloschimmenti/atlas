@@ -2,7 +2,7 @@
  * ATLAS HUD Frontend - Registro Dichiarativo Plugin, Widget e Viste
  *
  * Consente di registrare in modo modulare widget sidebar, modali on-demand
- * e future viste interattive senza accoppiare la topbar o il layout alle
+ * e future viste interattive senza accoppiare l'HUD alle
  * singole implementazioni.
  */
 
@@ -65,7 +65,7 @@ class PluginRegistryStore {
     return this.getAll().filter((p) => p.slot === slot);
   }
 
-  /** Restituisce i plugin attivabili dal pulsante centrale della topbar. */
+  /** Restituisce i plugin attivabili dal menu Widget nell'HUD. */
   getMenuPlugins(): AtlasPluginDefinition[] {
     return this.getAll().filter((p) => p.showInWidgetsMenu !== false && p.slot !== "sidebar");
   }

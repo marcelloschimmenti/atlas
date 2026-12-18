@@ -622,7 +622,7 @@ fn build_morning_briefing_snapshot(
         speech_parts.push(format!(
             "Segnalo {} {} urgente in posta: {}.",
             urgent_emails_count,
-            if urgent_emails_count == 1 { "email" } else { "email" },
+            "email",
             urgent_emails[0].subject
         ));
     }
@@ -743,7 +743,7 @@ fn evaluate_rules_pure(
             continue;
         };
         let mins_to_start = ev_start.signed_duration_since(now).num_minutes();
-        if mins_to_start < -10 || mins_to_start > 720 {
+        if !(-10..=720).contains(&mins_to_start) {
             continue;
         }
 

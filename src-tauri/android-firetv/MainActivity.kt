@@ -70,7 +70,7 @@ class MainActivity : TauriActivity() {
             isAppearanceLightNavigationBars = false
         }
 
-        // Applica il padding nativo per evitare sovrapposizioni tra topbar/input e barre di sistema
+        // Applica il padding nativo per evitare sovrapposizioni tra controlli HUD/input e barre di sistema
         val rootView = findViewById<View>(android.R.id.content)
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
             val systemBars = insets.getInsets(

@@ -320,7 +320,7 @@ fn apply_autostart(enabled: bool) -> AutostartStatus {
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
         };
-        return match out {
+        match out {
             Ok(o) if o.status.success() || (!enabled && !read_autostart_enabled()) => AutostartStatus {
                 ok: true,
                 enabled,
@@ -339,7 +339,7 @@ fn apply_autostart(enabled: bool) -> AutostartStatus {
                 supported: true,
                 error: Some(e.to_string()),
             },
-        };
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -933,7 +933,7 @@ fn open_external_url(url: String) -> Result<bool, String> {
         if rc <= 32 {
             return Err(format!("Impossibile aprire il browser (ShellExecuteW={rc})."));
         }
-        return Ok(true);
+        Ok(true)
     }
     #[cfg(target_os = "macos")]
     {
@@ -1425,7 +1425,7 @@ fn send_native_notification(app: AppHandle, title: String, body: String) -> Resu
                 ("ATLAS_TOAST_BODY", clean_body),
             ],
         );
-        return Ok(true);
+        Ok(true)
     }
 
     #[cfg(target_os = "macos")]

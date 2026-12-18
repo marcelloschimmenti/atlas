@@ -1,13 +1,11 @@
-/**
- * ATLAS Core - Domotica Real-Time: WebSocket HA, Client MQTT v3.1.1 & mDNS LAN Discovery (Fase 18)
- *
- * Implementazione 100% gratuita e pure-Rust senza dipendenze C esterne:
- * - Client `MQTT v3.1.1` leggero su TCP (`CONNECT` + `PUBLISH` QoS 0 + `DISCONNECT`) con credenziali
- *   cifrate nel Vault (`VaultSecrets::extra_tokens`);
- * - Auto-discovery LAN multiprotocollo via multicast `mDNS` (`224.0.0.251:5353`) + probe HTTP rapido
- *   (`Home Assistant`, `Shelly`, `WLED`, `Philips Hue`);
- * - Sincronizzazione real-time `WebSocket` RFC 6455 verso Home Assistant (`/api/websocket`) con fallback REST.
- */
+//! ATLAS Core - Domotica Real-Time: WebSocket HA, Client MQTT v3.1.1 & mDNS LAN Discovery (Fase 18)
+//!
+//! Implementazione 100% gratuita e pure-Rust senza dipendenze C esterne:
+//! - Client `MQTT v3.1.1` leggero su TCP (`CONNECT` + `PUBLISH` QoS 0 + `DISCONNECT`) con credenziali
+//!   cifrate nel Vault (`VaultSecrets::extra_tokens`);
+//! - Auto-discovery LAN multiprotocollo via multicast `mDNS` (`224.0.0.251:5353`) + probe HTTP rapido
+//!   (`Home Assistant`, `Shelly`, `WLED`, `Philips Hue`);
+//! - Sincronizzazione real-time `WebSocket` RFC 6455 verso Home Assistant (`/api/websocket`) con fallback REST.
 
 use std::collections::HashSet;
 use std::io::{Read, Write};

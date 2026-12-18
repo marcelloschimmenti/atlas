@@ -235,6 +235,7 @@ fn stile_per_dispositivo(device_kind: &str) -> &'static str {
 
 const MAX_AGENT_ROUNDS: usize = 3;
 
+#[allow(clippy::too_many_arguments)]
 fn stream_event_done_with_fallback(
     risposta: String,
     fonti: Vec<FonteWeb>,
@@ -1635,6 +1636,7 @@ impl AiService {
         Ok(emitted)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stream_with_fallback(
         &self,
         store: &MemoriaStore,
@@ -2485,7 +2487,7 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
             }
         }
         candidates.sort();
-        candidates.into_iter().rev().next()
+        candidates.into_iter().next_back()
     }
 
     /** Sintetizza un audio WAV mediante Google Gemini TTS (`gemini-3.8-flash-lite-tts` e fallback). */

@@ -90,4 +90,86 @@ std::string AtlasVegaTurboModule::synthesizeTtsB64Json(
     );
 }
 
+std::string AtlasVegaTurboModule::chatJson(
+    const std::string& message,
+    const std::string& weatherJson
+) const {
+    const char* weatherPtr = weatherJson.empty() ? nullptr : weatherJson.c_str();
+    return consumeFfiString(
+        atlas_ffi_chat_json(handle_.get(), message.c_str(), weatherPtr)
+    );
+}
+
+std::string AtlasVegaTurboModule::suggestCitiesJson(const std::string& query) const {
+    return consumeFfiString(
+        atlas_ffi_suggest_cities_json(handle_.get(), query.c_str())
+    );
+}
+
+std::string AtlasVegaTurboModule::probeLocalAiJson(const std::string& url) const {
+    const char* urlPtr = url.empty() ? nullptr : url.c_str();
+    return consumeFfiString(atlas_ffi_probe_local_ai_json(handle_.get(), urlPtr));
+}
+
+std::string AtlasVegaTurboModule::getLocalAiGuideJson() const {
+    return consumeFfiString(atlas_ffi_get_local_ai_guide_json(handle_.get()));
+}
+
+std::string AtlasVegaTurboModule::getMeshInfoJson(const std::string& primaryUrl) const {
+    const char* urlPtr = primaryUrl.empty() ? nullptr : primaryUrl.c_str();
+    return consumeFfiString(atlas_ffi_get_mesh_info_json(handle_.get(), urlPtr));
+}
+
+std::string AtlasVegaTurboModule::regenerateMeshPinJson() const {
+    return consumeFfiString(atlas_ffi_regenerate_mesh_pin_json(handle_.get()));
+}
+
+std::string AtlasVegaTurboModule::upsertMeshPeerJson(const std::string& inputJson) const {
+    return consumeFfiString(
+        atlas_ffi_upsert_mesh_peer_json(handle_.get(), inputJson.c_str())
+    );
+}
+
+std::string AtlasVegaTurboModule::deleteMeshPeerJson(const std::string& peerId) const {
+    return consumeFfiString(
+        atlas_ffi_delete_mesh_peer_json(handle_.get(), peerId.c_str())
+    );
+}
+
+std::string AtlasVegaTurboModule::syncMeshPeerJson(const std::string& peerId) const {
+    return consumeFfiString(
+        atlas_ffi_sync_mesh_peer_json(handle_.get(), peerId.c_str())
+    );
+}
+
+std::string AtlasVegaTurboModule::getProactiveStateJson() const {
+    return consumeFfiString(atlas_ffi_get_proactive_state_json(handle_.get()));
+}
+
+std::string AtlasVegaTurboModule::saveProactivePrefsJson(const std::string& prefsJson) const {
+    return consumeFfiString(
+        atlas_ffi_save_proactive_prefs_json(handle_.get(), prefsJson.c_str())
+    );
+}
+
+std::string AtlasVegaTurboModule::evaluateProactiveJson(
+    const std::string& weatherJson,
+    bool forceBriefing
+) const {
+    const char* weatherPtr = weatherJson.empty() ? nullptr : weatherJson.c_str();
+    return consumeFfiString(
+        atlas_ffi_evaluate_proactive_json(handle_.get(), weatherPtr, forceBriefing)
+    );
+}
+
+std::string AtlasVegaTurboModule::dismissProactiveAlertJson(const std::string& alertId) const {
+    return consumeFfiString(
+        atlas_ffi_dismiss_proactive_alert_json(handle_.get(), alertId.c_str())
+    );
+}
+
+std::string AtlasVegaTurboModule::resetProactiveHabitsJson() const {
+    return consumeFfiString(atlas_ffi_reset_proactive_habits_json(handle_.get()));
+}
+
 } // namespace atlas::vega

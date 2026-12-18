@@ -63,7 +63,6 @@ atlas/
 │   ├── ollama/                 # Script bootstrap ufficiali Ollama (Windows/Linux/macOS)
 │   └── vega-os/                # Kit C++17 TurboModule per Amazon Vega OS
 ├── static/                     # CSS condiviso (`style.css`), manifest PWA, Service Worker e icone trasparenti SVG/PNG
-├── samples/                    # Proposte grafiche archiviate per set icone e nucleo HUD
 ├── STATO.md                    # Stato tecnico dettagliato e storico completo delle release
 ├── TODO.md                     # Elenco spunti evolutivi e tracciamento completamenti
 └── AGENTS.md                   # Standard di sviluppo, commenti e vincoli del repository

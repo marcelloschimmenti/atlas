@@ -1270,9 +1270,7 @@ impl WorkspaceService {
         let mut doc_name = name_hint.trim().to_string();
         let mut doc_mime = mime_hint.trim().to_string();
         let mut web_url = String::new();
-        let bytes: Vec<u8>;
-
-        if norm_prov == "microsoft" {
+        let bytes = if norm_prov == "microsoft" {
             let ms_token = cloud.get_microsoft_access_token(store).await?;
             let meta_url = format!(
                 "{MS_GRAPH_BASE}/me/drive/items/{}?$select=id,name,size,webUrl,file",
@@ -1327,7 +1325,7 @@ impl WorkspaceService {
                 let _ = self.parse_ms_json(resp, "Microsoft OneDrive").await?;
                 return Err(AtlasError::Messaggio("Impossibile scaricare il documento OneDrive.".to_string()));
             }
-            bytes = resp.bytes().await?.to_vec();
+            resp.bytes().await?.to_vec()
         } else {
             let token = cloud.get_access_token(store).await?;
             let meta_url = format!(
@@ -1394,8 +1392,8 @@ impl WorkspaceService {
                 let _ = self.parse_google_json(dl_resp, "Google Drive").await?;
                 return Err(AtlasError::Messaggio("Impossibile scaricare il file Google Drive.".to_string()));
             }
-            bytes = dl_resp.bytes().await?.to_vec();
-        }
+            dl_resp.bytes().await?.to_vec()
+        };
 
         if bytes.len() > MAX_CLOUD_DOC_BYTES {
             return Err(AtlasError::Messaggio(

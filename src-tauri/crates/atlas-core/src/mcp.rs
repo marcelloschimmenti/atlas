@@ -1,12 +1,11 @@
-/**
- * ATLAS Core - Client Nativo Model Context Protocol (MCP) & Controllo Permessi (Fase 16)
- *
- * Collega tool esterni 100% gratuiti in formato JSON-RPC 2.0 tramite:
- * - Trasporto HTTP / SSE (`http_sse`, multipiattaforma su Desktop, Mobile e Bridge);
- * - Trasporto locale Stdio (`stdio` su Desktop Windows/Linux/macOS tramite sottoprocesso).
- * Include salvataggio configurazioni in SQLite, Bearer Token cifrati nel Vault e guardrail
- * granulari (`read_only`, `ask_write`, `trusted`) per proteggere le scritture critiche.
- */
+//! ATLAS Core - Client Nativo Model Context Protocol (MCP) & Controllo Permessi (Fase 16)
+//!
+//! Collega tool esterni 100% gratuiti in formato JSON-RPC 2.0 tramite:
+//! - Trasporto HTTP / SSE (`http_sse`, multipiattaforma su Desktop, Mobile e Bridge);
+//! - Trasporto locale Stdio (`stdio` su Desktop Windows/Linux/macOS tramite sottoprocesso).
+//!
+//! Include salvataggio configurazioni in SQLite, Bearer Token cifrati nel Vault e guardrail
+//! granulari (`read_only`, `ask_write`, `trusted`) per proteggere le scritture critiche.
 
 use std::time::Duration;
 
