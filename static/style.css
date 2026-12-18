@@ -3120,7 +3120,7 @@ body.mode-light .key-status-ico.invalid {
   padding: 8px 11px;
   border-radius: 8px;
   border: 1px solid rgba(0, 229, 255, 0.28);
-  background: var(--input-bg);
+  background-color: var(--input-bg);
   color: var(--text);
   font-family: var(--font-body);
   font-size: 0.96rem;
@@ -3642,7 +3642,7 @@ body.mode-light .settings-field select,
 body.mode-light .chat-input-bar input,
 body.mode-light .weather-search-row input,
 body.mode-light .weather-suggestions {
-  background: #ffffff;
+  background-color: #ffffff;
   color: var(--text);
 }
 
@@ -3664,7 +3664,11 @@ body.mode-light .weather-suggestions {
   font-size: 0.76rem;
   letter-spacing: 1.5px;
   color: var(--amber);
-  margin: 8px 0;
+  margin: 14px 0 8px;
+}
+
+.customizer-section-title:first-child {
+  margin-top: 2px;
 }
 
 .mode-grid {
@@ -3753,6 +3757,10 @@ body.mode-light .weather-suggestions {
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 10px;
   padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
   cursor: pointer;
   background: rgba(255, 255, 255, 0.03);
   transition: transform 0.15s ease, border-color 0.2s ease;
@@ -3769,7 +3777,7 @@ body.mode-light .weather-suggestions {
 }
 
 .font-sample {
-  height: 44px;
+  min-height: 62px;
   border-radius: 6px;
   background: rgba(2, 10, 20, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -3777,19 +3785,22 @@ body.mode-light .weather-suggestions {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  margin-bottom: 8px;
-  padding: 4px;
+  gap: 4px;
+  padding: 8px 6px;
+  text-align: center;
   overflow: hidden;
 }
 
 .font-sample strong {
-  font-size: 0.92rem;
+  font-size: 0.88rem;
+  line-height: 1.2;
   color: var(--cyan);
-  letter-spacing: 0.8px;
+  letter-spacing: 0.6px;
 }
 
 .font-sample span {
-  font-size: 0.72rem;
+  font-size: 0.7rem;
+  line-height: 1.25;
   color: var(--text-dim);
 }
 
@@ -5312,11 +5323,11 @@ body.mode-light .workspace-tab-btn.active {
 }
 
 .workspace-provider-select {
-  background: rgba(4, 11, 19, 0.88);
+  background-color: rgba(4, 11, 19, 0.88);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 3px 10px;
+  padding: 4px 30px 4px 12px;
   font-family: var(--font-body);
   font-size: 0.74rem;
   outline: none;
@@ -7910,7 +7921,7 @@ body.mode-tv .quick-overlay-card {
 
 /* Controlli testuali e selettori uniformi in tutto l'HUD e nelle modali (specificità 0 tramite :where) */
 :where(.modal-card, .hud-card)
-  :is(
+  :where(
     input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]):not([type="submit"]):not([type="button"]),
     textarea,
     select
@@ -7945,7 +7956,7 @@ body.mode-tv .quick-overlay-card {
 }
 
 :where(.modal-card, .hud-card)
-  :is(
+  :where(
     input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]):not([type="submit"]):not([type="button"]),
     textarea,
     select
@@ -7966,9 +7977,11 @@ body.mode-tv .quick-overlay-card {
 }
 
 :where(.modal-card, .hud-card) select,
+.settings-field select,
 .studio-select,
 .storage-section select,
 .workspace-tab-pane select,
+.workspace-provider-select,
 .proactive-select-field select {
   -webkit-appearance: none;
   appearance: none;
@@ -7980,6 +7993,11 @@ body.mode-tv .quick-overlay-card {
   background-repeat: no-repeat;
   background-position: right 10px center;
   background-size: 13px 13px;
+}
+
+.workspace-provider-select {
+  background-color: rgba(4, 11, 19, 0.88);
+  padding-right: 30px;
 }
 
 :where(.modal-card) select option,
@@ -8212,12 +8230,17 @@ body.mode-light .studio-textarea {
 }
 
 body.mode-light :where(.modal-card, .hud-card) select,
+body.mode-light .settings-field select,
 body.mode-light .studio-select,
 body.mode-light .storage-section select,
 body.mode-light .workspace-tab-pane select,
+body.mode-light .workspace-provider-select,
 body.mode-light .proactive-select-field select {
   background-color: #ffffff;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%230284c7' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 13px 13px;
 }
 
 body.mode-light :where(.modal-card) select option,
