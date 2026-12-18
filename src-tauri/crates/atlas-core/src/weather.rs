@@ -763,10 +763,18 @@ impl MeteoService {
         if !has_coords {
             let imp = store.impostazioni();
             let meteo_salvato = valida_nodo_meteo(&imp.meteo);
-            if citta_arg.is_none()
-                && meteo_salvato.as_ref().map(|m| m.modo.as_str()) == Some("manuale")
-            {
-                let ms = meteo_salvato.unwrap();
+            if let Some(q) = citta_arg {
+                let q = q.to_string();
+                fallback_label = q.clone();
+                match self.geocode_citta(&q).await {
+                    Ok((la, lo, nom)) => {
+                        target_lat = Some(la);
+                        target_lon = Some(lo);
+                        fallback_label = nom;
+                    }
+                    Err(e) => last_error_detail = Some(format!("Geocoding: {e}")),
+                }
+            } else if let Some(ms) = meteo_salvato.filter(|m| m.modo == "manuale") {
                 if ms.lat.is_some() && ms.lon.is_some() {
                     target_lat = ms.lat;
                     target_lon = ms.lon;
@@ -803,28 +811,15 @@ impl MeteoService {
                         Err(e) => last_error_detail = Some(format!("Geocoding: {e}")),
                     }
                 }
-            } else if citta_arg.is_none() {
-                if let Some((la, lo, nom)) = last_gps {
-                    // Riusa le coordinate GPS già risolte evitando fallimenti geocoding su frazioni locali
-                    target_lat = Some(la);
-                    target_lon = Some(lo);
-                    fallback_label = nom;
-                    used_cached_gps = true;
-                } else {
-                    fallback_label = citta_default.clone();
-                    match self.geocode_citta(&citta_default).await {
-                        Ok((la, lo, nom)) => {
-                            target_lat = Some(la);
-                            target_lon = Some(lo);
-                            fallback_label = nom;
-                        }
-                        Err(e) => last_error_detail = Some(format!("Geocoding: {e}")),
-                    }
-                }
+            } else if let Some((la, lo, nom)) = last_gps {
+                // Riusa le coordinate GPS già risolte evitando fallimenti geocoding su frazioni locali
+                target_lat = Some(la);
+                target_lon = Some(lo);
+                fallback_label = nom;
+                used_cached_gps = true;
             } else {
-                let q = citta_arg.unwrap().to_string();
-                fallback_label = q.clone();
-                match self.geocode_citta(&q).await {
+                fallback_label = citta_default.clone();
+                match self.geocode_citta(&citta_default).await {
                     Ok((la, lo, nom)) => {
                         target_lat = Some(la);
                         target_lon = Some(lo);

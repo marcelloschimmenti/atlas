@@ -46,6 +46,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request).catch(async () => (await caches.match(event.request)) || Response.error())
   );
 });

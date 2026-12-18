@@ -202,11 +202,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               <ul className="weather-suggestions" id="weather-suggestions">
                 {suggestions.map((item, idx) => {
                   const dettagli = [item.admin1, item.country].filter(Boolean).join(", ");
-                  const updatedLabel = weatherLastUpdated
-    ? new Date(weatherLastUpdated).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })
-    : null;
-
-  return (
+                  return (
                     <li
                       key={`${item.name}-${item.lat}-${item.lon}-${idx}`}
                       onClick={() => {

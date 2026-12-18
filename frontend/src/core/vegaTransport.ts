@@ -69,7 +69,6 @@ import type {
   NotificationFilterConfig,
   OnDeviceSlmStatus,
   OpenAccountConfig,
-  OpenAccountInput,
   OpenSmtpSendResult,
   OpenStandardsOverview,
   PcMaintenanceReport,
