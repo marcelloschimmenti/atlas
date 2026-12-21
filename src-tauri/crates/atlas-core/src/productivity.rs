@@ -8,6 +8,7 @@
 use crate::storage::MemoriaStore;
 use crate::types::{AtlasError, AtlasResult, ClipboardTextResult, SnippetTemplate};
 use chrono::Local;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 use uuid::Uuid;
 

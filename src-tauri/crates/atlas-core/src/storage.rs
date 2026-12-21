@@ -2573,10 +2573,9 @@ mod tests {
         // 3. Se A reinserisce intenzionalmente lo stesso testo dell'appunto, il tombstone viene pulito
         let readded = dev_a.aggiungi_fatto("Appunto effimero");
         assert_eq!(readded.testo, "Appunto effimero");
-        assert!(dev_a
+        assert!(!dev_a
             .load_tombstone_map(META_DELETED_FACTS)
-            .get("appunto effimero")
-            .is_none());
+            .contains_key("appunto effimero"));
 
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);

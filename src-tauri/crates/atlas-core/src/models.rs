@@ -1029,7 +1029,7 @@ mod tests {
             label: id.to_string(),
         };
 
-        let mut list = vec![
+        let mut list = [
             mk("gemma-3-27b-it"),
             mk("gemini-3.1-flash-lite"),
             mk("gemini-4-hydrogen"),

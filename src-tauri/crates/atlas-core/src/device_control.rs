@@ -29,7 +29,9 @@ use uuid::Uuid;
 // ============================================================================
 
 const META_ALLOWED_FILE_DIRS: &str = "local_files_allowed_dirs_json";
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 const MAX_SCREENSHOTS_KEPT: usize = 20;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 const MAX_PREVIEW_BYTES: usize = 2_600_000;
 const MAX_TEXT_FILE_BYTES: u64 = 2_000_000;
 const DEFAULT_READ_MAX_CHARS: usize = 12_000;
@@ -652,9 +654,9 @@ impl DeviceControlService {
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             let _ = store;
-            return Err(AtlasError::Messaggio(
+            Err(AtlasError::Messaggio(
                 "Cattura screenshot diretta supportata su PC Desktop.".to_string(),
-            ));
+            ))
         }
 
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
