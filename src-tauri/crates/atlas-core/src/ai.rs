@@ -39,6 +39,14 @@ use std::time::{Duration, Instant};
 
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
+// Parametri Ollama nativi per ridurre cold start e latenza su CPU/RAM limitata
+const OLLAMA_KEEP_ALIVE: &str = "20m";
+const OLLAMA_CTX_FAST: u32 = 2048;
+const OLLAMA_CTX_DEEP: u32 = 4096;
+const OLLAMA_PREDICT_FAST: u32 = 512;
+const OLLAMA_PREDICT_DEEP: u32 = 1024;
+const OLLAMA_LOCAL_TURNS_FAST: usize = 6;
+
 fn re_ricerca() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)\[RICERCA:([^\]]+)\]").expect("regex ricerca valida"))
@@ -537,6 +545,124 @@ REGOLE DI RAGIONAMENTO:\n\
   [AZIONE:DOMOTICA:{{\"device_id\":\"id_o_nome\",\"command\":\"turn_on|turn_off|toggle|set_brightness|set_temperature|open|close|lock|unlock|arm|disarm\",\"value\":null}}]\n\
   [AZIONE:DOMOTICA_SCENA:nome_o_id_scena]\n\
 - MOTORE AGENTICO MULTI-STEP (Pianifica -> Esegui -> Verifica): per compiti complessi che richiedono più passaggi, puoi concatenare prima i tag di sola lettura (`CALENDARIO_LISTA`, `MAIL_LISTA`, `RAG_CERCA`, `CLOUD_CERCA`, `FILE_LEGGI`, `STATO_PC`, `MCP_CALL` di lettura) e usare i dati osservati per generare la risposta finale o un'eventuale azione di scrittura soggetta a conferma.\n"
+    )
+}
+
+/** Normalizza la radice HTTP di Ollama rimuovendo eventuali suffissi `/v1` e slash finali. */
+fn ollama_native_root(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/v1")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/** Estrae il testo incrementale da una riga NDJSON di Ollama `/api/chat` oppure l'errore inline. */
+fn extract_ollama_chat_delta(payload: &str) -> Result<Option<String>, String> {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let val = match serde_json::from_str::<Value>(trimmed) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    if let Some(err) = val.get("error").and_then(|e| e.as_str()) {
+        if !err.trim().is_empty() {
+            return Err(err.trim().to_string());
+        }
+    }
+    if let Some(txt) = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_str())
+    {
+        if !txt.is_empty() {
+            return Ok(Some(txt.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/** Indica se lo stato HTTP giustifica il fallback da `/api/chat` a `/v1/chat/completions`. */
+fn is_ollama_native_fallback_status(status: u16) -> bool {
+    matches!(status, 404 | 405)
+}
+
+/**
+ * Costruisce un prompt di sistema compatto per modelli locali (`Ollama` / `Mesh LAN`),
+ * riducendo drasticamente il tempo di prompt-eval su CPU mantenendo contesto e tag essenziali.
+ */
+#[allow(clippy::too_many_arguments)]
+fn build_compact_local_system_instruction(
+    mem: &MemoriaAtlas,
+    weather_opt: Option<&WeatherData>,
+    device: &DeviceProfile,
+    stats: &SystemStats,
+    habits_block: &str,
+    smarthome_block: &str,
+    rag_block: &str,
+    mcp_block: &str,
+    fast_mode: bool,
+) -> String {
+    let nome_utente = mem.impostazioni.nome_utente.trim();
+    let ora_attuale = format_date_time_now();
+    let regola_nome = if nome_utente.is_empty() {
+        "Se l'utente si presenta, aggiungi [AZIONE:IMPOSTA_NOME:Nome].".to_string()
+    } else {
+        format!("Conosci il nome ('{nome_utente}'), non ripeterlo se non richiesto.")
+    };
+    let regola_stile = if fast_mode {
+        "Rispondi in italiano in modo diretto, chiaro e sintetico."
+    } else {
+        "Rispondi in italiano in modo chiaro, preciso e completo."
+    };
+
+    let fatti_brevi = if mem.fatti.is_empty() {
+        String::new()
+    } else {
+        let items = mem
+            .fatti
+            .iter()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|f| format!("- {}", f.testo))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("Memoria:\n{items}\n")
+    };
+
+    let meteo_breve = match weather_opt {
+        Some(w) if !w.citta.trim().is_empty() => format!(
+            "Meteo {}: {}°C, {}.\n",
+            w.citta.trim(),
+            format_metrico(&w.temp_c),
+            w.desc
+        ),
+        _ => String::new(),
+    };
+
+    let extra_blocks: String = [smarthome_block, rag_block, mcp_block, habits_block]
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s}\n"))
+        .collect();
+
+    format!(
+        "Sei ATLAS, assistente personale AI. {regola_stile} {regola_nome} Data: {ora_attuale}.\n\
+Dispositivo: {} ({}), RAM {:.1}/{:.1} GB.\n\
+{meteo_breve}{fatti_brevi}{extra_blocks}\
+Tag opzionali a fine risposta solo se necessari:\n\
+[RICERCA:query] per dati web aggiornati; [AZIONE:MEMORIZZA:fatto]; \
+[AZIONE:APRI_APP:nome]; [AZIONE:STATO_PC]; [AZIONE:METEO:citta]; \
+[AZIONE:VOLUME:up|down|mute|0-100]; [AZIONE:RAG_CERCA:query]; \
+[AZIONE:DOMOTICA:{{\"device_id\":\"id\",\"command\":\"turn_on|turn_off|toggle\"}}].",
+        device.os_name, device.device_label, stats.ram_used_gb, stats.ram_total_gb
     )
 }
 
@@ -1475,6 +1601,102 @@ impl AiService {
         Ok(emitted)
     }
 
+    /**
+     * Esegue streaming NDJSON sull'endpoint nativo Ollama (`/api/chat`) con `keep_alive`
+     * e limiti `num_ctx`/`num_predict` adattivi; restituisce `Ok(None)` su 404/405 per
+     * consentire il fallback automatico a `/v1/chat/completions` (es. LM Studio / vLLM).
+     */
+    #[allow(clippy::too_many_arguments)]
+    async fn stream_ollama_native(
+        &self,
+        root_url: &str,
+        model: &str,
+        system_instruction: &str,
+        turns: &[TurnoAi],
+        fast_mode: bool,
+        on_chunk: &mut (dyn FnMut(&str) + Send),
+    ) -> AtlasResult<Option<bool>> {
+        let mut messages = vec![json!({ "role": "system", "content": system_instruction })];
+        for t in turns {
+            if t.text.is_empty() {
+                continue;
+            }
+            messages.push(json!({
+                "role": if t.role == "model" { "assistant" } else { "user" },
+                "content": t.text
+            }));
+        }
+
+        let (num_ctx, num_predict, temperature) = if fast_mode {
+            (OLLAMA_CTX_FAST, OLLAMA_PREDICT_FAST, 0.4)
+        } else {
+            (OLLAMA_CTX_DEEP, OLLAMA_PREDICT_DEEP, 0.6)
+        };
+
+        let url = format!("{}/api/chat", root_url.trim_end_matches('/'));
+        let resp = self
+            .client
+            .post(&url)
+            .json(&json!({
+                "model": model,
+                "messages": messages,
+                "stream": true,
+                "keep_alive": OLLAMA_KEEP_ALIVE,
+                "options": {
+                    "num_ctx": num_ctx,
+                    "num_predict": num_predict,
+                    "temperature": temperature
+                }
+            }))
+            .send()
+            .await?;
+
+        let status = resp.status().as_u16();
+        if is_ollama_native_fallback_status(status) {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(AtlasError::Messaggio(format!("[{status}] {err_text}")));
+        }
+
+        let mut emitted = false;
+        let mut stream = resp.bytes_stream();
+        let mut line_buf: Vec<u8> = Vec::new();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res?;
+            line_buf.extend_from_slice(&chunk);
+            while let Some(pos) = line_buf.iter().position(|&b| b == b'\n') {
+                let raw_line: Vec<u8> = line_buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&raw_line);
+                match extract_ollama_chat_delta(&line) {
+                    Ok(Some(delta)) => {
+                        emitted = true;
+                        on_chunk(&delta);
+                    }
+                    Ok(None) => {}
+                    Err(msg) => return Err(AtlasError::Messaggio(msg)),
+                }
+            }
+        }
+
+        // Elabora l'eventuale ultima riga NDJSON priva di newline finale
+        if !line_buf.is_empty() {
+            let tail = String::from_utf8_lossy(&line_buf);
+            match extract_ollama_chat_delta(&tail) {
+                Ok(Some(delta)) => {
+                    emitted = true;
+                    on_chunk(&delta);
+                }
+                Ok(None) => {}
+                Err(msg) => return Err(AtlasError::Messaggio(msg)),
+            }
+        }
+
+        Ok(Some(emitted))
+    }
+
     async fn stream_openai_compatible(
         &self,
         base_url: &str,
@@ -1665,6 +1887,7 @@ impl AiService {
         mesh: Option<&MeshService>,
         notifiche: &Arc<RegistroNotifiche>,
         system_instruction: &str,
+        local_system_instruction: Option<&str>,
         turns: &[TurnoAi],
         mut on_chunk: impl FnMut(&str) + Send,
     ) -> AtlasResult<AiExecutionMeta> {
@@ -1770,15 +1993,38 @@ impl AiService {
                     .await
                 }
                 "local" if imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty() => {
-                    self.stream_openai_compatible(
-                        &local_v1_base,
-                        "",
-                        &mod_id,
-                        system_instruction,
-                        turns,
-                        &mut on_chunk,
-                    )
-                    .await
+                    let local_prompt = local_system_instruction.unwrap_or(system_instruction);
+                    let local_turns = if fast_mode && turns.len() > OLLAMA_LOCAL_TURNS_FAST {
+                        &turns[turns.len() - OLLAMA_LOCAL_TURNS_FAST..]
+                    } else {
+                        turns
+                    };
+                    let ollama_root = ollama_native_root(&local_v1_base);
+                    match self
+                        .stream_ollama_native(
+                            &ollama_root,
+                            &mod_id,
+                            local_prompt,
+                            local_turns,
+                            fast_mode,
+                            &mut on_chunk,
+                        )
+                        .await
+                    {
+                        Ok(Some(emitted)) => Ok(emitted),
+                        Ok(None) => {
+                            self.stream_openai_compatible(
+                                &local_v1_base,
+                                "",
+                                &mod_id,
+                                local_prompt,
+                                local_turns,
+                                &mut on_chunk,
+                            )
+                            .await
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 "mesh_local" => {
                     let Some((peer_id, remote_model)) = mod_id.split_once("::") else {
@@ -1806,13 +2052,19 @@ impl AiService {
                     };
                     let mesh_stream_url =
                         format!("{}/api/local-ai/chat/stream", node_url.trim_end_matches('/'));
+                    let local_prompt = local_system_instruction.unwrap_or(system_instruction);
+                    let local_turns = if fast_mode && turns.len() > OLLAMA_LOCAL_TURNS_FAST {
+                        &turns[turns.len() - OLLAMA_LOCAL_TURNS_FAST..]
+                    } else {
+                        turns
+                    };
                     self.stream_openai_compatible_url(
                         &mesh_stream_url,
                         "",
                         Some(("X-Atlas-Mesh-Pin", pin.as_str())),
                         remote_model,
-                        system_instruction,
-                        turns,
+                        local_prompt,
+                        local_turns,
                         &mut on_chunk,
                     )
                     .await
@@ -2030,6 +2282,7 @@ impl AiService {
             None,
             notifiche,
             system_prompt,
+            None,
             &[TurnoAi {
                 role: "user".to_string(),
                 text: user_prompt.to_string(),
@@ -2151,6 +2404,17 @@ impl AiService {
             &rag_block,
             &mcp_block,
         );
+        let local_system_instruction = build_compact_local_system_instruction(
+            &mem,
+            weather_context.as_ref(),
+            &device_profile,
+            &sys_stats,
+            &habits_block,
+            &smarthome_block,
+            &rag_block,
+            &mcp_block,
+            mem.impostazioni.ragionamento_rapido,
+        );
         let mut turns: Vec<TurnoAi> = mem
             .conversazione
             .iter()
@@ -2193,6 +2457,7 @@ impl AiService {
                     Some(mesh),
                     notifiche,
                     &system_instruction,
+                    Some(&local_system_instruction),
                     &turns,
                     |chunk| {
                         raw_buf.push_str(chunk);
@@ -2988,5 +3253,104 @@ mod tests {
         assert!(!err_429.contains("details"));
         assert_eq!(format_retry_delay_human(95), "1m 35s");
         assert_eq!(format_retry_delay_human(28), "28s");
+    }
+
+    #[test]
+    fn test_ollama_native_root_e_ndjson_delta() {
+        assert_eq!(
+            ollama_native_root("http://127.0.0.1:11434/v1"),
+            "http://127.0.0.1:11434"
+        );
+        assert_eq!(
+            ollama_native_root("http://127.0.0.1:11434/v1/"),
+            "http://127.0.0.1:11434"
+        );
+        assert_eq!(
+            ollama_native_root("http://localhost:11434/"),
+            "http://localhost:11434"
+        );
+
+        assert!(is_ollama_native_fallback_status(404));
+        assert!(is_ollama_native_fallback_status(405));
+        assert!(!is_ollama_native_fallback_status(500));
+
+        assert_eq!(
+            extract_ollama_chat_delta(r#"{"message":{"role":"assistant","content":"Ciao"},"done":false}"#),
+            Ok(Some("Ciao".to_string()))
+        );
+        assert_eq!(
+            extract_ollama_chat_delta(r#"{"message":{"role":"assistant","content":""},"done":true}"#),
+            Ok(None)
+        );
+        assert_eq!(
+            extract_ollama_chat_delta(r#"{"error":"model not found"}"#),
+            Err("model not found".to_string())
+        );
+    }
+
+    #[test]
+    fn test_compact_local_system_instruction_piu_snello() {
+        let mut mem = MemoriaAtlas::default();
+        mem.impostazioni.nome_utente = "Marco".to_string();
+        let weather = WeatherData {
+            citta: "Palermo".to_string(),
+            temp_c: ValoreMetrico::Intero(19),
+            feels_like_c: ValoreMetrico::Intero(19),
+            humidity: ValoreMetrico::Intero(55),
+            wind_kmph: ValoreMetrico::Intero(10),
+            desc: "Sereno".to_string(),
+            weather_code: Some("113".to_string()),
+            gps: true,
+            manual: None,
+            sunrise: None,
+            sunset: None,
+            forecast: Vec::new(),
+            ok: true,
+            cached: false,
+            cached_at: None,
+        };
+        let device = DeviceProfile::default();
+        let stats = SystemStats {
+            cpu: 15.0,
+            ram_percent: 50.0,
+            ram_used_gb: 8.0,
+            ram_total_gb: 16.0,
+            disk_percent: 40.0,
+            disk_used_gb: 200.0,
+            disk_total_gb: 512.0,
+            battery_percent: None,
+            battery_plugged: None,
+            uptime_seconds: 120,
+        };
+        let cloud = CloudSyncStatus::default();
+
+        let full = build_system_instruction(
+            &mem,
+            Some(&weather),
+            &device,
+            &stats,
+            &cloud,
+            "",
+            &[],
+            "",
+            "RAG_SNIPPET_DOC",
+            "",
+        );
+        let compact = build_compact_local_system_instruction(
+            &mem,
+            Some(&weather),
+            &device,
+            &stats,
+            "",
+            "",
+            "RAG_SNIPPET_DOC",
+            "",
+            true,
+        );
+
+        assert!(compact.len() * 2 < full.len());
+        assert!(compact.contains("RAG_SNIPPET_DOC"));
+        assert!(compact.contains("Palermo"));
+        assert!(compact.contains("[RICERCA:"));
     }
 }

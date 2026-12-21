@@ -103,8 +103,9 @@
 - [x] (Completato — Fase 22) Pillola Meteo HUD con stato cached/offline chiaro e condivisione automatica meteo verso `ProactiveService` al boot (evitando doppie richieste di rete).
 - [x] (Completato — Fase 22) Estensione suite **Playwright E2E** (`Meteo`, `Voci`, `Notifiche`, `Studio`, `Backup`) e test di integrazione HTTP reali contro `web_bridge.rs` avviato in CI.
 
-### Consolidamento & Patch Post-Release (`v5.4.1` – `v5.4.4`)
+### Consolidamento & Patch Post-Release (`v5.4.1` – `v5.4.5`)
 
 - [x] (Completato in `v5.4.1`–`v5.4.2`) Zero-warning cross-platform Rust (Linux/macOS/iOS), hardening TypeScript (`noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`), pulizia duplicazioni (`opsPlugin.tsx`, `weatherPlugin.tsx`), rimozione `.unwrap()` in `weather.rs` e fallback `Response.error()` in `sw.js`.
 - [x] (Completato in `v5.4.3`) Fix visuali CSS (`AppearanceModal` `.font-sample` e `<select>` Light Mode chevron/padding in `style.css`), conformità HTML5 (`frontend/index.html`), `@types/node` + `forceConsistentCasingInFileNames` in `tsconfig.json` e azzeramento avvisi `markdownlint` + `cspell.json`.
 - [x] (Completato in `v5.4.4` + `0c89644`) Fix build/warning `aarch64-apple-ios` (`productivity.rs`, `device_control.rs`, `system.rs`), job CI `apple-check` in `tauri-check.yml`, caching release + gating pubblicazione in `release.yml` e profilo `[profile.dev]` snello in `src-tauri/Cargo.toml`.
+- [x] (Completato in `v5.4.5`) Streaming nativo Ollama `/api/chat` (`keep_alive`, `num_ctx`/`num_predict` per **Rapido / Profondo**, fallback `/v1/chat/completions`), prompt locale compatto (`ai.rs`), fix CSS pulsante fotocamera chat (`ChatPanel.tsx` + test E2E `atlas.spec.ts`), isolamento Playwright dal Web Bridge locale e fix `clippy` macOS (`system.rs`).

@@ -700,7 +700,7 @@ export const ChatPanel = memo(function ChatPanel({
           {onOpenStudioVision && (
             <button
               type="button"
-              className="send-btn studio-inline-btn"
+              className="send-btn"
               id="btn-studio-vision-inline"
               title="Apri Studio (Fotocamera, Schermo OCR, Clipboard & Snippet)"
               onClick={onOpenStudioVision}

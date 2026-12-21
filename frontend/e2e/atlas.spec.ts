@@ -89,6 +89,16 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(page.locator(".msg-ai-stage-badge").first()).toBeVisible();
     await expect(page.locator("#chat-ai-stage-pill")).toBeVisible();
 
+    // Verifica allineamento e altezza uniforme dei 3 pulsanti barra chat (Studio, Microfono, Invia)
+    const studioBox = await page.locator("#btn-studio-vision-inline").boundingBox();
+    const micBox = await page.locator("#btn-mic-inline").boundingBox();
+    const sendBox = await page.locator("#btn-send-chat").boundingBox();
+    expect(studioBox && micBox && sendBox).toBeTruthy();
+    expect(Math.abs(studioBox!.height - sendBox!.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(micBox!.height - sendBox!.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(studioBox!.y - sendBox!.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(micBox!.y - sendBox!.y)).toBeLessThanOrEqual(1);
+
     await page.click("#btn-minimize-chat");
     await expect(page.locator("#btn-restore-chat")).toBeVisible();
     await page.click("#btn-restore-chat");
