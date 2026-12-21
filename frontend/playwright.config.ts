@@ -42,5 +42,10 @@ export default defineConfig({
     url: "http://127.0.0.1:4173",
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
+    env: {
+      ...process.env,
+      // Forza l'isolamento su `BrowserPreviewTransport` anche con ATLAS avviato in locale
+      ATLAS_E2E_PREVIEW: "1",
+    },
   },
 });

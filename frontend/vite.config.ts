@@ -128,6 +128,9 @@ function serveLocalStaticAssets(): Plugin {
 // ============================================================================
 
 export default defineConfig(() => {
+  // Disattiva il proxy verso il Web Bridge reale durante la suite E2E isolata
+  const disableApiProxy = process.env.ATLAS_E2E_PREVIEW === "1";
+
   return {
     plugins: [react(), serveLocalStaticAssets()],
     base: "./",
@@ -153,15 +156,21 @@ export default defineConfig(() => {
         },
       },
     },
+    preview: {
+      // Isola `vite preview` (usato da Playwright E2E) dal Web Bridge locale attivo
+      proxy: {},
+    },
     server: {
       port: 5173,
       strictPort: true,
-      proxy: {
-        "/api": {
-          target: process.env.ATLAS_WEB_BRIDGE_URL || "http://127.0.0.1:47821",
-          changeOrigin: false,
-        },
-      },
+      proxy: disableApiProxy
+        ? undefined
+        : {
+            "/api": {
+              target: process.env.ATLAS_WEB_BRIDGE_URL || "http://127.0.0.1:47821",
+              changeOrigin: false,
+            },
+          },
       fs: {
         allow: [".."],
       },
