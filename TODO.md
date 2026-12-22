@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.0.1`** · Roadmap **`v5.5+ → v6.0`** completata (+ fix mobile Android) · test `adb` superato su `V2550` / Android 17.  
+> **Stato attuale:** ultima release pubblicata **`v6.1.0`** · **Roadmap `v6.1+`** avviata (Fase 27 rilasciata) · test `adb` superato su `V2550` / Android 17.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -16,7 +16,7 @@
 
 ## 1. Nuova Roadmap Evolutiva `v6.1+` (100% gratuita)
 
-### Fase 27 (`v6.1.0` — in sviluppo su `main`) — Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata
+### Fase 27 (`v6.1.0` — completata e rilasciata) — Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata
 
 - [x] Guida in-app passo-passo in `StorageModal.tsx` per configurare gratuitamente un **Client ID Google BYO** (sblocca ricerca su **tutto Google Drive**, inclusi file condivisi, più **Gmail** senza audit CASA).
 - [x] Filtri avanzati per tipo file (`Documenti & PDF`, `Fogli`, `Presentazioni`, `Testo & Codice`) e ordinamento (`Più recenti`, `Nome A→Z`, `Più grandi`) in `Workspace → Documenti`.

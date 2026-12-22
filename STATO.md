@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (22/12/2026):**  
-> Ultima release pubblicata: **`v6.0.1`** · Roadmap `v5.5+ → v6.0` **completata + fix mobile Android**  
+> Ultima release pubblicata: **`v6.1.0`** · Roadmap `v6.1+`: **Fase 27 rilasciata**  
 > Test: **`102` unit test Rust** (`94` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
@@ -142,13 +142,13 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
 | WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | **Completato e rilasciato** |
 
-- **Prossimo passo:** **Fase 27 (`v6.1.0`) in sviluppo su `main`** (nuova roadmap `v6.1+` in [`TODO.md`](TODO.md); ultima release pubblicata: `v6.0.1` — asset macOS/iOS rimandati per coda runner `macos-latest` arm64).
+- **Prossimo passo:** **Fase 28 (`v6.2.0`)** (nuova roadmap `v6.1+` in [`TODO.md`](TODO.md); ultima release taggata: `v6.1.0`).
 
 ---
 
 ## 5. Changelog Recente (`v5.5.0 → v6.1.0`)
 
-### Fase 27 (`v6.1.0` in sviluppo su `main`) — Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata (22/12/2026)
+### `v6.1.0` — Fase 27: Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata (22/12/2026)
 
 - **Guida Google BYO (`StorageModal.tsx`):** istruzioni passo-passo per configurare gratuitamente un Client ID OAuth Desktop (modalità *Test* su Google Cloud Console) e sbloccare `drive.readonly` (tutti i file Drive inclusi i condivisi) + Gmail senza audit CASA.
 - **Filtri & Ordinamento Documenti (`workspacePlugin.tsx`):** selettori client-side per categoria (`Tutti i tipi`, `Documenti / PDF`, `Fogli`, `Presentazioni`, `Testo / Codice`) e ordinamento (`Più recenti`, `Nome A→Z`, `Più grandi`).
