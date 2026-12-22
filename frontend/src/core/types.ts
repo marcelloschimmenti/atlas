@@ -1603,3 +1603,40 @@ export interface UserPluginManifest {
   actions: UserPluginAction[];
   source_file: string;
 }
+
+// ============================================================================
+// 11. Tipi Voce Locale 100% Offline (Whisper STT / Piper & Kokoro TTS — Fase 24)
+// ============================================================================
+
+export interface LocalVoiceConfig {
+  whisper_enabled: boolean;
+  whisper_endpoint: string;
+  whisper_model: string;
+  local_tts_enabled: boolean;
+  local_tts_engine: "auto" | "kokoro" | "piper" | "off" | string;
+  piper_model_path: string;
+  kokoro_endpoint: string;
+}
+
+export interface LocalVoiceStatus {
+  config: LocalVoiceConfig;
+  whisper_binary?: string;
+  whisper_server_online: boolean;
+  whisper_models: string[];
+  piper_binary?: string;
+  piper_models: string[];
+  kokoro_online: boolean;
+  active_tts_engine: "kokoro" | "piper" | "none" | string;
+  stt_ready: boolean;
+  tts_ready: boolean;
+  notes: string[];
+}
+
+export interface LocalSttResult {
+  ok: boolean;
+  text: string;
+  engine: string;
+  language: string;
+  elapsed_ms: number;
+  error?: string;
+}

@@ -2345,3 +2345,71 @@ pub struct UserPluginManifest {
     #[serde(default)]
     pub source_file: String,
 }
+
+// ============================================================================
+// 11. Tipi Voce Locale 100% Offline (Whisper STT / Piper & Kokoro TTS — Fase 24)
+// ============================================================================
+
+/// Configurazione dei motori vocali locali gratuiti per STT (`Whisper`) e TTS (`Piper` / `Kokoro`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalVoiceConfig {
+    pub whisper_enabled: bool,
+    pub whisper_endpoint: String,
+    pub whisper_model: String,
+    pub local_tts_enabled: bool,
+    /// `auto` | `kokoro` | `piper` | `off`
+    pub local_tts_engine: String,
+    pub piper_model_path: String,
+    pub kokoro_endpoint: String,
+}
+
+impl Default for LocalVoiceConfig {
+    fn default() -> Self {
+        Self {
+            whisper_enabled: false,
+            whisper_endpoint: String::new(),
+            whisper_model: "base".to_string(),
+            local_tts_enabled: true,
+            local_tts_engine: "auto".to_string(),
+            piper_model_path: String::new(),
+            kokoro_endpoint: "http://127.0.0.1:8880".to_string(),
+        }
+    }
+}
+
+/// Stato live dei runtime vocali locali rilevati su Desktop/LAN.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalVoiceStatus {
+    pub config: LocalVoiceConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whisper_binary: Option<String>,
+    pub whisper_server_online: bool,
+    #[serde(default)]
+    pub whisper_models: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub piper_binary: Option<String>,
+    #[serde(default)]
+    pub piper_models: Vec<String>,
+    pub kokoro_online: bool,
+    /// Motore TTS effettivamente pronto: `kokoro` | `piper` | `none`
+    pub active_tts_engine: String,
+    pub stt_ready: bool,
+    pub tts_ready: bool,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+/// Esito di una trascrizione audio locale eseguita tramite `Whisper`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalSttResult {
+    pub ok: bool,
+    pub text: String,
+    pub engine: String,
+    pub language: String,
+    pub elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}

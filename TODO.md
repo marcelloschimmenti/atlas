@@ -120,8 +120,8 @@
 
 ### Fase 24 (`v5.6.0`) — AI Locale & Voce 100% Offline (`Whisper` STT + `Piper` / `Kokoro` TTS)
 
-- [ ] Integrazione STT locale gratuito (`whisper.cpp` / server locale compatibile) per dettatura e Wake Word funzionanti anche senza internet.
-- [ ] Integrazione TTS locale gratuito (**Piper** o **Kokoro**) come fallback automatico offline/zero-quota prima di Web Speech.
+- [x] (Completato — Fase 24) Integrazione STT locale gratuito (`whisper.cpp` CLI / server HTTP compatibile `/v1/audio/transcriptions` e `/inference` in `local_voice.rs` + helper `frontend/src/core/localVoice.ts`) per trascrizione vocale 100% offline.
+- [x] (Completato — Fase 24) Integrazione TTS locale gratuito (**Kokoro** HTTP `:8880` / **Piper** CLI `.onnx`) come fallback automatico offline/zero-quota in `AtlasCore::synthesize_tts` prima di Web Speech, con pannello di stato e configurazione in `VoicesModal.tsx`.
 
 ### Fase 25 (`v5.7.0`) — Timeline Giornaliera, Trigger Multi-Condizione & Report PDF Ricchi
 

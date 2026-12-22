@@ -43,6 +43,9 @@ import type {
   LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
+  LocalSttResult,
+  LocalVoiceConfig,
+  LocalVoiceStatus,
   MaintenanceDeleteResult,
   McpServerConfig,
   McpServerInput,
@@ -1405,6 +1408,49 @@ export class BrowserPreviewTransport implements AtlasTransport {
     throw new Error(
       "Modalità Browser Preview locale attiva: connetti il backend Desktop/LAN per usare Gemini TTS.",
     );
+  }
+
+  async getLocalVoiceStatus(): Promise<LocalVoiceStatus> {
+    const raw = localStorage.getItem("atlas_demo_local_voice_v1");
+    const parsed: Partial<LocalVoiceConfig> = raw ? (JSON.parse(raw) as Partial<LocalVoiceConfig>) : {};
+    const config: LocalVoiceConfig = {
+      whisper_enabled: Boolean(parsed.whisper_enabled),
+      whisper_endpoint: parsed.whisper_endpoint || "",
+      whisper_model: parsed.whisper_model || "base",
+      local_tts_enabled: parsed.local_tts_enabled ?? true,
+      local_tts_engine: parsed.local_tts_engine || "auto",
+      piper_model_path: parsed.piper_model_path || "",
+      kokoro_endpoint: parsed.kokoro_endpoint || "http://127.0.0.1:8880",
+    };
+    return {
+      config,
+      whisper_server_online: false,
+      whisper_models: [],
+      piper_models: [],
+      kokoro_online: false,
+      active_tts_engine: "none",
+      stt_ready: false,
+      tts_ready: false,
+      notes: [
+        "Modalità Browser Preview: avvia ATLAS Desktop/Web Bridge per rilevare Whisper, Piper o Kokoro locali.",
+      ],
+    };
+  }
+
+  async saveLocalVoiceConfig(config: LocalVoiceConfig): Promise<LocalVoiceStatus> {
+    localStorage.setItem("atlas_demo_local_voice_v1", JSON.stringify(config));
+    return this.getLocalVoiceStatus();
+  }
+
+  async transcribeLocalAudio(): Promise<LocalSttResult> {
+    return {
+      ok: false,
+      text: "",
+      engine: "preview",
+      language: "it",
+      elapsed_ms: 0,
+      error: "Trascrizione Whisper locale disponibile sul backend Desktop/LAN.",
+    };
   }
 
   async getNotifications(): Promise<NotifichePayload> {

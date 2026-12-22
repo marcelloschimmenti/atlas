@@ -46,6 +46,9 @@ import type {
   LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
+  LocalSttResult,
+  LocalVoiceConfig,
+  LocalVoiceStatus,
   MaintenanceDeleteResult,
   McpServerConfig,
   McpServerInput,
@@ -467,6 +470,22 @@ export class TauriTransport implements AtlasTransport {
   async synthesizeTts(text: string, voiceId: string | null = null): Promise<Blob> {
     const bytes = await invoke<number[]>("synthesize_tts", { text, voiceId });
     return new Blob([new Uint8Array(bytes)], { type: "audio/wav" });
+  }
+
+  async getLocalVoiceStatus(): Promise<LocalVoiceStatus> {
+    return invoke("get_local_voice_status");
+  }
+
+  async saveLocalVoiceConfig(config: LocalVoiceConfig): Promise<LocalVoiceStatus> {
+    return invoke("save_local_voice_config", { config });
+  }
+
+  async transcribeLocalAudio(
+    audioBase64: string,
+    filename = "recording.wav",
+    language = "it",
+  ): Promise<LocalSttResult> {
+    return invoke("transcribe_local_audio", { audioBase64, filename, language });
   }
 
   async getNotifications(): Promise<NotifichePayload> {

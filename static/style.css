@@ -6571,6 +6571,51 @@ body.mode-light .smarthome-err-inline {
   color: #fbbf24;
 }
 
+.local-voice-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.local-voice-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--hud-border);
+  color: var(--text-dim);
+  background: rgba(15, 23, 42, 0.25);
+}
+
+.local-voice-pill.ok {
+  border-color: var(--green);
+  color: var(--green);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.local-voice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.local-voice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+body.mode-light .local-voice-pill {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+@media (max-width: 600px) {
+  .local-voice-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .studio-tabs {
   display: flex;
   flex-wrap: wrap;

@@ -44,6 +44,9 @@ import type {
   LocalAiProbeResult,
   LocalFileReadResult,
   LocalFileSearchResult,
+  LocalSttResult,
+  LocalVoiceConfig,
+  LocalVoiceStatus,
   MaintenanceDeleteResult,
   McpServerConfig,
   McpServerInput,
@@ -614,6 +617,22 @@ export class HttpTransport implements AtlasTransport {
       throw new Error(`Errore sintesi vocale HTTP ${res.status}`);
     }
     return await res.blob();
+  }
+
+  async getLocalVoiceStatus(): Promise<LocalVoiceStatus> {
+    return this.rpc("get_local_voice_status");
+  }
+
+  async saveLocalVoiceConfig(config: LocalVoiceConfig): Promise<LocalVoiceStatus> {
+    return this.rpc("save_local_voice_config", { config });
+  }
+
+  async transcribeLocalAudio(
+    audioBase64: string,
+    filename = "recording.wav",
+    language = "it",
+  ): Promise<LocalSttResult> {
+    return this.rpc("transcribe_local_audio", { audioBase64, filename, language });
   }
 
   async getNotifications(): Promise<NotifichePayload> {

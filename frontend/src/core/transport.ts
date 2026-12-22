@@ -45,6 +45,9 @@ import type {
   LocalFileReadResult,
   LocalFileSearchResult,
   LocalAiProbeResult,
+  LocalSttResult,
+  LocalVoiceConfig,
+  LocalVoiceStatus,
   MaintenanceDeleteResult,
   McpServerConfig,
   McpServerInput,
@@ -226,6 +229,13 @@ export interface AtlasTransport {
   getVoices(): Promise<VoicesPayload>;
   selectVoice(voiceId: string): Promise<{ ok: boolean; current: string }>;
   synthesizeTts(text: string, voiceId?: string | null): Promise<Blob>;
+  getLocalVoiceStatus?(): Promise<LocalVoiceStatus>;
+  saveLocalVoiceConfig?(config: LocalVoiceConfig): Promise<LocalVoiceStatus>;
+  transcribeLocalAudio?(
+    audioBase64: string,
+    filename?: string,
+    language?: string,
+  ): Promise<LocalSttResult>;
   getNotifications(): Promise<NotifichePayload>;
   clearNotifications(): Promise<NotifichePayload>;
   getProactiveState(): Promise<ProactiveState>;

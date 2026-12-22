@@ -673,9 +673,14 @@ async fn handle_tts(
         .await
         .map_err(|e| RpcError::internal(e.to_string()))?;
 
+    let content_type = if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        "audio/wav"
+    } else {
+        "audio/mpeg"
+    };
     let mut resp = Response::new(axum::body::Body::from(bytes));
     resp.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mpeg"));
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     Ok(resp)
 }
 
@@ -1567,6 +1572,28 @@ async fn handle_rpc(
             to_val(core.pull_local_ollama_model(&model).await)?
         }
         "get_on_device_slm_status" => to_val(core.get_on_device_slm_status())?,
+        "get_local_voice_status" => to_val(core.get_local_voice_status().await)?,
+        "save_local_voice_config" => {
+            let config = arg_json(&params, &["config"])?;
+            to_val(
+                core.save_local_voice_config(config)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "transcribe_local_audio" => {
+            let audio_base64 = arg_str(&params, &["audioBase64", "audio_base64"])?;
+            let filename = arg_opt_str(&params, &["filename"]);
+            let language = arg_opt_str(&params, &["language"]);
+            to_val(
+                core.transcribe_local_audio(
+                    &audio_base64,
+                    filename.as_deref(),
+                    language.as_deref(),
+                )
+                .await,
+            )?
+        }
         "download_on_device_slm_model" => {
             let model_id = arg_str(&params, &["modelId", "model_id"])?;
             to_val(core.download_on_device_slm_model(&model_id).await)?

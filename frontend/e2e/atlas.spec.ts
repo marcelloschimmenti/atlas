@@ -169,6 +169,8 @@ test.describe("ATLAS HUD E2E", () => {
     await page.click("#btn-open-voices");
     await expect(page.locator("#voice-modal")).toBeVisible();
     await expect(page.locator("#voice-list")).toContainText("Attiva");
+    await expect(page.locator("#local-voice-box")).toBeVisible();
+    await expect(page.locator("#local-voice-box")).toContainText("Whisper STT");
     await page.locator("#voice-modal button[aria-label='Chiudi']").click();
 
     // 4. Modale Studio (Widget -> Studio)

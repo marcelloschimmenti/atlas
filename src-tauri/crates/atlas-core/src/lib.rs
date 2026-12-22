@@ -8,6 +8,7 @@ pub mod cloud_sync;
 pub mod device_control;
 pub mod knowledge_comms;
 pub mod local_ai;
+pub mod local_voice;
 pub mod mcp;
 pub mod mesh_plugins;
 pub mod models;
@@ -31,6 +32,7 @@ use crate::ai::AiService;
 use crate::cloud_sync::CloudSyncService;
 use crate::device_control::DeviceControlService;
 use crate::knowledge_comms::{extract_meeting_structure_offline, KnowledgeCommsService};
+use crate::local_voice::LocalVoiceService;
 use crate::mcp::McpService;
 use crate::mesh_plugins::{MeshService, UserPluginLoader};
 use crate::models::ModelliService;
@@ -57,7 +59,8 @@ use crate::types::{
     GoogleAuthStartResponse, HandoffActionResponse, HaRealtimeSyncResult, ImageAnalysisResult,
     ImpostazioniComplete, ImpostazioniRisolte, LanDiscoveryResult, LaunchAppResponse,
     LocalAiActionResult, LocalAiGuide, LocalAiProbeResult, LocalFileReadResult,
-    LocalFileSearchResult, MaintenanceDeleteResult, McpServerConfig, McpServerInput,
+    LocalFileSearchResult, LocalSttResult, LocalVoiceConfig, LocalVoiceStatus,
+    MaintenanceDeleteResult, McpServerConfig, McpServerInput,
     McpToolCallResult, MeetingExportResult, MeetingRecord, MemoriaPayload, MemorySearchResult,
     MeshLanDiscoveryCandidate, MeshPairingInfo, MeshPeerConfig, MeshPeerInput, MeshSyncResult,
     MessagingConfigPatch,
@@ -105,6 +108,7 @@ pub struct AtlasCore {
     rag: RagService,
     mcp: McpService,
     mesh: MeshService,
+    local_voice: LocalVoiceService,
     user_plugins: UserPluginLoader,
     http_client: reqwest::Client,
 }
@@ -133,6 +137,7 @@ impl AtlasCore {
             rag: RagService::new(client.clone()),
             mcp: McpService::new(client.clone()),
             mesh: MeshService::new(client.clone()),
+            local_voice: LocalVoiceService::new(client.clone()),
             user_plugins: UserPluginLoader::new(),
             http_client: client.clone(),
             workspace: WorkspaceService::new(client),
@@ -879,7 +884,71 @@ impl AtlasCore {
     }
 
     pub async fn synthesize_tts(&self, text: &str, voice_id: Option<&str>) -> AtlasResult<Vec<u8>> {
-        self.ai.genera_audio(&self.store, text, voice_id).await
+        let effective_voice = voice_id
+            .map(normalize_voice_id)
+            .unwrap_or_else(|| normalize_voice_id(&self.store.impostazioni().voce));
+
+        match self.ai.genera_audio(&self.store, text, voice_id).await {
+            Ok(wav) => Ok(wav),
+            Err(cloud_err) => {
+                // Fallback automatico TTS locale gratuito (Kokoro HTTP / Piper CLI) se abilitato
+                match self
+                    .local_voice
+                    .synthesize_local_tts(&self.store, text, &effective_voice)
+                    .await
+                {
+                    Ok(local_wav) => Ok(local_wav),
+                    Err(_) => Err(cloud_err),
+                }
+            }
+        }
+    }
+
+    /** Verifica la disponibilità dei motori vocali locali offline (`Whisper` STT / `Piper` / `Kokoro`). */
+    pub async fn get_local_voice_status(&self) -> LocalVoiceStatus {
+        self.local_voice.probe_status(&self.store).await
+    }
+
+    /** Salva la configurazione dei motori vocali locali offline in SQLite (`kv_meta`). */
+    pub async fn save_local_voice_config(&self, config: LocalVoiceConfig) -> AtlasResult<LocalVoiceStatus> {
+        self.local_voice.save_config(&self.store, config)?;
+        Ok(self.local_voice.probe_status(&self.store).await)
+    }
+
+    /** Trascrive un file audio (base64) tramite `Whisper` locale (HTTP o CLI). */
+    pub async fn transcribe_local_audio(
+        &self,
+        audio_base64: &str,
+        filename: Option<&str>,
+        language: Option<&str>,
+    ) -> LocalSttResult {
+        use base64::engine::general_purpose::STANDARD as BASE64_STD;
+        use base64::Engine as _;
+
+        let raw = audio_base64
+            .split_once(',')
+            .map(|(_, b)| b)
+            .unwrap_or(audio_base64)
+            .trim();
+        let bytes = match BASE64_STD.decode(raw) {
+            Ok(b) => b,
+            Err(e) => {
+                return LocalSttResult {
+                    ok: false,
+                    language: language.unwrap_or("it").to_string(),
+                    error: Some(format!("Audio base64 non valido: {e}")),
+                    ..Default::default()
+                };
+            }
+        };
+        self.local_voice
+            .transcribe_audio_bytes(
+                &self.store,
+                &bytes,
+                filename.unwrap_or("recording.wav"),
+                language.unwrap_or("it"),
+            )
+            .await
     }
 
     pub fn get_notifications(&self) -> NotifichePayload {

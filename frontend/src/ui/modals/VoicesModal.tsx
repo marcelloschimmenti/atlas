@@ -7,7 +7,7 @@
 
 import { useEffect, useState } from "react";
 import { getTransport } from "../../core/transport";
-import type { VoiceItem } from "../../core/types";
+import type { LocalVoiceConfig, LocalVoiceStatus, VoiceItem } from "../../core/types";
 import {
   isWakeWordSupported,
   loadWakeWordConfig,
@@ -50,9 +50,65 @@ export function VoicesModal({
   const [testingId, setTestingId] = useState<string | null>(null);
   const [wakeCfg, setWakeCfg] = useState<WakeWordConfig>(() => loadWakeWordConfig());
   const wakeSupported = isWakeWordSupported();
+  const [lvStatus, setLvStatus] = useState<LocalVoiceStatus | null>(null);
+  const [lvDraft, setLvDraft] = useState<LocalVoiceConfig>({
+    whisper_enabled: false,
+    whisper_endpoint: "",
+    whisper_model: "base",
+    local_tts_enabled: true,
+    local_tts_engine: "auto",
+    piper_model_path: "",
+    kokoro_endpoint: "http://127.0.0.1:8880",
+  });
+  const [lvBusy, setLvBusy] = useState(false);
+  const [lvMessage, setLvMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const updateWakeCfg = (patch: Partial<WakeWordConfig>) => {
     setWakeCfg((prev) => saveWakeWordConfig({ ...prev, ...patch }));
+  };
+
+  const refreshLocalVoiceStatus = async () => {
+    const t = getTransport();
+    if (!t.getLocalVoiceStatus) return;
+    setLvBusy(true);
+    try {
+      const st = await t.getLocalVoiceStatus();
+      setLvStatus(st);
+      setLvDraft(st.config);
+      setLvMessage({
+        kind: st.tts_ready || st.stt_ready ? "ok" : "err",
+        text:
+          st.tts_ready || st.stt_ready
+            ? `Pronto — STT: ${st.stt_ready ? "OK" : "assente"} · TTS: ${st.tts_ready ? st.active_tts_engine : "assente"}.`
+            : st.notes[0] || "Nessun motore vocale locale rilevato.",
+      });
+    } catch {
+      setLvMessage({ kind: "err", text: "Impossibile verificare i motori vocali locali." });
+    } finally {
+      setLvBusy(false);
+    }
+  };
+
+  const handleSaveLocalVoice = async () => {
+    const t = getTransport();
+    if (!t.saveLocalVoiceConfig) return;
+    setLvBusy(true);
+    try {
+      const st = await t.saveLocalVoiceConfig(lvDraft);
+      setLvStatus(st);
+      setLvDraft(st.config);
+      setLvMessage({
+        kind: "ok",
+        text: `Configurazione salvata · TTS locale: ${st.active_tts_engine} · Whisper: ${st.stt_ready ? "pronto" : "non rilevato"}.`,
+      });
+    } catch (e) {
+      setLvMessage({
+        kind: "err",
+        text: e instanceof Error ? e.message : "Errore salvataggio voce locale.",
+      });
+    } finally {
+      setLvBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -79,6 +135,16 @@ export function VoicesModal({
       .finally(() => {
         if (active) setLoading(false);
       });
+    const t = getTransport();
+    if (t.getLocalVoiceStatus) {
+      t.getLocalVoiceStatus()
+        .then((st) => {
+          if (!active) return;
+          setLvStatus(st);
+          setLvDraft(st.config);
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
@@ -98,6 +164,7 @@ export function VoicesModal({
   return (
     <DraggableModal
       id="voice-modal"
+      cardClassName="studio-modal-card"
       isOpen={isOpen}
       onClose={onClose}
       title={
@@ -107,6 +174,7 @@ export function VoicesModal({
         </span>
       }
     >
+      <div className="studio-modal-body">
       <ul className="voice-list" id="voice-list">
         {loading && <li className="memory-empty">Caricamento voci in corso...</li>}
         {!loading && error && <li className="memory-empty">{error}</li>}
@@ -181,6 +249,111 @@ export function VoicesModal({
             <span>Leggi automaticamente la risposta dopo comando vocale</span>
           </label>
         </div>
+      </div>
+
+      <div className="wakeword-settings-box" id="local-voice-box">
+        <div className="wakeword-settings-title">
+          VOCE 100% OFFLINE (WHISPER STT / PIPER &amp; KOKORO TTS)
+        </div>
+        <div className="local-voice-pills">
+          <span className={`local-voice-pill${lvStatus?.stt_ready ? " ok" : ""}`}>
+            Whisper STT: {lvStatus?.stt_ready ? "Pronto" : "Non rilevato"}
+          </span>
+          <span className={`local-voice-pill${lvStatus?.kokoro_online ? " ok" : ""}`}>
+            Kokoro HTTP: {lvStatus?.kokoro_online ? "Online" : "Offline"}
+          </span>
+          <span
+            className={`local-voice-pill${lvStatus?.piper_binary && (lvStatus?.piper_models.length || 0) > 0 ? " ok" : ""}`}
+          >
+            Piper CLI: {lvStatus?.piper_binary ? `${lvStatus.piper_models.length} mod.` : "Assente"}
+          </span>
+        </div>
+
+        <label className="wakeword-toggle-row">
+          <input
+            type="checkbox"
+            checked={lvDraft.local_tts_enabled}
+            onChange={(e) => setLvDraft((p) => ({ ...p, local_tts_enabled: e.target.checked }))}
+          />
+          <span>Fallback automatico TTS locale se Gemini TTS è offline o senza quota</span>
+        </label>
+
+        <div className="local-voice-grid">
+          <label className="settings-field">
+            <span>Motore TTS locale</span>
+            <select
+              value={lvDraft.local_tts_engine}
+              onChange={(e) => setLvDraft((p) => ({ ...p, local_tts_engine: e.target.value }))}
+            >
+              <option value="auto">Automatico (Kokoro → Piper)</option>
+              <option value="kokoro">Kokoro HTTP (:8880)</option>
+              <option value="piper">Piper CLI (.onnx)</option>
+              <option value="off">Disattivato</option>
+            </select>
+          </label>
+          <label className="settings-field">
+            <span>Endpoint Kokoro HTTP</span>
+            <input
+              type="text"
+              value={lvDraft.kokoro_endpoint}
+              placeholder="http://127.0.0.1:8880"
+              onChange={(e) => setLvDraft((p) => ({ ...p, kokoro_endpoint: e.target.value }))}
+            />
+          </label>
+          <label className="settings-field">
+            <span>Modello Piper (.onnx)</span>
+            <input
+              type="text"
+              value={lvDraft.piper_model_path}
+              placeholder="Opzionale (auto da voice_models/)"
+              onChange={(e) => setLvDraft((p) => ({ ...p, piper_model_path: e.target.value }))}
+            />
+          </label>
+          <label className="settings-field">
+            <span>Endpoint Whisper HTTP</span>
+            <input
+              type="text"
+              value={lvDraft.whisper_endpoint}
+              placeholder="Opzionale (es. http://127.0.0.1:8080)"
+              onChange={(e) => setLvDraft((p) => ({ ...p, whisper_endpoint: e.target.value }))}
+            />
+          </label>
+        </div>
+
+        <label className="wakeword-toggle-row">
+          <input
+            type="checkbox"
+            checked={lvDraft.whisper_enabled}
+            onChange={(e) => setLvDraft((p) => ({ ...p, whisper_enabled: e.target.checked }))}
+          />
+          <span>Abilita trascrizione Whisper locale (HTTP / `whisper-cli`)</span>
+        </label>
+
+        <div className="local-voice-actions">
+          <button
+            type="button"
+            className="small-btn"
+            disabled={lvBusy}
+            onClick={() => void refreshLocalVoiceStatus()}
+          >
+            {lvBusy ? "Verifica..." : "Verifica Motori"}
+          </button>
+          <button
+            type="button"
+            className="small-btn active"
+            disabled={lvBusy}
+            onClick={() => void handleSaveLocalVoice()}
+          >
+            Salva Voce Offline
+          </button>
+        </div>
+
+        {lvMessage && (
+          <div className={`settings-status ${lvMessage.kind === "err" ? "err" : "ok"}`}>
+            {lvMessage.text}
+          </div>
+        )}
+      </div>
       </div>
     </DraggableModal>
   );

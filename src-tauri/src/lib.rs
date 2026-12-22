@@ -1002,6 +1002,38 @@ async fn synthesize_tts(
 }
 
 #[tauri::command]
+async fn get_local_voice_status(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::LocalVoiceStatus, String> {
+    Ok(state.core.get_local_voice_status().await)
+}
+
+#[tauri::command]
+async fn save_local_voice_config(
+    state: State<'_, AppState>,
+    config: atlas_core::types::LocalVoiceConfig,
+) -> Result<atlas_core::types::LocalVoiceStatus, String> {
+    state
+        .core
+        .save_local_voice_config(config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn transcribe_local_audio(
+    state: State<'_, AppState>,
+    audio_base64: String,
+    filename: Option<String>,
+    language: Option<String>,
+) -> Result<atlas_core::types::LocalSttResult, String> {
+    Ok(state
+        .core
+        .transcribe_local_audio(&audio_base64, filename.as_deref(), language.as_deref())
+        .await)
+}
+
+#[tauri::command]
 fn get_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
     Ok(state.core.get_notifications())
 }
@@ -2571,6 +2603,9 @@ pub fn run() {
             get_voices,
             select_voice,
             synthesize_tts,
+            get_local_voice_status,
+            save_local_voice_config,
+            transcribe_local_audio,
             get_notifications,
             clear_notifications,
             get_proactive_state,
