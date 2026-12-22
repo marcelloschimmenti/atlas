@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (22/12/2026):**  
-> Ultima release pubblicata: **`v5.7.0`** · Branch `main`: **Fase 26 (`v6.0.0`) pronta al rilascio**  
+> Ultima release pubblicata: **`v6.0.0`** · Roadmap `v5.5+ → v6.0` **completata e rilasciata**  
 > Test: **`102` unit test Rust** (`94` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
@@ -140,16 +140,18 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Restyling HUD, Voce Live, Focus, Hub & Ops | Fasi 10–14 | `v4.0.0 → v4.3.0` | Completato e rilasciato |
 | AI Locale/RAG, MCP, Voce Streaming, Standard Aperti, Mesh & E2E | Fasi 15–19 | `v4.4.0 → v5.0.1` | Completato e rilasciato |
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
-| WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | `v5.5–v5.7` rilasciate · **`v6.0.0` pronto su `main`** |
+| WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | **Completato e rilasciato** |
 
-- **Prossimo passo:** tag e rilascio ufficiale di **`v6.0.0`** (ultima release taggata: `v5.7.0`).
+- **Prossimo passo:** definire la nuova roadmap evolutiva **`v6.1+`** (ultima release taggata: `v6.0.0`).
 
 ---
 
 ## 5. Changelog Recente (`v5.5.0 → v6.0.0`)
 
-### Fase 26 (`v6.0.0` su `main`, pronto al rilascio) — Onboarding Guidato & Audit Sicurezza (22/12/2026)
+### `v6.0.0` — Fase 26: Onboarding Guidato, Audit Sicurezza, Commenti Integrali & Suite `scripts/` (22/12/2026)
 
+- **Suite Script Multipiattaforma & CI Semplificata (`scripts/`, `package.json`, `release.yml`, `tauri-check.yml`):** creati `22` script modulari (`start/`, `check/`, `build/`, `release/`, `maintenance/` + `scripts/README.md`) con riduzione di `-362/+88` righe duplicate nei workflow GitHub Actions e alias npm (`start`, `check:all`, `doctor`, `clean`, `version:set`, `adb`).
+- **Documentazione Integrale del Codice (`AGENTS.md`, `91` file sorgente):** aggiunto standard permanente di commenti abbondanti, chiari ed esaustivi in italiano su tutto il codice sorgente (`+11.989/-1.153` righe di soli commenti, zero modifiche eseguibili).
 - **Audit Sicurezza & Hardening ([`SECURITY_AUDIT.md`](SECURITY_AUDIT.md)):**
   - `web_bridge.rs`: header HTTP di sicurezza (`nosniff`, `DENY`, `no-referrer`), `DefaultBodyLimit::max(16 MiB)`, blocco `/api/mesh/exchange` non-loopback se `!lan_enabled` (cap `8 MiB`), filtro `\\`/`\0` sugli asset statici.
   - `mcp.rs`: validatori `validate_mcp_endpoint()` e `validate_mcp_stdio_command()` su `upsert_server`, `http_exchange` e `stdio_exchange`.

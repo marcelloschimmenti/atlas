@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v5.7.0`** · `main` completato fino alla **Fase 26 (`v6.0.0` pronto al rilascio)** · test `adb` superato su `V2550` / Android 17.  
+> **Stato attuale:** ultima release pubblicata **`v6.0.0`** · Roadmap **`v5.5+ → v6.0`** completata · test `adb` superato su `V2550` / Android 17.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -18,7 +18,7 @@
 
 Tutte le attività pianificate fino alla **`v6.0.0`** risultano completate.
 
-- [ ] Tag e rilascio ufficiale di **`v6.0.0`** (include Fase 26: Onboarding guidato, hardening sicurezza e aggiornamento verifica `adb`).
+- [x] Tag e rilascio ufficiale di **`v6.0.0`** (Fase 26: Onboarding guidato, hardening sicurezza, commenti integrali, suite `scripts/` e verifica `adb`).
 - [ ] _(Opzionale post-release)_ Definire la nuova roadmap evolutiva **`v6.1+`**.
 
 ---
