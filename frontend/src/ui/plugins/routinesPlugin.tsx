@@ -74,6 +74,96 @@ const ACTION_KIND_LABELS: Record<RoutineActionKind, string> = {
   chat_prompt: "Invia Prompt in Chat",
 };
 
+/** Chiave `localStorage` che conserva lo storico recente delle esecuzioni routine (Fase 28). */
+const ROUTINE_HISTORY_STORAGE_KEY = "atlas_routine_history_v1";
+
+/** Numero massimo di voci mantenute nel registro locale per evitare crescita illimitata. */
+const ROUTINE_HISTORY_MAX_ITEMS = 20;
+
+/**
+ * Singola voce persistita nello storico locale delle esecuzioni delle routine.
+ * Traccia sia gli avvii manuali dell'utente sia le attivazioni automatiche del
+ * valutatore contestuale (orario, geofence, meteo, evento o frase vocale).
+ */
+interface RoutineHistoryEntry {
+  /** Identificativo univoco della voce (timestamp + suffisso casuale). */
+  id: string;
+  /** ID della routine eseguita. */
+  ruleId: string;
+  /** Nome leggibile della routine al momento dell'esecuzione. */
+  ruleName: string;
+  /** Origine dell'esecuzione: `"manual"` (pulsante Esegui) o `"context"` (trigger automatico). */
+  trigger: "manual" | "context";
+  /** Timestamp ISO-8601 dell'esecuzione. */
+  executedAt: string;
+  /** `true` se l'esecuzione si è conclusa senza eccezioni. */
+  ok: boolean;
+  /** Sintesi testuale di esito e step eseguiti (o messaggio di errore). */
+  summary: string;
+}
+
+/**
+ * Carica in modo difensivo lo storico delle esecuzioni routine da `localStorage`.
+ * Se la chiave manca, il JSON è corrotto o lo storage non è accessibile (es.
+ * modalità privata restrittiva), restituisce un array vuoto senza lanciare errori.
+ *
+ * @returns Elenco ordinato dal più recente al meno recente (massimo 20 voci).
+ */
+function loadRoutineHistory(): RoutineHistoryEntry[] {
+  try {
+    const raw = window.localStorage.getItem(ROUTINE_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is RoutineHistoryEntry => {
+        if (!item || typeof item !== "object") return false;
+        const rec = item as Partial<RoutineHistoryEntry>;
+        return typeof rec.id === "string" && typeof rec.ruleName === "string" && typeof rec.executedAt === "string";
+      })
+      .slice(0, ROUTINE_HISTORY_MAX_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persiste in `localStorage` il registro storico troncato a `ROUTINE_HISTORY_MAX_ITEMS`.
+ * Eventuali eccezioni di quota o blocco storage vengono ignorate per non ostacolare
+ * il funzionamento della modale.
+ *
+ * @param entries Elenco aggiornato delle esecuzioni (più recente in testa).
+ */
+function saveRoutineHistory(entries: RoutineHistoryEntry[]): void {
+  try {
+    window.localStorage.setItem(
+      ROUTINE_HISTORY_STORAGE_KEY,
+      JSON.stringify(entries.slice(0, ROUTINE_HISTORY_MAX_ITEMS)),
+    );
+  } catch {
+    // Storage non disponibile o quota esaurita: mantiene comunque lo stato in memoria.
+  }
+}
+
+/**
+ * Formatta un timestamp ISO-8601 nel formato compatto italiano `DD/MM HH:MM:SS`
+ * pensato per le righe del registro storico routine.
+ *
+ * @param iso Timestamp ISO-8601 della voce di storico.
+ * @returns Stringa data/ora leggibile oppure il valore grezzo se non interpretabile.
+ */
+function formatHistoryTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 /**
  * Converte una durata residua in secondi nel formato countdown `MM:SS`.
  * Esegue il clamp a `0` e arrotonda per difetto evitando valori negativi o decimali.
@@ -241,6 +331,42 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [keywordsText, setKeywordsText] = useState("");
   const [mutedText, setMutedText] = useState("");
 
+  // --- Stato Storico Esecuzioni Routine (Fase 28, persistito in localStorage) ---
+  const [history, setHistory] = useState<RoutineHistoryEntry[]>(() => loadRoutineHistory());
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  /**
+   * Accoda in testa una nuova voce allo storico locale delle routine, applica il
+   * limite di `ROUTINE_HISTORY_MAX_ITEMS` e sincronizza `localStorage`.
+   *
+   * @param entry Dati della voce esclusi `id` ed `executedAt` generati automaticamente.
+   */
+  const recordHistoryEntry = useCallback(
+    (entry: Omit<RoutineHistoryEntry, "id" | "executedAt">) => {
+      const nextItem: RoutineHistoryEntry = {
+        ...entry,
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        executedAt: new Date().toISOString(),
+      };
+      setHistory((prev) => {
+        const updated = [nextItem, ...prev].slice(0, ROUTINE_HISTORY_MAX_ITEMS);
+        saveRoutineHistory(updated);
+        return updated;
+      });
+    },
+    [],
+  );
+
+  /**
+   * Azzera completamente lo storico delle esecuzioni routine sia in memoria
+   * sia in `localStorage`.
+   */
+  const handleClearHistory = () => {
+    setHistory([]);
+    saveRoutineHistory([]);
+    setStatusMsg("Storico esecuzioni routine svuotato.");
+  };
+
   /**
    * Allinea tutto lo stato UI locale (overview, countdown Focus e campi del
    * filtro notifiche) allo snapshot restituito dal backend.
@@ -335,20 +461,42 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
    * @param id Identificativo della routine da eseguire.
    */
   const handleRunRoutine = async (id: string) => {
+    const matchedRule = overview?.routines.find((r) => r.id === id);
+    const fallbackName = matchedRule?.name || id;
     setBusy(true);
     setStatusMsg("Esecuzione routine in corso...");
     try {
       const res = await getTransport().runRoutine(id);
-      setStatusMsg(
+      const summary =
         res.executed_steps.length > 0
           ? `${res.message} (${res.executed_steps.join(" · ")})`
-          : res.message,
-      );
+          : res.message;
+      setStatusMsg(summary);
+      recordHistoryEntry({
+        ruleId: id,
+        ruleName: res.routine_name || fallbackName,
+        trigger: "manual",
+        ok: true,
+        summary,
+      });
       dispatchRunEffects(res.pending_prompts, res.delegated_apps);
       await loadOverview();
       notifyRoutinesUpdated();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Errore esecuzione routine.");
+      const errText =
+        typeof err === "string" && err.trim()
+          ? err.trim()
+          : err instanceof Error
+            ? err.message
+            : "Errore esecuzione routine.";
+      setStatusMsg(errText);
+      recordHistoryEntry({
+        ruleId: id,
+        ruleName: fallbackName,
+        trigger: "manual",
+        ok: false,
+        summary: errText,
+      });
     } finally {
       setBusy(false);
     }
@@ -404,6 +552,16 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       } else {
         setStatusMsg(`Attivate ${runs.length} routine: ${runs.map((r) => r.routine_name).join(", ")}`);
         for (const r of runs) {
+          recordHistoryEntry({
+            ruleId: r.routine_id,
+            ruleName: r.routine_name,
+            trigger: "context",
+            ok: true,
+            summary:
+              r.executed_steps.length > 0
+                ? `${r.message} (${r.executed_steps.join(" · ")})`
+                : r.message,
+          });
           dispatchRunEffects(r.pending_prompts, r.delegated_apps);
         }
       }
@@ -942,6 +1100,54 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* Registro storico locale delle ultime 20 esecuzioni (Fase 28) */}
+          <div className="routine-history-box" id="routine-history-section">
+            <div className="routine-history-head">
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => setHistoryOpen((prev) => !prev)}
+                aria-expanded={historyOpen}
+              >
+                {historyOpen ? "▾" : "▸"} Storico esecuzioni ({history.length})
+              </button>
+              {history.length > 0 && (
+                <button
+                  type="button"
+                  className="small-btn"
+                  onClick={handleClearHistory}
+                >
+                  Pulisci
+                </button>
+              )}
+            </div>
+            {historyOpen && (
+              history.length === 0 ? (
+                <div className="routine-card-meta">
+                  Nessuna esecuzione registrata finora. Avvia una routine o esegui la verifica contestuale.
+                </div>
+              ) : (
+                <div className="routine-history-list">
+                  {history.map((item) => (
+                    <div key={item.id} className="routine-history-row">
+                      <div className="routine-history-meta">
+                        <strong>{item.ruleName}</strong>
+                        <span className="routine-trigger-badge">
+                          {item.trigger === "context" ? "Auto" : "Manuale"}
+                        </span>
+                        <span className={`onboarding-pill${item.ok ? " is-ok" : " is-err"}`}>
+                          {item.ok ? "OK" : "Errore"}
+                        </span>
+                        <span className="routine-card-meta">{formatHistoryTimestamp(item.executedAt)}</span>
+                      </div>
+                      <div className="routine-history-summary">{item.summary}</div>
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
           </div>
         </div>
       )}

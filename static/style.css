@@ -8853,3 +8853,96 @@ body.mode-light .onboarding-primary-btn {
 body.mode-light .onboarding-pill.is-ok {
   color: #047857;
 }
+
+/* Stato di errore per pillole diagnostiche (Fase 28: HA WS, MQTT, storico routine) */
+.onboarding-pill.is-err {
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #f87171;
+}
+
+body.mode-light .onboarding-pill.is-err {
+  color: #b91c1c;
+}
+
+/* Blocco storico esecuzioni routine (Fase 28) */
+.routine-history-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(6, 16, 30, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.routine-history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.routine-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.routine-history-row {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(2, 10, 22, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.routine-history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+
+.routine-history-summary {
+  font-size: 0.76rem;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+body.mode-light .routine-history-box,
+body.mode-light .routine-history-row {
+  background: #f8fafc;
+}
+
+/* Blocco backup automatico locale / NAS (Fase 28) */
+.storage-local-auto {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.storage-local-auto-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+.storage-local-auto-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}

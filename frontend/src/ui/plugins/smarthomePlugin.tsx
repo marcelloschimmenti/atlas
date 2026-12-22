@@ -234,6 +234,20 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [mqttTopic, setMqttTopic] = useState("atlas/home/command");
   const [mqttPayload, setMqttPayload] = useState("ON");
 
+  // Stato diagnostico live delle connessioni real-time (Fase 28):
+  // - Home Assistant WebSocket (`unconfigured` / `idle` / `connected` / `error`)
+  // - Broker MQTT v3.1.1 locale (`disabled` / `ready` / `ok` / `error`)
+  const [haWsState, setHaWsState] = useState<{
+    kind: "unconfigured" | "idle" | "connected" | "error";
+    detail: string;
+    lastAt: string | null;
+  }>({ kind: "unconfigured", detail: "Non configurato", lastAt: null });
+  const [mqttLiveState, setMqttLiveState] = useState<{
+    kind: "disabled" | "ready" | "ok" | "error";
+    detail: string;
+    lastAt: string | null;
+  }>({ kind: "disabled", detail: "Disattivo", lastAt: null });
+
   /**
    * Aggiorna il banner di feedback inline nella parte superiore della modale.
    *
@@ -287,6 +301,30 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         setMqttPort(mq.broker_port || 1883);
         setMqttUser(mq.username || "");
         setMqttTopic(mq.default_topic || "atlas/home/command");
+        // Aggiorna le pillole live solo senza sovrascrivere un eventuale esito esplicito recente.
+        setHaWsState((prev) => {
+          const haReady = Boolean(data.config.ha_url?.trim() && data.config.ha_token_saved);
+          if (!haReady) {
+            return { kind: "unconfigured", detail: "Non configurato", lastAt: null };
+          }
+          if (prev.kind === "connected" || prev.kind === "error") return prev;
+          return {
+            kind: "idle",
+            detail: "Pronto per sync WS",
+            lastAt: data.last_sync || null,
+          };
+        });
+        setMqttLiveState((prev) => {
+          if (!mq.enabled || !mq.broker_host?.trim()) {
+            return { kind: "disabled", detail: "Disattivo", lastAt: null };
+          }
+          if (prev.kind === "ok" || prev.kind === "error") return prev;
+          return {
+            kind: "ready",
+            detail: `Broker ${mq.broker_host}:${mq.broker_port || 1883}`,
+            lastAt: null,
+          };
+        });
       } catch (err) {
         if (!silent) notify(err instanceof Error ? err.message : String(err), "err");
       } finally {
@@ -486,10 +524,18 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setBusyId("ha_ws");
     try {
       const res = await getTransport().syncHomeAssistantRealtime();
+      const nowIso = new Date().toISOString();
+      setHaWsState({
+        kind: res.ok ? "connected" : "error",
+        detail: res.ok ? `Sincronizzato (${res.transport_used})` : res.message,
+        lastAt: nowIso,
+      });
       notify(`${res.message} (${res.transport_used})`, res.ok ? "ok" : "err");
       if (res.ok) await loadState(true);
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), "err");
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+      setHaWsState({ kind: "error", detail: msg, lastAt: new Date().toISOString() });
+      notify(msg, "err");
     } finally {
       setBusyId("");
     }
@@ -514,6 +560,15 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       });
       setMqttCfg(saved);
       setMqttPass("");
+      setMqttLiveState(
+        saved.enabled && saved.broker_host?.trim()
+          ? {
+              kind: "ready",
+              detail: `Broker ${saved.broker_host}:${saved.broker_port || 1883}`,
+              lastAt: null,
+            }
+          : { kind: "disabled", detail: "Disattivo", lastAt: null },
+      );
       notify("Configurazione MQTT locale salvata (eventuale password nel Vault).", "ok");
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "err");
@@ -529,9 +584,46 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setBusyId("mqtt_pub");
     try {
       const res = await getTransport().publishMqttMessage(mqttTopic, mqttPayload);
+      const nowIso = new Date().toISOString();
+      setMqttLiveState({
+        kind: res.ok ? "ok" : "error",
+        detail: res.ok ? "Ultima pubblicazione OK" : res.message,
+        lastAt: nowIso,
+      });
       notify(res.message, res.ok ? "ok" : "err");
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), "err");
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+      setMqttLiveState({ kind: "error", detail: msg, lastAt: new Date().toISOString() });
+      notify(msg, "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Invia un ping diagnostico MQTT (`atlas/home/ping` o prefisso configurato)
+   * per verificare in tempo reale raggiungibilità TCP e autenticazione del broker.
+   */
+  const handleTestMqtt = async () => {
+    setBusyId("mqtt_test");
+    const prefix = mqttTopic.split("/").slice(0, 2).join("/") || "atlas/home";
+    const pingTopic = `${prefix}/ping`;
+    try {
+      const res = await getTransport().publishMqttMessage(pingTopic, "ATLAS_PING");
+      const nowIso = new Date().toISOString();
+      setMqttLiveState({
+        kind: res.ok ? "ok" : "error",
+        detail: res.ok ? `Broker raggiungibile (${pingTopic})` : res.message,
+        lastAt: nowIso,
+      });
+      notify(
+        res.ok ? `Test MQTT riuscito su ${pingTopic}.` : `Test MQTT fallito: ${res.message}`,
+        res.ok ? "ok" : "err",
+      );
+    } catch (err) {
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+      setMqttLiveState({ kind: "error", detail: msg, lastAt: new Date().toISOString() });
+      notify(`Test MQTT fallito: ${msg}`, "err");
     } finally {
       setBusyId("");
     }
@@ -1152,9 +1244,23 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         {tab === "setup" && (
           <div className="smarthome-section">
             <form className="storage-section" onSubmit={(e) => void handleSaveConfig(e)}>
-              <span className="storage-section-title">
-                HUB HOME ASSISTANT, PHILIPS HUE &amp; SCHEDULAZIONE (TOKEN CIFRATI NEL VAULT)
-              </span>
+              <div className="device-profile-head">
+                <span className="storage-section-title">
+                  HUB HOME ASSISTANT, PHILIPS HUE &amp; SCHEDULAZIONE (TOKEN CIFRATI NEL VAULT)
+                </span>
+                <span
+                  className={`onboarding-pill${
+                    haWsState.kind === "connected"
+                      ? " is-ok"
+                      : haWsState.kind === "error"
+                        ? " is-err"
+                        : ""
+                  }`}
+                >
+                  HA WS: {haWsState.detail}
+                  {haWsState.lastAt ? ` · ${formatSyncTime(haWsState.lastAt)}` : ""}
+                </span>
+              </div>
               <div className="proactive-prefs-grid">
                 <label className="storage-check-label">
                   <input
@@ -1245,7 +1351,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   disabled={busyId === "ha_ws"}
                   onClick={() => void handleHaRealtimeSync()}
                 >
-                  {busyId === "ha_ws" ? "Connessione WS..." : "Sync WebSocket HA"}
+                  {busyId === "ha_ws" ? "Connessione WS..." : "Riconnetti HA WS"}
                 </button>
                 <button
                   type="button"
@@ -1299,7 +1405,21 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             )}
 
             <form className="storage-section" onSubmit={(e) => void handleSaveMqtt(e)}>
-              <span className="storage-section-title">CLIENT MQTT LOCALE (v3.1.1 — LAN)</span>
+              <div className="device-profile-head">
+                <span className="storage-section-title">CLIENT MQTT LOCALE (v3.1.1 — LAN)</span>
+                <span
+                  className={`onboarding-pill${
+                    mqttLiveState.kind === "ok"
+                      ? " is-ok"
+                      : mqttLiveState.kind === "error"
+                        ? " is-err"
+                        : ""
+                  }`}
+                >
+                  MQTT: {mqttLiveState.detail}
+                  {mqttLiveState.lastAt ? ` · ${formatSyncTime(mqttLiveState.lastAt)}` : ""}
+                </span>
+              </div>
               <label className="storage-check-label">
                 <input
                   type="checkbox"
@@ -1365,10 +1485,18 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 <button
                   type="button"
                   className="small-btn"
-                  disabled={busyId === "mqtt_pub" || !mqttEnabled}
+                  disabled={busyId === "mqtt_pub" || busyId === "mqtt_test" || !mqttEnabled}
                   onClick={() => void handlePublishMqtt()}
                 >
                   Pubblica Messaggio MQTT
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  disabled={busyId === "mqtt_test" || busyId === "mqtt_pub" || !mqttEnabled}
+                  onClick={() => void handleTestMqtt()}
+                >
+                  {busyId === "mqtt_test" ? "Test in corso..." : "Test MQTT"}
                 </button>
               </div>
             </form>

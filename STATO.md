@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (22/12/2026):**  
-> Ultima release pubblicata: **`v6.1.0`** · Roadmap `v6.1+`: **Fase 27 rilasciata**  
+> Ultima release pubblicata: **`v6.1.0`** · Roadmap `v6.1+`: **Fase 27 rilasciata · Fase 28 completata su `main`**  
 > Test: **`102` unit test Rust** (`94` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
@@ -142,11 +142,17 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
 | WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | **Completato e rilasciato** |
 
-- **Prossimo passo:** **Fase 28 (`v6.2.0`)** (nuova roadmap `v6.1+` in [`TODO.md`](TODO.md); ultima release taggata: `v6.1.0`).
+- **Prossimo passo:** rilasciare **`v6.2.0`** (Fase 28 già pronta su `main`) oppure avviare la **Fase 29 (`v6.3.0`)** in [`TODO.md`](TODO.md); ultima release taggata: `v6.1.0`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.1.0`)
+## 5. Changelog Recente (`v5.5.0 → v6.2.0` in sviluppo)
+
+### `main` (in preparazione per `v6.2.0`) — Fase 28: Storico Routine, Backup Locale/NAS & Stato Live Domotica (22/12/2026)
+
+- **Storico Esecuzioni Routine (`routinesPlugin.tsx`):** registro locale persistente (`atlas_routine_history_v1`, max `20` voci) popolato da `handleRunRoutine` e `handleEvaluateContext`, con pannello collassabile `Storico esecuzioni`, badge trigger (`Manuale`/`Auto`), stato (`OK`/`Errore`) e pulsante `Pulisci`.
+- **Backup Automatico Locale / NAS (`StorageModal.tsx`):** nuovo blocco sotto `ESPORTA BACKUP CIFRATO` con intervallo (`Disattivato`/`Ogni giorno`/`Ogni settimana`), supporto `showDirectoryPicker` (scrittura diretta su disco esterno/NAS con fallback download `.atlasbak`), pulsante `Esegui backup locale ora` e timestamp persistito.
+- **Diagnostica Live Domotica (`smarthomePlugin.tsx`, `style.css`):** pillole stato live per **Home Assistant WebSocket** (`HA WS`) e **Broker MQTT v3.1.1** (`MQTT`), pulsanti `Riconnetti HA WS` e `Test MQTT` (ping su `<prefix>/ping`) e stile `.onboarding-pill.is-err` compatibile WCAG AA (Scuro/Chiaro).
 
 ### `v6.1.0` — Fase 27: Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata (22/12/2026)
 

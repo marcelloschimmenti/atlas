@@ -33,7 +33,7 @@
  *     revoca ritardata per evitare leak di memoria nel renderer.
  */
 
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { getTransport } from "../../core/transport";
 import type {
   CloudProviderId,
@@ -93,6 +93,121 @@ function triggerFileDownload(filename: string, content: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Chiave `localStorage` per le preferenze del backup automatico locale / NAS (Fase 28). */
+const LOCAL_AUTO_BACKUP_KEY = "atlas_local_auto_backup_v1";
+
+/** Intervalli supportati per il promemoria/esportazione automatica locale `.atlasbak`. */
+type LocalAutoBackupInterval = "off" | "daily" | "weekly";
+
+/** Preferenze persistenti lato client per l'esportazione locale / NAS periodica. */
+interface LocalAutoBackupPrefs {
+  /** Frequenza desiderata: disattivato, giornaliero o settimanale. */
+  interval: LocalAutoBackupInterval;
+  /** Nome della cartella/NAS selezionata tramite File System Access API (se supportata). */
+  folderName: string;
+  /** Timestamp ISO-8601 dell'ultimo backup locale completato (manuale o automatico). */
+  lastBackupAt: string | null;
+}
+
+/** Riferimento tipizzato minimale per l'API browser File System Access (`showDirectoryPicker`). */
+interface DirectoryHandleLike {
+  name: string;
+  getFileHandle: (
+    name: string,
+    opts?: { create?: boolean },
+  ) => Promise<{
+    createWritable: () => Promise<{
+      write: (data: string) => Promise<void>;
+      close: () => Promise<void>;
+    }>;
+  }>;
+}
+
+/**
+ * Legge in modo sicuro le preferenze del backup locale automatico da `localStorage`.
+ * Restituisce i valori predefiniti (`off`, nessuna cartella, nessun backup) in caso
+ * di assenza o JSON danneggiato.
+ *
+ * @returns Oggetto `LocalAutoBackupPrefs` validato.
+ */
+function loadLocalAutoBackupPrefs(): LocalAutoBackupPrefs {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_AUTO_BACKUP_KEY);
+    if (!raw) return { interval: "off", folderName: "", lastBackupAt: null };
+    const parsed = JSON.parse(raw) as Partial<LocalAutoBackupPrefs>;
+    const interval: LocalAutoBackupInterval =
+      parsed.interval === "daily" || parsed.interval === "weekly" ? parsed.interval : "off";
+    return {
+      interval,
+      folderName: typeof parsed.folderName === "string" ? parsed.folderName : "",
+      lastBackupAt: typeof parsed.lastBackupAt === "string" ? parsed.lastBackupAt : null,
+    };
+  } catch {
+    return { interval: "off", folderName: "", lastBackupAt: null };
+  }
+}
+
+/**
+ * Persiste in `localStorage` la configurazione e il timestamp dell'ultimo backup
+ * locale / NAS senza propagare eccezioni in caso di storage bloccato.
+ *
+ * @param prefs Preferenze aggiornate da salvare.
+ */
+function saveLocalAutoBackupPrefs(prefs: LocalAutoBackupPrefs): void {
+  try {
+    window.localStorage.setItem(LOCAL_AUTO_BACKUP_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignora errori di quota o storage non disponibile.
+  }
+}
+
+/**
+ * Verifica se il backup locale periodico è scaduto rispetto all'intervallo scelto.
+ *
+ * @param prefs Preferenze attuali contenenti `interval` e `lastBackupAt`.
+ * @returns `true` quando occorre eseguire un nuovo backup automatico locale.
+ */
+function isLocalBackupDue(prefs: LocalAutoBackupPrefs): boolean {
+  if (prefs.interval === "off") return false;
+  if (!prefs.lastBackupAt) return true;
+  const lastMs = new Date(prefs.lastBackupAt).getTime();
+  if (Number.isNaN(lastMs)) return true;
+  const intervalMs = prefs.interval === "weekly" ? 7 * 24 * 3600_000 : 24 * 3600_000;
+  return Date.now() - lastMs >= intervalMs;
+}
+
+/**
+ * Formatta un timestamp ISO-8601 nel formato italiano `DD/MM/YYYY HH:MM`.
+ *
+ * @param iso Timestamp ISO opzionale.
+ * @returns Stringa leggibile oppure `"Mai eseguito"`.
+ */
+function formatLocalBackupTime(iso: string | null): string {
+  if (!iso) return "Mai eseguito";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/**
+ * Rileva se il runtime espone la File System Access API (`window.showDirectoryPicker`)
+ * utile per salvare `.atlasbak` direttamente in una cartella locale o NAS montato.
+ *
+ * @returns `true` se `showDirectoryPicker` è disponibile come funzione.
+ */
+function supportsDirectoryPicker(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === "function"
+  );
+}
+
 /**
  * Estrae un messaggio d'errore leggibile da eccezioni eterogenee (stringhe,
  * istanze `Error` o oggetti IPC con proprietà `message`), evitando testi vuoti.
@@ -146,6 +261,15 @@ export function StorageModal({
   const [showExportPass, setShowExportPass] = useState(false);
   const [includeKeys, setIncludeKeys] = useState(false);
   const [exporting, setExporting] = useState(false);
+
+  // Stato Backup automatico locale / NAS (Fase 28):
+  // La handle directory resta solo in RAM per la sessione corrente (vincolo browser).
+  const [localAutoPrefs, setLocalAutoPrefs] = useState<LocalAutoBackupPrefs>(() =>
+    loadLocalAutoBackupPrefs(),
+  );
+  const localDirHandleRef = useRef<DirectoryHandleLike | null>(null);
+  const [localAutoBusy, setLocalAutoBusy] = useState(false);
+  const [localAutoMsg, setLocalAutoMsg] = useState("");
 
   // Stato sezione Import/Ripristino `.atlasbak`
   const [importFileName, setImportFileName] = useState("");
@@ -333,6 +457,12 @@ export function StorageModal({
     try {
       const res = await getTransport().exportBackup(pass || null, canIncludeKeys && includeKeys);
       triggerFileDownload(res.filename, res.content);
+      const nowIso = new Date().toISOString();
+      setLocalAutoPrefs((prev) => {
+        const next = { ...prev, lastBackupAt: nowIso };
+        saveLocalAutoBackupPrefs(next);
+        return next;
+      });
       setFeedbackKind("ok");
       setFeedbackMsg(
         res.encrypted
@@ -346,6 +476,121 @@ export function StorageModal({
       setExporting(false);
     }
   };
+
+  /**
+   * Aggiorna la frequenza del backup automatico locale / NAS e la salva subito
+   * in `localStorage` senza alterare la cartella o il timestamp precedente.
+   *
+   * @param nextInterval Nuovo intervallo (`"off"`, `"daily"` o `"weekly"`).
+   */
+  const handleLocalAutoIntervalChange = (nextInterval: LocalAutoBackupInterval) => {
+    setLocalAutoPrefs((prev) => {
+      const next = { ...prev, interval: nextInterval };
+      saveLocalAutoBackupPrefs(next);
+      return next;
+    });
+    setLocalAutoMsg(
+      nextInterval === "off"
+        ? "Backup automatico locale disattivato."
+        : `Backup automatico locale impostato (${nextInterval === "weekly" ? "ogni settimana" : "ogni giorno"}).`,
+    );
+  };
+
+  /**
+   * Apre il selettore nativo di cartella (`showDirectoryPicker`) per indicare un
+   * percorso locale, disco esterno o condivisione NAS montata sul sistema.
+   * In assenza di supporto API mostra un avviso chiaro e mantiene attivo il fallback download.
+   */
+  const handlePickLocalBackupFolder = async () => {
+    if (!supportsDirectoryPicker()) {
+      setLocalAutoMsg("Selezione cartella diretta non supportata su questo runtime: verrà usato il download standard .atlasbak.");
+      return;
+    }
+    try {
+      const picker = (
+        window as unknown as {
+          showDirectoryPicker: (opts?: { mode?: string }) => Promise<DirectoryHandleLike>;
+        }
+      ).showDirectoryPicker;
+      const handle = await picker({ mode: "readwrite" });
+      localDirHandleRef.current = handle;
+      setLocalAutoPrefs((prev) => {
+        const next = { ...prev, folderName: handle.name };
+        saveLocalAutoBackupPrefs(next);
+        return next;
+      });
+      setLocalAutoMsg(`Cartella locale / NAS pronta per questa sessione: "${handle.name}".`);
+    } catch (err) {
+      // L'annullamento da parte dell'utente (AbortError) non è un errore critico.
+      const msg = extractErrorMessage(err, "");
+      if (msg && !/abort|cancel/i.test(msg)) {
+        setLocalAutoMsg(`Impossibile selezionare la cartella: ${msg}`);
+      }
+    }
+  };
+
+  /**
+   * Esporta immediatamente un backup `.atlasbak`: se una handle cartella/NAS è
+   * disponibile nella sessione scrive direttamente il file su disco, altrimenti
+   * ricade sul download standard nel browser/WebView.
+   *
+   * @param isAuto `true` se invocata automaticamente allo scadere dell'intervallo.
+   */
+  const runLocalAutoBackup = useCallback(
+    async (isAuto: boolean) => {
+      if (localAutoBusy) return;
+      const pass = exportPass.trim();
+      if (pass && pass.length < 8) {
+        if (!isAuto) {
+          setLocalAutoMsg("Per cifrare il backup locale usa una passphrase di almeno 8 caratteri.");
+        }
+        return;
+      }
+      setLocalAutoBusy(true);
+      setLocalAutoMsg(isAuto ? "Esecuzione backup automatico locale..." : "Salvataggio backup locale / NAS...");
+      try {
+        const res = await getTransport().exportBackup(pass || null, pass.length >= 8 && includeKeys);
+        const dirHandle = localDirHandleRef.current;
+        let savedTarget = "download standard";
+        if (dirHandle) {
+          const fileHandle = await dirHandle.getFileHandle(res.filename, { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(res.content);
+          await writable.close();
+          savedTarget = `cartella "${dirHandle.name}"`;
+        } else {
+          // Fallback portabile compatibile con Mobile, Safari/WebView e sessioni riavviate.
+          triggerFileDownload(res.filename, res.content);
+        }
+        const nowIso = new Date().toISOString();
+        setLocalAutoPrefs((prev) => {
+          const next = { ...prev, lastBackupAt: nowIso };
+          saveLocalAutoBackupPrefs(next);
+          return next;
+        });
+        setLocalAutoMsg(`Backup ${res.filename} salvato (${savedTarget}).`);
+      } catch (err) {
+        setLocalAutoMsg(extractErrorMessage(err, "Errore durante il backup locale automatico."));
+      } finally {
+        setLocalAutoBusy(false);
+      }
+    },
+    [localAutoBusy, exportPass, includeKeys],
+  );
+
+  // Al controllo dell'apertura modale, se l'intervallo periodico è scaduto:
+  // - con cartella/NAS già autorizzata nella sessione scrive subito il backup;
+  // - altrimenti avvisa l'utente senza avviare download inattesi al caricamento.
+  useEffect(() => {
+    if (!isOpen || !isLocalBackupDue(localAutoPrefs)) return;
+    if (localDirHandleRef.current) {
+      void runLocalAutoBackup(true);
+    } else {
+      setLocalAutoMsg(
+        `Backup locale periodico scaduto (ultimo: ${formatLocalBackupTime(localAutoPrefs.lastBackupAt)}). Premi "Esegui backup locale ora" per salvarlo.`,
+      );
+    }
+  }, [isOpen, localAutoPrefs.interval, localAutoPrefs.lastBackupAt, runLocalAutoBackup]);
 
   /**
    * Legge in memoria il file `.atlasbak` / `.json` selezionato dall'utente
@@ -1402,6 +1647,62 @@ export function StorageModal({
             <button type="button" className="small-btn primary-mini" disabled={exporting} onClick={handleExport}>
               {exporting ? "Esporto..." : "Esporta .atlasbak"}
             </button>
+          </div>
+
+          {/* Backup automatico periodico su cartella locale / disco esterno / NAS (Fase 28) */}
+          <div className="storage-local-auto" id="local-auto-backup-box">
+            <div className="storage-row-between">
+              <label className="storage-local-auto-label">
+                <span>Backup automatico locale / NAS</span>
+                <select
+                  value={localAutoPrefs.interval}
+                  onChange={(e) =>
+                    handleLocalAutoIntervalChange(e.target.value as LocalAutoBackupInterval)
+                  }
+                  aria-label="Frequenza backup automatico locale"
+                >
+                  <option value="off">Disattivato</option>
+                  <option value="daily">Ogni giorno</option>
+                  <option value="weekly">Ogni settimana</option>
+                </select>
+              </label>
+              <span className="storage-muted">
+                Ultimo: {formatLocalBackupTime(localAutoPrefs.lastBackupAt)}
+              </span>
+            </div>
+            <div className="storage-row-between">
+              <span className="storage-muted">
+                {localAutoPrefs.folderName
+                  ? `Destinazione: ${localAutoPrefs.folderName}${localDirHandleRef.current ? " (attiva)" : " (seleziona di nuovo per scrittura diretta)"}`
+                  : supportsDirectoryPicker()
+                    ? "Nessuna cartella/NAS scelta (fallback download)"
+                    : "Fallback download .atlasbak attivo"}
+              </span>
+              <div className="storage-local-auto-actions">
+                {supportsDirectoryPicker() && (
+                  <button
+                    type="button"
+                    className="small-btn"
+                    onClick={() => void handlePickLocalBackupFolder()}
+                  >
+                    Scegli cartella / NAS
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="small-btn primary-mini"
+                  disabled={localAutoBusy}
+                  onClick={() => void runLocalAutoBackup(false)}
+                >
+                  {localAutoBusy ? "Salvo..." : "Esegui backup locale ora"}
+                </button>
+              </div>
+            </div>
+            {localAutoMsg && (
+              <div className="storage-muted" aria-live="polite">
+                {localAutoMsg}
+              </div>
+            )}
           </div>
         </section>
 
