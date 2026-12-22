@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v5.4.5`)
+## 1. Architettura Attuale (`v5.5.0`)
 
 Il progetto adotta un'architettura multipiattaforma unificata basata interamente su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS su Desktop, Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser:
 
@@ -633,7 +633,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Fix UI Pulsante Fotocamera Chat (`ChatPanel.tsx`, `frontend/e2e/atlas.spec.ts`):** rimossa la classe collidente `studio-inline-btn` da `#btn-studio-vision-inline` (che applicava `align-self: flex-start` e `margin-top: 4px` schiacciando il pulsante rispetto a Microfono e Invia) e aggiunto un controllo E2E geometrico su altezza e allineamento verticale dei 3 pulsanti.
 - **Fix CI macOS & Isolamento E2E (`system.rs`, `vite.config.ts`, `playwright.config.ts`):** limitato l'import `std::path::Path` a `windows` e `linux` risolvendo l'errore `unused-imports` nel job `apple-check` su `macos-latest`; isolato `vite preview` / Playwright dal Web Bridge locale attivo (`preview: { proxy: {} }` + `ATLAS_E2E_PREVIEW=1`).
 
-## 3.75 Fase 23 (`v5.5.0` in corso) — Qualità, Accessibilità WCAG AA, Avvio Rapido & Verifica Live (22/12/2026)
+## 3.75 Release `v5.5.0` — Fase 23: Qualità, Accessibilità WCAG AA, Avvio Rapido & Fix `apple-check` (22/12/2026)
 
 - **Accessibilità Modali (`DraggableModal.tsx`):** aggiunti `role="dialog"`, `aria-modal="true"`, `aria-labelledby` (via `useId()`), `tabIndex={-1}`, gestione focus iniziale, focus trap ciclico `Tab`/`Shift+Tab` e ripristino automatico del focus all'elemento chiamante alla chiusura su tutte le modali e i plugin dell'HUD (+ controllo E2E in `atlas.spec.ts`).
 - **Contrasto WCAG AA & Reduced Motion (`static/style.css`, `fluidOrbitRenderer.ts`):** corretti i contrasti in modalità Chiara (`default` `--cyan` `#0284c7` → `#0369a1` [`5.93:1`], `--blue` `#075985`; `quantum-green` `--cyan` `#059669` → `#047857` [`5.48:1`], `--blue` `#065f46`; `ultron-crimson` `--text-dim` `#6b7280` → `#4b5563` [`6.88:1`]); esteso `@media (prefers-reduced-motion: reduce)` globale e pausa automatica live del loop Canvas `Fluid Orbit 3C`.
@@ -681,14 +681,14 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
   - **Fase 21 (`v5.3.0` — Completata):** auto-discovery `mDNS` in Wi-Fi dei nodi **ATLAS Mesh + Ollama LAN**, runtime SLM On-Device reale (`embedded-slm` Desktop + bridge `AtlasIos` / Android ML Kit GenAI) e badge diagnostico AI in chat/HUD.
   - **Fase 22 (`v5.4.0` — Completata):** pillola Meteo HUD cached/offline con handoff iniziale verso `ProactiveService`, estensione suite **Playwright E2E** (`6` scenari Desktop/Mobile) e test di integrazione HTTP reali verso `web_bridge.rs`.
 - **Nuova Roadmap Evolutiva `v5.5+ → v6.0` (`TODO.md §7`, 100% gratuita):**
-  - **Fase 23 (`v5.5.0` — Completata su `main`, attesa device USB per test `adb`):** audit/fix contrasto WCAG AA, `prefers-reduced-motion` globale e Canvas, accessibilità modali (`role="dialog"`, focus trap & restore), Google Fonts non-bloccanti e benchmark live Ollama `qwen2.5:1.5b`.
+  - **Fase 23 (`v5.5.0` — Completata e rilasciata, attesa device USB per test `adb`):** audit/fix contrasto WCAG AA, `prefers-reduced-motion` globale e Canvas, accessibilità modali (`role="dialog"`, focus trap & restore), Google Fonts non-bloccanti e benchmark live Ollama `qwen2.5:1.5b`.
   - **Fase 24 (`v5.6.0` — Pianificata):** STT locale (`whisper.cpp`) e TTS locale (**Piper** / **Kokoro**) per voce 100% offline.
   - **Fase 25 (`v5.7.0` — Pianificata):** timeline giornaliera unificata, trigger multi-condizione e report PDF ricchi.
   - **Fase 26 (`v6.0.0` — Pianificata):** onboarding guidato al primo avvio e audit sicurezza/permessi (`web_bridge.rs`, `mcp.rs`, plugin utente).
 - **Supporto Browser & Web Companion (`axum` + `HttpTransport`):** è attivo il bridge HTTP/SSE locale in Rust (`src-tauri/src/web_bridge.rs`) sopra `atlas-core` abbinato a `HttpTransport` (`frontend/src/core/httpTransport.ts`) e al proxy `/api` su Vite dev (`localhost:5173`). Da `Sistema → Info` è possibile abilitare la modalità opt-in **Web Companion LAN** protetta da PIN/Token (`X-Atlas-Token` / schermata di sblocco in `main.tsx`). Fuori dai runtime nativi, se il bridge non è avviato, resta attivo il fallback automatico `BrowserPreviewTransport` in `localStorage`.
 - **File di tracciamento progetto:** gli avanzamenti tecnici, l'architettura e i changelog dettagliati sono tracciati in **`STATO.md`**, la panoramica pubblica e la guida rapida per sviluppatori in **`README.md`**, mentre **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.4.5`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.5.0`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Android Auto e iOS (`check:android`, `check:ios`), `cargo clippy --all-targets -- -D warnings`, check `--features embedded-slm`, il job `apple-check` su `macos-latest` (`clippy` desktop + `aarch64-apple-ios`), tutti gli unit test Rust del workspace (`99` test totali: `91` in `atlas-core` + `3` in `atlas-ffi` + `5` in `atlas-tauri-lib` incluso test HTTP reale `web_bridge.rs`) su Linux/Windows e la suite **Playwright E2E** Desktop/Mobile Chromium.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) avvia il gate rapido `lint`, esegue in parallelo `test-rust` e i 5 job di compilazione (incluso `build-apple` unificato su `macos-latest` per macOS + iOS) e pubblica automaticamente nella GitHub Release:
