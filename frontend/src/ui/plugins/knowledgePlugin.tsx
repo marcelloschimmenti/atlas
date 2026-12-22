@@ -1,10 +1,39 @@
 /**
- * ATLAS HUD Frontend - Plugin Hub Conoscenza & Messaggistica (Fase 13)
+ * ATLAS HUD Frontend — Plugin Hub Conoscenza & Messaggistica (`knowledgePlugin.tsx`)
  *
- * Integra tre strumenti avanzati a zero costi esterni:
- * 1) Memoria Semantica Trasversale (Appunti, Chat, Riunioni, File Locali ed Email Workspace);
- * 2) Trascrizione & Sintesi Riunioni / Note Vocali con esportazione azioni in Appunti o Task;
- * 3) Messaggistica Istantanea Telegram Bot API & WhatsApp protetta da conferma esplicita.
+ * Ruolo del modulo:
+ *   Implementa la modale multifunzione "Hub Conoscenza" registrata in `PluginRegistry`
+ *   come plugin di tipo `modal` (`id: "knowledge"`, `order: 27`, visibile nel menu Widget).
+ *
+ * Architettura e tab esposti:
+ *   1. `semantic` ("Memoria Semantica"): ricerca trasversale tra appunti, cronologia chat,
+ *      verbali di riunioni, file locali autorizzati ed email Workspace recenti, con sintesi
+ *      opzionale tramite LLM e fallback locale.
+ *   2. `rag` ("RAG Documenti"): gestione dell'indice documentale locale (indicizzazione
+ *      incrementale o completa, ricerca per frammenti/vettori, svuotamento indice e toggle
+ *      `rag_auto_inject` per l'iniezione automatica del contesto in chat).
+ *   3. `meetings` ("Riunioni & Note Vocali"): acquisizione trascrizione tramite dettatura
+ *      vocale Web Speech API o input manuale, analisi/sintesi con estrazione decisioni e
+ *      punti d'azione (con fallback offline), export azioni verso Appunti o Task Workspace
+ *      ed esportazione del verbale in PDF (`exportMeetingPdfReport`).
+ *   4. `messaging` ("Telegram & WhatsApp"): configurazione canali gratuiti (Telegram Bot API
+ *      e link rapidi `wa.me`), rubrica contatti, sincronizzazione inbox Telegram e invio
+ *      rapido protetto da conferma esplicita.
+ *
+ * Sicurezza, I/O e fallback:
+ *   - Tutte le operazioni di backend passano attraverso l'astrazione `getTransport()`
+ *     (Tauri IPC su app nativa o Web Bridge HTTP).
+ *   - Il token Telegram Bot non viene mai mantenuto in chiaro nel frontend dopo il salvataggio:
+ *     viene inviato una sola volta al backend per la cifratura nel Vault AES-256-GCM e l'input
+ *     viene azzerato immediatamente.
+ *   - L'invio di messaggi applica un flusso a due stadi (`confirmed = false` -> preview/conferma
+ *     -> `confirmed = true`) quando `require_confirm_send` è attivo.
+ *   - La dettatura vocale usa Web Speech API (`it-IT`) e degrada graziosamente a input testuale
+ *     quando il runtime/webview non supporta `SpeechRecognition`.
+ *
+ * Dipendenze principali:
+ *   `useAtlasPluginData`, `getTransport`, `exportMeetingPdfReport`, `DraggableModal`,
+ *   icone HUD locali e tipi condivisi in `core/types.ts`.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -25,22 +54,43 @@ import { DraggableModal } from "../components/DraggableModal";
 import { IconDatabase, IconMessageSquare, IconMic, IconNotes, IconRefresh, IconSparkles } from "../icons";
 
 // ============================================================================
-// 1. Tipi Interni & Costanti UI
+// 1. Tipi Interni, Costanti di Visualizzazione & Helper Puri
 // ============================================================================
 
+/**
+ * Identificatore dei quattro pannelli (tab) selezionabili nell'Hub Conoscenza.
+ * Determina quale sezione della modale viene montata e quali controlli risultano attivi.
+ */
 type KnowledgeTab = "semantic" | "rag" | "meetings" | "messaging";
 
+/**
+ * Interfaccia strutturale minima per l'istanza Web Speech API (`SpeechRecognition`
+ * o `webkitSpeechRecognition`), dichiarata localmente per evitare dipendenze da
+ * definizioni globali non sempre presenti su tutti i target TypeScript/WebView.
+ */
 interface SpeechRecLike {
+  /** Se `true`, mantiene l'ascolto continuo finché non viene chiamato `stop()`. */
   continuous: boolean;
+  /** Se `true`, emette risultati parziali oltre a quelli definitivi. */
   interimResults: boolean;
+  /** Codice lingua BCP-47 usato dal motore di riconoscimento (impostato su `"it-IT"`). */
   lang: string;
+  /** Callback invocata all'arrivo di nuovi segmenti vocali trascritti. */
   onresult: ((evt: { resultIndex?: number; results?: ArrayLike<{ isFinal?: boolean; 0?: { transcript?: string } }> }) => void) | null;
+  /** Callback invocata in caso di errore microfono, permessi negati o disconnessione. */
   onerror: (() => void) | null;
+  /** Callback invocata al termine naturale o forzato della sessione di dettatura. */
   onend: (() => void) | null;
+  /** Avvia l'acquisizione vocale dal microfono di sistema. */
   start(): void;
+  /** Arresta la sessione di riconoscimento in corso. */
   stop(): void;
 }
 
+/**
+ * Mappa di traduzione dai codici sorgente restituiti dalla memoria semantica
+ * alle etichette leggibili mostrate nei badge dei risultati.
+ */
 const SOURCE_LABELS: Record<string, string> = {
   note: "Appunto",
   chat: "Chat",
@@ -50,6 +100,12 @@ const SOURCE_LABELS: Record<string, string> = {
   meeting: "Riunione",
 };
 
+/**
+ * Formatta una durata espressa in secondi interi nel formato cronometro `MM:SS`.
+ *
+ * @param sec - Durata in secondi (tipicamente dal contatore di dettatura o da `MeetingRecord.duration_sec`).
+ * @returns Stringa formattata con zero-padding a due cifre per minuti e secondi.
+ */
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -60,25 +116,38 @@ function formatDuration(sec: number): string {
 // 2. Componente Modale Hub Conoscenza
 // ============================================================================
 
+/**
+ * Componente React principale del plugin "Hub Conoscenza".
+ *
+ * Gestisce lo stato locale dei quattro tab (`semantic`, `rag`, `meetings`, `messaging`),
+ * coordina il ciclo di vita della dettatura vocale (avvio/stop/pulizia su chiusura o unmount),
+ * sincronizza indice RAG, verbali e stato messaggistica tramite `getTransport()` e consente
+ * di inviare estratti o sintesi direttamente alla chat principale tramite `askAtlasPrompt`.
+ *
+ * @param props.isOpen - Controlla visibilità della modale e triggera il refresh iniziale dei dati.
+ * @param props.onClose - Callback di chiusura invocata da `DraggableModal` o dopo l'invio di un prompt in chat.
+ * @returns Modale trascinabile contenente i quattro pannelli dell'Hub Conoscenza.
+ */
 function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  // Helper contestuale per precompilare/inviare un prompt nella chat principale di ATLAS.
   const { askAtlasPrompt } = useAtlasPluginData();
   const [activeTab, setActiveTab] = useState<KnowledgeTab>("semantic");
 
-  // --- Stato Memoria Semantica ---
+  // --- Stato Memoria Semantica (query, filtri AI/email, busy flag, risultati incrociati) ---
   const [semQuery, setSemQuery] = useState("");
   const [semIncludeEmail, setSemIncludeEmail] = useState(true);
   const [semUseAi, setSemUseAi] = useState(true);
   const [semBusy, setSemBusy] = useState(false);
   const [semResult, setSemResult] = useState<SemanticQueryResult | null>(null);
 
-  // --- Stato RAG Documenti Locali ---
+  // --- Stato RAG Documenti Locali (stato indice, query, risultati chunk, feedback operazioni) ---
   const [ragStatus, setRagStatus] = useState<RagIndexStatus | null>(null);
   const [ragQuery, setRagQuery] = useState("");
   const [ragSearch, setRagSearch] = useState<RagSearchResult | null>(null);
   const [ragIndexMsg, setRagIndexMsg] = useState("");
   const [ragBusy, setRagBusy] = useState(false);
 
-  // --- Stato Riunioni & Note Vocali ---
+  // --- Stato Riunioni & Note Vocali (archivio verbali, bozza corrente, dettatura Web Speech) ---
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
   const [mtgTitle, setMtgTitle] = useState("");
   const [mtgTranscript, setMtgTranscript] = useState("");
@@ -87,10 +156,11 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [mtgStatus, setMtgStatus] = useState("");
   const [recording, setRecording] = useState(false);
   const [recordSec, setRecordSec] = useState(0);
+  // Riferimenti mutabili per fermare riconoscimento e timer senza dipendere da re-render.
   const speechRef = useRef<SpeechRecLike | null>(null);
   const recTimerRef = useRef<number | null>(null);
 
-  // --- Stato Messaggistica Telegram & WhatsApp ---
+  // --- Stato Messaggistica Telegram & WhatsApp (config, rubrica, compositore, conferma invio) ---
   const [msgState, setMsgState] = useState<MessagingState | null>(null);
   const [tgTokenInput, setTgTokenInput] = useState("");
   const [tgDefaultChat, setTgDefaultChat] = useState("");
@@ -102,10 +172,15 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [composeChannel, setComposeChannel] = useState<"telegram" | "whatsapp">("telegram");
   const [composeRecipient, setComposeRecipient] = useState("");
   const [composeText, setComposeText] = useState("");
+  // Contiene la richiesta sospesa in attesa di conferma esplicita dell'utente prima dell'invio reale.
   const [pendingConfirm, setPendingConfirm] = useState<SendMessageResult | null>(null);
   const [msgBusy, setMsgBusy] = useState(false);
   const [msgStatus, setMsgStatus] = useState("");
 
+  /**
+   * Interrompe in sicurezza la dettatura vocale attiva e ripulisce il timer dei secondi.
+   * Azzera `onend` prima di chiamare `stop()` per evitare loop ricorsivi sulla callback di chiusura.
+   */
   const stopRecording = useCallback(() => {
     if (speechRef.current) {
       try {
@@ -123,6 +198,10 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setRecording(false);
   }, []);
 
+  /**
+   * Carica l'elenco dei verbali di riunione persistiti localmente.
+   * Eventuali errori di trasporto vengono silenziati per non bloccare gli altri tab.
+   */
   const loadMeetings = useCallback(async () => {
     try {
       setMeetings(await getTransport().listMeetings());
@@ -131,6 +210,10 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  /**
+   * Carica stato, contatti, inbox e configurazione non segreta di Telegram/WhatsApp,
+   * allineando i campi del form locale con i valori persistiti sul backend.
+   */
   const loadMessaging = useCallback(async () => {
     try {
       const st = await getTransport().getMessagingState();
@@ -143,6 +226,10 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  /**
+   * Recupera le statistiche e l'elenco documenti dell'indice RAG locale
+   * (conteggio documenti, chunk, vettori, modello embedding e flag `auto_inject`).
+   */
   const loadRagStatus = useCallback(async () => {
     try {
       setRagStatus(await getTransport().getRagStatus());
@@ -151,6 +238,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  // All'apertura ricarica i dati di tutti i pannelli; alla chiusura arresta eventuale microfono attivo.
   useEffect(() => {
     if (isOpen) {
       void loadRagStatus();
@@ -161,9 +249,15 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, [isOpen, loadRagStatus, loadMeetings, loadMessaging, stopRecording]);
 
+  // Pulizia garantita allo smontaggio del componente per non lasciare microfono o intervallo aperti.
   useEffect(() => () => stopRecording(), [stopRecording]);
 
   // --- Azioni Memoria Semantica ---
+  /**
+   * Esegue la ricerca semantica trasversale sulle sorgenti abilitate e aggiorna lo stato
+   * con i frammenti trovati e l'eventuale risposta sintetizzata. In caso di eccezione
+   * produce un oggetto `SemanticQueryResult` di errore uniforme per la UI.
+   */
   const handleSemanticSearch = async () => {
     if (!semQuery.trim()) return;
     setSemBusy(true);
@@ -186,6 +280,11 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   };
 
   // --- Azioni RAG Documenti ---
+  /**
+   * Avvia l'indicizzazione delle cartelle locali autorizzate.
+   *
+   * @param force - Se `false` esegue una scansione incrementale; se `true` ricalcola l'intero indice.
+   */
   const handleRagIndex = async (force: boolean) => {
     setRagBusy(true);
     setRagIndexMsg(force ? "Re-indicizzazione completa in corso..." : "Indicizzazione incrementale cartelle autorizzate...");
@@ -200,6 +299,10 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Interroga l'indice RAG locale richiedendo al massimo gli 8 frammenti più pertinenti.
+   * Usa lo stato `ragStatus?.total_docs` come fallback informativo in caso di errore di trasporto.
+   */
   const handleRagSearch = async () => {
     if (!ragQuery.trim()) return;
     setRagBusy(true);
@@ -219,6 +322,10 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Svuota completamente l'indice RAG locale (documenti, chunk e vettori)
+   * e azzera gli eventuali risultati di ricerca ancora mostrati a schermo.
+   */
   const handleRagClear = async () => {
     setRagBusy(true);
     try {
@@ -233,6 +340,12 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Aggiorna la preferenza persistente `rag_auto_inject`, che decide se i frammenti
+   * RAG pertinenti debbano essere iniettati automaticamente nel contesto delle chat AI.
+   *
+   * @param enabled - `true` per attivare l'iniezione automatica, `false` per solo uso manuale.
+   */
   const handleRagAutoInjectToggle = async (enabled: boolean) => {
     setRagBusy(true);
     try {
@@ -250,7 +363,13 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
-  // --- Azioni Riunioni ---
+  // --- Azioni Riunioni & Dettatura Vocale ---
+  /**
+   * Avvia la dettatura continua in italiano tramite Web Speech API.
+   * Se il browser/WebView non espone il costruttore nativo (o prefissato `webkit`),
+   * informa l'utente che può comunque incollare o scrivere manualmente la trascrizione.
+   * Solo i segmenti con `isFinal === true` vengono accodati alla trascrizione per evitare duplicati.
+   */
   const startRecording = () => {
     const win = window as unknown as {
       SpeechRecognition?: new () => SpeechRecLike;
@@ -269,6 +388,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     rec.onresult = (evt) => {
       const results = evt.results;
       if (!results) return;
+      // Scansiona solo i risultati nuovi a partire da `resultIndex` consolidando quelli definitivi.
       for (let i = evt.resultIndex ?? 0; i < results.length; i += 1) {
         const item = results[i];
         if (item?.isFinal && item[0]?.transcript) {
@@ -300,6 +420,11 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Invia la trascrizione corrente al backend per generare sintesi, decisioni e action item,
+   * fermando prima l'eventuale dettatura in corso. In caso di successo resetta il form
+   * e ricarica l'elenco dei verbali salvati.
+   */
   const handleAnalyzeMeeting = async () => {
     if (!mtgTranscript.trim()) {
       setMtgStatus("Inserisci o detta il testo della riunione.");
@@ -327,6 +452,15 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Esporta un singolo punto d'azione di un verbale verso gli Appunti locali oppure come
+   * attività nel Workspace collegato. Se viene salvato come appunto notifica l'evento
+   * globale `atlas:memory-updated` così i pannelli memoria si aggiornano automaticamente.
+   *
+   * @param meetingId - Identificatore del verbale di origine.
+   * @param actionId - Identificatore del punto d'azione da esportare.
+   * @param target - Destinazione dell'esportazione (`"note"` o `"workspace_task"`).
+   */
   const handleExportMeetingAction = async (
     meetingId: string,
     actionId: string,
@@ -347,7 +481,12 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
-  // --- Azioni Messaggistica ---
+  // --- Azioni Messaggistica (Telegram Bot API & WhatsApp wa.me) ---
+  /**
+   * Salva la configurazione messaggistica. Il token Telegram viene inviato solo se l'utente
+   * ha digitato un nuovo valore (`undefined` preserva il segreto già cifrato nel Vault) e
+   * l'input locale viene subito svuotato dopo il salvataggio.
+   */
   const handleSaveMessagingCfg = async () => {
     setMsgBusy(true);
     try {
@@ -367,6 +506,10 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Inserisce un nuovo contatto rapido nella rubrica Telegram/WhatsApp locale.
+   * Passa `id: ""` perché la generazione dell'ID univoco è demandata al backend.
+   */
   const handleAddContact = async () => {
     if (!contactName.trim() || !contactHandle.trim()) return;
     setMsgBusy(true);
@@ -388,6 +531,10 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Richiede al backend il polling della inbox Telegram (tramite Bot API) e aggiorna
+   * lo stato locale con i nuovi messaggi ricevuti.
+   */
   const handleSyncTelegram = async () => {
     setMsgBusy(true);
     setMsgStatus("Sincronizzazione inbox Telegram...");
@@ -402,6 +549,16 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Prepara o invia un messaggio su Telegram o WhatsApp rispettando il guardrail di conferma.
+   * - Se il backend risponde `requires_confirmation: true`, popola `pendingConfirm` mostrando
+   *   l'anteprima con il pulsante "Conferma Invio Definitivo" senza trasmettere nulla.
+   * - Se l'invio va a buon fine e include un `external_url` (es. link `wa.me` per WhatsApp),
+   *   lo apre tramite il bridge nativo `openExternalUrl` o, in fallback, con `window.open`
+   *   isolato (`noopener,noreferrer`).
+   *
+   * @param confirmed - `false` per il primo passaggio con possibile richiesta di conferma, `true` dopo conferma utente.
+   */
   const handleSendMessage = async (confirmed: boolean) => {
     setMsgBusy(true);
     try {
@@ -493,6 +650,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
       <div className="studio-modal-body">
 
+      {/* --- Tab 1: Memoria Semantica Trasversale --- */}
       {activeTab === "semantic" && (
         <div className="studio-pane">
           <div className="studio-inline-row">
@@ -588,6 +746,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* --- Tab 2: Indice e Ricerca RAG Documenti Locali --- */}
       {activeTab === "rag" && (
         <div className="studio-pane">
           <div className="studio-editor-card">
@@ -719,6 +878,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* --- Tab 3: Trascrizione, Analisi Verbali Riunioni ed Export PDF/Azioni --- */}
       {activeTab === "meetings" && (
         <div className="studio-pane">
           <div className="studio-editor-card">
@@ -783,6 +943,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       {m.duration_sec > 0 ? ` · ${formatDuration(m.duration_sec)}` : ""}
                     </div>
                   </div>
+                  {/* Pulsante PDF per stampa/salvataggio locale del verbale ed eliminazione record. */}
                   <div style={{ display: "inline-flex", gap: "6px" }}>
                     <button
                       type="button"
@@ -851,6 +1012,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* --- Tab 4: Messaggistica Telegram Bot API & WhatsApp wa.me Protetta --- */}
       {activeTab === "messaging" && (
         <div className="studio-pane">
           <div className="studio-editor-card">
@@ -1048,6 +1210,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 Prepara / Invia Messaggio
               </button>
 
+              {/* Anteprima bloccante per conferma esplicita prima dell'invio definitivo. */}
               {pendingConfirm && (
                 <div className="msg-action-confirm">
                   <div className="msg-action-summary">
@@ -1084,9 +1247,13 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 }
 
 // ============================================================================
-// 3. Definizione Plugin Esportata
+// 3. Definizione Plugin Esportata (Registrazione in `PluginRegistry`)
 // ============================================================================
 
+/**
+ * Descrittore registrato in `PluginRegistry` per esporre l'Hub Conoscenza come
+ * modale draggable accessibile dal menu Widget di ATLAS (posizione `order: 27`).
+ */
 export const knowledgePlugin: AtlasPluginDefinition = {
   id: "knowledge",
   title: "Hub Conoscenza",

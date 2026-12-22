@@ -1,9 +1,35 @@
 /**
- * ATLAS HUD Frontend - Pannello Chat Streaming & Azioni Messaggio
+ * ATLAS HUD Frontend — Pannello Chat Streaming, Fullscreen & Azioni Messaggio
  *
- * Gestisce l'invio di messaggi in streaming SSE, l'input vocale (Web Speech API),
- * le azioni su ogni messaggio (copia, modifica, rigenerazione, fork, TTS,
- * salvataggio in appunti, export Markdown/PDF) e la cronologia chat.
+ * @module ui/components/ChatPanel
+ *
+ * @description
+ * Gestisce l'intera esperienza conversazionale dell'HUD con transizione fluida tra:
+ * - **Stato idle / dock** (`chat-dock-only`): solo barra di input inferiore sovrapposta
+ *   alla vista centrale del nucleo olografico.
+ * - **Stato conversazione attiva / fullscreen** (`chat-fullscreen`): si espande sul pannello
+ *   dedicato adattandosi alle safe-area (`WindowInsets` gestiti dal CSS su mobile/TV e layout
+ *   desktop) con controlli di riduzione a icona (`chat-minimized-dock`) e chiusura/salvataggio.
+ *
+ * Funzionalità principali:
+ * - Rendering dei messaggi utente e modello con **indicatore "Sto elaborando" live**
+ *   (`aria-live="polite"`, `role="status"`) finché il primo chunk SSE non arriva.
+ * - Visualizzazione del **Piano Agentico** (`agent_steps`) e delle **azioni in attesa di
+ *   conferma esplicita** (`pending_action`: confirm/cancel per sicurezza Workspace).
+ * - Badge semantico dello **stadio AI** (`Cloud`, `Localhost`, `Ollama Mesh`, `SLM On-Device`,
+ *   `Offline deterministico`) e badge continuità `E2EE` quando l'auto-sync cifrato è pronto.
+ * - **Input vocale** integrato: usa prima il bridge nativo Android (`AtlasAndroid.startVoiceRecognition`)
+ *   e poi la Web Speech API del browser (`SpeechRecognition` / `webkitSpeechRecognition`).
+ * - **Azioni per messaggio**: copia (con fallback `execCommand` fuori da HTTPS), modifica inline
+ *   e reinvio, valutazione pollice su/giù, rigenerazione, diramazione (`fork`), lettura TTS,
+ *   salvataggio in appunti, condivisione (`navigator.share` / `mailto:`), toggle visibilità fonti,
+ *   esportazione Markdown (`.md`) e stampa/PDF (con escaping HTML XSS-safe).
+ *
+ * Prestazioni & Accessibilità (WCAG):
+ * - Memoizzato con `React.memo` per evitare re-render durante aggiornamenti di telemetria/meteo.
+ * - Auto-scroll verso il basso sincronizzato solo sull'array `messages`.
+ * - Pulsanti di controllo e icone hanno `title` e `aria-label` espliciti; la stampa PDF usa
+ *   escaping rigoroso di `& < > "` prima di iniettare testo utente/AI in `document.write`.
  */
 
 import { memo, useEffect, useRef, useState, type FormEvent } from "react";
@@ -31,25 +57,47 @@ import {
 // 1. Tipi Props ChatPanel
 // ============================================================================
 
+/**
+ * Proprietà pubbliche del componente {@link ChatPanel}.
+ */
 export interface ChatPanelProps {
+  /** Elenco ordinato dei messaggi della conversazione corrente (utente, AI e sistema). */
   messages: MessaggioChat[];
+  /** Abilita invio, modifica e microfono quando almeno un provider AI è configurato. */
   aiControlsEnabled: boolean;
+  /** `true` mentre è attiva una risposta SSE in streaming dal backend. */
   isStreaming: boolean;
+  /** Testo di stato live durante la fase iniziale dello streaming (es. "Ricerca web..."). */
   streamStatus?: string;
+  /** `true` se la conversazione attiva è ridotta alla pillola compatta inferiore. */
   isMinimized?: boolean;
+  /** Callback invocata per ridurre la chat alla pillola inferiore e rivedere il nucleo. */
   onMinimizeChat?: () => void;
+  /** Callback invocata dalla pillola inferiore per ripristinare la chat fullscreen. */
   onRestoreChat?: () => void;
+  /** Callback invocata per salvare e chiudere la sessione chat corrente iniziandone una nuova. */
   onCloseChat?: () => void;
+  /** Invio del testo digitato o trascritto dal microfono al flusso SSE principale. */
   onSendMessage: (text: string) => Promise<void> | void;
+  /** Modifica inline di un prompt utente a indice `msgIndex` troncando i turni successivi. */
   onEditMessage: (msgIndex: number, newText: string) => void;
+  /** Rigenerazione della risposta AI partendo dall'ultimo prompt utente precedente. */
   onRegenerateMessage: (msgIndex: number) => void;
+  /** Crea una nuova chat diramata (`fork`) fino al messaggio `msgIndex` incluso. */
   onForkFromMessage: (msgIndex: number) => void;
+  /** Salva uno snippet della risposta AI negli Appunti persistenti. */
   onSaveToNotes: (text: string) => void;
+  /** Avvia la sintesi vocale (TTS) del testo del messaggio selezionato. */
   onSpeakText: (text: string) => void;
+  /** Conferma ed esegue un'azione Workspace sensibile proposta dall'agente. */
   onConfirmPendingAction?: (msgIndex: number) => Promise<void> | void;
+  /** Annulla un'azione Workspace in attesa di conferma senza eseguirla. */
   onCancelPendingAction?: (msgIndex: number) => void;
+  /** Mostra il badge `E2EE` nell'header quando la continuità cifrata cross-device è attiva. */
   autoSyncActive?: boolean;
+  /** Apre la modale Studio (fotocamera, OCR schermo, clipboard e snippet). */
   onOpenStudioVision?: () => void;
+  /** Aggiorna stato ed etichetta del nucleo centrale durante ascolto o errori microfono. */
   onVoiceStatus: (state: "idle" | "active", label: string) => void;
 }
 
@@ -57,6 +105,15 @@ export interface ChatPanelProps {
 // 2. Utilità Esportazione & Appunti
 // ============================================================================
 
+/**
+ * Copia una stringa negli appunti di sistema con strategia a doppio livello:
+ * 1. API moderna `navigator.clipboard.writeText` in contesti sicuri (HTTPS/localhost).
+ * 2. Fallback classico via `<textarea>` nascosta e `document.execCommand("copy")`
+ *    per WebView legacy o contesti HTTP locali.
+ *
+ * @param text Contenuto testuale da copiare.
+ * @returns `true` se almeno uno dei due metodi ha avuto successo.
+ */
 async function copyText(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -79,7 +136,13 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** Mappa lo stadio AI emesso dal backend in etichetta compatta e classe semantica HUD. */
+/**
+ * Mappa lo stadio AI emesso dal backend in etichetta estesa, etichetta compatta
+ * (per l'header chat) e modificatore CSS semantico di colore.
+ *
+ * @param stage Codice stadio restituito dall'evento SSE (`localhost`, `ollama_mesh`,
+ *              `slm_on_device`, `offline_deterministic`, o cloud di default).
+ */
 function formatAiStageBadge(stage: string): {
   label: string;
   shortLabel: string;
@@ -99,6 +162,13 @@ function formatAiStageBadge(stage: string): {
   }
 }
 
+/**
+ * Genera e scarica un file Markdown (`.md`) contenente la risposta AI e le eventuali fonti web.
+ * Revoca l'Object URL dopo 1 secondo per evitare leak di memoria nella WebView.
+ *
+ * @param text Corpo testuale della risposta AI.
+ * @param fonti Elenco opzionale di link di riferimento citati.
+ */
 function downloadMarkdown(text: string, fonti: FonteWeb[] = []): void {
   let md = `# Risposta ATLAS\n\n${text}\n`;
   if (fonti.length > 0) {
@@ -115,6 +185,16 @@ function downloadMarkdown(text: string, fonti: FonteWeb[] = []): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/**
+ * Apre una finestra di stampa formattata per esportare la risposta in PDF.
+ * Se il popup viene bloccato dal browser/WebView, ripiega su `window.print()`.
+ *
+ * Sicurezza: esegue l'escaping HTML di `&`, `<`, `>` e `"` sul testo e sugli URL/titoli
+ * prima della scrittura nel documento per prevenire XSS nella finestra figlia.
+ *
+ * @param text Corpo testuale della risposta AI.
+ * @param fonti Elenco opzionale di link citati.
+ */
 function exportPdf(text: string, fonti: FonteWeb[] = []): void {
   const esc = (s: string) =>
     String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] || c));
@@ -143,7 +223,13 @@ function exportPdf(text: string, fonti: FonteWeb[] = []): void {
 // 3. Componente ChatPanel
 // ============================================================================
 
-/** Renderizza il widget chat principale nella colonna destra dell'HUD. */
+/**
+ * Renderizza il pannello chat principale dell'HUD (modalità dock idle, pillola minimizzata
+ * o pannello conversazione fullscreen con gestione WindowInsets via CSS).
+ *
+ * @param props Messaggi, flag di streaming/stato e callback di interazione con `App`.
+ * @returns Sezione `<section className="panel-col right-col chat-stage">` memoizzata.
+ */
 export const ChatPanel = memo(function ChatPanel({
   messages,
   aiControlsEnabled,
@@ -165,23 +251,34 @@ export const ChatPanel = memo(function ChatPanel({
   onOpenStudioVision,
   onVoiceStatus,
 }: ChatPanelProps) {
+  // Testo corrente nella barra di input.
   const [inputVal, setInputVal] = useState("");
+  // `true` durante acquisizione vocale (bridge Android o Web Speech API).
   const [listening, setListening] = useState(false);
+  // Indice del messaggio utente attualmente aperto in modifica inline (o `null`).
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  // Bozza temporanea della modifica inline del prompt.
   const [editDraft, setEditDraft] = useState("");
+  // Indice del messaggio il cui menu contestuale `...` è aperto (solo uno per volta).
   const [openMoreIdx, setOpenMoreIdx] = useState<number | null>(null);
+  // Indice del messaggio appena copiato per mostrare il feedback visivo temporaneo "Copiato".
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  // Valutazioni locali pollice su/giù indicizzate per posizione messaggio nella sessione.
   const [ratings, setRatings] = useState<Record<number, "up" | "down" | undefined>>({});
+  // Mappa dei messaggi per i quali l'utente ha nascosto temporaneamente l'elenco fonti web.
   const [hiddenSources, setHiddenSources] = useState<Record<number, boolean>>({});
 
+  // Riferimento DOM al contenitore scrollabile dei messaggi per l'auto-scroll in fondo.
   const listRef = useRef<HTMLDivElement | null>(null);
 
+  // Mantiene sempre visibile l'ultimo messaggio o chunk SSE in streaming.
   useEffect(() => {
     if (listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
   }, [messages]);
 
+  // Chiude automaticamente il menu contestuale `...` al clic fuori da `.msg-more-wrap`.
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (!(e.target as HTMLElement | null)?.closest(".msg-more-wrap")) {
@@ -192,6 +289,7 @@ export const ChatPanel = memo(function ChatPanel({
     return () => document.removeEventListener("click", onDocClick);
   }, []);
 
+  /** Gestisce l'invio del form chat prevenendo doppi invii durante uno streaming attivo. */
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const txt = inputVal.trim();
@@ -200,6 +298,11 @@ export const ChatPanel = memo(function ChatPanel({
     await onSendMessage(txt);
   };
 
+  /**
+   * Avvia la dettatura vocale scegliendo il canale più affidabile per la piattaforma:
+   * 1. Bridge nativo Android (`AtlasAndroid.startVoiceRecognition`) con callback globali su `window`.
+   * 2. Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) in italiano (`it-IT`).
+   */
   const handleVoiceInput = () => {
     if (!aiControlsEnabled) return;
     const win = window as unknown as {
@@ -209,6 +312,7 @@ export const ChatPanel = memo(function ChatPanel({
       SpeechRecognition?: new () => any;
       webkitSpeechRecognition?: new () => any;
     };
+    // Percorso preferenziale su app nativa Android: evita restrizioni microfono della WebView.
     if (typeof win.AtlasAndroid?.startVoiceRecognition === "function") {
       win.__atlasAndroidVoiceResult = (text: string) => {
         setListening(false);
@@ -225,6 +329,7 @@ export const ChatPanel = memo(function ChatPanel({
       win.AtlasAndroid.startVoiceRecognition();
       return;
     }
+    // Fallback Web/Desktop: SpeechRecognition standard o prefissato WebKit.
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
       onVoiceStatus("idle", "Microfono non supportato su questo browser (usa la tastiera)");
@@ -251,8 +356,10 @@ export const ChatPanel = memo(function ChatPanel({
     recognition.start();
   };
 
+  // Deriva stato visuale del pannello: fullscreen (`isConversationOpen`) solo con messaggi e non minimizzato.
   const hasMessages = messages.length > 0;
   const isConversationOpen = hasMessages && !isMinimized;
+  // Ricava l'ultimo messaggio AI non di sistema dotato di `ai_stage` per mostrarne il badge in intestazione.
   const lastStageMsg = [...messages]
     .reverse()
     .find((m) => m.role === "model" && !m.isSystem && m.ai_stage);
@@ -260,6 +367,7 @@ export const ChatPanel = memo(function ChatPanel({
 
   return (
     <section className={`panel-col right-col chat-stage${isConversationOpen ? " is-active" : " is-idle"}`}>
+      {/* La classe `chat-fullscreen` attiva il layout espanso con padding WindowInsets su Android/iOS */}
       <div
         className={`hud-card chat-card${isConversationOpen ? " chat-fullscreen" : " chat-dock-only"}${
           !aiControlsEnabled ? " chat-disabled" : ""
@@ -268,6 +376,7 @@ export const ChatPanel = memo(function ChatPanel({
       >
         {isConversationOpen && (
           <>
+            {/* Intestazione chat attiva: titolo, badge E2EE, badge stadio AI e controlli finestra */}
             <div className="card-header">
               <span className="chat-title card-title-ico">
                 <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -324,12 +433,15 @@ export const ChatPanel = memo(function ChatPanel({
               </div>
             </div>
 
+            {/* Area scrollabile dei messaggi con auto-scroll al nuovo chunk */}
             <div className="chat-messages" id="chat-messages" ref={listRef}>
           {messages.map((m, idx) => {
             const isUser = m.role === "user";
             const fonti = m.fonti || [];
             const isEditing = editingIdx === idx;
+            // I messaggi in arrivo hanno id temporaneo `stream-<ts>` finché l'evento SSE `done` non lo rimuove.
             const isStreamingMsg = !isUser && Boolean(m.id?.startsWith("stream-"));
+            // Finché il testo è vuoto mostra l'indicatore animato "Sto elaborando" accessibile.
             const isPendingReply = isStreamingMsg && !m.text.trim();
             return (
               <div
@@ -361,6 +473,7 @@ export const ChatPanel = memo(function ChatPanel({
                     <div className="msg-body">{m.text}</div>
                   )
                 ) : (
+                  /* Box di modifica inline per riscrivere e reinviare un prompt utente */
                   <div className="msg-edit-box">
                     <textarea
                       rows={Math.min(6, Math.max(2, Math.ceil(editDraft.length / 42)))}
@@ -388,6 +501,7 @@ export const ChatPanel = memo(function ChatPanel({
                   </div>
                 )}
 
+                {/* Traccia esplicativa dei passaggi pianificati dal motore agentico */}
                 {m.agent_steps && m.agent_steps.length > 0 && (
                   <div className="agent-plan-strip" aria-label="Passaggi motore agentico">
                     <div className="agent-plan-title">Piano Agentico ({m.agent_steps.length} step)</div>
@@ -402,6 +516,7 @@ export const ChatPanel = memo(function ChatPanel({
                   </div>
                 )}
 
+                {/* Scheda di conferma esplicita (Human-in-the-Loop) per azioni esterne Workspace */}
                 {!isStreamingMsg && m.pending_action && (
                   <div className={`msg-action-confirm status-${m.pending_action_status || "pending"}`}>
                     <div className="msg-action-confirm-head">
@@ -447,6 +562,7 @@ export const ChatPanel = memo(function ChatPanel({
                   </div>
                 )}
 
+                {/* Elenco fonti web citate (comprimibile dal menu contestuale `...`) */}
                 {fonti.length > 0 && !hiddenSources[idx] && (
                   <div className="msg-sources">
                     <strong>Fonti web:</strong>
@@ -459,6 +575,7 @@ export const ChatPanel = memo(function ChatPanel({
                   </div>
                 )}
 
+                {/* Piè di messaggio con orario, badge stadio AI e toolbar azioni (nascosto durante streaming) */}
                 {!isStreamingMsg && (
                   <div className="msg-footer">
                     <span className="msg-time">{m.time}</span>
@@ -549,6 +666,7 @@ export const ChatPanel = memo(function ChatPanel({
                               {copiedIdx === idx ? <IconCheck /> : <IconCopy />}
                               <span className="msg-act-label">{copiedIdx === idx ? "Copiato" : "Copia"}</span>
                             </button>
+                            {/* Menu contestuale azioni secondarie (fork, TTS, appunti, share, export) */}
                             <div className="msg-more-wrap">
                               <button
                                 type="button"
@@ -664,6 +782,7 @@ export const ChatPanel = memo(function ChatPanel({
           </>
         )}
 
+        {/* Pillola dock visualizzata quando la chat è stata ridotta a icona per rivedere l'orb */}
         {hasMessages && isMinimized && onRestoreChat && (
           <div className="chat-minimized-dock">
             <button
@@ -683,6 +802,7 @@ export const ChatPanel = memo(function ChatPanel({
           </div>
         )}
 
+        {/* Barra persistente di composizione messaggio: input testuale, Studio Vision, microfono e invio */}
         <form className="chat-input-bar" id="chat-form" onSubmit={handleSubmit}>
           <input
             type="text"

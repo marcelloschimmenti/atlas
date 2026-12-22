@@ -4,17 +4,22 @@ Questo file definisce le linee guida permanenti che ogni agente e collaboratore 
 
 ## 1. Commenti e Documentazione (Standard Obbligatorio)
 
-- **Lingua:** tutti i commenti nel codice e nelle intestazioni devono essere scritti in **italiano**, chiari e sintetici.
-- **Intestazione di modulo:** ogni file sorgente, script o configurazione deve aprirsi con un breve commento che descriva il ruolo del file e i componenti principali gestiti.
-- **Separatori di sezione uniformi:** organizzare i file lunghi in sezioni logiche numerate usando la sintassi nativa del linguaggio:
-  - TypeScript / JavaScript / Java: `// ============================================================================` + `// N. Titolo Sezione`
+- **Stile richiesto (Best Practice Permanente):** ogni file sorgente, funzione, metodo, classe, tipo, blocco logico e ramo decisionale non ovvio deve essere commentato in **modo abbondante, chiaro ed esaustivo** in **italiano**, così da rendere il codice immediatamente comprensibile anche a chi non è programmatore o riprende il progetto dopo molto tempo.
+- **Intestazione di modulo:** ogni file sorgente, script o configurazione deve aprirsi con un'intestazione dettagliata che descriva ruolo del file, architettura/flusso dati, componenti principali gestiti, dipendenze rilevanti ed eventuali vincoli di sicurezza o piattaforma.
+- **Separatori di sezione uniformi:** organizzare i file in sezioni logiche numerate usando la sintassi nativa del linguaggio:
+  - TypeScript / JavaScript / Java / Kotlin / Swift / C++ / Rust: `// ============================================================================` + `// N. Titolo Sezione`
   - CSS: `/* ========================================================================== */` + `/* N. Titolo Sezione */`
   - HTML / XML (`.wxs`): `<!-- === N. Titolo Sezione === -->`
   - Shell (`.sh`), PowerShell (`.ps1`), YAML (`.yml`): `# === N. Titolo Sezione ===`
   - Inno Setup (`.iss`): `; === N. Titolo Sezione ===`
   - Batch Windows (`.bat`): `:: === N. Titolo Sezione ===`
-- **JSDoc / Javadoc:** aggiungere un commento `/** ... */` conciso sopra le funzioni esportate, le classi e gli helper principali (scopo, parametri non ovvi ed eventuali effetti collaterali).
-- **Qualità dei commenti:** spiegare *perché* e *cosa fa un blocco/funzione*, evitando commenti banali riga per riga su istruzioni autoevidenti.
+- **Docstring (`/** ... */`, `///`, `//!`):** documentare in modo completo ogni funzione esportata, comando IPC/RPC, endpoint, componente React, struct/enum/interfaccia pubblica e helper interno rilevante specificando:
+  - scopo funzionale;
+  - significato di parametri, campi e valori restituiti (con unità di misura o formati attesi);
+  - effetti collaterali (I/O, SQLite, Vault, rete, DOM, notifiche, processi OS);
+  - casi limite, errori gestiti, fallback e motivi delle scelte di sicurezza/performance.
+- **Commenti inline sui blocchi logici:** spiegare il *perché* e il flusso passo passo dei blocchi non banali (state machine, parser, regex, calcoli matematici, guardia di sicurezza, fallback multipiattaforma, timeout, lock, hook React e regole CSS complesse).
+- **Integrità del codice:** quando si aggiungono o aggiornano commenti su codice esistente, **non alterare mai la logica eseguibile**, le firme pubbliche o il comportamento runtime.
 
 ## 2. Ordine Strutturale dei File
 

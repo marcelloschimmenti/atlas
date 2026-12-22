@@ -1,27 +1,84 @@
 /* ============================================================================
-   ATLAS HUD - Foglio di Stile Principale
+   ATLAS HUD — Foglio di Stile Principale
    ----------------------------------------------------------------------------
-   Indice delle Sezioni:
-     1. Variabili CSS, Font Dinamici & Base Pagina
-     2. Barra Superiore (Topbar) & Menu
-     3. Griglia Principale HUD (3 Colonne) & Pannelli Vetro
-     4. Diagnostica Sistema & Grafici Risorse
-     5. Meteo & Ricerca Citta
-     6. Memoria & Annotazioni Rapide
-     7. Nucleo Centrale Olografico (Orb AI & Stato)
-     8. Pannello Chat, Input & Azioni Messaggi
-     9. Modale Selezione Voci TTS
-    10. Layout Multipli Indipendenti (Classico, Compatto, Focus, Sinistra, Destra)
-    11. Combinazioni Colori Indipendenti (Ciano, Smeraldo, Ambra, Vipera, Cremisi)
-    12. Modalita Chiara (Light Theme) & Adattamento Palette
-    13. Modale Personalizzazione & Stili Preview
-    14. Responsive Smartphone & Tablet
+   Ruolo del file:
+     Foglio di stile condiviso che definisce l'intero sistema visivo dell'HUD
+     ATLAS: design token (colori, tipografia, bordi, superfici glassmorphism),
+     temi scuro/chiaro, palette intercambiabili, controlli agli angoli, nucleo
+     olografico centrale, chat (classica e full-screen), modali multi-tab,
+     pannelli plugin/integrazioni, adattamenti responsive mobile/tablet,
+     modalita' 10-foot TV e riduzione animazioni (`prefers-reduced-motion`).
+
+   Architettura e flusso degli stili:
+     - Tutte le superfici principali attingono ai token semantici in `:root`
+       (`--bg-dark`, `--bg-panel`, `--cyan`, `--accent`, `--border`, `--text`,
+       `--text-dim`, `--font-display`, `--font-body`, `--mono`).
+     - Le varianti cromatiche (`body.color-*`) e tipografiche (`body.font-*`)
+       sovrascrivono unicamente le variabili CSS senza duplicare le regole.
+     - La modalita' chiara (`body.mode-light`, eventualmente combinata con una
+       palette `body.mode-light.color-*`) ricalibra sfondi, testi, bordi e
+       ombre per preservare leggibilita' e contrasto (obiettivi WCAG AA).
+     - Le modifiche agli stili delle modali e dei form di plugin nella sez. 23
+       usano `:where(...)` a specificita' zero per uniformare senza bloccare
+       override locali mirati.
+
+   Mappa completa delle sezioni presenti nel file (in ordine di comparsa):
+      1. Variabili CSS (Design Tokens), Font Dinamici, Scrollbar & Base Pagina
+      2. Controlli HUD negli Angoli, Safe-Area, Drag Finestra, Menu Widget & Notifiche
+      3. Griglia Principale HUD (3 Colonne), Pannelli Vetro & Model Picker
+      4. Diagnostica Sistema & Grafici Risorse
+      5. Meteo & Ricerca Citta'
+      6. Memoria & Annotazioni Rapide
+      7. Nucleo Centrale Olografico (Orb Canvas, Barre Onda & Indicatori)
+      8. Pannello Chat, Animazione di Attesa, Reduced-Motion & Azioni Messaggi
+      9. Modale Selezione Voci TTS, Struttura Modali & Drag Desktop
+     10. Layout Multipli Indipendenti (Desktop >= 1025px)
+     11. Combinazioni Colori Indipendenti (Mark Gold, Quantum Green, Ultron, Aether)
+     12. Modalita' Chiara (Light Theme) & Adattamento Contrasto Palette
+     13. Modale Personalizzazione & Stili Preview
+     14. Responsive Smartphone & Tablet (<= 1024px, <= 600px, <= 480px)
+     15. Modale Memoria SQLite & Backup Cifrato (+ sezioni nuvola/plugin successive)
+         - Sincronizzazione Cloud (Google OAuth + Drive E2EE)
+         - Modale Appunti per Chat & Badge Header
+         - Profilo Dispositivo & Launcher App
+         - Conferma Azioni Chat & Google Workspace
+         - Card SSO Multi-Provider (Google / Microsoft)
+         - Continuita' Cross-Device E2EE & Telemetria (Fase 4–14: Proattivo,
+           Spotlight OS, Scheduler Sync & Briefing 2.0, Multimedia/Screenshot,
+           Documenti Cloud, Domotica Smart Home, Studio Produttivita'/Wake Word,
+           Routine/Focus, Hub Conoscenza, Centro Ops)
+         - Web Companion LAN & Gate Autenticazione PIN
+     22. Stage HUD Full-Screen, Saluto Idle & Chat Semitrasparente
+         - Motore Agentico Multi-Step & Tool MCP (Fase 16)
+         - Modalita' 10-foot Cinema TV & Quick Overlay Contestuale (Fase 17)
+     23. Uniformazione Design System Modali, Controlli Form, Select & Checkbox
+         - Light Mode completo per modali, form, select, checkbox e pannelli plugin
+         - Badge Diagnostico Stadio AI & Auto-Discovery mDNS (Fase 21)
+         - Pillola Meteo cached/offline in HUD (Fase 22)
+         - Onboarding Guidato Primo Avvio (Fase 26)
+
+   Nota sulla numerazione storica:
+     I titoli delle sezioni interne mantengono i numeri originari presenti nei
+     blocchi aggiunti nel corso delle varie fasi di sviluppo per non alterare
+     i riferimenti storici o la diff di codice.
+
+   Vincoli di piattaforma e accessibilita':
+     - Safe-area (`env(safe-area-inset-*)`) per notch/Dynamic Island/gesture bar.
+     - Altezza dinamica `100dvh` con fallback `100vh` per WebView mobili.
+     - Rimozione `backdrop-filter` pesanti sotto 1024px per scorrimento fluido.
+     - Supporto completo a `@media (prefers-reduced-motion: reduce)`.
    ============================================================================ */
 
 /* ========================================================================== */
 /* 1. Variabili CSS, Font Dinamici & Base Pagina                              */
 /* ========================================================================== */
 
+/* Design token globali (tema scuro di default):
+ * - `color-scheme: dark` informa browser/WebView per scrollbar e controlli nativi.
+ * - `--cyan`, `--cyan-dim`, `--cyan-soft`, `--cyan-border` guidano il colore
+ *   d'accento principale (`--accent`) e vengono ridefiniti da ogni palette.
+ * - Gli alias (`--bg-card`, `--hud-border`, `--text-main`, `--muted`, `--font-hud`,
+ *   `--font-mono`) mantengono retrocompatibilita' con i moduli CSS delle varie fasi. */
 :root {
   color-scheme: dark;
   --bg-dark: #04090f;
@@ -50,6 +107,8 @@
   --font-mono: var(--mono);
 }
 
+/* Preset tipografici selezionabili dall'utente: ogni classe su <body>
+ * sostituisce solo `--font-display` (titoli HUD) e `--font-body` (testo UI). */
 body.font-cyber-tech {
   --font-display: "Share Tech Mono", monospace;
   --font-body: "Exo 2", sans-serif;
@@ -70,12 +129,14 @@ body.font-high-readability {
   --font-body: "Nunito Sans", sans-serif;
 }
 
+/* Reset compatto box-sizing e margini/padding predefiniti del browser. */
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
 }
 
+/* Scrollbar sottili coerenti con il colore d'accento attivo (WebKit/Chromium). */
 *::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -122,6 +183,7 @@ body {
   flex-direction: column;
 }
 
+/* Usa `100dvh` dove supportato per evitare tagli dovuti alla barra URL mobile. */
 @supports (min-height: 100dvh) {
   body,
   #root {
@@ -129,6 +191,7 @@ body {
   }
 }
 
+/* Griglia decorativa fissa di sfondo (`pointer-events: none` per non bloccare click). */
 .hud-bg-grid {
   position: fixed;
   inset: 0;
@@ -144,6 +207,10 @@ body {
 /* 2. Controlli HUD negli Angoli, Menu Widget, Notifiche & Pop-up Attività    */
 /* ========================================================================== */
 
+/* Ancoraggio fisso dei controlli agli angoli superiori (menu/notifiche a
+ * sinistra, selettore modello/thinking/controlli finestra a destra).
+ * Include `env(safe-area-inset-*)` per rispettare notch, foro fotocamera e
+ * bordi arrotondati su iOS, Android e televisori. */
 .hud-corner-left,
 .hud-corner-right {
   position: fixed;
@@ -1062,6 +1129,9 @@ body.mode-light .notif-item.warning .notif-level-tag {
 /* ========================================================================== */
 /* 3. Griglia Principale HUD (3 Colonne) & Pannelli Vetro                     */
 /* ========================================================================== */
+/* Griglia principale a 3 colonne su desktop ampio: memoria (310px), nucleo
+ * centrale flessibile (1fr) e pannello chat (390px). Nello stage full-screen
+ * successivo (sez. 22) viene sostituita da `.hud-grid.hud-stage`. */
 /* Griglia principale */
 .hud-grid {
   position: relative;
@@ -1783,6 +1853,8 @@ body.mode-light .model-option.selected {
 /* ========================================================================== */
 /* 7. Nucleo Centrale Olografico (Orb AI & Stato)                             */
 /* ========================================================================== */
+/* Contenitore dell'orb AI centrale (`canvas` olografico + barre onda vocali
+ * visibili durante ascolto/sintesi tramite classe `.orb-wrapper.active`). */
 /* Nucleo Centrale Olografico */
 .center-col {
   position: relative;
@@ -2386,6 +2458,8 @@ body.mode-light .ctrl-btn.btn-danger {
 /* ========================================================================== */
 /* 8. Pannello Chat, Input & Azioni Messaggi                                  */
 /* ========================================================================== */
+/* Pannello conversazione standard: layout flex verticale con area messaggi
+ * scorrevole (`flex: 1 1 0; min-height: 0`) e barra di input fissata in basso. */
 /* Chat Panel */
 .chat-card {
   flex: 1;
@@ -2614,6 +2688,13 @@ body.mode-light .msg.atlas.msg-thinking {
   }
 }
 
+/* Accessibilita' motoria/vestibolare (prefers-reduced-motion):
+ * Quando l'utente richiede movimento ridotto a livello di sistema operativo:
+ * - spegne completamente le animazioni continue decorative (shimmer, pulse,
+ *   orb aura, onde vocali);
+ * - rallenta drasticamente gli indicatori informativi di attesa (`2.2s`) per
+ *   mantenere il feedback di stato senza stimoli visivi rapidi;
+ * - azzera le transizioni (`0.01ms`) e forza lo scroll istantaneo. */
 @media (prefers-reduced-motion: reduce) {
   .msg.atlas.msg-thinking::after,
   .msg-thinking-orb::after,
@@ -2878,6 +2959,9 @@ body.mode-light .msg-edit-box textarea {
 /* ========================================================================== */
 /* 9. Modale Selezione Voci TTS                                               */
 /* ========================================================================== */
+/* Base condivisa da tutte le modali dell'applicazione: backdrop scuro con
+ * blur leggero e card centrata con altezza limitata (`86vh`) e scroll interno
+ * delegato ai rispettivi corpi (`.modal-body`, `.studio-modal-body`, ecc.). */
 /* Modale Selezione Voci */
 .modal-backdrop {
   position: fixed;
@@ -3298,6 +3382,9 @@ body.mode-light .settings-status.err {
 /* ========================================================================== */
 /* 10. Layout Multipli Indipendenti                                           */
 /* ========================================================================== */
+/* Disposizione Desktop (>= 1025px) basata su CSS Grid Areas nominali
+ * (`memory`, `core`, `chat`): `display: contents` su `.left-col`/`.right-col`
+ * promuove le card direttamente nella griglia principale senza cambiare il DOM. */
 /* === LAYOUT MULTIPLI INDIPENDENTI === */
 @media (min-width: 1025px) {
 
@@ -3354,6 +3441,9 @@ body.mode-light .settings-status.err {
 /* ========================================================================== */
 /* 11. Combinazioni Colori Indipendenti                                       */
 /* ========================================================================== */
+/* Ogni palette ridefinisce esclusivamente i design token semantici in `<body>`
+ * (sfondi, accento `--cyan`, varianti `--cyan-dim/soft/border`, colori di
+ * supporto e testi). Il tema ciano classico e' ereditato da `:root`. */
 /* === COMBINAZIONI COLORI INDIPENDENTI === */
 
 /* 1. Mark LXXXV Gold & Crimson */
@@ -3470,6 +3560,11 @@ body.color-aether-minimal .hud-card {
 /* ========================================================================== */
 /* 12. Modalita Chiara (Light Theme) & Adattamento Palette                    */
 /* ========================================================================== */
+/* Attivata tramite `body.mode-light`: inverte `color-scheme`, usa sfondi
+ * chiari ad alta leggibilita' e scurisce i colori d'accento e testo secondario
+ * (`#0369a1`, `#b45309`, `#047857`, `#e11d48`, `#4f46e5` su superfici chiare)
+ * per mantenere un adeguato contrasto tipografico in linea con i principi WCAG
+ * su ciascuna delle 5 palette supportate. */
 /* === MODALITÀ CHIARA (con adattamento per tutte le combinazioni colori) === */
 body.mode-light {
   color-scheme: light;
@@ -3659,6 +3754,7 @@ body.mode-light .weather-suggestions {
 /* ========================================================================== */
 /* 13. Modale Personalizzazione & Stili Preview                               */
 /* ========================================================================== */
+/* Card allargata (`820px`) per selettore temi, font, palette e anteprime. */
 /* Modale Personalizzazione Separata */
 .modal-wide {
   max-width: 820px;
@@ -3854,6 +3950,12 @@ body.mode-light .weather-suggestions {
 /* ========================================================================== */
 /* 14. Responsive Smartphone & Tablet                                         */
 /* ========================================================================== */
+/* Breakpoint a 3 livelli:
+ * - `<= 1024px`: layout a colonna singola (ordine: nucleo, chat, memoria),
+ *   rimozione `backdrop-filter` pesanti e `contain: layout style` per scrolling
+ *   fluido su WebView mobile/tablet;
+ * - `<= 600px`: compattazione controlli agli angoli per schermi stretti;
+ * - `<= 480px`: pulsante thinking solo icona per lasciare spazio al model picker. */
 /* Responsive Smartphone */
 @media (max-width: 1024px) {
   .mobile-only {
@@ -4167,6 +4269,8 @@ body.mode-light .weather-suggestions {
 /* ========================================================================== */
 /* Modale Memoria SQLite & Backup Cifrato                                     */
 /* ========================================================================== */
+/* Pannello dedicato alla gestione di `atlas.db` (SQLite), backup/ripristino
+ * cifrati e stato del vault locale. */
 
 .storage-modal-card {
   max-width: 600px;
@@ -7421,6 +7525,7 @@ body.mode-light .ops-vpn-badge.active {
   background: var(--bg-dark);
 }
 
+/* Usa `100dvh` anche sul gate PIN Companion per evitare tagli su browser mobile. */
 @supports (min-height: 100dvh) {
   .web-auth-gate {
     min-height: 100dvh;
@@ -7495,6 +7600,14 @@ body.mode-light .web-auth-card {
 /* ========================================================================== */
 /* 22. Stage HUD Full-Screen, Saluto Idle & Chat Semitrasparente              */
 /* ========================================================================== */
+/* Architettura "stage" moderna a tutto schermo:
+ * - Il nucleo olografico (`.center-col`) resta fissato al centro dietro la chat.
+ * - Stato Idle (`.chat-stage.is-idle`): solo la barra input flottante e'
+ *   ancorata in basso (`pointer-events: none` sul contenitore per lasciare
+ *   interagibile il centro dello schermo).
+ * - Stato Attivo (`.chat-stage.is-active`): la conversazione si espande a
+ *   tutto schermo con superficie semitrasparente (`backdrop-filter: blur(10px)`)
+ *   e pulsanti finestra (Riduci a icona / Chiudi con pillola di ripristino). */
 
 .hud-grid.hud-stage {
   display: block;
@@ -7861,6 +7974,8 @@ body.mode-light .chat-restore-count {
 /* ========================================================================== */
 /* Motore Agentico Multi-Step & Tool MCP (Fase 16) */
 /* ========================================================================== */
+/* Barra piano di esecuzione, chip dei singoli step e righe strumenti MCP
+ * mostrati durante le operazioni agentiche multi-passo. */
 
 .agent-plan-strip {
   margin-top: 8px;
@@ -7928,6 +8043,10 @@ body.mode-light .mcp-tool-row {
 /* ========================================================================== */
 /* Modalità 10-foot Cinema TV & Quick Overlay Contestuale (Fase 17) */
 /* ========================================================================== */
+/* Stili di contesto per il Quick Overlay (anteprima appunti) e regole globali
+ * 10-foot Cinema TV (`body.mode-tv` / `body.tv-mode`): font a 18px, padding
+ * safe-area/overscan, target >= 44px e focus outline ciano ad alto contrasto.
+ * Le regole specifiche Fire TV / D-pad ambra sono integrate in `tv.css`. */
 
 .quick-overlay-context {
   display: flex;
@@ -7988,6 +8107,12 @@ body.mode-tv .quick-overlay-card {
 /* ========================================================================== */
 /* 23. Uniformazione Design System Modali, Controlli Form, Select & Checkbox  */
 /* ========================================================================== */
+/* Layer trasversale che armonizza aspetto di tab bar, campi di testo, select
+ * (con chevron SVG inline) e checkbox personalizzate tra tutte le modali
+ * plugin/integrazione (Studio, Conoscenza, Ops, Routine, Workspace, Storage),
+ * includendo l'adattamento completo alla modalita' chiara (`body.mode-light`).
+ * L'uso di `:where(...)` azzera la specificita' dei selettori generici per
+ * evitare conflitti con gli override puntuali dei singoli componenti. */
 
 /* Contenitore standard modali multi-tab / Studio / Ops / Conoscenza / Routine */
 .studio-modal-card {
@@ -8439,6 +8564,9 @@ body.mode-light .knowledge-action-row {
 /* ========================================================================== */
 /* Badge Diagnostico Stadio AI & Auto-Discovery mDNS (Fase 21)                */
 /* ========================================================================== */
+/* Pillole compatte che segnalano quale livello di inferenza ha risposto
+ * (cloud default, `localhost`, `ollama-mesh` LAN, `slm` on-device o `offline`),
+ * con variante ad alto contrasto per `body.mode-light`. */
 
 .chat-ai-stage-pill,
 .msg-ai-stage-badge {
@@ -8517,6 +8645,8 @@ body.mode-light .msg-ai-stage-badge.stage-offline {
 }
 
 /* Pillola Meteo cached/offline in HUD (Fase 22) */
+/* Evidenzia visivamente quando il meteo mostrato proviene da cache locale
+ * (bordo ambra `.is-cached`) o quando la rete e' assente (`.is-offline`). */
 .hud-weather-pill.is-cached {
   border-color: rgba(251, 191, 36, 0.45);
 }
@@ -8555,6 +8685,9 @@ body.mode-light .weather-mini-tag.is-off {
 /* ========================================================================== */
 /* Onboarding Guidato Primo Avvio (Fase 26)                                   */
 /* ========================================================================== */
+/* Modale wizard iniziale (max 620px / 94vw): stepper cliccabile con stati
+ * attivo/completato, griglia scelte responsive (`minmax(160px, 1fr)`), pillole
+ * di stato verifica, feedback inline e footer di navigazione coerente col tema. */
 .onboarding-panel {
   max-width: 620px;
   width: min(94vw, 620px);

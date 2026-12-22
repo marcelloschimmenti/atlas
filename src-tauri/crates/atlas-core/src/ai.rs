@@ -1,8 +1,37 @@
-//! ATLAS Core - Motore AI Streaming SSE, Ricerca Web, Azioni e Gemini TTS
+//! ATLAS Core - Motore AI Streaming SSE/NDJSON, Ricerca Web, Azioni e Gemini TTS
 //!
-//! Gestisce i connettori HTTP/SSE nativi verso Google Gemini, Groq, OpenAI
-//! e Anthropic senza limiti CORS, oltre alla ricerca web DuckDuckGo/Wikipedia,
-//! alle azioni contestuali e alla sintesi vocale WAV tramite Gemini TTS.
+//! # Ruolo del modulo
+//! Questo file implementa il cuore conversazionale, agentico e vocale di ATLAS.
+//! Coordina lo streaming nativo server-side (zero limiti CORS) verso provider cloud
+//! (`Google Gemini`, `Groq`, `OpenAI`, `Anthropic`), endpoint locali (`Ollama` nativo
+//! `/api/chat` con fallback `/v1/chat/completions`, LM Studio, vLLM) e nodi remoti
+//! **ATLAS Mesh** in rete locale.
+//!
+//! # Architettura e flusso dati
+//! 1. **Costruzione contesto & prompt**: assembla un prompt di sistema completo per i
+//!    modelli cloud (`build_system_instruction`) oppure compatto per i modelli locali
+//!    (`build_compact_local_system_instruction`) con data/ora, hardware, meteo, memoria,
+//!    abitudini proattive, domotica, RAG e tool MCP.
+//! 2. **Catena di fallback a 5 stadi (`stream_with_fallback` + `ragiona_e_rispondi_stream`)**:
+//!    - *Stadio 1*: provider/modello attivo scelto dall'utente (più modelli Gemini di ripiego);
+//!    - *Stadio 2*: server locale `Ollama` / OpenAI-compatible su localhost;
+//!    - *Stadio 3*: nodi Ollama Desktop esposti da peer **ATLAS Mesh** autenticati via PIN;
+//!    - *Stadio 4*: modello SLM on-device `Q4_K_M` tramite feature `embedded-slm` / runner locale;
+//!    - *Stadio 5*: risposta deterministica 100% offline da SQLite/FTS5/RAG/telemetria.
+//! 3. **Motore agentico multi-step (`MAX_AGENT_ROUNDS = 3`)**: intercetta in streaming i tag
+//!    `[RICERCA:...]` (DuckDuckGo HTML + fallback Wikipedia IT) e `[AZIONE:...]` (lettura/scrittura
+//!    locale, Workspace Google/Microsoft, Domotica, RAG, MCP). Le azioni sensibili di scrittura o
+//!    sicurezza vengono sempre sospese come `PendingAction` per conferma esplicita in chat.
+//! 4. **Sintesi vocale Gemini TTS (`genera_audio`)**: converte testo in audio WAV RIFF gestendo
+//!    cache in memoria LRU-semplificata, cooldown su HTTP `429`, discovery automatica modelli
+//!    TTS attivi su `404` / `limit: 0` e incapsulamento PCM 16-bit mono → WAV.
+//!
+//! # Vincoli di sicurezza e affidabilità
+//! - `safe_visible_len` evita di emettere in chat frammenti parziali di tag `[AZIONE:...]` o
+//!   `[RICERCA:...]` rispettando rigorosamente i confini UTF-8 (`is_char_boundary`).
+//! - Le operazioni sensibili (blocco/sospensione OS, rinomina/spostamento file, modifiche
+//!   calendario/task/mail, unlock/disarm domotica, tool MCP mutanti) richiedono approvazione utente.
+//! - Nessun segreto o API key viene mai incluso nei prompt o nei messaggi di errore utente.
 
 use crate::cloud_sync::CloudSyncService;
 use crate::device_control::{parse_pending_device_action, DeviceControlService};
@@ -37,41 +66,53 @@ use std::time::{Duration, Instant};
 // 1. Costanti & Regex di Dominio
 // ============================================================================
 
+/// User-Agent browser realistico richiesto dagli endpoint HTML gratuiti (DuckDuckGo / Wikipedia).
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-// Parametri Ollama nativi per ridurre cold start e latenza su CPU/RAM limitata
+/// Durata di mantenimento in RAM del modello Ollama tra un turno e l'altro per evitare cold start.
 const OLLAMA_KEEP_ALIVE: &str = "20m";
+/// Finestra di contesto ridotta per Ollama in modalità rapida (riduce RAM e prompt-eval su CPU).
 const OLLAMA_CTX_FAST: u32 = 2048;
+/// Finestra di contesto estesa per Ollama in modalità approfondita.
 const OLLAMA_CTX_DEEP: u32 = 4096;
+/// Limite massimo di token generati da Ollama in modalità rapida.
 const OLLAMA_PREDICT_FAST: u32 = 512;
+/// Limite massimo di token generati da Ollama in modalità approfondita.
 const OLLAMA_PREDICT_DEEP: u32 = 1024;
+/// Numero massimo di turni recenti inviati a Ollama/Mesh in modalità rapida per contenere la latenza.
 const OLLAMA_LOCAL_TURNS_FAST: usize = 6;
 
+/// Compila e memorizza la regex che cattura la query dentro un tag `[RICERCA:query]`.
 fn re_ricerca() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)\[RICERCA:([^\]]+)\]").expect("regex ricerca valida"))
 }
 
+/// Compila e memorizza la regex che rimuove qualsiasi occorrenza di `[RICERCA:...]` dal testo visibile.
 fn re_ricerca_all() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)\[RICERCA:[^\]]*\]").expect("regex ricerca all valida"))
 }
 
+/// Compila e memorizza la regex che estrae il corpo completo di ogni tag `[AZIONE:...]`.
 fn re_azione() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)\[AZIONE:([^\]]+)\]").expect("regex azione valida"))
 }
 
+/// Compila e memorizza la regex che ripulisce tutti i tag `[AZIONE:...]` dallo stream utente.
 fn re_azione_all() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)\[AZIONE:[^\]]*\]").expect("regex azione all valida"))
 }
 
+/// Compila e memorizza la regex generica per rimuovere markup HTML negli snippet di ricerca web.
 fn re_html_tags() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("regex html tags valida"))
 }
 
+/// Compila e memorizza la regex che estrae `href` e titolo dai risultati HTML di DuckDuckGo.
 fn re_ddg_title() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -80,6 +121,7 @@ fn re_ddg_title() -> &'static Regex {
     })
 }
 
+/// Compila e memorizza la regex che estrae lo snippet descrittivo dai risultati HTML di DuckDuckGo.
 fn re_ddg_snippet() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -92,25 +134,43 @@ fn re_ddg_snippet() -> &'static Regex {
 // 2. Strutture Risposta & Servizio AI
 // ============================================================================
 
+/// Singolo risultato normalizzato restituito dalla ricerca web gratuita (`DuckDuckGo` / `Wikipedia`).
 #[derive(Debug, Clone)]
 pub struct RisultatoRicercaWeb {
+    /// Titolo della pagina web già ripulito da tag HTML ed entità.
     pub title: String,
+    /// Estratto testuale sintetico usato come grounding per la risposta AI.
     pub snippet: String,
+    /// URL finale di destinazione (con redirect DuckDuckGo `uddg=` già decodificato).
     pub url: String,
 }
 
+/// Rappresentazione interna neutra di un turno di conversazione prima della serializzazione provider.
 #[derive(Debug, Clone)]
 struct TurnoAi {
+    /// Ruolo del turno: `"user"` oppure `"model"` (convertito in `"assistant"` dove richiesto).
     role: String,
+    /// Contenuto testuale del messaggio.
     text: String,
 }
 
+/// Servizio principale di orchestrazione AI conversazionale, ricerca web e sintesi vocale TTS.
+///
+/// Mantiene due client HTTP distinti (predefinito con HTTP/2 per chat e dedicato HTTP/1.1 per TTS
+/// più tollerante verso VPN/proxy) e quattro cache/stati sincronizzati via `Mutex` per evitare
+/// richieste inutili verso modelli non supportati o temporaneamente in quota esaurita.
 pub struct AiService {
+    /// Client HTTP condiviso per streaming SSE/NDJSON, ricerca web e Vision.
     client: reqwest::Client,
+    /// Client HTTP/1.1 dedicato a Gemini TTS per evitare stalli HTTP/2 su reti/VPN restrittive.
     tts_client: reqwest::Client,
+    /// Insieme di modelli Gemini che hanno rifiutato `thinkingConfig` con HTTP `400`.
     no_thinking_models: Mutex<HashSet<String>>,
+    /// Insieme di modelli Gemini TTS marcati non disponibili (`404` o quota `limit: 0`).
     unavailable_tts_models: Mutex<HashSet<String>>,
+    /// Mappa `modello -> (scadenza, api_key, messaggio_errore)` per rispettare i cooldown `429`.
     tts_cooldowns: Mutex<HashMap<String, (Instant, String, String)>>,
+    /// Cache in memoria `(voice_id, testo) -> wav_bytes` per risposte vocali brevi ripetute.
     tts_cache: Mutex<HashMap<(String, String), Vec<u8>>>,
 }
 
@@ -118,6 +178,7 @@ pub struct AiService {
 // 3. Helper Formattazione Prompt, HTML, Stream & WAV
 // ============================================================================
 
+/// Converte un `ValoreMetrico` numerico o testuale in stringa leggibile (decimali a 1 cifra).
 fn format_metrico(v: &ValoreMetrico) -> String {
     match v {
         ValoreMetrico::Intero(n) => n.to_string(),
@@ -126,6 +187,10 @@ fn format_metrico(v: &ValoreMetrico) -> String {
     }
 }
 
+/// Formatta il blocco meteo locale (condizioni attuali + fino a 3 giorni di previsione) per il prompt di sistema.
+///
+/// Se il meteo è assente, fallito o privo sia di GPS sia di scelta manuale, restituisce una nota
+/// esplicita così che il modello eviti di inventare temperature o località.
 fn formatta_contesto_meteo(weather_opt: Option<&WeatherData>) -> String {
     let Some(w) = weather_opt else {
         return "Località GPS non disponibile al momento.".to_string();
@@ -179,6 +244,7 @@ fn formatta_contesto_meteo(weather_opt: Option<&WeatherData>) -> String {
     righe.join("\n")
 }
 
+/// Formatta profilo hardware, OS, telemetria istantanea e fino a 45 app installate per il prompt AI.
 fn formatta_contesto_dispositivo(device: &DeviceProfile, stats: &SystemStats) -> String {
     let os_desc = if device.os_version.is_empty() {
         device.os_name.clone()
@@ -234,6 +300,8 @@ fn formatta_contesto_dispositivo(device: &DeviceProfile, stats: &SystemStats) ->
     righe.join("\n")
 }
 
+/// Restituisce le istruzioni di stile e lunghezza ottimizzate per il form-factor corrente
+/// (Android Auto alla guida, Smart TV/Fire TV, mobile o desktop).
 fn stile_per_dispositivo(device_kind: &str) -> &'static str {
     match device_kind {
         "car" => "Sei su Android Auto alla guida: rispondi in 1-2 frasi brevi, chiare e sicure, senza elenchi lunghi né markdown.",
@@ -243,14 +311,19 @@ fn stile_per_dispositivo(device_kind: &str) -> &'static str {
     }
 }
 
+/// Numero massimo di iterazioni consecutive nel ciclo agentico `Pianifica -> Esegui -> Verifica`.
 const MAX_AGENT_ROUNDS: usize = 3;
 
+/// Metadati diagnostici che identificano quale stadio/provider ha prodotto effettivamente la risposta.
 #[derive(Debug, Clone)]
 struct AiExecutionMeta {
+    /// Identificativo dello stadio (`"cloud"`, `"localhost"`, `"ollama_mesh"`).
     stage: String,
+    /// Etichetta leggibile esposta in UI (es. `"Google Gemini · gemini-4-hydrogen"`).
     provider_label: String,
 }
 
+/// Costruisce un evento SSE/IPC conclusivo `done` includendo eventuali metadati di fallback/SLM.
 #[allow(clippy::too_many_arguments)]
 fn stream_event_done_with_stage(
     risposta: String,
@@ -285,6 +358,7 @@ fn stream_event_done_with_stage(
     }
 }
 
+/// Wrapper abbreviato per emettere un evento `done` senza campi `fallback_stage`/`slm_prompt`.
 #[allow(clippy::too_many_arguments)]
 fn stream_event_done(
     risposta: String,
@@ -310,6 +384,7 @@ fn stream_event_done(
     )
 }
 
+/// Costruisce un evento incrementale `delta` contenente un frammento di testo sicuro per la UI.
 fn stream_event_delta(text: String) -> StreamEvent {
     StreamEvent {
         event_type: "delta".to_string(),
@@ -328,6 +403,7 @@ fn stream_event_delta(text: String) -> StreamEvent {
     }
 }
 
+/// Costruisce un evento `meta` per aggiornare fonti web o avanzamento dei passaggi agentici in UI.
 fn stream_event_meta(fonti: Option<Vec<FonteWeb>>, agent_steps: Vec<AgentPlanStep>) -> StreamEvent {
     StreamEvent {
         event_type: "meta".to_string(),
@@ -350,6 +426,8 @@ fn stream_event_meta(fonti: Option<Vec<FonteWeb>>, agent_steps: Vec<AgentPlanSte
     }
 }
 
+/// Classifica i tag `[AZIONE:...]` di sola lettura il cui output può essere restituito al modello
+/// in un nuovo round del loop agentico (`Pianifica -> Esegui -> Verifica`) per produrre la sintesi finale.
 fn is_agentic_read_action(tipo: &str) -> bool {
     matches!(
         tipo,
@@ -369,6 +447,8 @@ fn is_agentic_read_action(tipo: &str) -> bool {
     )
 }
 
+/// Interpreta il payload JSON di un tag `[AZIONE:MCP_CALL:...]` e verifica se richiede approvazione
+/// esplicita dell'utente prima dell'esecuzione tramite `McpService::pending_action_if_needed`.
 fn parse_pending_mcp_action(
     store: &MemoriaStore,
     mcp: &McpService,
@@ -389,6 +469,12 @@ fn parse_pending_mcp_action(
     mcp.pending_action_if_needed(store, server_id, tool, args)
 }
 
+/// Assembla il system prompt completo destinato ai provider cloud (`Gemini`, `Groq`, `OpenAI`, `Anthropic`).
+///
+/// Include identità ATLAS, regole sul nome utente (memorizzarlo ma non ripeterlo spontaneamente),
+/// telemetria dispositivo/app, cartelle locali autorizzate, meteo, stato Google/Microsoft Workspace,
+/// sezioni dinamiche opzionali (domotica, RAG, MCP, abitudini proattive), ultimi 20 fatti in memoria
+/// e la specifica formale dei tag `[RICERCA:...]` e `[AZIONE:...]` supportati dal motore agentico.
 #[allow(clippy::too_many_arguments)]
 fn build_system_instruction(
     mem: &MemoriaAtlas,
@@ -548,7 +634,8 @@ REGOLE DI RAGIONAMENTO:\n\
     )
 }
 
-/** Normalizza la radice HTTP di Ollama rimuovendo eventuali suffissi `/v1` e slash finali. */
+/// Normalizza la radice HTTP di Ollama rimuovendo eventuali suffissi `/v1` e slash finali
+/// per costruire correttamente gli endpoint nativi `/api/chat` e `/api/tags`.
 fn ollama_native_root(base_url: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
     trimmed
@@ -558,7 +645,10 @@ fn ollama_native_root(base_url: &str) -> String {
         .to_string()
 }
 
-/** Estrae il testo incrementale da una riga NDJSON di Ollama `/api/chat` oppure l'errore inline. */
+/// Estrae il frammento testuale (`message.content`) da una riga NDJSON di Ollama `/api/chat`,
+/// oppure restituisce `Err(messaggio)` se Ollama segnala un errore inline nel JSON.
+///
+/// Le righe vuote o non JSON vengono ignorate restituendo `Ok(None)`.
 fn extract_ollama_chat_delta(payload: &str) -> Result<Option<String>, String> {
     let trimmed = payload.trim();
     if trimmed.is_empty() {
@@ -585,15 +675,17 @@ fn extract_ollama_chat_delta(payload: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/** Indica se lo stato HTTP giustifica il fallback da `/api/chat` a `/v1/chat/completions`. */
+/// Indica se lo stato HTTP (`404` Not Found / `405` Method Not Allowed) giustifica il fallback
+/// dall'API nativa Ollama `/api/chat` all'endpoint standard OpenAI-compatible `/v1/chat/completions`.
 fn is_ollama_native_fallback_status(status: u16) -> bool {
     matches!(status, 404 | 405)
 }
 
-/**
- * Costruisce un prompt di sistema compatto per modelli locali (`Ollama` / `Mesh LAN`),
- * riducendo drasticamente il tempo di prompt-eval su CPU mantenendo contesto e tag essenziali.
- */
+/// Costruisce un prompt di sistema compatto per modelli locali (`Ollama` / `Mesh LAN`).
+///
+/// Riduce drasticamente i token in ingresso (abbattendo i tempi di *prompt-eval* su CPU o hardware
+/// con RAM limitata) mantenendo comunque data, dispositivo, meteo sintetico, ultimi 6 fatti,
+/// blocchi contestuali attivi (domotica/RAG/MCP/abitudini) e i tag `[RICERCA]`/`[AZIONE]` essenziali.
 #[allow(clippy::too_many_arguments)]
 fn build_compact_local_system_instruction(
     mem: &MemoriaAtlas,
@@ -666,6 +758,7 @@ Tag opzionali a fine risposta solo se necessari:\n\
     )
 }
 
+/// Rimuove i tag HTML, decodifica le entità più comuni e normalizza gli spazi multipli.
 fn decode_html_entities(input: &str) -> String {
     let no_tags = re_html_tags().replace_all(input, "");
     let replaced = no_tags
@@ -679,6 +772,7 @@ fn decode_html_entities(input: &str) -> String {
     replaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Estrae l'URL reale di destinazione dai link di redirect DuckDuckGo contenenti `uddg=<percent-encoded>`.
 fn clean_ddg_url(raw_url: &str) -> String {
     if let Some(pos) = raw_url.find("uddg=") {
         let rest = &raw_url[pos + 5..];
@@ -692,11 +786,23 @@ fn clean_ddg_url(raw_url: &str) -> String {
     raw_url.to_string()
 }
 
+/// Verifica se il modello Gemini appartiene alle famiglie che supportano `generationConfig.thinkingConfig`.
 fn supports_thinking_level(model_id: &str) -> bool {
     let low = model_id.to_lowercase();
     low.starts_with("gemini-4-") || low.starts_with("gemini-3")
 }
 
+/// Calcola il prefisso visibile in streaming evitando di mostrare tag `[RICERCA:...]` o `[AZIONE:...]` incompleti.
+///
+/// # Sicurezza UTF-8
+/// Gli indici restituiti corrispondono sempre alla posizione byte di `[` (ASCII 1 byte) oppure
+/// a `buf.len()`, garantendo tagli validi sui confini carattere UTF-8.
+///
+/// # Comportamento
+/// - Se `check_ricerca` è `true` e il testo iniziale è o potrebbe diventare `[RICERCA:...`,
+///   trattiene tutto (`0`) finché il parser non conferma se è una ricerca web o testo normale.
+/// - Se compare una `[` non ancora chiusa il cui suffisso è prefisso o istanza di `[AZIONE:` o
+///   `[RICERCA:`, interrompe l'emissione immediatamente prima della parentesi quadra.
 fn safe_visible_len(buf: &str, check_ricerca: bool) -> usize {
     let stripped = buf.trim_start();
     if check_ricerca {
@@ -723,16 +829,19 @@ fn safe_visible_len(buf: &str, check_ricerca: bool) -> usize {
     buf.len()
 }
 
-/// Modelli Google Gemini TTS gratuiti su endpoint `v1beta` (priorità alla famiglia 3.x ad alta quota).
+/// Modelli Google Gemini TTS gratuiti su endpoint `v1beta` ordinati per priorità (famiglia 3.x prima di 2.5).
 const GEMINI_TTS_MODELS: &[&str] = &[
     "gemini-3.8-flash-lite-tts",
     "gemini-3.8-flash-tts",
     "gemini-3.1-flash-tts-preview",
     "gemini-2.5-flash-preview-tts",
 ];
+/// Numero massimo di clip WAV brevi memorizzate in RAM per evitare rigenerazioni ripetute.
 const MAX_TTS_CACHE_ITEMS: usize = 24;
 
-/** Estrae i secondi di `retryDelay` dalle risposte JSON Google `429`. */
+/// Estrae i secondi di attesa dal campo `error.details[].retryDelay` delle risposte Google `429`.
+///
+/// Arrotonda per eccesso (`ceil`) e scarta valori non finiti o negativi.
 fn extract_retry_delay_secs(raw_body: &str) -> Option<u64> {
     let parsed = serde_json::from_str::<Value>(raw_body).ok()?;
     let raw_delay = parsed
@@ -750,7 +859,7 @@ fn extract_retry_delay_secs(raw_body: &str) -> Option<u64> {
     }
 }
 
-/** Converte un intervallo in secondi in formato leggibile (`17h 15m`, `2m 10s`, `28s`). */
+/// Converte una durata in secondi in formato compatto leggibile (`17h 15m`, `2m 10s`, `28s`).
 fn format_retry_delay_human(secs: u64) -> String {
     if secs >= 3600 {
         let hours = secs / 3600;
@@ -773,7 +882,10 @@ fn format_retry_delay_human(secs: u64) -> String {
     }
 }
 
-/** Formatta in modo compatto e leggibile eventuali errori JSON restituiti da Gemini TTS. */
+/// Traduce in messaggio italiano compatto e privo di JSON grezzo gli errori HTTP di Gemini TTS.
+///
+/// Distingue in particolare `429` con quota `limit: 0` (modello non abilitato sul piano gratuito)
+/// da `429` temporanei con `retryDelay`.
 fn format_gemini_tts_http_error(model_name: &str, status: u16, raw_body: &str) -> String {
     let parsed = serde_json::from_str::<Value>(raw_body).ok();
     let msg_raw = parsed
@@ -813,7 +925,9 @@ fn format_gemini_tts_http_error(model_name: &str, status: u16, raw_body: &str) -
     }
 }
 
-/** Estrae l'eventuale frequenza PCM (`rate=...`) dal MIME type restituito da Gemini TTS. */
+/// Estrae l'eventuale frequenza di campionamento PCM (`rate=...`) dal MIME type restituito da Gemini TTS.
+///
+/// Accetta valori validi nell'intervallo `8000..=192000 Hz`; ripiega su `24000 Hz` (default Gemini).
 fn parse_pcm_sample_rate(mime_type: Option<&str>) -> u32 {
     let Some(mime) = mime_type else {
         return 24000;
@@ -834,7 +948,10 @@ fn parse_pcm_sample_rate(mime_type: Option<&str>) -> u32 {
     24000
 }
 
-/** Incapsula byte PCM 16-bit mono in un container WAV RIFF con sample rate configurabile. */
+/// Incapsula byte PCM 16-bit mono grezzi in un header container WAV RIFF valido.
+///
+/// Se i dati iniziano già con i magic byte `RIFF`, li restituisce invariati evitando una doppia
+/// intestazione. Altrimenti costruisce l'header canonico da 44 byte (`RIFF`/`WAVE`/`fmt `/`data`).
 fn wrap_pcm_to_wav_with_rate(raw: Vec<u8>, sample_rate: u32) -> Vec<u8> {
     if raw.len() >= 4 && &raw[..4] == b"RIFF" {
         return raw;
@@ -864,12 +981,13 @@ fn wrap_pcm_to_wav_with_rate(raw: Vec<u8>, sample_rate: u32) -> Vec<u8> {
     out
 }
 
+/// Helper di test che incapsula PCM mono 16-bit con frequenza predefinita `24000 Hz`.
 #[cfg(test)]
 fn wrap_pcm_to_wav_if_needed(raw: Vec<u8>) -> Vec<u8> {
     wrap_pcm_to_wav_with_rate(raw, 24000)
 }
 
-/** Estrae base64 e MIME type audio cercando su tutti i `parts` del primo candidato Gemini. */
+/// Estrae coppia `(base64_audio, mime_type_opzionale)` cercando in tutti i `parts` del primo candidato Gemini.
 fn extract_gemini_tts_audio(data: &Value) -> Option<(&str, Option<&str>)> {
     let parts = data
         .get("candidates")
@@ -899,6 +1017,10 @@ fn extract_gemini_tts_audio(data: &Value) -> Option<(&str, Option<&str>)> {
 // ============================================================================
 
 impl AiService {
+    /// Crea un'istanza di `AiService` configurando un client HTTP/1.1 dedicato per Gemini TTS.
+    ///
+    /// L'uso di `http1_only()` con `connect_timeout(6s)` riduce drasticamente gli errori di
+    /// framing e stalli socket dietro VPN o proxy aziendali durante il download dell'audio.
     pub fn new(client: reqwest::Client) -> Self {
         let tts_client = reqwest::Client::builder()
             .http1_only()
@@ -915,6 +1037,9 @@ impl AiService {
         }
     }
 
+    /// Verifica se il modello Gemini è già stato marcato come privo di supporto `thinkingConfig`.
+    ///
+    /// Gestisce in modo resiliente l'eventuale poison del `Mutex` (`into_inner`).
     fn is_no_thinking(&self, model: &str) -> bool {
         let guard = match self.no_thinking_models.lock() {
             Ok(g) => g,
@@ -923,6 +1048,7 @@ impl AiService {
         guard.contains(model)
     }
 
+    /// Memorizza un modello Gemini come non compatibile con `thinkingConfig` per evitare retry HTTP `400`.
     fn mark_no_thinking(&self, model: &str) {
         let mut guard = match self.no_thinking_models.lock() {
             Ok(g) => g,
@@ -931,7 +1057,15 @@ impl AiService {
         guard.insert(model.to_string());
     }
 
-    /** Esegue ricerca web gratuita su DuckDuckGo HTML con fallback Wikipedia IT. */
+    /// Esegue una ricerca web gratuita su DuckDuckGo HTML (`kl=it-it`) con fallback automatico a Wikipedia IT.
+    ///
+    /// # Parametri
+    /// - `query`: testo della query già ottimizzato per motore di ricerca.
+    /// - `max_results`: numero massimo di risultati restituiti (da DuckDuckGo).
+    ///
+    /// # Fallback
+    /// Se DuckDuckGo non risponde o non restituisce blocchi parsabili, interroga la REST API di
+    /// riepilogo di Wikipedia Italia (`extract` limitato a 400 caratteri).
     pub async fn cerca_online(&self, query: &str, max_results: usize) -> Vec<RisultatoRicercaWeb> {
         let mut risultati = Vec::new();
         let form_body = format!("q={}&kl=it-it", urlencoding::encode(query));
@@ -1018,6 +1152,20 @@ impl AiService {
         risultati
     }
 
+    /// Esegue il comando strutturato contenuto in un tag `[AZIONE:TIPO:ARG]`.
+    ///
+    /// Dispatch centralizzato verso tutti i sottosistemi di ATLAS:
+    /// - Sistema e hardware (`STATO_PC`, `INFO_SISTEMA`, `APRI_APP`, `APRI_URL`, `MEDIA`, `VOLUME`,
+    ///   `LUMINOSITA`, `SCREENSHOT` con analisi Vision opzionale);
+    /// - File locali autorizzati (`FILE_CERCA`, `FILE_LEGGI`) e ricerca semantica/FTS5 (`RAG_CERCA`);
+    /// - Memoria e profilo (`MEMORIZZA`, `IMPOSTA_NOME`) e meteo live (`METEO`);
+    /// - Integrazioni Google/Microsoft Workspace (`CALENDARIO_LISTA`, `ATTIVITA_LISTA`, `MAIL_LISTA`,
+    ///   `GMAIL_LISTA`, `CLOUD_CERCA`, `CLOUD_LEGGI`);
+    /// - Domotica (`DOMOTICA`, `DOMOTICA_SCENA`) e tool esterni (`MCP_CALL`).
+    ///
+    /// # Valore restituito
+    /// `Some(testo_esito)` da mostrare o restituire come osservazione nel round agentico successivo;
+    /// `None` per azioni silenziose (`MEMORIZZA`, `IMPOSTA_NOME`) o delegate al client UI (`APRI_APP`).
     #[allow(clippy::too_many_arguments)]
     async fn esegui_azione(
         &self,
@@ -1486,6 +1634,19 @@ impl AiService {
         }
     }
 
+    /// Esegue streaming SSE verso Google Gemini (`:streamGenerateContent?alt=sse`).
+    ///
+    /// # Gestione adattiva `thinkingConfig` e parti `thought`
+    /// - Attiva `thinkingLevel: LOW` in modalità rapida e `HIGH` in modalità approfondita sui
+    ///   modelli Gemini 3/4 che lo supportano.
+    /// - Se l'endpoint risponde HTTP `400` con `thinkingConfig` attivo, memorizza il modello in
+    ///   `no_thinking_models` e ritenta automaticamente la stessa chiamata senza `generationConfig`.
+    /// - Durante il parsing SSE scarta eventuali frammenti interni con `thought == true` così da
+    ///   emettere all'utente esclusivamente la risposta finale.
+    ///
+    /// # Valore restituito
+    /// `Ok(true)` se è stato emesso almeno un chunk testuale non vuoto, `Ok(false)` se lo stream è
+    /// terminato vuoto, `Err` su errori di rete o HTTP non 2xx.
     async fn stream_gemini(
         &self,
         api_key: &str,
@@ -1510,6 +1671,7 @@ impl AiService {
             "systemInstruction": { "parts": [{ "text": system_instruction }] },
             "contents": contents
         });
+        // Abilita il livello di ragionamento adattivo (LOW = risposta rapida, HIGH = analisi approfondita)
         if use_thinking {
             body["generationConfig"] = json!({
                 "thinkingConfig": {
@@ -1532,6 +1694,8 @@ impl AiService {
             .send()
             .await?;
 
+        // Se il modello rifiuta `thinkingConfig` con HTTP 400, lo memorizziamo nella cache negativa
+        // e ritentiamo subito una richiesta standard priva di `generationConfig`.
         if resp.status().as_u16() == 400 && use_thinking {
             self.mark_no_thinking(model);
             let fallback_body = json!({
@@ -1556,6 +1720,7 @@ impl AiService {
             return Err(AtlasError::Messaggio(format!("[{status}] {err_text}")));
         }
 
+        // Buffer di byte per ricomporre le righe SSE complete anche quando i chunk TCP spezzano UTF-8
         let mut emitted = false;
         let mut stream = resp.bytes_stream();
         let mut line_buf: Vec<u8> = Vec::new();
@@ -1583,6 +1748,7 @@ impl AiService {
                         .and_then(|p| p.as_array())
                     {
                         for p in parts {
+                            // Esclude i token interni di ragionamento (`thought: true`) dallo stream visibile
                             if p.get("thought").and_then(|t| t.as_bool()) == Some(true) {
                                 continue;
                             }
@@ -1601,11 +1767,12 @@ impl AiService {
         Ok(emitted)
     }
 
-    /**
-     * Esegue streaming NDJSON sull'endpoint nativo Ollama (`/api/chat`) con `keep_alive`
-     * e limiti `num_ctx`/`num_predict` adattivi; restituisce `Ok(None)` su 404/405 per
-     * consentire il fallback automatico a `/v1/chat/completions` (es. LM Studio / vLLM).
-     */
+    /// Esegue streaming NDJSON sull'endpoint nativo Ollama (`/api/chat`) con `keep_alive`
+    /// e parametri `num_ctx`/`num_predict`/`temperature` adattivi alla modalità rapida/approfondita.
+    ///
+    /// # Fallback trasparente
+    /// Restituisce `Ok(None)` in caso di HTTP `404` o `405`, permettendo al chiamante di ripiegare
+    /// automaticamente su `/v1/chat/completions` per backend OpenAI-compatible (LM Studio, vLLM, ecc.).
     #[allow(clippy::too_many_arguments)]
     async fn stream_ollama_native(
         &self,
@@ -1627,6 +1794,7 @@ impl AiService {
             }));
         }
 
+        // Parametri adattivi Ollama: finestra e temperatura ridotte in modalità rapida per CPU/RAM limitata
         let (num_ctx, num_predict, temperature) = if fast_mode {
             (OLLAMA_CTX_FAST, OLLAMA_PREDICT_FAST, 0.4)
         } else {
@@ -1652,6 +1820,7 @@ impl AiService {
             .await?;
 
         let status = resp.status().as_u16();
+        // Su 404/405 il server locale non espone `/api/chat` nativo: segnala al chiamante il fallback `/v1`
         if is_ollama_native_fallback_status(status) {
             return Ok(None);
         }
@@ -1697,6 +1866,9 @@ impl AiService {
         Ok(Some(emitted))
     }
 
+    /// Wrapper per lo streaming SSE verso endpoint OpenAI-compatible standard (`/chat/completions`).
+    ///
+    /// Usato per Groq, OpenAI e come fallback per server AI locali compatibili.
     async fn stream_openai_compatible(
         &self,
         base_url: &str,
@@ -1719,6 +1891,11 @@ impl AiService {
         .await
     }
 
+    /// Esegue streaming SSE generico verso un URL esplicito compatibile OpenAI Chat Completions.
+    ///
+    /// Supporta opzionalmente sia Bearer token (`api_key`) sia un header custom (es.
+    /// `X-Atlas-Mesh-Pin` usato per autenticare i nodi **ATLAS Mesh** in rete locale).
+    /// Estrae incrementalmente `choices[0].delta.content` ignorando il sentinella `[DONE]`.
     #[allow(clippy::too_many_arguments)]
     async fn stream_openai_compatible_url(
         &self,
@@ -1801,6 +1978,10 @@ impl AiService {
         Ok(emitted)
     }
 
+    /// Esegue streaming SSE verso l'API nativa Anthropic Messages (`/v1/messages`).
+    ///
+    /// Invia `x-api-key` e `anthropic-version: 2023-06-01` con `max_tokens: 2048` e propaga
+    /// unicamente il testo contenuto negli eventi `content_block_delta` (`delta.text`).
     async fn stream_anthropic(
         &self,
         api_key: &str,
@@ -1879,6 +2060,20 @@ impl AiService {
         Ok(emitted)
     }
 
+    /// Esegue la generazione in streaming applicando la catena di fallback resiliente (Stadi 1–3).
+    ///
+    /// # Ordine dei tentativi
+    /// 1. Provider/modello attivo selezionato dall'utente (se Gemini, accoda anche i fallback
+    ///    `gemini-4-hydrogen`, `gemini-3.1-flash-lite` e `gemini-flash-latest`);
+    /// 2. Server AI locale (`localhost`: prima `/api/chat` nativo Ollama, poi `/v1/chat/completions`);
+    /// 3. Nodi **ATLAS Mesh** in LAN autenticati tramite PIN condiviso (`X-Atlas-Mesh-Pin`).
+    ///
+    /// Per Ollama locale e Mesh LAN usa il prompt compatto `local_system_instruction` e limita
+    /// la storia recente a `OLLAMA_LOCAL_TURNS_FAST` turni quando `ragionamento_rapido` è attivo.
+    ///
+    /// # Valore restituito
+    /// `Ok(AiExecutionMeta)` con stadio ed etichetta provider del primo backend che emette output;
+    /// `Err` con l'ultimo errore riscontrato se tutti i tentativi falliscono (attiva poi Stadi 4–5).
     #[allow(clippy::too_many_arguments)]
     async fn stream_with_fallback(
         &self,
@@ -1894,6 +2089,7 @@ impl AiService {
         let imp = store.impostazioni();
         let (provider, model) = modelli.modello_attivo(store, notifiche, None).await;
         let fast_mode = imp.ragionamento_rapido;
+        // Stadio 1: prova prima il modello attivo e, per Gemini, una scaletta di modelli di ripiego gratuiti
         let mut tentativi: Vec<(String, String)> = vec![(provider.clone(), model)];
         if provider == "gemini" {
             for fb in [
@@ -1906,7 +2102,7 @@ impl AiService {
                 }
             }
         }
-        // Livello 1: fallback automatico verso Ollama/LM Studio locale
+        // Stadio 2 (Livello 1): fallback automatico verso Ollama/LM Studio locale
         if provider != "local" && imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty() {
             if let Ok((local_models, _, _)) = discover_local_models(&self.client, &imp.local_ai_url).await {
                 if let Some(first_local) = local_models.first() {
@@ -1915,7 +2111,7 @@ impl AiService {
             }
         }
 
-        // Livello 2: fallback verso nodi Ollama Desktop su rete ATLAS Mesh autenticati con PIN
+        // Stadio 3 (Livello 2): fallback verso nodi Ollama Desktop su rete ATLAS Mesh autenticati con PIN
         let mesh_nodes = if let Some(m_svc) = mesh {
             let nodes = discover_mesh_nodes(store, m_svc, &self.client).await;
             for node in &nodes {
@@ -2072,6 +2268,7 @@ impl AiService {
                 _ => continue,
             };
 
+            // Se lo stream ha restituito `Ok(false)` (nessun token) o `Err`, prosegue con il prossimo stadio
             match res {
                 Ok(true) => {
                     let (stage, provider_label) = match prov.as_str() {
@@ -2107,7 +2304,17 @@ impl AiService {
         Err(AtlasError::Messaggio(ultimo_errore))
     }
 
-    /** Analizza un'immagine base64 tramite il provider AI vision disponibile (Gemini / OpenAI / Anthropic). */
+    /// Analizza un'immagine codificata in base64 utilizzando il primo provider Vision disponibile.
+    ///
+    /// Catena di fallback sequenziale:
+    /// 1. **Google Gemini** (`inlineData`, timeout 35s, ignora parti `thought`);
+    /// 2. **OpenAI** (`image_url` data URI, fallback `gpt-4o-mini`);
+    /// 3. **Anthropic** (`source.type = base64`, fallback `claude-3-5-sonnet-latest`).
+    ///
+    /// # Parametri
+    /// - `base64_data`: contenuto binario dell'immagine senza prefisso `data:...;base64,`.
+    /// - `mime_type`: tipo MIME (es. `"image/png"`, `"image/jpeg"`).
+    /// - `prompt`: richiesta testuale (usa un prompt italiano predefinito se vuota).
     pub async fn analizza_immagine(
         &self,
         store: &MemoriaStore,
@@ -2266,7 +2473,9 @@ impl AiService {
         ))
     }
 
-    /** Esegue una generazione AI testuale breve e isolata senza alterare la cronologia chat attiva. */
+    /// Esegue una generazione AI testuale breve e isolata senza alterare la cronologia chat attiva.
+    ///
+    /// Riutilizza `stream_with_fallback` accumulando i delta in memoria e scartando risposte vuote.
     pub async fn completa_prompt_breve(
         &self,
         store: &MemoriaStore,
@@ -2298,6 +2507,7 @@ impl AiService {
         }
     }
 
+    /// Riassume in italiano (3–6 punti sintetici) i primi 6000 caratteri di un file locale.
     pub async fn riassumi_testo_breve(
         &self,
         store: &MemoriaStore,
@@ -2320,7 +2530,28 @@ impl AiService {
         .await
     }
 
-    /** Esegue la conversazione AI in streaming multi-step (`Pianifica -> Esegui -> Verifica`) emettendo eventi `meta`, `delta` e `done`. */
+    /// Orchestratore principale della chat in streaming multi-step (`Pianifica -> Esegui -> Verifica`).
+    ///
+    /// # Flusso end-to-end
+    /// 1. **Verifica configurazione (Stadi 4–5 immediati)**: se mancano sia chiavi/backend locali
+    ///    sia peer Mesh, tenta comunque un eventuale SLM on-device (`embedded-slm`) e in alternativa
+    ///    notifica lo stato `unconfigured`.
+    /// 2. **Preparazione contesto**: raccoglie profilo OS, statistiche live, stato cloud, abitudini
+    ///    proattive, cartelle autorizzate, stato domotica, snippet RAG e tool MCP, costruendo sia il
+    ///    prompt completo (cloud) sia quello compatto (Ollama/Mesh). Recupera gli ultimi 14 turni.
+    /// 3. **Loop agentico (fino a `MAX_AGENT_ROUNDS = 3`)**:
+    ///    - trasmette i delta testuali filtrando i tag `[AZIONE:...]` e trattenendo `[RICERCA:...]`
+    ///      tramite `safe_visible_len`;
+    ///    - su errore totale del primo round senza testo già emesso, tenta Stadio 4 (`embedded-slm`)
+    ///      e poi Stadio 5 (`build_deterministic_offline_reply`);
+    ///    - se rileva `[RICERCA:query]` nel round 0, esegue la ricerca web, emette evento `meta`
+    ///      con le fonti trovate e rilancia un round con il grounding web;
+    ///    - per ogni `[AZIONE:...]`, verifica prima se va sospesa come `PendingAction` (scritture
+    ///      Workspace, azioni sensibili dispositivo, unlock/disarm domotica, tool MCP mutanti);
+    ///      altrimenti la esegue e, per azioni di sola lettura (`is_agentic_read_action`), restituisce
+    ///      l'esito come osservazione al round successivo.
+    /// 4. **Persistenza e chiusura**: salva il turno in SQLite annotando stadio e provider effettivi
+    ///    e invia l'evento finale `done`.
     #[allow(clippy::too_many_arguments)]
     pub async fn ragiona_e_rispondi_stream(
         &self,
@@ -2497,7 +2728,9 @@ impl AiService {
                 Err(err) => {
                     let msg = err.to_string();
                     notifiche.registra("error", "AI Stream", &msg);
-                    // Stadio 4/5: prima tenta runner SLM on-device reale (`embedded-slm`), altrimenti fallback offline deterministico
+                    // Fallback Stadio 4/5: se nessun backend generativo ha risposto prima del primo byte
+                    // tenta prima un eventuale SLM on-device (`embedded-slm`), altrimenti ripiega su
+                    // una risposta offline deterministica basata su SQLite, RAG e telemetria locale.
                     if !has_streamed_text && round == 0 {
                         if let Some((slm_reply, slm_id)) = try_generate_embedded_slm_for_chat(
                             store,
@@ -2566,6 +2799,7 @@ impl AiService {
             };
             exec_meta = Some(meta_out);
 
+            // Nel round iniziale un tag `[RICERCA:...]` attiva la ricerca web e riapre un nuovo round con grounding
             if allow_search_gate {
                 if let Some(cap) = re_ricerca().captures(&raw_buf) {
                     let query = cap.get(1).map(|m| m.as_str()).unwrap_or("").trim().to_string();
@@ -2617,6 +2851,7 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
                 }
             }
 
+            // Estrae tutti i tag `[AZIONE:...]` emessi in questo round e ripulisce il testo visibile finale
             let raw_actions: Vec<String> = re_azione()
                 .captures_iter(&raw_buf)
                 .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
@@ -2658,6 +2893,8 @@ Ora rispondi all'utente sintetizzando questi dati in stile ATLAS, senza usare il
                 let tipo = parts.next().unwrap_or("").trim().to_uppercase();
                 let arg = parts.next().unwrap_or("").trim();
 
+                // Guardia di sicurezza: intercetta le azioni mutanti o critiche trasformandole
+                // in `PendingAction` in attesa di approvazione esplicita dell'utente in chat.
                 if let Some(pending) = parse_pending_workspace_action(&tipo, arg)
                     .or_else(|| parse_pending_device_action(&tipo, arg))
                     .or_else(|| {
@@ -2762,6 +2999,7 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         ));
     }
 
+    /// Controlla se un modello Gemini TTS è già stato escluso per `404` o quota `limit: 0`.
     fn tts_model_unavailable(&self, model: &str) -> bool {
         let guard = match self.unavailable_tts_models.lock() {
             Ok(g) => g,
@@ -2770,6 +3008,7 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         guard.contains(model)
     }
 
+    /// Marca un modello Gemini TTS come permanentemente non disponibile per la sessione corrente.
     fn mark_tts_model_unavailable(&self, model: &str) {
         let mut guard = match self.unavailable_tts_models.lock() {
             Ok(g) => g,
@@ -2778,6 +3017,10 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         guard.insert(model.to_string());
     }
 
+    /// Restituisce il messaggio di cooldown `429` se ancora attivo per la stessa coppia `(modello, api_key)`.
+    ///
+    /// Il confronto con `api_key` garantisce che sostituendo la chiave nelle impostazioni il
+    /// cooldown residuo della vecchia chiave venga immediatamente ignorato.
     fn get_tts_cooldown_msg(&self, model: &str, api_key: &str) -> Option<String> {
         let guard = match self.tts_cooldowns.lock() {
             Ok(g) => g,
@@ -2791,6 +3034,7 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         }
     }
 
+    /// Registra un cooldown temporaneo per un modello TTS (limitato tra `15 s` e `3600 s`).
     fn mark_tts_cooldown(&self, model: &str, api_key: &str, secs: u64, msg: String) {
         let mut guard = match self.tts_cooldowns.lock() {
             Ok(g) => g,
@@ -2803,6 +3047,7 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         );
     }
 
+    /// Recupera dalla cache in memoria un audio WAV già sintetizzato per la coppia `(voice_id, text)`.
     fn get_cached_tts(&self, voice_id: &str, text: &str) -> Option<Vec<u8>> {
         let guard = match self.tts_cache.lock() {
             Ok(g) => g,
@@ -2813,6 +3058,8 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
             .cloned()
     }
 
+    /// Memorizza in cache un audio WAV valido per testi brevi (`<= 260` caratteri) limitando la RAM
+    /// a `MAX_TTS_CACHE_ITEMS` elementi con evizione del primo elemento inserito.
     fn store_cached_tts(&self, voice_id: &str, text: &str, wav: &[u8]) {
         if text.chars().count() > 260 || wav.len() < 44 {
             return;
@@ -2829,7 +3076,10 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         guard.insert((voice_id.to_string(), text.to_string()), wav.to_vec());
     }
 
-    /** Interroga `/v1beta/models` se gli endpoint TTS primari restituiscono 404 per individuare il modello attivo. */
+    /// Interroga `/v1beta/models` quando tutti i modelli TTS primari falliscono per `404` o `limit: 0`.
+    ///
+    /// Cerca modelli `generateContent` il cui ID contiene `tts` (escludendo varianti `pro` a quota
+    /// più restrittiva) non ancora marcati non disponibili, scegliendo l'ultimo in ordine alfabetico.
     async fn discover_gemini_tts_fallback_model(&self, api_key: &str) -> Option<String> {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models?key={}&pageSize=200",
@@ -2871,7 +3121,17 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
         candidates.into_iter().next_back()
     }
 
-    /** Sintetizza un audio WAV mediante Google Gemini TTS (`gemini-3.8-flash-lite-tts` e fallback). */
+    /// Sintetizza audio WAV RIFF mediante Google Gemini TTS con fallback, cooldown e cache.
+    ///
+    /// # Flusso resiliente
+    /// 1. Valida API key Gemini, normalizza `voice_id` e controlla subito `tts_cache`.
+    /// 2. Prova i modelli in `GEMINI_TTS_MODELS` saltando quelli non disponibili o in cooldown `429`.
+    /// 3. Usa `tts_client` (HTTP/1.1, `Accept-Encoding: identity`) con un solo fallback rapido su
+    ///    `self.client` (HTTP/2) in caso di errore socket.
+    /// 4. Su `404` o `429 limit: 0`, marca il modello non disponibile e tenta al massimo una volta
+    ///    `discover_gemini_tts_fallback_model`. Su `429` temporaneo imposta il cooldown rispettando
+    ///    `retryDelay` (o `45 s` default). Su `401/403` o altri errori permanenti interrompe subito.
+    /// 5. Decodifica il payload base64, legge il sample rate dal MIME type e incapsula in container WAV.
     pub async fn genera_audio(
         &self,
         store: &MemoriaStore,
@@ -2976,6 +3236,8 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
                 }
             };
 
+            // Riceve l'intero payload audio con timeout esplicito e `Accept-Encoding: identity`
+            // per evitare risposte troncate dietro VPN o proxy locali.
             let status = resp.status().as_u16();
             let raw_bytes_resp = match tokio::time::timeout(Duration::from_secs(16), resp.bytes()).await {
                 Ok(Ok(b)) => b,
@@ -2997,6 +3259,7 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
                 let is_quota_zero = status == 429 && err_text.contains("limit: 0");
                 if status == 404 || is_quota_zero {
                     self.mark_tts_model_unavailable(&model_name);
+                    // Un solo giro di discovery automatica quando la lista statica si è esaurita
                     if !tried_discovery && idx >= candidate_models.len() {
                         tried_discovery = true;
                         if let Some(found) = self.discover_gemini_tts_fallback_model(api_key).await {
@@ -3050,6 +3313,7 @@ mod tests {
     use super::*;
     use crate::types::FattoMemoria;
 
+    /// Verifica che `safe_visible_len` nasconda i tag incompleti e tagli solo su confini UTF-8 validi.
     #[test]
     fn test_safe_visible_len_tag_e_utf8() {
         assert_eq!(safe_visible_len("[RICERCA:meteo roma]", true), 0);
@@ -3064,6 +3328,7 @@ mod tests {
         assert_eq!(safe_visible_len(full, true), full.len());
     }
 
+    /// Verifica che `wrap_pcm_to_wav_if_needed` non alteri WAV già validi e costruisca l'header RIFF da 44 byte per PCM grezzo.
     #[test]
     fn test_wrap_pcm_to_wav_if_needed() {
         let already_wav = b"RIFF\x24\x00\x00\x00WAVEfmt ".to_vec();
@@ -3078,6 +3343,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 16);
     }
 
+    /// Verifica la decodifica delle entità HTML e l'estrazione dell'URL pulito dai redirect DuckDuckGo `uddg=`.
     #[test]
     fn test_html_entities_e_ddg_url() {
         let decoded = decode_html_entities("<b>ATLAS &amp; Co</b> &#39;Test&#39; &quot;OK&quot;");
@@ -3087,6 +3353,7 @@ mod tests {
         assert_eq!(clean_ddg_url(ddg), "https://example.com/test");
     }
 
+    /// Verifica che il prompt di sistema includa nome utente, memoria, meteo, hardware e blocco abitudini proattive.
     #[test]
     fn test_system_instruction_con_memoria_e_meteo() {
         let mut mem = MemoriaAtlas::default();
@@ -3165,6 +3432,7 @@ mod tests {
         assert!(prompt.contains("ABITUDINI E CONTESTO PROATTIVO UTENTE"));
     }
 
+    /// Verifica che il prompt di sistema adatti lo stile mobile e riporti app installate e account cloud connesso.
     #[test]
     fn test_system_instruction_con_dispositivo_e_app() {
         let mem = MemoriaAtlas::default();
@@ -3214,6 +3482,7 @@ mod tests {
         assert!(prompt.contains("utente@gmail.com"));
     }
 
+    /// Verifica la classificazione tra azioni agentiche di sola lettura e azioni mutanti/sensibili.
     #[test]
     fn test_agentic_read_action_classification() {
         assert!(is_agentic_read_action("RAG_CERCA"));
@@ -3223,6 +3492,7 @@ mod tests {
         assert!(!is_agentic_read_action("SISTEMA_BLOCCA"));
     }
 
+    /// Verifica il parsing della frequenza PCM, l'estrazione audio base64 e la formattazione compatta degli errori `429`.
     #[test]
     fn test_parse_pcm_sample_rate_e_estrazione_audio_gemini() {
         assert_eq!(parse_pcm_sample_rate(Some("audio/L16;codec=pcm;rate=24000")), 24000);
@@ -3255,6 +3525,7 @@ mod tests {
         assert_eq!(format_retry_delay_human(28), "28s");
     }
 
+    /// Verifica la normalizzazione della radice Ollama, gli status HTTP di fallback e il parsing NDJSON di `/api/chat`.
     #[test]
     fn test_ollama_native_root_e_ndjson_delta() {
         assert_eq!(
@@ -3288,6 +3559,7 @@ mod tests {
         );
     }
 
+    /// Verifica che il prompt compatto locale sia meno della metà di quello cloud pur preservando RAG, meteo e tag.
     #[test]
     fn test_compact_local_system_instruction_piu_snello() {
         let mut mem = MemoriaAtlas::default();

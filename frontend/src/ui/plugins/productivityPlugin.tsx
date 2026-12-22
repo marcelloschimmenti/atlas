@@ -1,10 +1,37 @@
 /**
- * ATLAS HUD Frontend - Plugin Studio Produttività (Fase 11)
+ * ATLAS HUD Plugin — Studio Produttività (Fase 11)
  *
- * Fornisce un pannello modulare con 3 strumenti integrati a zero costi esterni:
- * 1) Visione Fotocamera & Schermo (Webcam live, foto/upload, cattura schermo, OCR, debug errori, tabelle);
- * 2) Clipboard Intelligente (lettura sicura appunti OS e trasformazioni rapide AI / salvataggio);
- * 3) Snippet & Template Riutilizzabili (CRUD SQLite, segnaposto istantanei e rifinitura AI).
+ * Ruolo del file:
+ *   Registra nello slot `modal` del `PluginRegistry` il pannello modulare
+ *   "Studio", che riunisce tre strumenti locali/integrati a zero costi esterni:
+ *   1) Visione Fotocamera & Schermo: acquisizione webcam live (via WebRTC
+ *      `getUserMedia` + snapshot canvas ridimensionato), upload immagine con
+ *      limite dimensionale di 6 MB, cattura dello schermo corrente via backend,
+ *      modalità OCR / Debug Errori / Tabelle, lettura TTS e salvataggio opzionale
+ *      negli appunti.
+ *   2) Clipboard Intelligente: lettura sicura della clipboard OS tramite
+ *      trasporto nativo con fallback sulla Web Clipboard API, seguita da
+ *      trasformazioni AI rapide (riassunto, traduzioni, correzione, estrazione
+ *      task, spiegazione codice) o prompt personalizzato.
+ *   3) Snippet & Template Riutilizzabili: CRUD completo persistito in SQLite,
+ *      ricerca per titolo/categoria/keyword trigger (`/slug`), sostituzione
+ *      immediata segnaposto (`{{oggetto}}`, `{{note}}`, `{{data}}`, `{{ora}}`)
+ *      e rifinitura AI facoltativa.
+ *
+ * Architettura e flusso dati:
+ *   - Comunica con il backend tramite `getTransport()` (`analyzeImage`,
+ *     `analyzeScreenContext`, `readClipboard`, `processClipboard`,
+ *     `listSnippets`, `upsertSnippet`, `deleteSnippet`, `generateSnippet`).
+ *   - Notifica eventuali nuovi appunti creati dalla Vision o dalla Clipboard
+ *     emettendo l'evento DOM `atlas:memory-updated` affinché altri pannelli si
+ *     riallineino automaticamente.
+ *   - Si integra con chat e TTS tramite `useAtlasPluginData()`.
+ *
+ * Vincoli di sicurezza e fallback:
+ *   - Le tracce della webcam vengono sempre rilasciate alla chiusura della
+ *     modale e allo smontaggio del componente per non lasciare accesa la camera.
+ *   - La copia negli appunti gestisce sia contesti sicuri HTTPS/Tauri sia il
+ *     ripiego classico via `<textarea>` nascosta.
  */
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
@@ -20,11 +47,13 @@ import { DraggableModal } from "../components/DraggableModal";
 import { IconCamera, IconCheck, IconClipboard, IconCopy, IconRefresh, IconSpeaker, IconSparkles } from "../icons";
 
 // ============================================================================
-// 1. Tipi Interni & Costanti UI
+// 1. Tipi Interni, Costanti UI & Helper Puri
 // ============================================================================
 
+/** Identificatori delle tre schede interne dello Studio Produttività. */
 type StudioTab = "vision" | "clipboard" | "snippets";
 
+/** Modalità di analisi visiva selezionabili per webcam, file caricati e cattura schermo. */
 const VISION_MODES: Array<{ id: VisionAnalysisMode; label: string; hint: string }> = [
   { id: "general", label: "Generale", hint: "Descrive oggetti, documenti o scene" },
   { id: "ocr", label: "Estrai Testo (OCR)", hint: "Trascrive tutto il testo leggibile" },
@@ -32,6 +61,7 @@ const VISION_MODES: Array<{ id: VisionAnalysisMode; label: string; hint: string 
   { id: "table_extract", label: "Tabelle & Dati", hint: "Converte tabelle in Markdown ordinato" },
 ];
 
+/** Trasformazioni rapide disponibili per il contenuto letto dalla clipboard. */
 const CLIPBOARD_ACTIONS: Array<{ id: ClipboardActionKind; label: string }> = [
   { id: "summarize", label: "Riassumi" },
   { id: "translate_it", label: "Traduci IT" },
@@ -42,6 +72,15 @@ const CLIPBOARD_ACTIONS: Array<{ id: ClipboardActionKind; label: string }> = [
   { id: "save_note", label: "Salva Appunto" },
 ];
 
+/**
+ * Copia in sicurezza del testo negli appunti di sistema.
+ * Prova prima la moderna Async Clipboard API (disponibile solo in contesti sicuri)
+ * e, se assente o rifiutata, ripiega su una `<textarea>` temporanea fuori vista
+ * con `document.execCommand("copy")`.
+ *
+ * @param text Stringa da copiare.
+ * @returns `true` se almeno una strategia ha avuto successo, `false` altrimenti.
+ */
 async function copyToClipboardSafe(text: string): Promise<boolean> {
   if (!text) return false;
   try {
@@ -53,6 +92,7 @@ async function copyToClipboardSafe(text: string): Promise<boolean> {
     // Fallback textarea sotto
   }
   try {
+    // Strategia legacy per WebView o origin non HTTPS dove navigator.clipboard è bloccato.
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
@@ -67,6 +107,10 @@ async function copyToClipboardSafe(text: string): Promise<boolean> {
   }
 }
 
+/**
+ * Emette un evento globale sulla `window` per avvisare i pannelli collegati
+ * (es. Appunti/Memoria) che una nuova voce è stata salvata dal flusso Studio.
+ */
 function notifyMemoryUpdated(): void {
   window.dispatchEvent(new CustomEvent("atlas:memory-updated"));
 }
@@ -75,8 +119,23 @@ function notifyMemoryUpdated(): void {
 // 2. Componente Modale Studio (Visione / Clipboard / Snippet)
 // ============================================================================
 
+/**
+ * Componente modale multi-scheda per Visione, Clipboard Intelligente e Snippet.
+ *
+ * @param props Proprietà standard fornite dal `PluginRegistry`.
+ * @param props.isOpen Controlla la visibilità del pannello.
+ * @param props.onClose Callback per chiudere la modale (ferma indirettamente la webcam).
+ * @returns Elemento React contenente la `DraggableModal` di Studio.
+ *
+ * Effetti collaterali:
+ *   - Accesso hardware alla webcam (`MediaStream`) con cleanup garantito.
+ *   - Chiamate IPC/HTTP verso il trasporto ATLAS per analisi AI e CRUD SQLite.
+ *   - Emissione evento `atlas:memory-updated` quando un risultato viene salvato come appunto.
+ */
 function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  // Azioni globali per inviare risultati alla chat principale o leggerli con TTS.
   const { askAtlasPrompt, speakText } = useAtlasPluginData();
+  // Scheda attualmente selezionata nel tablist.
   const [activeTab, setActiveTab] = useState<StudioTab>("vision");
 
   // --- Stato Visione Fotocamera & Schermo ---
@@ -88,6 +147,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [visionResult, setVisionResult] = useState("");
   const [visionStatus, setVisionStatus] = useState("");
   const [webcamActive, setWebcamActive] = useState(false);
+  // Riferimenti al tag <video>, allo stream attivo (per release tracce) e all'input file nascosto.
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -116,8 +176,13 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [editCategory, setEditCategory] = useState("Personale");
   const [editTrigger, setEditTrigger] = useState("");
   const [editBody, setEditBody] = useState("");
+  // Tag dell'ultimo blocco copiato ("vision" | "clip" | "snip") per il feedback visivo temporaneo.
   const [copiedFlag, setCopiedFlag] = useState<string | null>(null);
 
+  /**
+   * Interrompe tutte le tracce hardware della webcam e scollega lo stream
+   * dall'elemento `<video>`, liberando risorse e spegnendo il LED della camera.
+   */
   const stopWebcam = useCallback(() => {
     if (mediaStreamRef.current) {
       for (const track of mediaStreamRef.current.getTracks()) {
@@ -131,6 +196,10 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setWebcamActive(false);
   }, []);
 
+  /**
+   * Ricarica dal database SQLite l'elenco aggiornato degli snippet e preserva
+   * la selezione corrente se ancora esistente (altrimenti seleziona il primo).
+   */
   const loadSnippetsList = useCallback(async () => {
     try {
       const list = await getTransport().listSnippets();
@@ -143,6 +212,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  // Carica gli snippet all'apertura e spegne forzatamente la webcam alla chiusura.
   useEffect(() => {
     if (isOpen) {
       void loadSnippetsList();
@@ -151,14 +221,23 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, [isOpen, loadSnippetsList, stopWebcam]);
 
+  // Cleanup di sicurezza allo smontaggio definitivo del componente.
   useEffect(() => () => stopWebcam(), [stopWebcam]);
 
+  // Collega lo stream video appena il tag <video> viene montato nel DOM dopo `setWebcamActive(true)`.
   useEffect(() => {
     if (!webcamActive || !videoRef.current || !mediaStreamRef.current) return;
     videoRef.current.srcObject = mediaStreamRef.current;
     void videoRef.current.play().catch(() => {});
   }, [webcamActive]);
 
+  /**
+   * Copia il testo indicato e attiva per 1,4 secondi il badge di conferma sul
+   * pulsante associato al tag (`vision`, `clip` o `snip`).
+   *
+   * @param tag Identificativo della sezione di origine.
+   * @param text Contenuto testuale da copiare.
+   */
   const markCopied = (tag: string, text: string) => {
     void copyToClipboardSafe(text).then((ok) => {
       if (!ok) return;
@@ -168,6 +247,11 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   };
 
   // --- Azioni Visione ---
+  /**
+   * Richiede l'accesso alla fotocamera (preferendo la camera posteriore su mobile
+   * con `facingMode: "environment"`) e avvia l'anteprima live.
+   * Se il runtime non espone `getUserMedia`, suggerisce le vie alternative.
+   */
   const startWebcam = async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
       setVisionStatus("Webcam non supportata qui: usa 'Carica Foto / File' o 'Analizza Schermo'.");
@@ -187,8 +271,14 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Estrae un fotogramma dal flusso `<video>`, lo ridimensiona proporzionalmente
+   * entro una larghezza massima di 1280 px per contenere peso e latenza, lo codifica
+   * in JPEG (qualità 0.88) e lo invia all'endpoint `analyzeImage`.
+   */
   const captureAndAnalyzeWebcam = async () => {
     const video = videoRef.current;
+    // Verifica che il frame abbia dimensioni reali prima di disegnare sul canvas.
     if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) {
       setVisionStatus("Attendi l'avvio del flusso video prima di scattare.");
       return;
@@ -224,8 +314,16 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Gestisce il caricamento di un'immagine da file picker o camera mobile.
+   * Azzera subito `e.target.value` per consentire di riselezionare lo stesso file,
+   * impone un limite di 6 MB e legge il file in formato Data URL via `FileReader`.
+   *
+   * @param e Evento change dell'elemento `<input type="file">`.
+   */
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset immediato per riattivare l'evento change anche sullo stesso percorso file.
     e.target.value = "";
     if (!file) return;
     if (file.size > 6 * 1024 * 1024) {
@@ -259,6 +357,10 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     reader.readAsDataURL(file);
   };
 
+  /**
+   * Richiede al backend la cattura e l'analisi AI dello schermo corrente,
+   * aggiornando anche l'anteprima se restituita come `screenshot_preview`.
+   */
   const handleAnalyzeScreen = async () => {
     setVisionBusy(true);
     setVisionStatus("Cattura e analisi dello schermo corrente...");
@@ -280,6 +382,11 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   };
 
   // --- Azioni Clipboard ---
+  /**
+   * Legge il contenuto testuale degli appunti di sistema con strategia a doppio livello:
+   * 1) comando nativo `getTransport().readClipboard()` (prioritario su Desktop/Tauri);
+   * 2) ripiego browser `navigator.clipboard.readText()` se in contesto sicuro.
+   */
   const handleReadClipboard = async () => {
     setClipStatus("Lettura appunti in corso...");
     try {
@@ -303,6 +410,12 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Invia il testo presente nella textarea clipboard al backend per applicare
+   * la trasformazione richiesta (o un prompt personalizzato se `action === "custom"`).
+   *
+   * @param action Tipo di azione selezionata tra le scorciatoie o `"custom"`.
+   */
   const handleProcessClipboard = async (action: ClipboardActionKind) => {
     if (!clipInput.trim()) {
       setClipStatus("Leggi la clipboard o incolla del testo nel riquadro.");
@@ -328,6 +441,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   };
 
   // --- Azioni Snippet ---
+  // Filtra localmente per titolo, categoria o keyword trigger (rimuovendo eventuale `/` iniziale).
   const filteredSnippets = snippets.filter((s) => {
     const q = snipFilter.trim().toLowerCase().replace(/^\//, "");
     if (!q) return true;
@@ -338,6 +452,12 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     );
   });
 
+  /**
+   * Compila il template selezionato sostituendo i segnaposto con oggetto/note e,
+   * se `snipUseAi` è attivo, richiedendo una rifinitura AI al backend.
+   *
+   * @param overrideId ID esplicito facoltativo per generare uno snippet diverso da quello attivo.
+   */
   const handleGenerateSnippet = async (overrideId?: string) => {
     const targetId = overrideId || selectedSnipId;
     if (!targetId) {
@@ -362,6 +482,12 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Apre l'editor snippet popolandolo con i dati del template esistente oppure
+   * con una bozza predefinita contenente i principali segnaposto.
+   *
+   * @param tpl Template da modificare, o `null` per crearne uno nuovo.
+   */
   const openEditorFor = (tpl: SnippetTemplate | null) => {
     if (tpl) {
       setEditId(tpl.id);
@@ -379,6 +505,10 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setEditorOpen(true);
   };
 
+  /**
+   * Salva (creazione o aggiornamento) lo snippet corrente in SQLite e sostituisce
+   * la lista locale con lo stato aggiornato restituito dal backend.
+   */
   const handleSaveSnippet = async () => {
     setSnipBusy(true);
     try {
@@ -399,6 +529,11 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Rimuove definitivamente uno snippet da SQLite e aggiorna la lista locale.
+   *
+   * @param id Identificativo univoco dello snippet da eliminare.
+   */
   const handleDeleteSnippet = async (id: string) => {
     setSnipBusy(true);
     try {
@@ -460,6 +595,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
       <div className="studio-modal-body">
 
+      {/* Scheda 1: Visione Fotocamera live, upload immagine e cattura schermo */}
       {activeTab === "vision" && (
         <div className="studio-pane">
           <div className="studio-modes-row">
@@ -614,6 +750,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* Scheda 2: Clipboard intelligente con lettura OS e trasformazioni AI */}
       {activeTab === "clipboard" && (
         <div className="studio-pane">
           <div className="studio-vision-actions">
@@ -718,6 +855,7 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* Scheda 3: Libreria Snippet & Template CRUD con segnaposto e rifinitura AI */}
       {activeTab === "snippets" && (
         <div className="studio-pane">
           <div className="studio-inline-row">
@@ -911,6 +1049,12 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 // 3. Definizione Plugin Esportata
 // ============================================================================
 
+/**
+ * Definizione del plugin "Studio" registrata nel `PluginRegistry`.
+ * - `slot: "modal"`: pannello draggabile multifunzione.
+ * - `order: 27`: ordinato subito dopo Attività (25) e Routine & Focus (26).
+ * - `showInWidgetsMenu: true`: esposto nel menu widget dell'HUD.
+ */
 export const productivityPlugin: AtlasPluginDefinition = {
   id: "studio",
   title: "Studio",

@@ -1,9 +1,36 @@
 /**
- * ATLAS HUD Modal - Memoria SQLite, Ricerca FTS5 & Backup Cifrato `.atlasbak`
+ * ATLAS HUD Modal — Memoria SQLite, Ricerca FTS5, Cloud Sync E2EE & Backup `.atlasbak`
  *
- * Consente di verificare lo stato del database locale e del Vault cifrato,
- * cercare istantaneamente in annotazioni e chat salvate, esportare un
- * backup cifrato `.atlasbak` e ripristinare i dati su un altro dispositivo.
+ * Ruolo del file:
+ *   Centralizza la gestione della persistenza locale e della continuità
+ *   cross-device di ATLAS in cinque aree integrate:
+ *     1. Stato del database SQLite (`atlas.db`), versione schema e backend del
+ *        Vault cifrato (`vault.enc`);
+ *     2. Accesso SSO OAuth (PKCE browser o Device Code per TV) e sync E2EE con
+ *        Google Drive e Microsoft OneDrive, passphrase salvata nel Vault locale,
+ *        scheduler automatico (intervallo, ora backup giornaliero, pausa batteria
+ *        scarica, esecuzione background) e configurazione OAuth BYO avanzata;
+ *     3. Ricerca full-text istantanea (FTS5) tra appunti e chat salvate;
+ *     4. Esportazione di backup locali `.atlasbak` (opzionalmente cifrati con
+ *        passphrase >= 8 caratteri e inclusione facoltativa delle chiavi API);
+ *     5. Ripristino `.atlasbak` in modalità unione (`merge`) o sostituzione (`replace`).
+ *
+ * Architettura e flusso dati:
+ *   - All'apertura carica in parallelo `getStorageStatus()`, `getCloudSyncStatus()`
+ *     e `getContinuityState()`.
+ *   - Quando un flusso OAuth è in corso (`auth_in_progress === true`) attiva un
+ *     polling ogni 1500 ms integrato dai listener `focus` e `visibilitychange`
+ *     per rilevare tempestivamente il ritorno dal browser esterno.
+ *   - Dopo ripristini o sync di pull/bidirezionali invoca `onRestored(keysImported)`
+ *     per aggiornare lo stato globale dell'HUD (modelli, chiavi, chat).
+ *
+ * Vincoli di sicurezza:
+ *   - Passphrase E2EE e Client ID/Secret OAuth vengono custoditi solo nel Vault
+ *     cifrato locale del backend (AES-256-GCM), mai esposti in `localStorage`.
+ *   - Le chiavi API possono essere incluse nei backup o nel sync cloud solo se
+ *     protette da una passphrase di almeno 8 caratteri (presente o nel Vault).
+ *   - Il download locale `.atlasbak` usa `Blob` + `URL.createObjectURL` con
+ *     revoca ritardata per evitare leak di memoria nel renderer.
  */
 
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
@@ -19,9 +46,21 @@ import { DraggableModal } from "../components/DraggableModal";
 import { IconDatabase, IconGoogle, IconMicrosoft } from "../icons";
 
 // ============================================================================
-// 1. Tipi Props & Helper Download
+// 1. Tipi Props & Helper Pure (Download / Errori)
 // ============================================================================
 
+/**
+ * Proprietà accettate dal componente `StorageModal`.
+ *
+ * @property isOpen - Controlla visibilità della modale e refresh dello stato.
+ * @property onClose - Callback invocata per chiudere la modale.
+ * @property onOpenSavedChat - Apre direttamente una conversazione individuata
+ *   tramite ricerca FTS5.
+ * @property onRestored - Callback asincrona invocata dopo importazione locale o
+ *   sync cloud in ingresso; riceve il numero di chiavi API importate.
+ * @property onContinuityChanged - Callback opzionale notificata quando cambiano
+ *   passphrase salvata o parametri dello scheduler di continuità cross-device.
+ */
 export interface StorageModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -30,6 +69,17 @@ export interface StorageModalProps {
   onContinuityChanged?: () => void;
 }
 
+/**
+ * Avvia il download lato client di un file testuale/JSON generando un `Blob`
+ * temporaneo e simulando il clic su un ancora nascosta.
+ *
+ * Effetti collaterali:
+ *   Manipola temporaneamente `document.body` e crea/revoca un Object URL dopo
+ *   1000 ms per garantire che il browser/WebView completi l'avvio del salvataggio.
+ *
+ * @param filename - Nome file suggerito per il salvataggio (es. `atlas_backup.atlasbak`).
+ * @param content - Contenuto serializzato (JSON in chiaro o envelope cifrato).
+ */
 function triggerFileDownload(filename: string, content: string): void {
   const blob = new Blob([content], { type: "application/json;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -39,9 +89,18 @@ function triggerFileDownload(filename: string, content: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
+  // Revoca differita per non invalidare l'URL prima che il download parta
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/**
+ * Estrae un messaggio d'errore leggibile da eccezioni eterogenee (stringhe,
+ * istanze `Error` o oggetti IPC con proprietà `message`), evitando testi vuoti.
+ *
+ * @param err - Errore catturato nel blocco `catch`.
+ * @param fallback - Messaggio di ripiego mostrato se `err` non contiene testo utile.
+ * @returns Stringa pulita pronta per essere visualizzata nel banner di stato.
+ */
 function extractErrorMessage(err: unknown, fallback: string): string {
   if (typeof err === "string" && err.trim()) return err.trim();
   if (err instanceof Error && err.message.trim()) return err.message.trim();
@@ -56,7 +115,16 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 // 2. Componente StorageModal
 // ============================================================================
 
-/** Renderizza la modale dedicata a SQLite, ricerca FTS5 e backup `.atlasbak`. */
+/**
+ * Renderizza la modale dedicata a stato SQLite/Vault, Cloud Sync E2EE
+ * (Google Drive e Microsoft OneDrive), ricerca FTS5 e backup `.atlasbak`.
+ *
+ * Effetti collaterali:
+ *   - Interroga stato storage, cloud e scheduler ad ogni apertura.
+ *   - Esegue polling temporizzato durante i flussi OAuth attivi.
+ *   - Consente operazioni persistenti sul Vault (passphrase, credenziali OAuth BYO),
+ *     sul cloud remoto (push/pull/sync) e sul database locale (import/export).
+ */
 export function StorageModal({
   isOpen,
   onClose,
@@ -64,28 +132,29 @@ export function StorageModal({
   onRestored,
   onContinuityChanged,
 }: StorageModalProps) {
+  // Stato sintetico di database SQLite e backend Vault
   const [status, setStatus] = useState<StorageStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
 
-  // Ricerca FTS5
+  // Stato sezione Ricerca Full-Text FTS5 (`null` = nessuna ricerca eseguita)
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchHits, setSearchHits] = useState<MemorySearchHit[] | null>(null);
 
-  // Export .atlasbak
+  // Stato sezione Export locale `.atlasbak`
   const [exportPass, setExportPass] = useState("");
   const [showExportPass, setShowExportPass] = useState(false);
   const [includeKeys, setIncludeKeys] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  // Import .atlasbak
+  // Stato sezione Import/Ripristino `.atlasbak`
   const [importFileName, setImportFileName] = useState("");
   const [importContent, setImportContent] = useState("");
   const [importPass, setImportPass] = useState("");
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const [importing, setImporting] = useState(false);
 
-  // Cloud Sync (Google Strada A / BYO + Microsoft OneDrive)
+  // Stato sezione Cloud Sync E2EE (Google Strada A / BYO + Microsoft OneDrive)
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null);
   const [oauthClientId, setOauthClientId] = useState("");
   const [oauthClientSecret, setOauthClientSecret] = useState("");
@@ -98,6 +167,7 @@ export function StorageModal({
   const [savingCloudPass, setSavingCloudPass] = useState(false);
   const [continuity, setContinuity] = useState<ContinuityState | null>(null);
   const [savingAutoSync, setSavingAutoSync] = useState(false);
+  // Traccia quale provider e quale azione (sync/push/pull) sono attualmente attivi
   const [syncingAction, setSyncingAction] = useState<{
     provider: CloudProviderId;
     action: "sync" | "push" | "pull";
@@ -105,17 +175,23 @@ export function StorageModal({
   const [codeCopied, setCodeCopied] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  // Feedback operazione
+  // Feedback separati per area cloud e area backup/ripristino locale
   const [cloudFeedbackMsg, setCloudFeedbackMsg] = useState("");
   const [cloudFeedbackKind, setCloudFeedbackKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [feedbackMsg, setFeedbackMsg] = useState("");
   const [feedbackKind, setFeedbackKind] = useState<"none" | "info" | "ok" | "err">("none");
 
+  /**
+   * Aggiorna congiuntamente severità e testo del banner feedback cloud.
+   */
   const setCloudFeedback = useCallback((kind: "none" | "info" | "ok" | "err", msg: string) => {
     setCloudFeedbackKind(kind);
     setCloudFeedbackMsg(msg);
   }, []);
 
+  /**
+   * Recupera dal backend metriche di storage (motore DB, Vault, conteggi record).
+   */
   const loadStatus = useCallback(async () => {
     setLoadingStatus(true);
     try {
@@ -128,6 +204,11 @@ export function StorageModal({
     }
   }, []);
 
+  /**
+   * Carica in parallelo stato OAuth/Cloud Sync e configurazione di continuità
+   * automatica; se la passphrase è già custodita nel Vault, riallinea il toggle
+   * `cloudIncludeKeys` al valore memorizzato.
+   */
   const loadCloudStatus = useCallback(async () => {
     try {
       const [cst, cont] = await Promise.all([
@@ -145,6 +226,8 @@ export function StorageModal({
     }
   }, []);
 
+  // All'apertura azzera i feedback e i campi sensibili in chiaro, chiude la
+  // sezione avanzata BYO e avvia il refresh dello stato locale e cloud.
   useEffect(() => {
     if (!isOpen) return;
     setCloudFeedback("none", "");
@@ -159,6 +242,9 @@ export function StorageModal({
     loadCloudStatus();
   }, [isOpen, loadStatus, loadCloudStatus, setCloudFeedback]);
 
+  // Polling attivo solo durante un accesso OAuth in corso: interroga lo stato
+  // ogni 1500 ms e reagisce subito anche a `focus` / `visibilitychange` quando
+  // l'utente torna dal browser esterno dopo aver completato il consenso.
   useEffect(() => {
     if (!isOpen || !cloudStatus?.auth_in_progress) return;
     const prevAuthProv = cloudStatus.auth_provider === "microsoft" ? "microsoft" : "google";
@@ -201,10 +287,16 @@ export function StorageModal({
     };
   }, [isOpen, cloudStatus?.auth_in_progress, cloudStatus?.auth_provider, setCloudFeedback]);
 
+  // Vincolo crittografico UI: l'inclusione delle chiavi API nei backup o nel
+  // sync cloud è abilitata esclusivamente in presenza di una passphrase >= 8 char
+  // (digitata sul momento oppure già salvata nel Vault locale).
   const canIncludeKeys = exportPass.trim().length >= 8;
   const canCloudIncludeKeys =
     cloudPass.trim().length >= 8 || Boolean(cloudStatus?.has_saved_passphrase);
 
+  /**
+   * Esegue una ricerca full-text FTS5 su appunti e chat salvate (limite 20 hit).
+   */
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
@@ -223,6 +315,10 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Genera e scarica localmente un file `.atlasbak` (JSON in chiaro oppure
+   * cifrato se è impostata una passphrase di almeno 8 caratteri).
+   */
   const handleExport = async () => {
     if (exporting) return;
     const pass = exportPass.trim();
@@ -251,6 +347,10 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Legge in memoria il file `.atlasbak` / `.json` selezionato dall'utente
+   * preparandolo per il ripristino.
+   */
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) {
@@ -265,6 +365,10 @@ export function StorageModal({
     setFeedbackKind("none");
   };
 
+  /**
+   * Esegue l'importazione/ripristino del file `.atlasbak` in modalità unione
+   * (`merge`) o sostituzione (`replace`), aggiornando statistiche e stato padre.
+   */
   const handleImport = async () => {
     if (importing || !importContent.trim()) return;
     setImporting(true);
@@ -289,6 +393,10 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Salva nel Vault cifrato un Client ID (e per Google opzionalmente il Client
+   * Secret) personalizzato in modalità BYO per sbloccare scope extra (es. Gmail).
+   */
   const handleSaveCloudConfig = async (e: FormEvent, provider: CloudProviderId) => {
     e.preventDefault();
     if (savingCloudConfig) return;
@@ -321,6 +429,10 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Rimuove la configurazione OAuth BYO ripristinando il Client ID predefinito
+   * integrato nella build ufficiale di ATLAS.
+   */
   const handleResetBuiltinClient = async (provider: CloudProviderId) => {
     if (savingCloudConfig) return;
     const label = provider === "microsoft" ? "Microsoft" : "Google";
@@ -337,6 +449,12 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Avvia il login OAuth per Google o Microsoft in modalità PKCE (browser
+   * locale) oppure Device Flow (codice numerico ideale per TV/dispositivi senza
+   * browser comodo). Se nella build locale manca il Client ID predefinito,
+   * espande automaticamente il pannello di configurazione OAuth avanzata.
+   */
   const handleStartCloudAuth = async (provider: CloudProviderId, flow: "pkce" | "device") => {
     if (authStarting) return;
     const label = provider === "microsoft" ? "Microsoft" : "Google";
@@ -378,6 +496,9 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Annulla il flusso di autenticazione OAuth attualmente in attesa.
+   */
   const handleCancelCloudAuth = async () => {
     try {
       await getTransport().cancelCloudAuth();
@@ -388,6 +509,9 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Revoca localmente i token salvati scollegando l'account cloud dal dispositivo.
+   */
   const handleDisconnectCloud = async (provider: CloudProviderId) => {
     const label = provider === "microsoft" ? "Microsoft" : "Google";
     try {
@@ -399,6 +523,10 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Copia negli appunti il codice dispositivo del flusso Device OAuth mostrando
+   * una conferma temporanea di 2 secondi.
+   */
   const handleCopyDeviceCode = async () => {
     const code = cloudStatus?.user_code;
     if (!code) return;
@@ -411,6 +539,10 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Salva la passphrase E2EE (minimo 8 caratteri) nel solo Vault cifrato
+   * locale per abilitare auto-sync e continuità cross-device senza ridigitarla.
+   */
   const handleSaveCloudPassphrase = async () => {
     if (savingCloudPass) return;
     const pass = cloudPass.trim();
@@ -435,6 +567,10 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Rimuove la passphrase E2EE memorizzata nel Vault locale e disattiva
+   * l'inclusione automatica delle chiavi API nel sync cloud.
+   */
   const handleForgetCloudPassphrase = async () => {
     if (savingCloudPass) return;
     setSavingCloudPass(true);
@@ -454,6 +590,11 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Aggiorna lo scheduler di continuità automatica cross-device (abilitazione,
+   * provider preferito, intervallo in minuti, ora backup giornaliero, pausa con
+   * batteria scarica ed esecuzione in background / System Tray).
+   */
   const handleAutoSyncChange = async (
     enabled: boolean,
     providerOverride?: string,
@@ -488,6 +629,12 @@ export function StorageModal({
     }
   };
 
+  /**
+   * Esegue una sincronizzazione manuale (`sync` bidirezionale, `push` solo
+   * caricamento, `pull` solo scaricamento) verso Google Drive o OneDrive.
+   * Per operazioni diverse da `push` invoca anche `onRestored` per propagare
+   * all'HUD eventuali nuove chat/appunti/chiavi ricevuti dal cloud.
+   */
   const handleCloudSync = async (
     provider: CloudProviderId,
     action: "sync" | "push" | "pull",
@@ -799,6 +946,7 @@ export function StorageModal({
             </div>
           )}
 
+          {/* Box transitorio di stato mostrato solo durante l'autenticazione OAuth attiva */}
           {cloudStatus?.auth_in_progress && (
             <div className="cloud-auth-box">
               <div className="cloud-auth-row">
@@ -836,6 +984,7 @@ export function StorageModal({
             </div>
           )}
 
+          {/* Pannello Vault passphrase E2EE, scheduler auto-sync e storico recenti */}
           {anyCloudConnected && (
             <div className="cloud-connected-panel">
               {cloudStatus?.has_saved_passphrase && (
@@ -933,6 +1082,7 @@ export function StorageModal({
                     </select>
                   )}
                 </div>
+                {/* Opzioni dettagliate dello scheduler visibili solo con passphrase nel Vault */}
                 {cloudStatus?.has_saved_passphrase && (
                   <div className="sync-scheduler-grid">
                     <label className="proactive-select-field">
@@ -1045,6 +1195,7 @@ export function StorageModal({
             </div>
           )}
 
+          {/* Sezione collassabile per configurazione OAuth BYO (Google / Microsoft) */}
           <details
             className="cloud-guide cloud-advanced-details"
             open={advancedOpen}

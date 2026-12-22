@@ -1,8 +1,18 @@
 /**
  * ATLAS HUD Frontend - Costanti Estetiche, Chiavi API & Configurazione
  *
- * Centralizza cataloghi temi, palette colori, font,
- * e regole di validazione per le chiavi API dei provider supportati.
+ * Ruolo del modulo:
+ * Centralizza le costanti statiche condivise dall'HUD e dalle modali di impostazione:
+ * - identificativo del modello AI predefinito;
+ * - cataloghi di palette cromatiche, coppie di font e modalità tema chiaro/scuro/auto;
+ * - metadati ed espressioni regolari per la validazione sintattica locale delle chiavi API.
+ *
+ * Dipendenze: tipi puri `ApiKeyFieldId` e `KeyValidationState` da `./types`.
+ * Vincoli & sicurezza:
+ * - Nessuna chiave segreta reale viene mai memorizzata in questo file.
+ * - Le regex controllano esclusivamente il formato atteso dal provider per offrire
+ *   feedback immediato all'utente nella UI prima di salvare la chiave nel Vault cifrato
+ *   o in SQLite (`atlas.db`). Non sostituiscono la verifica autentica lato server.
  */
 
 import type { ApiKeyFieldId, KeyValidationState } from "./types";
@@ -11,12 +21,28 @@ import type { ApiKeyFieldId, KeyValidationState } from "./types";
 // 1. Configurazione AI Predefinita
 // ============================================================================
 
+/**
+ * Identificativo univoco (`provider::modello`) usato come fallback predefinito
+ * al primo avvio quando l'utente non ha ancora selezionato un modello esplicito.
+ */
 export const DEFAULT_AI_UID = "gemini::gemini-4-hydrogen";
 
 // ============================================================================
 // 2. Cataloghi Personalizzazione Aspetto HUD
 // ============================================================================
 
+/**
+ * Descrittore di una palette cromatica dell'HUD per entrambe le varianti scura e chiara.
+ * @property id - Chiave univoca persistita nelle preferenze utente.
+ * @property nome - Nome visualizzato nella griglia della modale Aspetto.
+ * @property desc - Breve descrizione stilistica della palette.
+ * @property bg - Colore di sfondo esadecimale in modalità scura.
+ * @property accent - Colore primario di accento in modalità scura.
+ * @property secondary - Colore secondario di contrasto in modalità scura.
+ * @property lightBg - Colore di sfondo esadecimale in modalità chiara.
+ * @property lightAccent - Colore primario di accento in modalità chiara.
+ * @property lightSecondary - Colore secondario di contrasto in modalità chiara.
+ */
 export interface ColoreHudOption {
   id: string;
   nome: string;
@@ -29,6 +55,14 @@ export interface ColoreHudOption {
   lightSecondary: string;
 }
 
+/**
+ * Descrittore di una combinazione tipografica selezionabile per l'HUD.
+ * @property id - Chiave univoca persistita nelle preferenze utente.
+ * @property nome - Nome della coppia di font mostrato nella UI.
+ * @property desc - Etichetta descrittiva con i nomi delle famiglie tipografiche.
+ * @property displayFont - Stack CSS `font-family` usato per titoli, loghi e badge HUD.
+ * @property bodyFont - Stack CSS `font-family` usato per testi lunghi, chat e moduli.
+ */
 export interface FontHudOption {
   id: string;
   nome: string;
@@ -37,6 +71,13 @@ export interface FontHudOption {
   bodyFont: string;
 }
 
+/**
+ * Opzione per la scelta della modalità luminosa dell'interfaccia.
+ * @property id - Identificativo canonico (`"chiaro"`, `"scuro"` o `"auto"`).
+ * @property nome - Etichetta breve mostrata nella card tema.
+ * @property desc - Descrizione sintetica del comportamento.
+ * @property icon - Emoji rappresentativa visualizzata sulla card.
+ */
 export interface ModoTemaOption {
   id: "chiaro" | "scuro" | "auto";
   nome: string;
@@ -44,6 +85,10 @@ export interface ModoTemaOption {
   icon: string;
 }
 
+/**
+ * Elenco ufficiale delle 5 palette cromatiche dell'HUD ATLAS.
+ * Ogni voce garantisce una variante scura e una variante chiara ad alto contrasto.
+ */
 export const COLORI_HUD: ColoreHudOption[] = [
   {
     id: "holo-cyan",
@@ -102,6 +147,10 @@ export const COLORI_HUD: ColoreHudOption[] = [
   },
 ];
 
+/**
+ * Elenco delle 5 coppie tipografiche configurabili dall'utente nella modale Aspetto.
+ * Include opzioni sci-fi/olografiche e un preset orientato alla massima leggibilità.
+ */
 export const FONT_HUD: FontHudOption[] = [
   {
     id: "holo-hud",
@@ -140,6 +189,9 @@ export const FONT_HUD: FontHudOption[] = [
   },
 ];
 
+/**
+ * Modalità di tema selezionabili dall'utente (`chiaro`, `scuro` oppure `auto` alba/tramonto).
+ */
 export const MODI_TEMA_HUD: ModoTemaOption[] = [
   { id: "chiaro", nome: "Chiaro", desc: "Interfaccia luminosa diurna", icon: "☀️" },
   { id: "scuro", nome: "Scuro", desc: "HUD notturno ad alto contrasto", icon: "🌙" },
@@ -150,6 +202,17 @@ export const MODI_TEMA_HUD: ModoTemaOption[] = [
 // 3. Validazione Chiavi API Provider
 // ============================================================================
 
+/**
+ * Metadati UI e regola di validazione regex associati a un campo chiave API.
+ * @property key - Identificativo del campo nel backend/Vault.
+ * @property label - Nome leggibile del provider AI.
+ * @property badgeText - Testo del badge di stato (`"Obbligatoria"` / `"Opzionale"`).
+ * @property required - Se `true`, segnala che il provider è necessario per il percorso cloud base.
+ * @property placeholder - Testo segnaposto mostrato nell'input vuoto.
+ * @property pattern - Regex sintattica del formato chiave previsto dal provider.
+ * @property defaultHint - Suggerimento informativo predefinito con portale gratuito/ufficiale.
+ * @property invalidHint - Messaggio di errore mostrato se il formato non corrisponde alla regex.
+ */
 export interface ApiKeyFieldMeta {
   key: ApiKeyFieldId;
   label: string;
@@ -161,6 +224,17 @@ export interface ApiKeyFieldMeta {
   invalidHint: string;
 }
 
+/**
+ * Catalogo dei validator client-side per le chiavi API dei provider cloud supportati.
+ *
+ * Nota sulle regex:
+ * - Gemini: supporta sia le classiche chiavi `AIza...` (31..60 char alfanumerici/`_`/`-`)
+ *   sia i nuovi token `AQ...` (almeno 20 char includendo il punto `.`).
+ * - Groq: prefisso obbligatorio `gsk_` seguito da almeno 20 char validi.
+ * - OpenAI: prefisso `sk-` con lookahead negativo `(?!ant-)` per evitare che una chiave
+ *   Anthropic (`sk-ant-...`) incollata per errore venga scambiata per una chiave OpenAI valida.
+ * - Anthropic: prefisso esplicito `sk-ant-` seguito da almeno 20 char validi.
+ */
 export const API_KEY_VALIDATORS: ApiKeyFieldMeta[] = [
   {
     key: "gemini_api_key",
@@ -168,6 +242,7 @@ export const API_KEY_VALIDATORS: ApiKeyFieldMeta[] = [
     badgeText: "Obbligatoria",
     required: true,
     placeholder: "Incolla chiave API Google Gemini (AIza... o AQ...)",
+    // Accetta sia chiavi standard Google AI Studio (`AIza`) sia formati recenti (`AQ`).
     pattern: /^(?:AIza[A-Za-z0-9_-]{31,60}|AQ[A-Za-z0-9_.-]{20,})$/,
     defaultHint: "Richiesta — gratuita su aistudio.google.com",
     invalidHint: "Formato non valido: attesa una chiave Google Gemini che inizia con AIza... o AQ...",
@@ -188,6 +263,7 @@ export const API_KEY_VALIDATORS: ApiKeyFieldMeta[] = [
     badgeText: "Opzionale",
     required: false,
     placeholder: "Incolla chiave API OpenAI (sk-...)",
+    // Il negative lookahead `(?!ant-)` impedisce collisioni di prefisso con le chiavi Anthropic.
     pattern: /^sk-(?!ant-)[A-Za-z0-9_-]{20,}$/,
     defaultHint: "Opzionale — platform.openai.com",
     invalidHint: "Formato non valido: attesa una chiave OpenAI che inizia con sk-...",
@@ -204,7 +280,16 @@ export const API_KEY_VALIDATORS: ApiKeyFieldMeta[] = [
   },
 ];
 
-/** Valida il valore di una chiave API rispetto al formato atteso del provider. */
+/**
+ * Valida sintatticamente il valore inserito dall'utente rispetto alla regex del provider.
+ *
+ * Esegue `trim()` prima del test per ignorare spazi accidentali dovuti al copia-incolla.
+ * Non effettua chiamate di rete e non garantisce che la chiave sia attiva o dotata di quota.
+ *
+ * @param meta - Metadati e regex del campo API da verificare.
+ * @param rawValue - Testo grezzo digitato o incollato dall'utente.
+ * @returns `"empty"` se il campo è vuoto/solo spazi, `"valid"` se rispetta il pattern, altrimenti `"invalid"`.
+ */
 export function validateApiKeyValue(meta: ApiKeyFieldMeta, rawValue: string): KeyValidationState {
   const val = rawValue.trim();
   if (!val) return "empty";

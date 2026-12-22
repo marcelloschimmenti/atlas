@@ -1,8 +1,54 @@
 //! ATLAS FFI - Esposizione C-ABI Sicura del Core Condiviso `atlas-core`
 //!
-//! Fornisce funzioni `extern "C"` prive di dipendenze WebView/Tauri per collegare
-//! direttamente Android Auto (JNI Kotlin) e Amazon Vega OS (TurboModule C++)
-//! a un unico runtime Rust senza limiti CORS.
+//! # Ruolo del modulo
+//! Questo crate funge da adattatore C-ABI (`extern "C"`) sopra `atlas-core`,
+//! esponendo un insieme piatto di funzioni sincrone che scambiano stringhe JSON
+//! UTF-8 e non richiedono alcuna dipendenza da WebView, Tauri o framework UI.
+//!
+//! # Architettura e flusso dati
+//! 1. Il runtime nativo chiamante (Android Auto tramite JNI Kotlin oppure
+//!    Amazon Vega OS tramite TurboModule C++17) invoca `atlas_ffi_init` passando
+//!    la directory dati persistente del dispositivo.
+//! 2. La libreria restituisce un puntatore opaco `*mut AtlasHandle` che racchiude
+//!    l'istanza di `AtlasCore` condivisa fra tutte le chiamate successive.
+//! 3. Ogni endpoint `atlas_ffi_*_json` converte gli argomenti C in `&str` / tipi
+//!    Rust tipizzati, esegue eventuali future asincrone sul `Runtime` Tokio
+//!    globale tramite `block_on` e serializza l'esito in una `CString` JSON
+//!    allocata sull'heap Rust.
+//! 4. Il chiamante legge la stringa UTF-8 restituita e DEVE liberarla con
+//!    `atlas_ffi_string_free`; a fine ciclo di vita rilascia l'handle con
+//!    `atlas_ffi_free`.
+//!
+//! # Componenti principali
+//! - `AtlasHandle`: handle opaco proprietario di `AtlasCore`.
+//! - `shared_runtime`: singleton `OnceLock<Option<Runtime>>` per il runtime Tokio.
+//! - Helper di marshalling C <-> Rust (`str_from_ptr`, `into_raw_c_string`,
+//!   `json_error_ptr`, `serialize_json_ptr`, `core_ref`, `parse_optional_json`).
+//! - Funzioni di ciclo di vita memoria (`atlas_ffi_init`, `atlas_ffi_free`,
+//!   `atlas_ffi_string_free`).
+//! - Endpoint JSON completi per chat, quick-ask, schede auto, impostazioni,
+//!   modelli AI, meteo, memoria, statistiche, notifiche, TTS WAV base64,
+//!   AI locale, ATLAS Mesh P2P e motore proattivo.
+//!
+//! # Dipendenze rilevanti
+//! - `atlas_core`: logica di dominio condivisa (SQLite, Vault AES-256-GCM, HTTP).
+//! - `tokio`: runtime asincrono multi-thread condiviso per eseguire I/O di rete.
+//! - `serde` / `serde_json`: serializzazione/deserializzazione payload JSON.
+//! - `base64`: codifica dei byte WAV generati dalla sintesi vocale TTS.
+//!
+//! # Vincoli di sicurezza, ownership e piattaforma
+//! - **Ownership memoria FFI**: ogni `*mut c_char` restituito dalle funzioni
+//!   `atlas_ffi_*_json` e' di proprieta' esclusiva di Rust finche' il chiamante
+//!   non lo riconsegna una sola volta a `atlas_ffi_string_free`. Non usare mai
+//!   `free()` del runtime C sul puntatore restituito (rischio mismatch allocatore).
+//! - **Puntatori nulli e NUL interni**: tutti gli ingressi vengono controllati
+//!   con `is_null()` prima di qualunque dereferenziazione; eventuali byte `\0`
+//!   interni alle risposte vengono rimossi prima di costruire la `CString` cosi'
+//!   da evitare errori di terminazione o panic oltre il confine FFI.
+//! - **Errori strutturati**: gli errori non attraversano mai il confine C come
+//!   eccezioni/panic, ma vengono sempre restituiti come JSON `{"ok":false,"error":"..."}`.
+//! - **CORS**: essendo chiamate native dirette in-process, aggirano completamente
+//!   i limiti CORS tipici delle WebView.
 
 use atlas_core::types::{
     AgentPlanStep, FonteWeb, MeshPeerInput, ProactivePreferences, StreamEvent, WeatherData,
@@ -22,12 +68,33 @@ use tokio::runtime::Runtime;
 // 1. Handle Opaco & Runtime Tokio Condiviso
 // ============================================================================
 
+/// Handle opaco esposto verso C/C++/Kotlin che mantiene in vita `AtlasCore`.
+///
+/// Il contenuto della struct non e' visibile dal lato C (`typedef struct AtlasHandle AtlasHandle;`):
+/// in questo modo il layout di memoria resta incapsulato in Rust e il chiamante
+/// manipola esclusivamente il puntatore restituito da `atlas_ffi_init`.
+///
+/// # Campi
+/// - `core`: istanza di `AtlasCore` legata alla directory dati del dispositivo
+///   (`atlas.db`, `vault.enc` e configurazioni locali).
 pub struct AtlasHandle {
     core: AtlasCore,
 }
 
+/// Restituisce il riferimento `'static` al `Runtime` Tokio condiviso dall'intero processo.
+///
+/// L'inizializzazione avviene una sola volta tramite `OnceLock`, evitando di
+/// ricreare thread pool Tokio a ogni chiamata FFI (che degraderebbe prestazioni
+/// e consumo di memoria su dispositivi mobili/embedded come Android Auto e Vega OS).
+///
+/// # Valore restituito
+/// - `Some(&'static Runtime)` se il runtime Tokio e' stato inizializzato correttamente.
+/// - `None` nel raro caso in cui il sistema operativo rifiuti la creazione del runtime
+///   (es. esaurimento thread/risorse); i chiamanti gestiscono il caso restituendo un
+///   errore JSON controllato senza panic.
 fn shared_runtime() -> Option<&'static Runtime> {
     static RT: OnceLock<Option<Runtime>> = OnceLock::new();
+    // La closure viene eseguita una sola volta alla prima invocazione FFI asincrona.
     RT.get_or_init(|| Runtime::new().ok()).as_ref()
 }
 
@@ -35,15 +102,43 @@ fn shared_runtime() -> Option<&'static Runtime> {
 // 2. Helper Conversione C <-> UTF-8 / JSON
 // ============================================================================
 
+/// Converte un puntatore C terminato da NUL in una `String` Rust di proprieta'.
+///
+/// # Parametri
+/// - `ptr`: puntatore `*const c_char` fornito dal chiamante (puo' essere nullo).
+///
+/// # Valore restituito
+/// - `None` se `ptr` e' nullo.
+/// - `Some(String)` con il testo decodificato in UTF-8 lossy (eventuali sequenze
+///   di byte non valide vengono sostituite con `U+FFFD` per evitare UB o panic).
+///
+/// # Sicurezza
+/// Il chiamante deve garantire che un puntatore non nullo punti a una stringa C
+/// valida, leggibile e terminata da `\0` per tutta la durata della chiamata.
 fn str_from_ptr(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
+    // Conversione borrow temporanea: il buffer originale rimane di proprieta' del chiamante.
     let cstr = unsafe { CStr::from_ptr(ptr) };
     Some(cstr.to_string_lossy().into_owned())
 }
 
+/// Trasferisce una `String` Rust in un buffer C allocato sull'heap Rust (`*mut c_char`).
+///
+/// # Parametri
+/// - `text`: stringa da restituire al chiamante C/C++/Kotlin.
+///
+/// # Valore restituito
+/// Puntatore valido, non nullo e terminato da `\0` che il chiamante deve
+/// liberare esattamente una volta con `atlas_ffi_string_free`.
+///
+/// # Casi limite e scelte difensive
+/// Eventuali caratteri `\0` interni impedirebbero a `CString::new` di riuscire:
+/// vengono eliminati preventivamente. Se la conversione dovesse comunque fallire,
+/// viene restituito un payload JSON di errore statico garantito valido.
 fn into_raw_c_string(text: String) -> *mut c_char {
+    // Rimuove eventuali byte NUL incorporati che troncherebbero la stringa lato C.
     let clean = text.replace('\0', "");
     match CString::new(clean) {
         Ok(cs) => cs.into_raw(),
@@ -53,6 +148,13 @@ fn into_raw_c_string(text: String) -> *mut c_char {
     }
 }
 
+/// Costruisce un payload JSON di errore standard `{"ok":false,"error":msg}` lato FFI.
+///
+/// # Parametri
+/// - `msg`: descrizione leggibile dell'errore destinata al client nativo o ai log.
+///
+/// # Valore restituito
+/// Stringa C allocata in Rust da liberare con `atlas_ffi_string_free`.
 fn json_error_ptr(msg: &str) -> *mut c_char {
     let body = json!({
         "ok": false,
@@ -61,6 +163,15 @@ fn json_error_ptr(msg: &str) -> *mut c_char {
     into_raw_c_string(body.to_string())
 }
 
+/// Serializza un valore `Serialize` in JSON e ne trasferisce la proprieta' al chiamante C.
+///
+/// # Parametri
+/// - `value`: riferimento al dato prodotto da `atlas-core`.
+///
+/// # Valore restituito
+/// Puntatore `*mut c_char` contenente il JSON serializzato oppure, in caso di
+/// fallimento di `serde_json::to_string`, un JSON di errore standardizzato.
+/// In entrambi i casi il puntatore va liberato tramite `atlas_ffi_string_free`.
 fn serialize_json_ptr<T: Serialize>(value: &T) -> *mut c_char {
     match serde_json::to_string(value) {
         Ok(s) => into_raw_c_string(s),
@@ -68,6 +179,20 @@ fn serialize_json_ptr<T: Serialize>(value: &T) -> *mut c_char {
     }
 }
 
+/// Valida un puntatore `AtlasHandle` e ne estrae un riferimento condiviso a `AtlasCore`.
+///
+/// # Parametri
+/// - `handle`: puntatore opaco ricevuto dalla funzione C-ABI.
+///
+/// # Valore restituito
+/// - `Ok(&'a AtlasCore)` se il puntatore non e' nullo.
+/// - `Err(*mut c_char)` contenente un JSON di errore gia' allocato se `handle` e' nullo,
+///   cosi' da poterlo restituire immediatamente al chiamante con early-return.
+///
+/// # Sicurezza
+/// La funzione e' `unsafe` perche' assume che un puntatore non nullo sia stato
+/// creato da `atlas_ffi_init`, sia ancora valido (non ancora liberato da
+/// `atlas_ffi_free`) e rispetti il lifetime `'a` della chiamata corrente.
 unsafe fn core_ref<'a>(handle: *const AtlasHandle) -> Result<&'a AtlasCore, *mut c_char> {
     if handle.is_null() {
         return Err(json_error_ptr("Handle AtlasHandle nullo"));
@@ -75,6 +200,14 @@ unsafe fn core_ref<'a>(handle: *const AtlasHandle) -> Result<&'a AtlasCore, *mut
     Ok(&(*handle).core)
 }
 
+/// Deserializza un argomento JSON opzionale proveniente da un puntatore C.
+///
+/// # Parametri
+/// - `ptr`: puntatore `*const c_char` potenzialmente nullo, vuoto o malformato.
+///
+/// # Valore restituito
+/// `Some(T)` se il puntatore contiene JSON valido compatibile con `T`;
+/// `None` se `ptr` e' nullo, contiene solo spazi oppure non e' deserializzabile.
 fn parse_optional_json<T: DeserializeOwned>(ptr: *const c_char) -> Option<T> {
     let raw = str_from_ptr(ptr)?;
     let trimmed = raw.trim();
@@ -88,9 +221,27 @@ fn parse_optional_json<T: DeserializeOwned>(ptr: *const c_char) -> Option<T> {
 // 3. Ciclo di Vita Handle & Gestione Memoria
 // ============================================================================
 
-/** Inizializza `AtlasCore` nella directory dati specificata (fallback su temp dir). */
+/// Inizializza `AtlasCore` nella directory dati specificata (fallback su temp dir).
+///
+/// # Parametri
+/// - `data_dir_utf8`: percorso assoluto UTF-8 della directory dati persistente
+///   (es. `context.filesDir` su Android). Se nullo o vuoto, ripiega su
+///   `<temp_dir>/atlas_data` per consentire test e inizializzazioni di emergenza.
+///
+/// # Valore restituito
+/// Puntatore opaco `*mut AtlasHandle` allocato su heap Rust (`Box::into_raw`).
+/// Il chiamante e' responsabile di deallocarlo esattamente una volta tramite
+/// `atlas_ffi_free` al termine della sessione.
+///
+/// # Effetti collaterali
+/// Prepara il contesto di persistenza locale (`atlas.db`, `vault.enc`, ecc.)
+/// gestito internamente da `AtlasCore::new`.
+///
+/// # Sicurezza
+/// `data_dir_utf8`, se non nullo, deve puntare a una stringa C valida terminata da `\0`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_init(data_dir_utf8: *const c_char) -> *mut AtlasHandle {
+    // Ripulisce eventuali spazi esterni; se assente o vuoto usa una directory temporanea dedicata.
     let dir = str_from_ptr(data_dir_utf8)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -102,7 +253,17 @@ pub unsafe extern "C" fn atlas_ffi_init(data_dir_utf8: *const c_char) -> *mut At
     }))
 }
 
-/** Libera l'handle allocato da `atlas_ffi_init`. */
+/// Libera l'handle `AtlasHandle` precedentemente allocato da `atlas_ffi_init`.
+///
+/// # Parametri
+/// - `handle`: puntatore opaco da distruggere. Se e' nullo l'operazione e' un no-op sicuro.
+///
+/// # Effetti collaterali
+/// Esegue il drop completo di `AtlasCore` e rilascia la memoria heap associata.
+///
+/// # Sicurezza
+/// Non chiamare mai due volte sullo stesso puntatore (double-free) ne' utilizzare
+/// `handle` in chiamate concorrenti o successive alla liberazione (use-after-free).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_free(handle: *mut AtlasHandle) {
     if !handle.is_null() {
@@ -110,7 +271,15 @@ pub unsafe extern "C" fn atlas_ffi_free(handle: *mut AtlasHandle) {
     }
 }
 
-/** Libera una stringa JSON restituita dalle API FFI di ATLAS. */
+/// Libera una stringa JSON UTF-8 restituita da una qualunque funzione `atlas_ffi_*_json`.
+///
+/// # Parametri
+/// - `ptr`: puntatore restituito da `into_raw_c_string` / `atlas_ffi_*_json`.
+///   Se e' nullo l'operazione e' un no-op sicuro.
+///
+/// # Sicurezza
+/// Deve essere invocata esattamente una volta per ogni puntatore restituito dalla
+/// libreria e solo su puntatori originati dall'allocatore Rust di `atlas-ffi`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -122,6 +291,19 @@ pub unsafe extern "C" fn atlas_ffi_string_free(ptr: *mut c_char) {
 // 4. Endpoint C-ABI per Android Auto & Amazon Vega OS
 // ============================================================================
 
+/// Esegue una domanda rapida ad ATLAS (`AtlasCore::quick_ask`) e restituisce il JSON `QuickAskResponse`.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `prompt_utf8`: testo della richiesta utente in UTF-8 (non nullo, non vuoto).
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (`atlas_ffi_string_free` richiesta) con la
+/// risposta oppure `{"ok":false,"error":"..."}` se handle, prompt o runtime
+/// Tokio non sono validi.
+///
+/// # Effetti collaterali
+/// Esegue chiamate di rete verso il provider AI configurato sul runtime Tokio condiviso.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_quick_ask_json(
     handle: *const AtlasHandle,
@@ -137,10 +319,19 @@ pub unsafe extern "C" fn atlas_ffi_quick_ask_json(
     let Some(rt) = shared_runtime() else {
         return json_error_ptr("Runtime Tokio non disponibile");
     };
+    // Blocca il thread chiamante finche' la future asincrona quick_ask completa.
     let res = rt.block_on(core.quick_ask(&prompt, None));
     serialize_json_ptr(&res)
 }
 
+/// Restituisce le schede essenziali pensate per la modalita' guida (`CarCardsPayload`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+/// Operazione sincrona: legge lo stato locale di `AtlasCore` senza chiamate di rete.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_car_cards_json(handle: *const AtlasHandle) -> *mut c_char {
     let core = match core_ref(handle) {
@@ -150,6 +341,17 @@ pub unsafe extern "C" fn atlas_ffi_get_car_cards_json(handle: *const AtlasHandle
     serialize_json_ptr(&core.get_car_cards())
 }
 
+/// Restituisce le impostazioni complete con eventuale refresh del catalogo modelli (`ImpostazioniComplete`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `force_refresh`: se `true`, forza l'aggiornamento remoto dell'elenco modelli AI.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Effetti collaterali
+/// Legge SQLite/Vault e, se richiesto, interroga via rete i provider configurati tramite Tokio.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_settings_json(
     handle: *const AtlasHandle,
@@ -166,6 +368,18 @@ pub unsafe extern "C" fn atlas_ffi_get_settings_json(
     serialize_json_ptr(&res)
 }
 
+/// Applica un patch JSON alle impostazioni correnti e restituisce `ImpostazioniComplete`.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `patch_json_utf8`: oggetto JSON parziale; se nullo viene interpretato come `{}`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`) con
+/// le impostazioni aggiornate oppure un errore JSON se il payload non e' valido.
+///
+/// # Effetti collaterali
+/// Persiste le modifiche in `atlas.db` / `vault.enc` e puo' aggiornare i modelli via rete.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_save_settings_json(
     handle: *const AtlasHandle,
@@ -187,6 +401,14 @@ pub unsafe extern "C" fn atlas_ffi_save_settings_json(
     serialize_json_ptr(&res)
 }
 
+/// Sincronizza l'elenco dei modelli AI disponibili dai provider configurati (`CatalogoModelliAi`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `force_refresh`: ignora la cache locale e interroga nuovamente le API remote se `true`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_sync_models_json(
     handle: *const AtlasHandle,
@@ -203,6 +425,17 @@ pub unsafe extern "C" fn atlas_ffi_sync_models_json(
     serialize_json_ptr(&res)
 }
 
+/// Recupera il meteo corrente e le previsioni tramite `AtlasCore::get_weather` (`WeatherData`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `params_utf8`: query di ricerca/coordinate accettata da `atlas-core` (vuota se nullo).
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Effetti collaterali
+/// Esegue richieste HTTP verso il servizio meteo (es. Open-Meteo) sul runtime Tokio.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_weather_json(
     handle: *const AtlasHandle,
@@ -220,6 +453,13 @@ pub unsafe extern "C" fn atlas_ffi_get_weather_json(
     serialize_json_ptr(&res)
 }
 
+/// Restituisce annotazioni, cronologia corrente e chat archiviate (`MemoriaPayload`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_memory_json(handle: *const AtlasHandle) -> *mut c_char {
     let core = match core_ref(handle) {
@@ -229,6 +469,17 @@ pub unsafe extern "C" fn atlas_ffi_get_memory_json(handle: *const AtlasHandle) -
     serialize_json_ptr(&core.get_memory())
 }
 
+/// Aggiunge una nuova annotazione alla memoria persistente locale e restituisce `FattoMemoria`.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `testo_utf8`: contenuto testuale dell'annotazione (non nullo, non vuoto dopo `trim`).
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Effetti collaterali
+/// Scrive il nuovo fatto nella memoria persistente gestita da `AtlasCore`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_add_memory_json(
     handle: *const AtlasHandle,
@@ -244,6 +495,17 @@ pub unsafe extern "C" fn atlas_ffi_add_memory_json(
     serialize_json_ptr(&core.add_memory(&testo))
 }
 
+/// Elimina un'annotazione identificata da `fatto_id` nella memoria persistente.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `fatto_id`: identificativo numerico (`u64`) del fatto da rimuovere.
+///
+/// # Valore restituito
+/// JSON statico `{"ok":true}` allocato in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Effetti collaterali
+/// Aggiorna l'archivio persistente rimuovendo la voce richiesta, se presente.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_delete_memory_json(
     handle: *const AtlasHandle,
@@ -257,6 +519,13 @@ pub unsafe extern "C" fn atlas_ffi_delete_memory_json(
     into_raw_c_string("{\"ok\":true}".to_string())
 }
 
+/// Restituisce la telemetria hardware di sistema raccolta da `atlas-core` (`SystemStats`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_stats_json(handle: *const AtlasHandle) -> *mut c_char {
     let core = match core_ref(handle) {
@@ -266,6 +535,13 @@ pub unsafe extern "C" fn atlas_ffi_get_stats_json(handle: *const AtlasHandle) ->
     serialize_json_ptr(&core.get_stats())
 }
 
+/// Restituisce l'elenco delle notifiche e dei log correnti (`NotifichePayload`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_notifications_json(
     handle: *const AtlasHandle,
@@ -277,6 +553,19 @@ pub unsafe extern "C" fn atlas_ffi_get_notifications_json(
     serialize_json_ptr(&core.get_notifications())
 }
 
+/// Sintetizza del testo in audio WAV tramite `AtlasCore::synthesize_tts` codificato in Base64.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `text_utf8`: testo da pronunciare (obbligatorio, non vuoto).
+/// - `voice_opt_utf8`: nome voce opzionale; se nullo o vuoto usa il default di `AtlasCore`.
+///
+/// # Valore restituito
+/// JSON `{"ok":true,"mimetype":"audio/wav","audio_b64":"..."}` oppure un errore JSON,
+/// sempre allocato in Rust e da liberare con `atlas_ffi_string_free`.
+///
+/// # Effetti collaterali
+/// Esegue una chiamata asincrona al servizio TTS remoto (es. Gemini TTS) su Tokio.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_synthesize_tts_b64_json(
     handle: *const AtlasHandle,
@@ -297,6 +586,7 @@ pub unsafe extern "C" fn atlas_ffi_synthesize_tts_b64_json(
         return json_error_ptr("Runtime Tokio non disponibile");
     };
 
+    // Codifica il buffer binario WAV in Base64 standard per il trasporto JSON verso C++/Kotlin.
     match rt.block_on(core.synthesize_tts(&text, voice_opt.as_deref())) {
         Ok(wav_bytes) => {
             let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
@@ -313,7 +603,26 @@ pub unsafe extern "C" fn atlas_ffi_synthesize_tts_b64_json(
     }
 }
 
-/** Esegue una chat completa tramite `stream_chat` aggregando fonti, delta e stato finale JSON. */
+/// Esegue una chat completa tramite `stream_chat` aggregando fonti, delta e stato finale JSON.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `message_utf8`: messaggio utente in UTF-8 (non nullo, non vuoto).
+/// - `weather_json_utf8`: JSON opzionale `WeatherData` per arricchire il contesto meteo.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`) con campi
+/// unificati (`ok`, `risposta`, `fonti`, `azione`, `pending_action`, `agent_steps`,
+/// metadati di fallback/stage AI).
+///
+/// # Flusso di aggregazione
+/// L'API C-ABI e' sincrona e priva di callback persistenti: la funzione raccoglie
+/// quindi tutti gli eventi `StreamEvent` emessi da `stream_chat` (`delta`, `meta`,
+/// `error`, `done`) e restituisce una fotografia finale coerente privilegiando
+/// l'evento `done`, poi `error`, infine il testo accumulato dai soli `delta`.
+///
+/// # Effetti collaterali
+/// Esegue inferenza AI (locale o cloud), ricerca web eventuale e salvataggio cronologia.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_chat_json(
     handle: *const AtlasHandle,
@@ -331,6 +640,7 @@ pub unsafe extern "C" fn atlas_ffi_chat_json(
         return json_error_ptr("Runtime Tokio non disponibile");
     };
 
+    // Contesto meteo facoltativo: un JSON vuoto o non valido viene semplicemente ignorato.
     let weather_ctx = parse_optional_json::<WeatherData>(weather_json_utf8);
     let mut accum_text = String::new();
     let mut meta_fonti: Option<Vec<FonteWeb>> = None;
@@ -338,14 +648,17 @@ pub unsafe extern "C" fn atlas_ffi_chat_json(
     let mut final_done: Option<StreamEvent> = None;
     let mut final_err: Option<String> = None;
 
+    // Consuma lo stream asincrono trasformandolo in un risultato JSON atomico per C/Kotlin.
     rt.block_on(core.stream_chat(&message, weather_ctx, |evt| {
         match evt.event_type.as_str() {
             "delta" => {
+                // Accumula i frammenti incrementali nel caso `done` non includa `risposta`.
                 if let Some(t) = evt.text {
                     accum_text.push_str(&t);
                 }
             }
             "meta" => {
+                // Conserva fonti e step dell'agente emessi prima della conclusione dello stream.
                 if evt.fonti.is_some() {
                     meta_fonti = evt.fonti;
                 }
@@ -354,6 +667,7 @@ pub unsafe extern "C" fn atlas_ffi_chat_json(
                 }
             }
             "error" => {
+                // Memorizza l'ultimo messaggio di errore disponibile tra `message` e `text`.
                 final_err = evt.message.or(evt.text);
             }
             "done" => {
@@ -363,6 +677,7 @@ pub unsafe extern "C" fn atlas_ffi_chat_json(
         }
     }));
 
+    // Caso principale: stream terminato regolarmente con evento `done`.
     if let Some(done) = final_done {
         let risposta = done.risposta.unwrap_or(accum_text);
         let payload = json!({
@@ -381,10 +696,12 @@ pub unsafe extern "C" fn atlas_ffi_chat_json(
         return into_raw_c_string(payload.to_string());
     }
 
+    // Secondo caso: nessun `done`, ma errore esplicito ricevuto dallo stream.
     if let Some(err) = final_err {
         return json_error_ptr(&err);
     }
 
+    // Fallback difensivo: restituisce almeno testo e metadati accumulati senza perdere la risposta.
     let payload = json!({
         "ok": true,
         "risposta": accum_text,
@@ -396,7 +713,14 @@ pub unsafe extern "C" fn atlas_ffi_chat_json(
     into_raw_c_string(payload.to_string())
 }
 
-/** Restituisce suggerimenti citta' meteo tramite geocoding Open-Meteo. */
+/// Restituisce suggerimenti citta' meteo tramite geocoding Open-Meteo (`Vec<WeatherSuggestion>`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `query_utf8`: testo parziale del nome citta' (vuoto se puntatore nullo).
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_suggest_cities_json(
     handle: *const AtlasHandle,
@@ -414,7 +738,15 @@ pub unsafe extern "C" fn atlas_ffi_suggest_cities_json(
     serialize_json_ptr(&res)
 }
 
-/** Verifica la raggiungibilita' di Ollama o di un nodo AI locale LAN configurato. */
+/// Verifica la raggiungibilita' di Ollama o di un nodo AI locale LAN configurato.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `url_utf8`: URL HTTP opzionale del nodo da testare; se nullo o vuoto usa
+///   l'endpoint predefinito salvato nelle impostazioni di `AtlasCore`.
+///
+/// # Valore restituito
+/// Stringa JSON `LocalAiProbeResult` allocata in Rust (`atlas_ffi_string_free` richiesta).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_probe_local_ai_json(
     handle: *const AtlasHandle,
@@ -434,7 +766,13 @@ pub unsafe extern "C" fn atlas_ffi_probe_local_ai_json(
     serialize_json_ptr(&res)
 }
 
-/** Restituisce guida hardware, modelli raccomandati e nodi Mesh LAN per AI locale. */
+/// Restituisce guida hardware, modelli raccomandati e nodi Mesh LAN per AI locale.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON `LocalAiGuide` allocata in Rust (`atlas_ffi_string_free` richiesta).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_local_ai_guide_json(
     handle: *const AtlasHandle,
@@ -450,7 +788,14 @@ pub unsafe extern "C" fn atlas_ffi_get_local_ai_guide_json(
     serialize_json_ptr(&res)
 }
 
-/** Restituisce le informazioni di pairing P2P ATLAS Mesh e la lista dei peer configurati. */
+/// Restituisce le informazioni di pairing P2P ATLAS Mesh e la lista dei peer configurati.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `primary_url_utf8`: URL primario opzionale annunciato nel payload QR di pairing.
+///
+/// # Valore restituito
+/// Stringa JSON `MeshPairingInfo` allocata in Rust (`atlas_ffi_string_free` richiesta).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_mesh_info_json(
     handle: *const AtlasHandle,
@@ -464,7 +809,13 @@ pub unsafe extern "C" fn atlas_ffi_get_mesh_info_json(
     serialize_json_ptr(&core.get_mesh_info(&primary_url))
 }
 
-/** Rigenera il PIN temporaneo locale di pairing per ATLAS Mesh. */
+/// Rigenera il PIN temporaneo locale di pairing per ATLAS Mesh.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON `MeshPairingInfo` aggiornata, allocata in Rust (`atlas_ffi_string_free` richiesta).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_regenerate_mesh_pin_json(
     handle: *const AtlasHandle,
@@ -476,7 +827,16 @@ pub unsafe extern "C" fn atlas_ffi_regenerate_mesh_pin_json(
     serialize_json_ptr(&core.regenerate_mesh_pin())
 }
 
-/** Esegue auto-discovery mDNS Wi-Fi di nodi ATLAS Mesh e Ollama LAN (`Vec<MeshLanDiscoveryCandidate>`). */
+/// Esegue auto-discovery mDNS Wi-Fi di nodi ATLAS Mesh e Ollama LAN (`Vec<MeshLanDiscoveryCandidate>`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Effetti collaterali
+/// Esegue scansione di rete locale (mDNS) sul runtime Tokio condiviso.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_discover_mesh_lan_json(
     handle: *const AtlasHandle,
@@ -491,7 +851,15 @@ pub unsafe extern "C" fn atlas_ffi_discover_mesh_lan_json(
     serialize_json_ptr(&rt.block_on(core.discover_mesh_lan_candidates()))
 }
 
-/** Salva o aggiorna un peer ATLAS Mesh e restituisce l'elenco aggiornato. */
+/// Salva o aggiorna un peer ATLAS Mesh e restituisce l'elenco aggiornato.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `input_json_utf8`: payload JSON serializzato di `MeshPeerInput`.
+///
+/// # Valore restituito
+/// JSON `Vec<MeshPeerConfig>` oppure errore JSON se payload mancante/malformato
+/// o se la validazione in `atlas-core` fallisce. Da liberare con `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_upsert_mesh_peer_json(
     handle: *const AtlasHandle,
@@ -510,7 +878,15 @@ pub unsafe extern "C" fn atlas_ffi_upsert_mesh_peer_json(
     }
 }
 
-/** Elimina un peer ATLAS Mesh per ID e restituisce l'elenco aggiornato. */
+/// Elimina un peer ATLAS Mesh per ID e restituisce l'elenco aggiornato.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `peer_id_utf8`: identificativo del peer da eliminare (non nullo, non vuoto).
+///
+/// # Valore restituito
+/// JSON `Vec<MeshPeerConfig>` aggiornato oppure errore JSON, allocato in Rust
+/// (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_delete_mesh_peer_json(
     handle: *const AtlasHandle,
@@ -529,7 +905,17 @@ pub unsafe extern "C" fn atlas_ffi_delete_mesh_peer_json(
     }
 }
 
-/** Esegue una sincronizzazione P2P verso il peer ATLAS Mesh specificato. */
+/// Esegue una sincronizzazione P2P verso il peer ATLAS Mesh specificato.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `peer_id_utf8`: identificativo del peer target (non nullo, non vuoto).
+///
+/// # Valore restituito
+/// JSON `MeshSyncResult` oppure errore JSON, allocato in Rust (`atlas_ffi_string_free` richiesta).
+///
+/// # Effetti collaterali
+/// Esegue traffico HTTP/LAN cifrato o autenticato tramite PIN verso il nodo peer.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_sync_mesh_peer_json(
     handle: *const AtlasHandle,
@@ -549,7 +935,13 @@ pub unsafe extern "C" fn atlas_ffi_sync_mesh_peer_json(
     serialize_json_ptr(&res)
 }
 
-/** Restituisce stato, abitudini e briefing del motore proattivo. */
+/// Restituisce stato, abitudini e briefing del motore proattivo (`ProactiveState`).
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_proactive_state_json(
     handle: *const AtlasHandle,
@@ -561,7 +953,15 @@ pub unsafe extern "C" fn atlas_ffi_get_proactive_state_json(
     serialize_json_ptr(&core.get_proactive_state())
 }
 
-/** Salva le preferenze del motore proattivo e restituisce lo stato aggiornato. */
+/// Salva le preferenze del motore proattivo e restituisce lo stato aggiornato.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `prefs_json_utf8`: JSON serializzato `ProactivePreferences`.
+///
+/// # Valore restituito
+/// JSON `ProactiveState` aggiornato oppure errore JSON se il payload non e' valido,
+/// allocato in Rust (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_save_proactive_prefs_json(
     handle: *const AtlasHandle,
@@ -577,7 +977,15 @@ pub unsafe extern "C" fn atlas_ffi_save_proactive_prefs_json(
     serialize_json_ptr(&core.save_proactive_prefs(prefs))
 }
 
-/** Valuta regole e briefing proattivi utilizzando l'eventuale contesto meteo JSON. */
+/// Valuta regole e briefing proattivi utilizzando l'eventuale contesto meteo JSON.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `weather_json_utf8`: JSON opzionale `WeatherData` (nullo o vuoto se assente).
+/// - `force_briefing`: se `true`, rigenera il briefing anche se gia' mostrato oggi.
+///
+/// # Valore restituito
+/// JSON `ProactiveEvaluateResponse` allocato in Rust (`atlas_ffi_string_free` richiesta).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_evaluate_proactive_json(
     handle: *const AtlasHandle,
@@ -596,7 +1004,14 @@ pub unsafe extern "C" fn atlas_ffi_evaluate_proactive_json(
     serialize_json_ptr(&res)
 }
 
-/** Chiude/archivia un alert proattivo per ID mantenendo la deduplicazione giornaliera. */
+/// Chiude/archivia un alert proattivo per ID mantenendo la deduplicazione giornaliera.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+/// - `alert_id_utf8`: identificativo dell'alert da archiviare (stringa vuota se nullo).
+///
+/// # Valore restituito
+/// JSON `ProactiveState` aggiornato, allocato in Rust (`atlas_ffi_string_free` richiesta).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_dismiss_proactive_alert_json(
     handle: *const AtlasHandle,
@@ -610,7 +1025,13 @@ pub unsafe extern "C" fn atlas_ffi_dismiss_proactive_alert_json(
     serialize_json_ptr(&core.dismiss_proactive_alert(&alert_id))
 }
 
-/** Azzera i contatori locali delle abitudini proattive. */
+/// Azzera i contatori locali delle abitudini proattive e restituisce `ProactiveState`.
+///
+/// # Parametri
+/// - `handle`: handle valido creato da `atlas_ffi_init`.
+///
+/// # Valore restituito
+/// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_reset_proactive_habits_json(
     handle: *const AtlasHandle,
@@ -631,6 +1052,7 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// Helper di test che verifica non-nullita', decodifica il JSON e libera il buffer Rust.
     fn read_and_free(ptr: *mut c_char) -> Value {
         assert!(!ptr.is_null());
         let txt = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
@@ -638,8 +1060,10 @@ mod tests {
         serde_json::from_str(&txt).expect("JSON FFI valido")
     }
 
+    /// Verifica il ciclo di vita completo dell'handle, la memoria persistente, le schede auto e `quick_ask`.
     #[test]
     fn test_ciclo_vita_ffi_e_schede_auto() {
+        // Directory isolata per evitare interferenze tra processi di test paralleli.
         let dir = std::env::temp_dir().join(format!("atlas_ffi_test_{}", std::process::id()));
         let dir_c = CString::new(dir.to_string_lossy().as_ref()).expect("CString dir");
 
@@ -663,6 +1087,7 @@ mod tests {
             let stats = read_and_free(atlas_ffi_get_stats_json(handle));
             assert!(stats["cpu"].as_f64().is_some());
 
+            // Senza API Key configurata ci si aspetta un errore controllato che cita "API Key".
             let prompt_c = CString::new("Ciao ATLAS").expect("CString prompt");
             let ask = read_and_free(atlas_ffi_quick_ask_json(handle, prompt_c.as_ptr()));
             assert_eq!(ask["ok"], false);
@@ -674,6 +1099,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Verifica che handle nulli e stringhe nulle producano errori JSON sicuri senza panic o crash.
     #[test]
     fn test_sicurezza_puntatori_nulli() {
         unsafe {
@@ -695,6 +1121,7 @@ mod tests {
         }
     }
 
+    /// Verifica la parita' funzionale FFI per AI locale, gestione peer Mesh, motore proattivo e chat.
     #[test]
     fn test_parita_local_ai_mesh_proactive_e_chat_ffi() {
         let dir = std::env::temp_dir().join(format!("atlas_ffi_v52_{}", std::process::id()));
@@ -708,6 +1135,7 @@ mod tests {
             assert!(!guide["recommended_model"].as_str().unwrap_or("").is_empty());
             assert!(guide["mesh_nodes"].is_array());
 
+            // Porta 1 su loopback: attesa connessione rifiutata per verificare l'esito negativo pulito.
             let bad_url = CString::new("http://127.0.0.1:1").expect("CString url");
             let probe = read_and_free(atlas_ffi_probe_local_ai_json(handle, bad_url.as_ptr()));
             assert_eq!(probe["ok"], false);

@@ -1,9 +1,30 @@
 /**
- * ATLAS HUD Modal - Appunti della Chat Corrente
+ * ATLAS HUD Plugin — Modale Appunti della Chat Corrente (`APPUNTI`)
  *
- * Registra nello slot `modal` il pannello degli appunti legati alla singola chat:
- * quando si avvia una nuova chat gli appunti vengono salvati con quella chiusa e
- * la lista si svuota; riaprendo una chat salvata vengono ripristinati automaticamente.
+ * Ruolo del file:
+ *   Registra nello slot `modal` del `PluginRegistry` il pannello dedicato alla
+ *   visualizzazione, creazione ed eliminazione degli appunti testuali associati
+ *   alla conversazione attiva.
+ *
+ * Architettura e flusso dati:
+ *   - Consuma `facts`, `addFact` e `deleteFact` tramite il context condiviso
+ *     `useAtlasPluginData()` (nessuna chiamata diretta al trasporto o a SQLite).
+ *   - Ogni appunto è scoped alla singola chat corrente: avviando una nuova chat
+ *     gli appunti della precedente vengono salvati con essa e la lista si svuota;
+ *     riaprendo una chat archiviata il backend li ripristina automaticamente.
+ *   - Gli appunti possono essere aggiunti anche dall'azione "Salva in Appunti"
+ *     presente sui messaggi delle risposte in chat.
+ *
+ * Componenti principali e dipendenze:
+ *   - `AppuntiModal`: componente React renderizzato dentro `DraggableModal`.
+ *   - `annotationsPlugin`: descrittore esportato e registrato in `PluginRegistry`.
+ *   - Dipendenze UI: `DraggableModal`, `IconNotes`.
+ *
+ * Vincoli e fallback:
+ *   - Il pannello non compare nel menu rapido dei widget (`showInWidgetsMenu: false`)
+ *     poiché viene aperto contestualmente dalla barra/menu chat.
+ *   - La guardia `saving` impedisce invii duplicati ravvicinati su click multipli
+ *     o pressione ripetuta di Invio.
  */
 
 import { useState, type FormEvent } from "react";
@@ -16,11 +37,35 @@ import { IconNotes } from "../icons";
 // 1. Componente Modale Appunti
 // ============================================================================
 
+/**
+ * Modale per gestire gli appunti associati esclusivamente alla chat attiva.
+ *
+ * @param props Proprietà standard fornite dal `PluginRegistry` (`PluginRenderProps`).
+ * @param props.isOpen Controlla la visibilità e il montaggio del pannello modale.
+ * @param props.onClose Callback invocata per chiudere la modale.
+ * @returns Elemento React contenente la `DraggableModal` degli appunti.
+ *
+ * Effetti collaterali:
+ *   - `addFact(testo)` persiste il nuovo appunto nello stato condiviso/backend
+ *     legato alla conversazione corrente.
+ *   - `deleteFact(id)` rimuove l'appunto selezionato dalla chat corrente.
+ */
 function AppuntiModal({ isOpen, onClose }: PluginRenderProps) {
+  // Dati e mutazioni reattive sugli appunti della chat corrente via context centrale.
   const { facts, addFact, deleteFact } = useAtlasPluginData();
+  // Bozza testuale del nuovo appunto digitato nel campo di inserimento.
   const [draft, setDraft] = useState("");
+  // Flag di caricamento che disabilita form e invii concorrenti durante il salvataggio.
   const [saving, setSaving] = useState(false);
 
+  /**
+   * Gestisce l'invio del form di creazione di un nuovo appunto.
+   * Esegue il trim del testo, evita submit vuoti o duplicati e ripulisce la
+   * bozza al completamento; il blocco `finally` garantisce lo sblocco del pulsante
+   * anche in caso di errore nel layer di persistenza.
+   *
+   * @param e Evento submit del `<form>`.
+   */
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault();
     const testo = draft.trim();
@@ -48,10 +93,12 @@ function AppuntiModal({ isOpen, onClose }: PluginRenderProps) {
       }
     >
       <div className="notes-modal-body">
+        {/* Nota informativa sul ciclo di vita per-chat degli appunti */}
         <p className="notes-hint">
           Gli appunti qui sotto appartengono a questa chat e vengono salvati e ricaricati insieme ad essa.
         </p>
 
+        {/* Form di inserimento rapido: il pulsante resta disabilitato se vuoto o in salvataggio */}
         <form className="notes-add-form" onSubmit={handleAdd}>
           <input
             type="text"
@@ -69,6 +116,7 @@ function AppuntiModal({ isOpen, onClose }: PluginRenderProps) {
           </button>
         </form>
 
+        {/* Elenco degli appunti della chat: stato vuoto guidato oppure voci con eliminazione singola */}
         <ul className="memory-list notes-modal-list" id="memory-list">
           {facts.length === 0 ? (
             <li className="memory-empty">
@@ -79,6 +127,7 @@ function AppuntiModal({ isOpen, onClose }: PluginRenderProps) {
               <li key={f.id} className="memory-item">
                 <div className="memory-item-content">
                   <span>{f.testo}</span>
+                  {/* Mostra la data di creazione solo se valorizzata dal backend */}
                   {f.data && <small className="memory-item-date">{f.data}</small>}
                 </div>
                 <button type="button" className="memory-del" title="Elimina" onClick={() => deleteFact(f.id)}>
@@ -97,6 +146,12 @@ function AppuntiModal({ isOpen, onClose }: PluginRenderProps) {
 // 2. Definizione Plugin Modale
 // ============================================================================
 
+/**
+ * Definizione del plugin "Appunti" registrata nel `PluginRegistry`.
+ * - `slot: "modal"`: montato come finestra draggabile sovrapposta all'HUD.
+ * - `order: 10`: priorità di ordinamento alta tra le modali di sistema.
+ * - `showInWidgetsMenu: false`: accesso dedicato dal contesto della chat.
+ */
 export const annotationsPlugin: AtlasPluginDefinition = {
   id: "annotations",
   title: "Appunti",

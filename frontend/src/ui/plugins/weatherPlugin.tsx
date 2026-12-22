@@ -1,9 +1,33 @@
 /**
- * ATLAS HUD Plugin - Modale Meteo & Previsioni Integrate (`METEO`)
+ * ATLAS HUD Plugin — Modale Meteo & Previsioni Integrate (`METEO`)
  *
- * Mostra condizioni meteo correnti, ricerca citta' con completamento automatico,
- * geolocalizzazione GPS, aggiornamento manuale e previsioni dei prossimi giorni
- * integrate direttamente nello stesso pannello modale.
+ * Ruolo del file:
+ *   Registra nello slot `modal` del `PluginRegistry` il pannello meteo completo
+ *   di ATLAS: condizioni attuali, temperatura percepita, umidità, vento, ricerca
+ *   località con completamento automatico (debounced), acquisizione coordinate
+ *   GPS, refresh manuale e previsioni multi-giorno.
+ *
+ * Architettura e flusso dati:
+ *   - Tutto lo stato meteo persistito/cache (`weather`, `weatherRefreshing`,
+ *     `weatherLastUpdated`, `weatherError`) e le relative azioni provengono da
+ *     `useAtlasPluginData()`. Il plugin mantiene localmente solo lo stato effimero
+ *     della barra di ricerca (`searchOpen`, `cityQuery`, `suggestions`).
+ *   - All'apertura della modale, se la cache corrente non contiene dati validi
+ *     (`weather.ok` falso o assente), esegue un solo tentativo automatico di
+ *     refresh tramite ref stabilizzati così da evitare loop reattivi in caso di
+ *     errore di rete persistente.
+ *   - L'autocomplete invoca `suggestWeatherCities` con debounce di 280 ms per
+ *     contenere le chiamate API esterne durante la digitazione.
+ *
+ * Dipendenze principali:
+ *   - `DraggableModal`, iconografia SVG meteo (`WeatherSvgIcon`), classificatore
+ *     codici WMO (`classifyWeatherCondition`) e fase giorno/notte (`getWeatherPhase`).
+ *
+ * Fallback e casi limite:
+ *   - In assenza di risposta o con `weather.ok === false` mostra placeholder `--`
+ *     e un banner di errore esplicito senza bloccare l'interazione.
+ *   - Eventuali fallimenti nei suggerimenti di ricerca vengono silenziati
+ *     svuotando semplicemente la tendina per non interrompere l'inserimento manuale.
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -17,14 +41,28 @@ import { IconMapPin, IconWeatherSun, WeatherSvgIcon, classifyWeatherCondition, g
 // 1. Helper Formattazione Date Previsioni
 // ============================================================================
 
+/**
+ * Formatta la data ISO (`YYYY-MM-DD`) di una voce di previsione in un'etichetta
+ * leggibile in italiano per la lista multi-giorno.
+ *
+ * @param dateStr Data nel formato atteso `YYYY-MM-DD`.
+ * @param idx Indice posizionale nella lista previsioni (`0` = Oggi, `1` = Domani).
+ * @returns Etichetta formattata (es. `"Oggi · 22/12"`, `"Mar · 24/12"`), oppure
+ *          un ripiego sicuro (`"Giorno N"` o la stringa originale) se il formato
+ *          non è riconosciuto.
+ */
 function formatForecastDate(dateStr: string, idx: number): string {
+  // Se manca la stringa data usa una numerazione progressiva 1-based.
   if (!dateStr) return `Giorno ${idx + 1}`;
   const parts = dateStr.split("-");
+  // Accetta solo stringhe ISO a 3 segmenti; altrimenti restituisce il valore grezzo.
   if (parts.length !== 3) return dateStr;
+  // In JavaScript il mese di `Date` è 0-based: sottrae 1 dal numero ISO.
   const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
   const ddmm = `${parts[2]}/${parts[1]}`;
   if (idx === 0) return `Oggi · ${ddmm}`;
   if (idx === 1) return `Domani · ${ddmm}`;
+  // Array allineato alla convenzione `Date.getDay()` (0 = Domenica ... 6 = Sabato).
   const giorni = ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"];
   return `${giorni[d.getDay()] || ""} · ${ddmm}`;
 }
@@ -33,7 +71,22 @@ function formatForecastDate(dateStr: string, idx: number): string {
 // 2. Componente Plugin Meteo
 // ============================================================================
 
+/**
+ * Pannello modale principale per consultare e gestire il meteo corrente e futuro.
+ *
+ * @param props Proprietà standard iniettate dal `PluginRegistry`.
+ * @param props.isOpen Indica se la modale è aperta.
+ * @param props.onClose Callback per chiudere la modale.
+ * @returns Elemento React della `DraggableModal` meteo.
+ *
+ * Effetti collaterali:
+ *   - Al passaggio `isOpen -> true`, può innescare `refreshWeather()` se non vi è
+ *     ancora un dato meteo valido in cache.
+ *   - Al cambiamento del testo di ricerca pianifica un timer `window.setTimeout`
+ *     per interrogare l'endpoint di suggerimento città.
+ */
 function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  // Stato meteo condiviso (cache locale + errori + indicatori refresh) e azioni dal context ATLAS.
   const {
     weather,
     weatherRefreshing,
@@ -46,11 +99,16 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     suggestWeatherCities,
   } = useAtlasPluginData();
 
+  // Stato UI effimero della ricerca località con tendina di autocompletamento.
   const [searchOpen, setSearchOpen] = useState(false);
   const [cityQuery, setCityQuery] = useState("");
   const [suggestions, setSuggestions] = useState<WeatherSuggestion[]>([]);
+  // Timer di debounce per la ricerca città (evita richieste ad ogni tasto premuto).
   const timerRef = useRef<number | null>(null);
+  // Riferimento all'input testo per assegnare il focus automatico all'apertura della barra.
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  // Ref sincronizzati a ogni render per leggere lo stato meteo e la funzione refresh
+  // dentro l'effetto di apertura senza includerli nelle dipendenze (previene loop infiniti).
   const weatherOkRef = useRef(false);
   weatherOkRef.current = Boolean(weather?.ok);
   const refreshWeatherRef = useRef(refreshWeather);
@@ -58,6 +116,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
   useEffect(() => {
     if (!isOpen) {
+      // Chiudendo la modale ripulisce lo stato temporaneo della barra di ricerca.
       setSearchOpen(false);
       setSuggestions([]);
       return;
@@ -68,30 +127,47 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, [isOpen]);
 
+  // Sposta il focus tastiera sull'input non appena la barra di ricerca viene aperta.
   useEffect(() => {
     if (searchOpen) {
       searchInputRef.current?.focus();
     }
   }, [searchOpen]);
 
+  /**
+   * Aggiorna la query di ricerca città e pianifica la richiesta di autocompletamento
+   * con un debounce di 280 ms.
+   * Per query più corte di 2 caratteri non effettua chiamate e svuota i suggerimenti.
+   *
+   * @param val Valore attuale del campo di testo città.
+   */
   const handleQueryChange = (val: string) => {
     setCityQuery(val);
+    // Annulla eventuale richiesta precedente ancora in attesa.
     if (timerRef.current) window.clearTimeout(timerRef.current);
     const q = val.trim();
     if (q.length < 2) {
       setSuggestions([]);
       return;
     }
+    // Interroga il backend solo dopo una breve pausa nella digitazione.
     timerRef.current = window.setTimeout(async () => {
       try {
         const list = await suggestWeatherCities(q);
         setSuggestions(list || []);
       } catch {
+        // Fallback silenzioso: in caso di errore mostra semplicemente nessun suggerimento.
         setSuggestions([]);
       }
     }, 280);
   };
 
+  /**
+   * Invia manualmente la città digitata (tasto OK o Invio) senza selezionare
+   * una voce dalla tendina, richiude la ricerca e aggiorna il meteo.
+   *
+   * @param e Evento submit del form di ricerca.
+   */
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const city = cityQuery.trim();
@@ -102,12 +178,14 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     await selectWeatherCity(city);
   };
 
+  // Deriva icona, fase giorno/notte (per resa visiva coerente) e campi di ripiego per la UI.
   const phase = getWeatherPhase();
   const condition = classifyWeatherCondition(weather?.weather_code, weather?.desc || "");
   const cityLabel = weather?.citta || "--";
   const isGpsLocation = Boolean(weather?.gps);
   const forecast = weather?.forecast || [];
 
+  // Converte il timestamp dell'ultimo aggiornamento riuscito in orario locale HH:MM.
   const updatedLabel = weatherLastUpdated
     ? new Date(weatherLastUpdated).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })
     : null;
@@ -134,6 +212,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       }
       headerActions={
         <div className="weather-header-actions">
+          {/* Azione 1: aggiornamento manuale immediato della cache meteo */}
           <button
             type="button"
             className={`small-btn${weatherRefreshing ? " is-refreshing" : ""}`}
@@ -149,6 +228,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               <polyline points="21 3 21 9 15 9" />
             </svg>
           </button>
+          {/* Azione 2: richiede le coordinate GPS correnti e chiude eventuale ricerca aperta */}
           <button
             type="button"
             className="small-btn"
@@ -165,6 +245,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               <circle cx="12" cy="10" r="3" />
             </svg>
           </button>
+          {/* Azione 3: apre/chiude il box di ricerca città manuale */}
           <button
             type="button"
             className="small-btn"
@@ -184,6 +265,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       }
     >
       <div className="weather-modal-body">
+        {/* Barra di ricerca località con elenco suggerimenti geocodificati */}
         {searchOpen && (
           <div className="weather-search-wrapper" id="weather-search-wrapper">
             <form className="weather-search-row" id="weather-search-form" onSubmit={handleSubmit}>
@@ -201,6 +283,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             {suggestions.length > 0 && (
               <ul className="weather-suggestions" id="weather-suggestions">
                 {suggestions.map((item, idx) => {
+                  // Compone la riga secondaria (regione, nazione) omettendo eventuali campi assenti.
                   const dettagli = [item.admin1, item.country].filter(Boolean).join(", ");
                   return (
                     <li
@@ -222,6 +305,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
+        {/* Riepilogo principale: icona SVG animata/tematica, temperatura e badge fase/aggiornamento */}
         <div className="weather-main">
           <div className="weather-main-left">
             <div className="weather-icon" id="weather-icon">
@@ -239,12 +323,14 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         </div>
 
+        {/* Avviso inline se il servizio meteo restituisce errore o la cache risulta non valida */}
         {(weatherError || (weather && !weather.ok)) && (
           <div className="settings-status err" role="status">
             {weatherError || "Servizio meteo temporaneamente non disponibile: verifica la connessione o premi Aggiorna."}
           </div>
         )}
 
+        {/* Metriche secondarie rapide: percepita, umidità relativa e velocità del vento */}
         <div className="mini-metrics">
           <div className="mini-box">
             <small className="mini-lbl-ico">PERCEPITA</small>
@@ -260,6 +346,7 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         </div>
 
+        {/* Previsioni estese giornaliere integrate (usa sempre icona diurna `isNight={false}`) */}
         <div className="weather-forecast-section">
           <div className="weather-forecast-title">PREVISIONI PROSSIMI GIORNI</div>
           <ul className="voice-list weather-forecast-list" id="forecast-list">
@@ -294,6 +381,12 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 // 3. Definizione Plugin
 // ============================================================================
 
+/**
+ * Definizione del plugin "Meteo" registrata nel `PluginRegistry`.
+ * - `slot: "modal"`: aperto come pannello draggabile.
+ * - `order: 30`: ordinamento nel catalogo widget/modali.
+ * - `showInWidgetsMenu: true`: esposto direttamente nel menu widget dell'HUD.
+ */
 export const weatherPlugin: AtlasPluginDefinition = {
   id: "weather",
   title: "Meteo",

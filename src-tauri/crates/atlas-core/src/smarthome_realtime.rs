@@ -1,11 +1,23 @@
 //! ATLAS Core - Domotica Real-Time: WebSocket HA, Client MQTT v3.1.1 & mDNS LAN Discovery (Fase 18)
 //!
-//! Implementazione 100% gratuita e pure-Rust senza dipendenze C esterne:
-//! - Client `MQTT v3.1.1` leggero su TCP (`CONNECT` + `PUBLISH` QoS 0 + `DISCONNECT`) con credenziali
-//!   cifrate nel Vault (`VaultSecrets::extra_tokens`);
-//! - Auto-discovery LAN multiprotocollo via multicast `mDNS` (`224.0.0.251:5353`) + probe HTTP rapido
-//!   (`Home Assistant`, `Shelly`, `WLED`, `Philips Hue`);
-//! - Sincronizzazione real-time `WebSocket` RFC 6455 verso Home Assistant (`/api/websocket`) con fallback REST.
+//! ## Ruolo del modulo
+//! Fornisce tre trasporti di rete pure-Rust, 100% gratuiti e senza dipendenze C/OpenSSL esterne,
+//! per la comunicazione domotica a bassa latenza e l'auto-discovery sulla rete locale (LAN):
+//! 1. **Client `MQTT v3.1.1` leggero su TCP:** sequenza `CONNECT` → `CONNACK` → `PUBLISH` (QoS 0)
+//!    → `DISCONNECT`, pensata per inviare comandi rapidi a broker locali come Mosquitto.
+//! 2. **Auto-discovery LAN `mDNS` / `DNS-SD`:** invio query UDP multicast su `224.0.0.251:5353`,
+//!    generazione annunci PTR+TXT (riutilizzati anche da ATLAS Mesh / Ollama LAN), integrazione con
+//!    `discovery.meethue.com` e probe HTTP rapido su hostname `.local`.
+//! 3. **Bridge real-time `WebSocket` RFC 6455 verso Home Assistant:** handshake HTTP/1.1 `101` su
+//!    `/api/websocket`, autenticazione con token Bearer e chiamata `get_states`, con fallback
+//!    automatico a REST HTTPS/HTTP `/api/states` quando la connessione è TLS o rifiutata.
+//!
+//! ## Modello di sicurezza e protezioni di rete
+//! - **Segreti nel Vault:** la password MQTT (`smarthome_mqtt_password`) e il token Home Assistant
+//!   non vengono mai salvati nei metadati JSON in chiaro né esposti nelle risposte di configurazione.
+//! - **Limiti difensivi e timeout:** I/O bloccante confinato in `tokio::task::spawn_blocking` per non
+//!   bloccare il runtime asincrono; timeout stretti (3s MQTT, 4s WS HA, 250–1500ms mDNS, 800ms `.local`);
+//!   dimensione massima frame WebSocket in lettura bloccata a `2_000_000` byte anti-OOM.
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -27,17 +39,26 @@ use crate::types::{
 // 1. Costanti di Configurazione & Storage MQTT
 // ============================================================================
 
+/// Chiave metadati in `MemoriaStore` per le impostazioni non sensibili del client MQTT.
 const MQTT_CONFIG_META_KEY: &str = "smarthome_mqtt_config_v1";
+/// Chiave nel Vault cifrato per conservare separatamente la password del broker MQTT.
 const MQTT_VAULT_PASSWORD_KEY: &str = "smarthome_mqtt_password";
 
+/// Configurazione MQTT persistita nei metadati JSON di `MemoriaStore` (senza password).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct StoredMqttConfig {
+    /// Abilita l'invio di messaggi verso il broker MQTT configurato.
     enabled: bool,
+    /// Hostname o indirizzo IP del broker (es. `127.0.0.1` o `192.168.1.50`).
     broker_host: String,
+    /// Porta TCP del broker MQTT (standard `1883` per connessioni in chiaro).
     broker_port: u16,
+    /// Nome utente opzionale per l'autenticazione MQTT.
     username: String,
+    /// Prefisso gerarchico consigliato per i topic della casa (es. `atlas/home`).
     topic_prefix: String,
+    /// Topic di ripiego usato quando la pubblicazione non specifica un topic esplicito.
     default_topic: String,
 }
 
@@ -45,6 +66,10 @@ struct StoredMqttConfig {
 // 2. Helper Wire-Protocol Puri (MQTT v3.1.1, mDNS DNS-SD, WebSocket RFC 6455)
 // ============================================================================
 
+/// Codifica il campo `Remaining Length` MQTT v3.1.1 (§2.2.3) in intero a lunghezza variabile base 128.
+///
+/// I 7 bit bassi di ogni byte trasportano la quota di lunghezza; il bit MSB (`0x80`) segnala la
+/// presenza di almeno un byte successivo.
 fn encode_mqtt_remaining_len(mut len: usize, out: &mut Vec<u8>) {
     loop {
         let mut byte = (len % 128) as u8;
@@ -59,6 +84,9 @@ fn encode_mqtt_remaining_len(mut len: usize, out: &mut Vec<u8>) {
     }
 }
 
+/// Accoda una stringa MQTT UTF-8 preceduta dalla sua lunghezza big-endian su 2 byte (`u16`).
+///
+/// Tronca in sicurezza la lunghezza a `u16::MAX` (65.535 byte) come imposto dallo standard MQTT.
 fn push_mqtt_utf8(out: &mut Vec<u8>, s: &str) {
     let bytes = s.as_bytes();
     let len = bytes.len().min(u16::MAX as usize) as u16;
@@ -66,13 +94,22 @@ fn push_mqtt_utf8(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&bytes[..len as usize]);
 }
 
-/** Costruisce un pacchetto binario MQTT v3.1.1 `CONNECT`. */
+/// Costruisce un pacchetto binario MQTT v3.1.1 `CONNECT` (fixed header `0x10`).
+///
+/// Parametri:
+/// - `client_id`: identificativo univoco della sessione cliente.
+/// - `username`: se non vuoto attiva il bit flag Username (`0x80`).
+/// - `password`: se non vuoto (e con username presente) attiva il bit flag Password (`0x40`).
+///
+/// Imposta sempre `Clean Session` (`0x02`) e `KeepAlive = 30s` rispettando l'ordine obbligatorio
+/// dei campi nel payload (`client_id`, poi `username`, infine `password`).
 pub fn encode_mqtt_connect(client_id: &str, username: &str, password: &str) -> Vec<u8> {
     let mut var_payload = Vec::new();
     push_mqtt_utf8(&mut var_payload, "MQTT");
     var_payload.push(0x04); // Protocol level 4 (MQTT 3.1.1)
 
-    let mut flags: u8 = 0x02; // Clean session
+    // Bit flags: 0x02 = Clean Session, 0x80 = Username present, 0x40 = Password present.
+    let mut flags: u8 = 0x02;
     if !username.trim().is_empty() {
         flags |= 0x80;
         if !password.is_empty() {
@@ -90,24 +127,30 @@ pub fn encode_mqtt_connect(client_id: &str, username: &str, password: &str) -> V
         }
     }
 
-    let mut pkt = vec![0x10];
+    let mut pkt = vec![0x10]; // Packet type CONNECT
     encode_mqtt_remaining_len(var_payload.len(), &mut pkt);
     pkt.extend_from_slice(&var_payload);
     pkt
 }
 
-/** Costruisce un pacchetto binario MQTT v3.1.1 `PUBLISH` (QoS 0). */
+/// Costruisce un pacchetto binario MQTT v3.1.1 `PUBLISH` con QoS 0 (fixed header `0x30`).
+///
+/// In QoS 0 non è presente il `Packet Identifier`, per cui il corpo contiene solo il topic
+/// length-prefixed seguito dai byte grezzi del payload.
 pub fn encode_mqtt_publish(topic: &str, payload: &str) -> Vec<u8> {
     let mut body = Vec::new();
     push_mqtt_utf8(&mut body, topic);
     body.extend_from_slice(payload.as_bytes());
 
-    let mut pkt = vec![0x30];
+    let mut pkt = vec![0x30]; // Packet type PUBLISH (DUP=0, QoS=0, RETAIN=0)
     encode_mqtt_remaining_len(body.len(), &mut pkt);
     pkt.extend_from_slice(&body);
     pkt
 }
 
+/// Codifica un nome di dominio DNS in sequenza di label length-prefixed terminate da `0x00`.
+///
+/// Ignora eventuali label vuote o superiori a 63 byte (limite RFC 1035).
 fn encode_dns_name(name: &str, out: &mut Vec<u8>) {
     for label in name.trim_matches('.').split('.') {
         let bytes = label.as_bytes();
@@ -120,10 +163,12 @@ fn encode_dns_name(name: &str, out: &mut Vec<u8>) {
     out.push(0x00);
 }
 
-/** Costruisce una query DNS-SD mDNS PTR (`_http._tcp.local` o simili). */
+/// Costruisce una query DNS-SD mDNS PTR (`_http._tcp.local` o simili).
+///
+/// Genera un header DNS standard da 12 byte con `QDCOUNT = 1`, `QTYPE = 12` (PTR) e `QCLASS = 1` (IN).
 pub fn build_mdns_ptr_query(service_name: &str) -> Vec<u8> {
     let mut pkt = vec![
-        0x00, 0x00, // Transaction ID
+        0x00, 0x00, // Transaction ID (sempre 0 in mDNS)
         0x00, 0x00, // Standard query
         0x00, 0x01, // QDCOUNT = 1
         0x00, 0x00, // ANCOUNT
@@ -136,7 +181,13 @@ pub fn build_mdns_ptr_query(service_name: &str) -> Vec<u8> {
     pkt
 }
 
-/** Costruisce una risposta/annuncio DNS-SD mDNS PTR + TXT per pubblicare servizi LAN (`_atlas-mesh._tcp.local` / `_ollama._tcp.local`). */
+/// Costruisce una risposta/annuncio DNS-SD mDNS PTR + TXT per pubblicare servizi LAN
+/// (`_atlas-mesh._tcp.local` / `_ollama._tcp.local`).
+///
+/// Compone una risposta autorevole (`Flags = 0x8400`, `ANCOUNT = 2`) con TTL di 120 secondi:
+/// - **Record 1 (PTR):** associa `service_type` a `instance_fqdn`.
+/// - **Record 2 (TXT):** pubblica `port=<port>` seguito da tutte le coppie `key=value` fornite
+///   (ogni entry è preceduta da 1 byte di lunghezza e limitata a 255 byte come da RFC 1035).
 pub fn build_mdns_service_announcement(
     service_type: &str,
     instance_fqdn: &str,
@@ -186,7 +237,10 @@ pub fn build_mdns_service_announcement(
     pkt
 }
 
-/** Estrae stringhe testuali leggibili (`.local`, nomi dispositivo, `key=val` TXT) da un pacchetto mDNS. */
+/// Estrae stringhe testuali leggibili (`.local`, nomi dispositivo, `key=val` TXT) da un pacchetto mDNS.
+///
+/// Parser euristico privo di gestione della compressione puntatori DNS: raccoglie sequenze contigue
+/// lunghe almeno 4 byte composte da caratteri ASCII alfanumerici o `-`, `_`, `.`, `=`.
 pub fn extract_mdns_ascii_tokens(packet: &[u8]) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
@@ -206,7 +260,11 @@ pub fn extract_mdns_ascii_tokens(packet: &[u8]) -> Vec<String> {
     tokens
 }
 
-/** Esegue una scansione UDP multicast mDNS (`224.0.0.251:5353`) per i servizi indicati e restituisce `(ip, tokens)`. */
+/// Esegue una scansione UDP multicast mDNS (`224.0.0.251:5353`) per i servizi indicati e restituisce `(ip, tokens)`.
+///
+/// Apre un socket effimero su `0.0.0.0:0`, invia una query PTR per ciascun servizio e ascolta
+/// le risposte entro una finestra limitata (`listen_ms` clamped in `[250, 1500]` ms + 250 ms di margine).
+/// Errori di rete o firewall locali vengono gestiti in modo best-effort restituendo i soli pacchetti raccolti.
 pub fn scan_mdns_lan_packets(services: &[&str], listen_ms: u64) -> Vec<(String, Vec<String>)> {
     let mut packets = Vec::new();
     let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
@@ -220,6 +278,7 @@ pub fn scan_mdns_lan_packets(services: &[&str], listen_ms: u64) -> Vec<(String, 
         let _ = sock.send_to(&q, "224.0.0.251:5353");
     }
 
+    // Buffer da 1500 byte (MTU Ethernet standard) sufficiente per i tipici datagrammi mDNS LAN.
     let mut buf = [0u8; 1500];
     let deadline = std::time::Instant::now() + Duration::from_millis(read_ms + 250);
     while std::time::Instant::now() < deadline {
@@ -237,7 +296,11 @@ pub fn scan_mdns_lan_packets(services: &[&str], listen_ms: u64) -> Vec<(String, 
     packets
 }
 
-/** Codifica un frame WebSocket text client mascherato conforme a RFC 6455. */
+/// Codifica un frame WebSocket text client mascherato conforme a RFC 6455.
+///
+/// Imposta `FIN = 1` + opcode testuale `0x1` (`0x81`), il bit `MASK = 1` (`0x80`, obbligatorio per i
+/// frame inviati dal client al server), la codifica lunghezza a 7, 16 (`126`) o 64 (`127`) bit e
+/// applica lo XOR ciclico con `mask` di 4 byte al payload.
 pub fn encode_ws_client_text_frame(text: &str, mask: [u8; 4]) -> Vec<u8> {
     let payload = text.as_bytes();
     let mut frame = vec![0x81u8]; // FIN + Opcode 0x1 (text)
@@ -257,11 +320,17 @@ pub fn encode_ws_client_text_frame(text: &str, mask: [u8; 4]) -> Vec<u8> {
     frame
 }
 
+/// Legge un singolo frame WebSocket RFC 6455 dal socket TCP e lo decodifica come stringa UTF-8 lossy.
+///
+/// Nota implementativa: reader minimale pensato per lo scambio JSON di Home Assistant (`auth_required`,
+/// `auth_ok`, `get_states`); non gestisce frammentazione multi-frame né frame di controllo ping/pong.
+/// Applica un tetto difensivo di `2_000_000` byte (2 MB) alla lunghezza allocata per prevenire OOM.
 fn read_ws_text_frame(stream: &mut TcpStream) -> AtlasResult<String> {
     let mut hdr = [0u8; 2];
     stream.read_exact(&mut hdr)?;
     let masked = (hdr[1] & 0x80) != 0;
     let mut len = (hdr[1] & 0x7F) as usize;
+    // Gestisce le lunghezze estese RFC 6455: `126` = u16 successivi, `127` = u64 successivi.
     if len == 126 {
         let mut ext = [0u8; 2];
         stream.read_exact(&mut ext)?;
@@ -292,15 +361,20 @@ fn read_ws_text_frame(stream: &mut TcpStream) -> AtlasResult<String> {
 /// Gestisce MQTT locale, Auto-Discovery mDNS/LAN e WebSocket Home Assistant.
 #[derive(Clone)]
 pub struct SmartHomeRealtimeService {
+    /// Client HTTP condiviso usato per Hue discovery, probe `.local` e fallback REST Home Assistant.
     client: Client,
 }
 
 impl SmartHomeRealtimeService {
+    /// Crea una nuova istanza di `SmartHomeRealtimeService`.
     pub fn new(client: Client) -> Self {
         Self { client }
     }
 
-    /** Restituisce la configurazione MQTT persistita mascherando la password dal Vault. */
+    /// Restituisce la configurazione MQTT persistita mascherando la password dal Vault.
+    ///
+    /// Se non è presente alcuna configurazione salvata fornisce valori predefiniti locali
+    /// (`127.0.0.1:1883`, prefisso `atlas/home`).
     pub fn get_mqtt_config(&self, store: &MemoriaStore) -> MqttConfig {
         let stored: StoredMqttConfig = store
             .get_meta_value(MQTT_CONFIG_META_KEY)
@@ -329,7 +403,10 @@ impl SmartHomeRealtimeService {
         }
     }
 
-    /** Salva configurazione MQTT locale e cifra l'eventuale password nel Vault. */
+    /// Salva configurazione MQTT locale e cifra l'eventuale password nel Vault.
+    ///
+    /// Se `input.password` è `Some("")` elimina il segreto dal Vault; se è `None` lascia invariata
+    /// la password precedentemente salvata.
     pub fn save_mqtt_config(
         &self,
         store: &MemoriaStore,
@@ -363,7 +440,11 @@ impl SmartHomeRealtimeService {
         Ok(self.get_mqtt_config(store))
     }
 
-    /** Pubblica un payload su un topic MQTT del broker configurato. */
+    /// Pubblica un payload su un topic MQTT del broker configurato (connessione TCP effimera QoS 0).
+    ///
+    /// Se `topic` è vuoto usa `default_topic`. L'intera sessione TCP sincrona (`CONNECT` → verifica
+    /// `CONNACK` con byte 0 = `0x20` e return code = `0x00` → `PUBLISH` → `DISCONNECT`) viene eseguita
+    /// in `tokio::task::spawn_blocking` con timeout lettura/scrittura di 3 secondi.
     pub async fn publish_mqtt_message(
         &self,
         store: &MemoriaStore,
@@ -390,6 +471,7 @@ impl SmartHomeRealtimeService {
         let topic_c = target_topic.clone();
         let payload_c = payload.to_string();
 
+        // Isola le socket TCP sincrone nel thread pool blocking di Tokio.
         let res = tokio::task::spawn_blocking(move || -> AtlasResult<()> {
             let mut stream = TcpStream::connect(&addr).map_err(|e| {
                 AtlasError::Messaggio(format!("Connessione broker MQTT '{addr}' fallita: {e}"))
@@ -401,6 +483,7 @@ impl SmartHomeRealtimeService {
             stream.write_all(&encode_mqtt_connect(&client_id, &user, &pwd))?;
             stream.flush()?;
 
+            // CONNACK MQTT v3.1.1: 4 byte fissi (`0x20`, len `0x02`, session_present, return_code `0x00` = OK).
             let mut connack = [0u8; 4];
             stream.read_exact(&mut connack)?;
             if connack[0] != 0x20 || connack[3] != 0x00 {
@@ -411,7 +494,7 @@ impl SmartHomeRealtimeService {
             }
 
             stream.write_all(&encode_mqtt_publish(&topic_c, &payload_c))?;
-            stream.write_all(&[0xE0, 0x00])?; // DISCONNECT
+            stream.write_all(&[0xE0, 0x00])?; // Pacchetto DISCONNECT pulito
             stream.flush()?;
             Ok(())
         })
@@ -436,7 +519,10 @@ impl SmartHomeRealtimeService {
         }
     }
 
-    /** Esegue auto-discovery LAN tramite pacchetti multicast mDNS e probe rapidi gratuiti. */
+    /// Esegue auto-discovery LAN tramite una pipeline a 3 stadi con deduplica su `endpoint_url`:
+    /// 1. ascolto multicast `mDNS` UDP (`224.0.0.251:5353`) per servizi domotici noti;
+    /// 2. query JSON gratuita `https://discovery.meethue.com/` per individuare Philips Hue Bridge;
+    /// 3. probe HTTP rapido su hostname `.local` (`homeassistant.local:8123` e `wled.local`).
     pub async fn discover_lan_devices(&self) -> LanDiscoveryResult {
         let mut devices: Vec<DiscoveredLanDevice> = Vec::new();
         let mut seen_urls = HashSet::<String>::new();
@@ -456,6 +542,7 @@ impl SmartHomeRealtimeService {
             let packet_count = packets.len();
             let mut found = Vec::new();
             for (ip, tokens) in packets {
+                // Classifica il tipo di dispositivo cercando parole chiave nei token ASCII estratti.
                 let joined = tokens.join(" ").to_ascii_lowercase();
                 let (proto, name, port) = if joined.contains("shelly") {
                     ("shelly", "Shelly mDNS", 80)
@@ -518,7 +605,7 @@ impl SmartHomeRealtimeService {
             }
         }
 
-        // 3. Probe rapido hostname `.local` per Home Assistant / WLED
+        // 3. Probe rapido hostname `.local` per Home Assistant / WLED (qualsiasi risposta HTTP < 500 indica host vivo, anche 401)
         for (proto, name, probe_url, base_url) in [
             ("home_assistant", "Home Assistant (.local)", "http://homeassistant.local:8123/api/", "http://homeassistant.local:8123"),
             ("wled", "WLED (.local)", "http://wled.local/json/info", "http://wled.local"),
@@ -552,7 +639,12 @@ impl SmartHomeRealtimeService {
         }
     }
 
-    /** Esegue sincronizzazione real-time via WebSocket Home Assistant (`/api/websocket`) o fallback REST. */
+    /// Esegue sincronizzazione real-time via WebSocket Home Assistant (`/api/websocket`) o fallback REST.
+    ///
+    /// Per URL in chiaro (`http://`) tenta prima il protocollo WebSocket nativo RFC 6455 in `spawn_blocking`
+    /// (`GET /api/websocket` → HTTP `101` → `auth_required` → `auth` → `auth_ok` → `get_states`).
+    /// Per istanze `https://` (TLS non terminato sul socket TCP grezzo) o in caso di errore WebSocket,
+    /// ripiega automaticamente sulla chiamata REST `GET /api/states` gestita da `reqwest`.
     pub async fn sync_home_assistant_realtime(&self, store: &MemoriaStore) -> HaRealtimeSyncResult {
         let vault = store.get_vault_secrets();
         let token = vault.home_assistant_token.trim().to_string();
@@ -575,6 +667,7 @@ impl SmartHomeRealtimeService {
             };
         }
 
+        // Percorso primario WebSocket RFC 6455 (solo `http://`; le connessioni `https://` passano subito al fallback TLS).
         if let Some(host_port) = ha_url.strip_prefix("http://") {
             let hp = host_port.split('/').next().unwrap_or("").to_string();
             let addr = if hp.contains(':') { hp.clone() } else { format!("{hp}:8123") };
@@ -598,7 +691,7 @@ impl SmartHomeRealtimeService {
                     return Err(AtlasError::Messaggio("Handshake HTTP 101 WebSocket HA rifiutato.".into()));
                 }
 
-                // Ricevi `auth_required` e invia token
+                // Sequenza protocollo Home Assistant: consuma `auth_required`, invia token e attende `auth_ok`.
                 let _hello = read_ws_text_frame(&mut stream)?;
                 let auth_msg = json!({ "type": "auth", "access_token": tok_c }).to_string();
                 stream.write_all(&encode_ws_client_text_frame(&auth_msg, [1, 2, 3, 4]))?;
@@ -630,7 +723,7 @@ impl SmartHomeRealtimeService {
             }
         }
 
-        // Fallback HTTPS REST `/api/states`
+        // Fallback HTTPS/HTTP REST `/api/states` (copre sia istanze TLS sia WebSocket non disponibili).
         let rest_url = format!("{}/api/states", ha_url.trim_end_matches('/'));
         match self
             .client

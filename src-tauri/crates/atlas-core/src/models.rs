@@ -1,7 +1,35 @@
-//! ATLAS Core - Discovery Live Modelli AI Multi-Provider
+//! ATLAS Core - Discovery Live Modelli AI Multi-Provider e Cache di Sessione
 //!
-//! Interroga in parallelo Gemini, Groq, OpenAI e Anthropic filtrando modelli
-//! non chat e varianti deprecate senza alcuna lista hardcoded di fallback.
+//! # Ruolo del modulo
+//! Questo file costituisce il catalogo centralizzato dei modelli generativi di chat
+//! disponibili per ATLAS. Interroga in parallelo gli endpoint ufficiali dei provider
+//! remoti configurati (`Google Gemini`, `Groq`, `OpenAI`, `Anthropic`) e, se abilitato
+//! dall'utente, l'eventuale server locale compatibile (`Ollama`, `LM Studio`, `llama.cpp`,
+//! `vLLM`, `LocalAI`).
+//!
+//! # Architettura e flusso dati
+//! 1. **Configurazione & firma cache (`sync_all`)**: legge chiavi API e stato AI locale
+//!    da `MemoriaStore`, calcola una firma testuale (`sig`) della configurazione e verifica
+//!    la validità della cache in memoria protetta da `AsyncMutex` (evita tempeste HTTP
+//!    durante remount ravvicinati o StrictMode React grazie a `FORCE_REFRESH_COOLDOWN`).
+//! 2. **Interrogazione parallela (`tokio::join!`)**: chiama in concorrenza solo i provider
+//!    con chiave valida (`chiave_valida`) o endpoint locale attivo, senza alcuna lista
+//!    hardcoded di modelli di fallback quando il provider è offline.
+//! 3. **Filtraggio rigoroso**: esclude modelli non-chat (audio, TTS, immagini, embedding,
+//!    video, safety guard) e modelli deprecati tramite ispezione sia dei metadati JSON
+//!    restituiti dalle API sia di regole statiche per provider (prefissi, ID esatti, regex).
+//! 4. **Normalizzazione & ordinamento**: deduplica per `uid` (`<provider>::<id>`), elimina
+//!    varianti `-preview` di Gemini se esiste lo stabile equivalente e ordina per versione
+//!    decrescente dando priorità a `DEFAULT_GEMINI_MODEL`.
+//! 5. **Risoluzione modello attivo (`modello_attivo`)**: applica una catena di fallback
+//!    deterministica per selezionare sempre la coppia `(provider, model)` utilizzabile.
+//!
+//! # Dipendenze rilevanti e sicurezza
+//! - `MemoriaStore`: lettura di chiavi API, URL locale e preferenze utente.
+//! - `RegistroNotifiche`: tracciamento errori per provider e stato globale `ai_online`.
+//! - `reqwest::Client`: chiamate HTTP con timeout brevi (1.6s locale, 8-10s cloud)
+//!   per non bloccare l'interfaccia utente.
+//! - Le chiavi API non vengono mai loggate nei messaggi di errore o nelle notifiche.
 
 use crate::notifications::RegistroNotifiche;
 use crate::storage::{chiave_valida, MemoriaStore};
@@ -17,6 +45,8 @@ use tokio::sync::Mutex as AsyncMutex;
 // 1. Costanti Regole Filtro & Etichette Provider
 // ============================================================================
 
+/// Parole chiave presenti negli ID dei modelli Gemini/generici non adatti alla chat testuale
+/// (sintesi vocale, generazione immagini/video/musica, trascrizione, embedding, agenti speciali).
 const MODELLI_NON_CHAT_KEYWORDS: &[&str] = &[
     "tts",
     "image",
@@ -38,6 +68,7 @@ const MODELLI_NON_CHAT_KEYWORDS: &[&str] = &[
     "decision",
 ];
 
+/// Prefissi delle generazioni Gemini e Gemma ritenute deprecate o sostituite dalle release correnti.
 const GEMINI_DEPRECATED_PREFIXES: &[&str] = &[
     "gemini-1.",
     "gemini-2.0-",
@@ -46,8 +77,10 @@ const GEMINI_DEPRECATED_PREFIXES: &[&str] = &[
     "gemma-2",
 ];
 
+/// Identificativi legacy esatti di Google Gemini da nascondere dal catalogo chat.
 const GEMINI_DEPRECATED_EXACT: &[&str] = &["gemini-pro", "gemini-pro-vision"];
 
+/// Parole chiave per scartare su Groq i modelli audio (ASR/TTS) e i classificatori di sicurezza.
 const GROQ_SKIP_KEYWORDS: &[&str] = &[
     "whisper",
     "distil-whisper",
@@ -59,6 +92,7 @@ const GROQ_SKIP_KEYWORDS: &[&str] = &[
     "safeguard",
 ];
 
+/// Prefissi dei modelli Groq ritirati o di generazioni precedenti non più consigliate.
 const GROQ_DEPRECATED_PREFIXES: &[&str] = &[
     "groq/compound",
     "llama3-",
@@ -76,6 +110,7 @@ const GROQ_DEPRECATED_PREFIXES: &[&str] = &[
     "deepseek-r1-distill-",
 ];
 
+/// Parole chiave OpenAI per escludere endpoint non conversazionali o modelli completamento legacy.
 const OPENAI_SKIP_KEYWORDS: &[&str] = &[
     "audio",
     "realtime",
@@ -94,6 +129,7 @@ const OPENAI_SKIP_KEYWORDS: &[&str] = &[
     "davinci",
 ];
 
+/// Prefissi di famiglie OpenAI precedenti o sostituite (serie GPT-3.5, GPT-4/4o/4.1, o1/o3/o4-mini).
 const OPENAI_DEPRECATED_PREFIXES: &[&str] = &[
     "gpt-3.5",
     "gpt-4-",
@@ -105,6 +141,7 @@ const OPENAI_DEPRECATED_PREFIXES: &[&str] = &[
     "o4-mini",
 ];
 
+/// Prefissi Anthropic delle versioni Claude dismesse o precedenti alle release attuali.
 const ANTHROPIC_DEPRECATED_PREFIXES: &[&str] = &[
     "claude-instant",
     "claude-2",
@@ -120,8 +157,18 @@ const ANTHROPIC_DEPRECATED_PREFIXES: &[&str] = &[
     "claude-haiku-4-2025",
 ];
 
+/// Identificativi Anthropic esatti di vecchie versioni base Claude 4 da escludere.
 const ANTHROPIC_DEPRECATED_EXACT: &[&str] = &["claude-opus-4", "claude-sonnet-4", "claude-haiku-4"];
 
+/// Restituisce l'etichetta leggibile per l'interfaccia utente dato il codice interno del provider.
+///
+/// # Parametri
+/// - `provider`: identificativo normalizzato (`"gemini"`, `"groq"`, `"openai"`, `"anthropic"`,
+///   `"local"`, `"mesh_local"`).
+///
+/// # Valore restituito
+/// Stringa statica descrittiva in italiano/inglese; per valori sconosciuti ripiega su
+/// `"Google Gemini"` come etichetta predefinita di sistema.
 pub fn provider_label(provider: &str) -> &'static str {
     match provider {
         "gemini" => "Google Gemini",
@@ -134,7 +181,14 @@ pub fn provider_label(provider: &str) -> &'static str {
     }
 }
 
-/** Normalizza la base URL dell'endpoint AI locale garantendo schema HTTP/HTTPS e rimuovendo slash finali. */
+/// Normalizza l'URL base di un server AI locale garantendo schema HTTP/HTTPS e rimuovendo slash finali.
+///
+/// # Parametri
+/// - `raw`: indirizzo inserito dall'utente (es. `"127.0.0.1:11434/"`, `"http://localhost:1234/v1/"`).
+///
+/// # Valore restituito
+/// URL normalizzato senza slash finale; se la stringa è vuota restituisce
+/// `DEFAULT_LOCAL_AI_URL` (`http://127.0.0.1:11434`). Se manca lo schema, antepone `http://`.
 pub fn normalize_local_api_base(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -147,6 +201,16 @@ pub fn normalize_local_api_base(raw: &str) -> String {
     }
 }
 
+/// Determina se un identificativo modello locale appartiene alla categoria solo-embedding.
+///
+/// Usato durante la discovery locale per separare i modelli utilizzabili per la chat
+/// da quelli destinati alla vettorizzazione RAG (`nomic-embed-*`, `mxbai-*`, `bge-*`, ecc.).
+///
+/// # Parametri
+/// - `id`: nome o tag del modello restituito da Ollama o da `/v1/models`.
+///
+/// # Valore restituito
+/// `true` se il modello è riconosciuto come embedding-only, `false` se trattabile come chat.
 fn is_embedding_only_model(id: &str) -> bool {
     let low = id.to_lowercase();
     low.contains("embed")
@@ -157,15 +221,33 @@ fn is_embedding_only_model(id: &str) -> bool {
         || low.starts_with("snowflake-arctic")
 }
 
-/** Esegue discovery live di un server AI locale (`Ollama` `/api/tags` o OpenAI-compatible `/v1/models`). */
+/// Esegue la discovery live dei modelli su un server AI locale con doppio protocollo automatico.
+///
+/// # Flusso di discovery
+/// 1. **Protocollo nativo Ollama (`/api/tags`)**: tenta prima la radice priva di `/v1`
+///    con timeout rapido di `1600 ms`. Se risponde con HTTP 2xx, separa modelli chat
+///    ed embedding leggendo l'array `models[].name` (o `model`).
+/// 2. **Fallback OpenAI-compatible (`/v1/models`)**: se Ollama nativo non risponde o
+///    restituisce errore HTTP, interroga l'endpoint standard usato da LM Studio, llama.cpp,
+///    vLLM e LocalAI leggendo `data[].id`.
+///
+/// # Parametri
+/// - `client`: client HTTP `reqwest` condiviso.
+/// - `raw_url`: URL grezzo del server locale (verrà normalizzato via `normalize_local_api_base`).
+///
+/// # Valore restituito e casi di errore
+/// Restituisce `Ok((modelli_chat, modelli_embedding, backend_kind))` dove `backend_kind` è
+/// `"ollama"` oppure `"openai-compatible"`. Restituisce `Err(String)` in caso di server
+/// irraggiungibile, HTTP non 2xx o JSON malformato.
 pub async fn discover_local_models(
     client: &reqwest::Client,
     raw_url: &str,
 ) -> Result<(Vec<ModelloAi>, Vec<String>, String), String> {
     let base = normalize_local_api_base(raw_url);
+    // Rimuove `/v1` finale per puntare alla radice dell'API nativa di Ollama
     let root = base.trim_end_matches("/v1");
 
-    // 1. Tentativo nativo Ollama (`/api/tags`)
+    // 1. Tentativo nativo Ollama (`/api/tags`) con timeout breve per non rallentare il sync
     if let Ok(resp) = client
         .get(format!("{root}/api/tags"))
         .timeout(Duration::from_millis(1600))
@@ -181,6 +263,7 @@ pub async fn discover_local_models(
             let mut embed_models = Vec::new();
             if let Some(arr) = body.get("models").and_then(|v| v.as_array()) {
                 for item in arr {
+                    // Alcune versioni espongono `name`, altre `model`: gestiamo entrambi
                     let id = item
                         .get("name")
                         .or_else(|| item.get("model"))
@@ -254,17 +337,32 @@ pub async fn discover_local_models(
 // 2. Cache di Sessione & Mutex Coalescing
 // ============================================================================
 
-// Cooldown minimo per evitare chiamate ripetute a Gemini in React StrictMode o remount ravvicinati
+/// Cooldown minimo (15 secondi) per evitare chiamate ripetute verso Gemini/provider remoti
+/// durante doppi mount in React StrictMode, aperture rapide del menu o refresh concorrenti.
 const FORCE_REFRESH_COOLDOWN: Duration = Duration::from_secs(15);
 
+/// Stato interno della cache in memoria per il catalogo modelli.
+///
+/// La cache è valida finché la firma `sig` (combinazione di chiavi API, flag e URL locale)
+/// coincide con la configurazione corrente salvata in `MemoriaStore`.
 struct CacheCatalogo {
+    /// Firma serializzata di chiavi API e impostazioni AI locale associate ai dati in cache.
     sig: String,
+    /// Istante dell'ultima sincronizzazione completata con successo (usato per il cooldown).
     updated_at: Option<Instant>,
+    /// Snapshot del catalogo modelli restituito dall'ultima discovery.
     data: Option<CatalogoModelliAi>,
 }
 
+/// Servizio thread-safe per la discovery e la selezione del modello AI attivo.
+///
+/// Utilizza un `tokio::sync::Mutex` asincrono per serializzare le richieste simultanee
+/// (`coalescing`): se più chiamanti invocano `sync_all` nello stesso istante, il secondo
+/// trova la cache già popolata dal primo ed evita richieste HTTP duplicate.
 pub struct ModelliService {
+    /// Client HTTP riutilizzabile con pool di connessioni condiviso verso tutti i provider.
     client: reqwest::Client,
+    /// Cache di sessione protetta da mutex asincrono per consentire `.await` durante il fetch.
     cache: AsyncMutex<CacheCatalogo>,
 }
 
@@ -272,6 +370,7 @@ pub struct ModelliService {
 // 3. Helper Puri di Filtro & Ordinamento
 // ============================================================================
 
+/// Compila e memorizza (`OnceLock`) la regex che rileva avvisi di deprecazione nelle descrizioni.
 fn deprecated_meta_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -280,6 +379,7 @@ fn deprecated_meta_regex() -> &'static Regex {
     })
 }
 
+/// Compila e memorizza la regex per escludere gli alias OpenAI legacy/superati (`gpt-4`, `gpt-5-*`).
 fn openai_deprecated_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -288,11 +388,13 @@ fn openai_deprecated_regex() -> &'static Regex {
     })
 }
 
+/// Compila e memorizza la regex che riconosce i modelli di ragionamento OpenAI serie `o<numero>`.
 fn openai_o_series_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^o\d").expect("regex serie o valida"))
 }
 
+/// Compila e memorizza la regex per estrarre il numero di versione semantica da `gemini-*` o `gemma-*`.
 fn gemini_version_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -300,6 +402,10 @@ fn gemini_version_regex() -> &'static Regex {
     })
 }
 
+/// Verifica se un ID modello è idoneo alla conversazione testuale generale.
+///
+/// Scarta stringhe vuote e ID contenenti una qualsiasi keyword in `MODELLI_NON_CHAT_KEYWORDS`
+/// (es. TTS, generazione immagini/video, embedding o endpoint audio realtime).
 fn modello_chat_valido(model_id: &str) -> bool {
     let mid = model_id.trim().to_lowercase();
     if mid.is_empty() {
@@ -308,6 +414,13 @@ fn modello_chat_valido(model_id: &str) -> bool {
     !MODELLI_NON_CHAT_KEYWORDS.iter().any(|k| mid.contains(k))
 }
 
+/// Ispeziona il JSON grezzo restituito da un provider per rilevare flag o date di deprecazione.
+///
+/// Supporta gli schemi eterogenei di Google, OpenAI, Groq e Anthropic controllando:
+/// - booleani espliciti (`active == false`, `deprecated == true`, `is_deprecated == true`);
+/// - stati testuali (`state` / `status` pari a `deprecated`, `retired`, `sunset`, ecc.);
+/// - campi data di dismissione non vuoti;
+/// - testo descrittivo (`description`) tramite `deprecated_meta_regex`.
 fn ha_metadati_deprecazione(raw: &Value) -> bool {
     let Some(obj) = raw.as_object() else {
         return false;
@@ -357,6 +470,12 @@ fn ha_metadati_deprecazione(raw: &Value) -> bool {
     false
 }
 
+/// Stabilisce se un modello va nascosto perché deprecato via metadati o regole per provider.
+///
+/// # Parametri
+/// - `provider`: chiave del provider (`"gemini"`, `"groq"`, `"openai"`, `"anthropic"`).
+/// - `model_id`: identificativo del modello da valutare.
+/// - `raw`: oggetto JSON originale restituito dall'API del provider.
 fn modello_deprecato(provider: &str, model_id: &str, raw: &Value) -> bool {
     if ha_metadati_deprecazione(raw) {
         return true;
@@ -383,6 +502,9 @@ fn modello_deprecato(provider: &str, model_id: &str, raw: &Value) -> bool {
     }
 }
 
+/// Estrae i componenti numerici di versione di un modello Gemini/Gemma (es. `"gemini-3.1-flash"` → `[3, 1]`).
+///
+/// Restituisce un vettore vuoto se l'identificativo non espone una versione numerica riconoscibile.
 fn estrai_versione_modello(model_id: &str) -> Vec<u32> {
     let low = model_id.to_lowercase();
     if let Some(caps) = gemini_version_regex().captures(&low) {
@@ -397,6 +519,13 @@ fn estrai_versione_modello(model_id: &str) -> Vec<u32> {
     Vec::new()
 }
 
+/// Comparatore deterministico per ordinare i modelli Google Gemini dal più consigliato al più vecchio.
+///
+/// Criteri di precedenza applicati in ordine:
+/// 1. `DEFAULT_GEMINI_MODEL` sempre in cima;
+/// 2. famiglia `gemini-*` prima di `gemma-*` o alias;
+/// 3. versione numerica decrescente (`4.2` prima di `4`, `3.1` prima di `3`);
+/// 4. ordine lessicografico ascendente dell'ID a parità di versione.
 fn confronta_modelli_gemini(a: &ModelloAi, b: &ModelloAi) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     if a.id == DEFAULT_GEMINI_MODEL && b.id != DEFAULT_GEMINI_MODEL {
@@ -429,6 +558,10 @@ fn confronta_modelli_gemini(a: &ModelloAi, b: &ModelloAi) -> std::cmp::Ordering 
     a.id.cmp(&b.id)
 }
 
+/// Estrae un messaggio di errore leggibile da una risposta HTTP fallita.
+///
+/// Privilegia `error.message` nel corpo JSON; in assenza, usa i primi 240 caratteri
+/// del testo grezzo oppure la stringa sintetica `"HTTP <status>"`.
 fn estrai_errore_http(status: u16, body: &Value, text: &str) -> String {
     if let Some(msg) = body
         .get("error")
@@ -452,6 +585,7 @@ fn estrai_errore_http(status: u16, body: &Value, text: &str) -> String {
 // ============================================================================
 
 impl ModelliService {
+    /// Crea una nuova istanza del servizio con cache vuota condividendo il client HTTP fornito.
     pub fn new(client: reqwest::Client) -> Self {
         Self {
             client,
@@ -463,7 +597,9 @@ impl ModelliService {
         }
     }
 
-    /** Azzera la cache locale per imporre una nuova interrogazione ai provider. */
+    /// Azzera la cache locale per imporre una nuova interrogazione ai provider alla prossima `sync_all`.
+    ///
+    /// Utile dopo il salvataggio di una nuova chiave API o il cambio dell'endpoint AI locale.
     pub async fn reset_cache(&self) {
         let mut guard = self.cache.lock().await;
         guard.sig.clear();
@@ -471,11 +607,20 @@ impl ModelliService {
         guard.data = None;
     }
 
+    /// Recupera e filtra i modelli Google Gemini paginati tramite `generativelanguage.googleapis.com`.
+    ///
+    /// Gestisce fino a 10 pagine (`pageSize=100`), mantiene solo i modelli che supportano
+    /// `generateContent`, scarta modelli non-chat/deprecati e rimuove eventuali varianti
+    /// `-preview` quando nel catalogo compare già l'equivalente stabile.
+    ///
+    /// # Valore restituito
+    /// Tupla `(modelli_ordinati, errore_opzionale)`.
     async fn fetch_gemini(&self, api_key: &str) -> (Vec<ModelloAi>, Option<String>) {
         let mut modelli = Vec::new();
         let mut seen = HashSet::new();
         let mut page_token = String::new();
 
+        // Limite di sicurezza a 10 pagine per evitare loop infiniti in caso di `nextPageToken` anomalo
         for _ in 0..10 {
             let mut url = format!(
                 "https://generativelanguage.googleapis.com/v1beta/models?key={}&pageSize=100",
@@ -513,6 +658,7 @@ impl ModelliService {
                         .and_then(|v| v.as_array())
                         .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>())
                         .unwrap_or_default();
+                    // Solo modelli invocabili per generazione contenuti testuali/multimodali
                     if !methods.contains(&"generateContent") {
                         continue;
                     }
@@ -566,6 +712,9 @@ impl ModelliService {
         (filtrati, None)
     }
 
+    /// Recupera e filtra i modelli chat attivi da Groq (`/openai/v1/models`) con autenticazione Bearer.
+    ///
+    /// Scarta duplicati, modelli ASR/TTS/guard (`GROQ_SKIP_KEYWORDS`) e varianti deprecate.
     async fn fetch_groq(&self, api_key: &str) -> (Vec<ModelloAi>, Option<String>) {
         let resp = match self
             .client
@@ -614,6 +763,10 @@ impl ModelliService {
         (modelli, None)
     }
 
+    /// Recupera e filtra i modelli chat attivi da OpenAI (`/v1/models`) con autenticazione Bearer.
+    ///
+    /// Accetta solo le famiglie conversazionali `gpt-*`, `chatgpt-*` e serie ragionamento `o<N>`,
+    /// scartando keyword multimodali/legacy e versioni deprecate.
     async fn fetch_openai(&self, api_key: &str) -> (Vec<ModelloAi>, Option<String>) {
         let resp = match self
             .client
@@ -647,6 +800,7 @@ impl ModelliService {
                 {
                     continue;
                 }
+                // Whitelist delle famiglie chat/reasoning supportate da `/v1/chat/completions`
                 if !low.starts_with("gpt-")
                     && !low.starts_with("chatgpt-")
                     && !openai_o_series_regex().is_match(&low)
@@ -670,11 +824,16 @@ impl ModelliService {
         (modelli, None)
     }
 
+    /// Recupera e filtra i modelli Claude attivi da Anthropic (`/v1/models`) con paginazione `after_id`.
+    ///
+    /// Invia gli header richiesti `x-api-key` e `anthropic-version: 2023-06-01`, itera fino a 10
+    /// pagine e ordina in ordine lessicografico decrescente per mostrare prima le release recenti.
     async fn fetch_anthropic(&self, api_key: &str) -> (Vec<ModelloAi>, Option<String>) {
         let mut seen = HashSet::new();
         let mut modelli = Vec::new();
         let mut after_id = String::new();
 
+        // Limite di sicurezza a 10 pagine contro eventuali loop di paginazione
         for _ in 0..10 {
             let mut url = "https://api.anthropic.com/v1/models?limit=100".to_string();
             if !after_id.is_empty() {
@@ -743,11 +902,28 @@ impl ModelliService {
             after_id = last_id;
         }
 
+        // Ordinamento decrescente per far comparire in alto le versioni Claude più recenti
         modelli.sort_by(|a, b| b.id.cmp(&a.id));
         (modelli, None)
     }
 
-    /** Sincronizza in parallelo i modelli attivi dai provider con chiavi configurate. */
+    /// Sincronizza in parallelo i modelli attivi da tutti i provider configurati e dall'AI locale.
+    ///
+    /// # Flusso e politica di cache
+    /// - Costruisce la firma `sig` dalle chiavi API e dai parametri locali correnti.
+    /// - Se `force_refresh` è `false` (o se è attivo `FORCE_REFRESH_COOLDOWN` su un catalogo
+    ///   già online), restituisce lo snapshot in cache senza effettuare nuove richieste di rete.
+    /// - Interroga concorrentemente Gemini, Groq, OpenAI, Anthropic e l'endpoint locale tramite
+    ///   `tokio::join!`, deduplicando i risultati per `uid`.
+    /// - Aggiorna `RegistroNotifiche` con eventuali errori per provider e lo stato globale `ai_online`.
+    ///
+    /// # Parametri
+    /// - `store`: sorgente delle chiavi API e delle impostazioni locali.
+    /// - `notifiche`: registro condiviso per segnalare errori HTTP o offline/online.
+    /// - `force_refresh`: se `true`, invalida la cache (rispettando il cooldown anti-burst se online).
+    ///
+    /// # Effetti collaterali
+    /// Esegue chiamate HTTP esterne/locali, aggiorna `self.cache` e registra eventi in `notifiche`.
     pub async fn sync_all(
         &self,
         store: &MemoriaStore,
@@ -761,6 +937,7 @@ impl ModelliService {
         let an_key = imp.anthropic_api_key.trim().to_string();
         let local_enabled = imp.local_ai_enabled;
         let local_url = imp.local_ai_url.trim().to_string();
+        // Firma univoca della configurazione: qualsiasi cambio di chiave o URL invalida la cache
         let sig = format!("{g_key}|{gr_key}|{oa_key}|{an_key}|{local_enabled}|{local_url}");
 
         let mut guard = self.cache.lock().await;
@@ -781,6 +958,8 @@ impl ModelliService {
             guard.updated_at = None;
             guard.data = None;
         }
+
+        // Interrogazione parallela di tutti i backend configurati per minimizzare la latenza totale
 
         let (gem_res, groq_res, oa_res, an_res, local_res) = tokio::join!(
             async {
@@ -834,6 +1013,7 @@ impl ModelliService {
         let mut seen_uids = HashSet::new();
         let mut providers_status = HashMap::new();
 
+        // Helper locale per consolidare esito, deduplica per `uid` e stato diagnostico di ciascun provider
         let mut integra = |prov_key: &str, res: Option<(Vec<ModelloAi>, Option<String>)>| {
             if let Some((lista, err)) = res {
                 let count = lista.len();
@@ -874,6 +1054,7 @@ impl ModelliService {
         integra("local", local_res);
 
         let has_api_key = store.has_any_ai_backend();
+        // Il sistema è considerato online se almeno un backend configurato ha risposto senza errori
         let ai_online = providers_status
             .values()
             .any(|p| p.configured && p.source.as_deref() == Some("api") && p.error.is_none());
@@ -896,13 +1077,26 @@ impl ModelliService {
             ai_online,
         };
 
+        // Salva lo snapshot in cache insieme alla firma e al timestamp corrente
         guard.sig = sig;
         guard.updated_at = Some(Instant::now());
         guard.data = Some(catalogo.clone());
         catalogo
     }
 
-    /** Seleziona la coppia `(provider, model)` attiva rispettando la preferenza utente se disponibile. */
+    /// Seleziona la coppia `(provider, model)` attiva rispettando la preferenza utente se disponibile.
+    ///
+    /// # Ordine di fallback deterministico
+    /// 1. Preferenza esatta `<provider>::<model>` salvata dall'utente se presente nel catalogo;
+    /// 2. Primo modello disponibile dello stesso provider selezionato;
+    /// 3. `gemini::<DEFAULT_GEMINI_MODEL>` se presente nel catalogo live;
+    /// 4. Primo modello disponibile in assoluto tra tutti i provider online;
+    /// 5. Ripiego nominale `("gemini", DEFAULT_GEMINI_MODEL)` a catalogo vuoto.
+    ///
+    /// # Parametri
+    /// - `store`: impostazioni persistenti con `ai_provider`, `ai_model` e `gemini_model`.
+    /// - `notifiche`: usato se occorre invocare `sync_all` per ottenere il catalogo live.
+    /// - `override_models`: elenco già caricato dal chiamante per evitare una seconda lettura.
     pub async fn modello_attivo(
         &self,
         store: &MemoriaStore,
@@ -911,6 +1105,7 @@ impl ModelliService {
     ) -> (String, String) {
         let imp = store.impostazioni();
         let mut provider = imp.ai_provider.trim().to_lowercase();
+        // Normalizza eventuali valori obsoleti o non supportati sul provider predefinito Gemini
         if !matches!(
             provider.as_str(),
             "gemini" | "groq" | "openai" | "anthropic" | "local" | "mesh_local"
@@ -918,6 +1113,7 @@ impl ModelliService {
             provider = "gemini".to_string();
         }
         let mut model = imp.ai_model.trim().to_string();
+        // Compatibilità con la chiave legacy `gemini_model` se `ai_model` non è stato impostato
         if model.is_empty() && provider == "gemini" {
             model = imp.gemini_model.trim().to_string();
         }
@@ -959,6 +1155,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Verifica che `modello_chat_valido` accetti i modelli chat correnti e scarti audio/immagini/embedding.
     #[test]
     fn test_filtro_modelli_non_chat() {
         assert!(modello_chat_valido("gemini-4-hydrogen"));
@@ -972,6 +1169,7 @@ mod tests {
         assert!(!modello_chat_valido("gemini-2.5-flash-native-audio"));
     }
 
+    /// Verifica il rilevamento di deprecazione tramite metadati JSON e regole statiche per tutti i provider.
     #[test]
     fn test_filtro_deprecazione_metadati_e_provider() {
         assert!(ha_metadati_deprecazione(&json!({ "active": false })));
@@ -1019,6 +1217,7 @@ mod tests {
         assert!(!modello_deprecato("anthropic", "claude-sonnet-4-6", &empty));
     }
 
+    /// Verifica che `DEFAULT_GEMINI_MODEL` abbia priorità massima seguito da `gemini-*` decrescenti e `gemma-*`.
     #[test]
     fn test_ordinamento_modelli_gemini() {
         let mk = |id: &str| ModelloAi {
@@ -1049,6 +1248,7 @@ mod tests {
         );
     }
 
+    /// Verifica la normalizzazione dell'URL AI locale e la classificazione dei modelli solo-embedding.
     #[test]
     fn test_local_ai_url_normalization_e_filtro_embedding() {
         assert_eq!(

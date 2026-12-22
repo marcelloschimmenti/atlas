@@ -1,14 +1,52 @@
 /**
  * ATLAS HUD Frontend - Tipi e Interfacce di Dominio
  *
- * Definisce i modelli dati condivisi tra trasporto backend/Tauri,
- * store applicativo, plugin modulari e componenti React 19.
+ * Ruolo del modulo:
+ *   Definisce l'intero contratto dati TypeScript condiviso tra i trasporti
+ *   (`TauriTransport`, `HttpTransport`, `VegaTransport`, `BrowserPreviewTransport`),
+ *   lo store applicativo, i plugin modulari e i componenti React 19.
+ *
+ * Convenzioni architetturali:
+ *   - I nomi dei campi delle interfacce rispecchiano fedelmente lo schema `snake_case`
+ *     serializzato da `serde` nel core Rust (`atlas-core`) per evitare traduzioni inutili
+ *     sui payload ricevuti da IPC, HTTP RPC o FFI JSON.
+ *   - I campi di data/ora usano stringhe ISO-8601 (`YYYY-MM-DD` o timestamp completi)
+ *     salvo diversa indicazione (es. `ora` in `HH:MM`, `timestamp` in ms epoch).
+ *   - Le informazioni sensibili (token OAuth, chiavi domotica, token MCP/Telegram)
+ *     compaiono nelle strutture di stato solo come flag booleani `*_saved` / `has_*`,
+ *     restando custodite nel Vault cifrato AES-256-GCM lato backend.
+ *
+ * Indice sezioni:
+ *   1. Conversazione, Memoria & AI
+ *   2. Meteo, Sistema, Voci & Notifiche
+ *   3. Impostazioni & Personalizzazione HUD
+ *   4. Storage SQLite, Ricerca FTS5 & Backup Cifrato
+ *   5. Sincronizzazione Cloud Multi-Provider (Google + Microsoft)
+ *   6. Workspace Multi-Provider (Calendar, Tasks, Mail) & Conferma Azioni
+ *   7. Motore Proattivo, Abitudini & Briefing
+ *   8. Controllo Multimediale, Screenshot & File Locali
+ *   9. Documenti Cloud (Google Drive & OneDrive)
+ *   10. Domotica & Smart Home
+ *   11. Produttività, Visione Webcam/Schermo, Clipboard & Snippet
+ *   12. Routine Contestuali, Modalità Focus & Notifiche Intelligenti
+ *   13. Memoria Semantica, Riunioni & Messaggistica Istantanea
+ *   14. Manutenzione PC, Rete/VPN, Script/Git & Automazione Browser
+ *   15. AI Locale Offline-First & RAG Documenti Locali
+ *   16. Motore Agentico Multi-Step & Client MCP
+ *   17. Standard Aperti (CalDAV/CardDAV, IMAP/SMTP, RSS/iCal)
+ *   18. Domotica Real-Time (WebSocket HA, MQTT & mDNS)
+ *   19. ATLAS Mesh P2P LAN & Plugin Utente Esterni
+ *   20. Voce Locale 100% Offline (Whisper STT / Piper & Kokoro TTS)
  */
 
 // ============================================================================
 // 1. Tipi Conversazione, Memoria & AI
 // ============================================================================
 
+/**
+ * Stadio/tier del motore AI che ha effettivamente elaborato una risposta:
+ * dal provider cloud fino ai fallback locali/on-device e deterministico offline.
+ */
 export type AiExecutionStage =
   | "cloud"
   | "localhost"
@@ -16,11 +54,13 @@ export type AiExecutionStage =
   | "slm_on_device"
   | "offline_deterministic";
 
+/** Riferimento a una fonte web citata nella risposta AI (titolo e URL cliccabile). */
 export interface FonteWeb {
   title: string;
   url: string;
 }
 
+/** Singolo messaggio visualizzato nella cronologia chat (utente, modello o nota di sistema). */
 export interface MessaggioChat {
   id?: string;
   role: "user" | "model";
@@ -28,14 +68,17 @@ export interface MessaggioChat {
   time: string;
   fonti?: FonteWeb[];
   isSystem?: boolean;
+  /** Eventuale azione proposta dall'AI in attesa di conferma esplicita utente. */
   pending_action?: PendingAction | null;
   pending_action_status?: "pending" | "executing" | "confirmed" | "cancelled" | "error";
   pending_action_result?: string;
+  /** Passi eseguiti dal motore agentico multi-step associati a questa risposta. */
   agent_steps?: AgentPlanStep[];
   ai_stage?: AiExecutionStage | string;
   ai_provider_label?: string;
 }
 
+/** Metadati (e contenuto opzionale) di una conversazione archiviata nello storico. */
 export interface ChatSalvataMeta {
   id: string;
   titolo: string;
@@ -47,12 +90,14 @@ export interface ChatSalvataMeta {
   appunti?: FattoMemoria[];
 }
 
+/** Singolo fatto/appunto persistente memorizzato nella memoria a lungo termine. */
 export interface FattoMemoria {
   id: number;
   data: string;
   testo: string;
 }
 
+/** Payload completo della memoria utente restituito al bootstrap e dopo handoff/sync. */
 export interface MemoriaPayload {
   fatti: FattoMemoria[];
   conversazione: MessaggioChat[];
@@ -62,6 +107,7 @@ export interface MemoriaPayload {
   session_updated_at?: string;
 }
 
+/** Singolo modello AI selezionabile dall'utente (identificato da `uid = "<provider>::<id>"`). */
 export interface ModelloAi {
   uid: string;
   provider: string;
@@ -70,6 +116,7 @@ export interface ModelloAi {
   label: string;
 }
 
+/** Stato di configurazione e disponibilità modelli per ciascun provider AI. */
 export interface ProviderStato {
   configured: boolean;
   source?: string;
@@ -77,6 +124,7 @@ export interface ProviderStato {
   error: string | null;
 }
 
+/** Catalogo aggregato di tutti i modelli AI pronti e stato connettività. */
 export interface CatalogoModelliAi {
   models: ModelloAi[];
   providers_status?: Record<string, ProviderStato>;
@@ -85,6 +133,14 @@ export interface CatalogoModelliAi {
   ai_online: boolean;
 }
 
+/**
+ * Singolo evento emesso durante `streamChat` (IPC Tauri, SSE HTTP o sintesi Vega/Preview).
+ * - `meta`: nome utente, fonti o piano agentico iniziali;
+ * - `status`: aggiornamento testuale transitorio (es. ricerca web o RAG in corso);
+ * - `delta`: frammento incrementale di testo della risposta;
+ * - `done`: chiusura stream con testo finale e metadati di esecuzione;
+ * - `error`: segnalazione errore recuperabile o fatale.
+ */
 export interface StreamEvent {
   type: "meta" | "status" | "delta" | "done" | "error";
   text?: string;
@@ -105,6 +161,7 @@ export interface StreamEvent {
 // 2. Tipi Meteo, Sistema, Voci & Notifiche
 // ============================================================================
 
+/** Preferenza di rilevamento località meteo (automatica GPS/IP o manuale). */
 export interface MeteoSetting {
   modo: "auto" | "manuale";
   citta: string;
@@ -113,6 +170,7 @@ export interface MeteoSetting {
   nome: string;
 }
 
+/** Previsione meteorologica giornaliera sintetica. */
 export interface WeatherForecastDay {
   date: string;
   min_c: number | string;
@@ -123,6 +181,7 @@ export interface WeatherForecastDay {
   wind_kmph: number | string;
 }
 
+/** Payload completo del meteo corrente, metadati cache e previsioni multi-giorno. */
 export interface WeatherData {
   citta: string;
   temp_c: number | string;
@@ -149,6 +208,7 @@ export interface WeatherSuggestion {
   lon: number;
 }
 
+/** Istantanea telemetrica delle risorse di sistema (CPU, RAM, disco, batteria, uptime). */
 export interface SystemStats {
   cpu: number;
   cpu_mode?: string;
@@ -169,6 +229,7 @@ export interface InstalledApp {
   category: string;
 }
 
+/** Profilo hardware/OS e inventario applicazioni installate del dispositivo ospite. */
 export interface DeviceProfile {
   device_kind: string;
   device_label: string;
@@ -188,6 +249,7 @@ export interface DeviceProfile {
   runtime: string;
 }
 
+/** Patch parziale inviata dal client per integrare il profilo dispositivo lato OS/browser. */
 export type DeviceContextOverride = Partial<Omit<DeviceProfile, "installed_apps_count">>;
 
 export interface LaunchAppResponse {
@@ -210,6 +272,7 @@ export interface VoicesPayload {
 
 export type LivelloNotifica = "warning" | "error";
 
+/** Singola voce/avviso di sistema generata dal backend o da un'integrazione. */
 export interface NotificaSistema {
   id: number;
   livello: LivelloNotifica;
@@ -233,6 +296,7 @@ export interface NotifichePayload {
 // 3. Tipi Impostazioni & Personalizzazione HUD
 // ============================================================================
 
+/** Riepilogo risolto dal backend pronto per il consumo diretto da parte della UI. */
 export interface ImpostazioniRisolte {
   nome_utente: string;
   nome_sistema: string;
@@ -255,6 +319,7 @@ export interface ImpostazioniRisolte {
   };
 }
 
+/** Struttura completa delle impostazioni utente persistenti (aspetto, AI, meteo, chiavi). */
 export interface ImpostazioniComplete {
   voce: string;
   voce_attiva: boolean;
@@ -282,14 +347,18 @@ export interface ImpostazioniComplete {
   resolved?: ImpostazioniRisolte;
 }
 
+/** Identificatori dei campi chiave API cloud supportati dalla modale Chiavi. */
 export type ApiKeyFieldId = "gemini_api_key" | "groq_api_key" | "openai_api_key" | "anthropic_api_key";
+/** Stato visivo della validazione di una chiave API nel form. */
 export type KeyValidationState = "empty" | "valid" | "invalid";
+/** Stato animato dell'orb centrale dell'HUD. */
 export type OrbState = "idle" | "active" | "thinking";
 
 // ============================================================================
 // 4. Tipi Storage SQLite, Ricerca FTS5 & Backup Cifrato
 // ============================================================================
 
+/** Stato diagnostico del database locale SQLite e del Vault cifrato AES-256-GCM. */
 export interface StorageStatus {
   engine: string;
   db_file: string;
@@ -335,8 +404,10 @@ export interface BackupImportResponse {
 // 5. Tipi Sincronizzazione Cloud Multi-Provider (Google + Microsoft)
 // ============================================================================
 
+/** Provider cloud supportati per backup cifrato e continuità multi-dispositivo. */
 export type CloudProviderId = "google" | "microsoft";
 
+/** Stato aggregato OAuth, device flow e cronologia sincronizzazione per Google e Microsoft. */
 export interface CloudSyncStatus {
   provider: string;
   active_provider: "" | "google" | "microsoft" | string;
@@ -373,6 +444,7 @@ export interface CloudSyncStatus {
   session_id?: string;
 }
 
+/** Proposta di ripresa sessione proveniente da un altro dispositivo dello stesso account. */
 export interface SessionHandoffCandidate {
   session_id: string;
   chat_id: string | null;
@@ -395,6 +467,7 @@ export interface SyncHistoryEntry {
   summary: string;
 }
 
+/** Stato completo della continuità cross-device (auto-sync, policy energetiche, handoff). */
 export interface ContinuityState {
   device_id: string;
   device_kind: string;
@@ -490,6 +563,7 @@ export interface GmailSummary {
   unread: boolean;
 }
 
+/** Panoramica unificata di calendario, attività ed email recenti multi-provider. */
 export interface WorkspaceOverview {
   connected: boolean;
   google_email: string;
@@ -504,6 +578,7 @@ export interface WorkspaceOverview {
   gmail_error: string | null;
 }
 
+/** Azione sensibile proposta dall'AI che richiede approvazione esplicita prima dell'esecuzione. */
 export interface PendingAction {
   id: string;
   kind: string;
@@ -586,6 +661,7 @@ export interface MorningBriefingSnapshot {
   chat_prompt: string;
 }
 
+/** Stato completo del motore proattivo (preferenze, abitudini, avvisi attivi e briefing). */
 export interface ProactiveState {
   prefs: ProactivePreferences;
   habits: UserHabitsSummary;
@@ -619,6 +695,7 @@ export interface DeviceControlCapabilities {
   files: boolean;
 }
 
+/** Stato e capacità hardware di controllo dispositivo e cartelle consentite. */
 export interface DeviceControlState {
   capabilities: DeviceControlCapabilities;
   brightness_percent: number | null;
@@ -686,6 +763,7 @@ export interface CloudDocumentItem {
   is_google_workspace: boolean;
 }
 
+/** Risultato della ricerca documenti su Google Drive e Microsoft OneDrive. */
 export interface CloudDocumentSearchResult {
   query: string;
   total: number;
@@ -711,6 +789,7 @@ export interface CloudDocumentReadResult {
 // 10. Tipi Domotica & Smart Home (Fase 9)
 // ============================================================================
 
+/** Rappresentazione unificata di un dispositivo domotico (Home Assistant, Shelly, Hue, WLED, Tasmota, Webhook). */
 export interface SmartHomeDevice {
   id: string;
   name: string;
@@ -779,6 +858,7 @@ export interface SmartHomeConfigPatch {
   auto_refresh_sec?: number;
 }
 
+/** Stato aggregato della domotica (configurazione, dispositivi, scene e stato HA). */
 export interface SmartHomeState {
   config: SmartHomeConfig;
   devices: SmartHomeDevice[];
@@ -800,6 +880,7 @@ export interface SmartHomeCommandResult {
 // 11. Tipi Produttività, Visione Webcam/Schermo, Clipboard & Snippet (Fase 11)
 // ============================================================================
 
+/** Modalità di analisi visiva supportate per webcam, upload immagini o screenshot. */
 export type VisionAnalysisMode = "general" | "ocr" | "error_debug" | "table_extract" | "custom";
 
 export interface ImageAnalysisResult {
@@ -893,6 +974,7 @@ export interface RoutineAction {
   value?: string | null;
 }
 
+/** Regola di automazione contestuale (trigger + sequenza di azioni). */
 export interface RoutineRule {
   id: string;
   name: string;
@@ -974,6 +1056,7 @@ export interface NotificationDigestSummary {
   digest_groups: NotificationDigestGroup[];
 }
 
+/** Snapshot completo della sezione Routine, sessione Focus, report settimanale e filtro notifiche. */
 export interface RoutinesFocusOverview {
   routines: RoutineRule[];
   focus: FocusSessionState;
@@ -998,6 +1081,7 @@ export interface SemanticMemoryHit {
   origin_detail: string;
 }
 
+/** Risultato della ricerca semantica trasversale (note, chat, file, email, riunioni). */
 export interface SemanticQueryResult {
   ok: boolean;
   query: string;
@@ -1106,6 +1190,7 @@ export interface DuplicateFileGroup {
   files: string[];
 }
 
+/** Report della scansione di manutenzione PC (file grandi e duplicati). */
 export interface PcMaintenanceReport {
   ok: boolean;
   scanned_dirs: string[];
@@ -1210,6 +1295,7 @@ export interface AutomationOverview {
   form_profiles: FormAutofillProfile[];
 }
 
+/** Stato operativo del Web Bridge HTTP/SSE integrato (`axum`) per accesso Web/LAN. */
 export interface WebBridgeStatus {
   supported: boolean;
   running: boolean;
@@ -1224,9 +1310,10 @@ export interface WebBridgeStatus {
 }
 
 // ============================================================================
-// 10. Tipi AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+// 15. Tipi AI Locale Offline-First & RAG Documenti Locali (Fase 15)
 // ============================================================================
 
+/** Esito della probe verso un server AI locale (Ollama / OpenAI-compatible). */
 export interface LocalAiProbeResult {
   ok: boolean;
   endpoint: string;
@@ -1271,6 +1358,7 @@ export interface OnDeviceSlmStatus {
   catalog: OnDeviceSlmCatalogItem[];
 }
 
+/** Guida hardware-aware per scegliere e installare Ollama, nodi Mesh o modelli SLM locali. */
 export interface LocalAiGuide {
   platform: string;
   is_desktop: boolean;
@@ -1320,6 +1408,7 @@ export interface RagChunkHit {
   content: string;
 }
 
+/** Stato dell'indice RAG locale sui documenti nelle cartelle autorizzate. */
 export interface RagIndexStatus {
   total_docs: number;
   total_chunks: number;
@@ -1351,9 +1440,10 @@ export interface RagSearchResult {
 }
 
 // ============================================================================
-// 11. Tipi Motore Agentico Multi-Step & Client MCP (Fase 16)
+// 16. Tipi Motore Agentico Multi-Step & Client MCP (Fase 16)
 // ============================================================================
 
+/** Specifica di un tool scoperto dinamicamente da un server MCP esterno. */
 export interface McpToolSpec {
   server_id: string;
   server_name: string;
@@ -1399,6 +1489,7 @@ export interface McpToolCallResult {
   error?: string | null;
 }
 
+/** Singolo step tracciato dal motore agentico multi-step (`Pianifica` / `Esegui` / `Verifica`). */
 export interface AgentPlanStep {
   step_index: number;
   phase: "Pianifica" | "Esegui" | "Verifica" | string;
@@ -1409,9 +1500,10 @@ export interface AgentPlanStep {
 }
 
 // ============================================================================
-// 12. Tipi Standard Aperti: CalDAV/CardDAV, IMAP/SMTP, RSS/iCal (Fase 18)
+// 17. Tipi Standard Aperti: CalDAV/CardDAV, IMAP/SMTP, RSS/iCal (Fase 18)
 // ============================================================================
 
+/** Configurazione di un account basato su protocolli aperti (senza password in chiaro). */
 export interface OpenAccountConfig {
   id: string;
   name: string;
@@ -1486,9 +1578,10 @@ export interface OpenSmtpSendResult {
 }
 
 // ============================================================================
-// 13. Tipi Domotica Real-Time: WebSocket HA, MQTT & Auto-Discovery mDNS (Fase 18)
+// 18. Tipi Domotica Real-Time: WebSocket HA, MQTT & Auto-Discovery mDNS (Fase 18)
 // ============================================================================
 
+/** Parametri del broker MQTT locale (`has_password` indica solo la presenza del segreto nel Vault). */
 export interface MqttConfig {
   enabled: boolean;
   broker_host: string;
@@ -1538,9 +1631,10 @@ export interface HaRealtimeSyncResult {
 }
 
 // ============================================================================
-// 14. Tipi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+// 19. Tipi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
 // ============================================================================
 
+/** Configurazione di un dispositivo peer ATLAS abbinato sulla rete locale LAN. */
 export interface MeshPeerConfig {
   id: string;
   name: string;
@@ -1596,6 +1690,7 @@ export interface UserPluginAction {
   template: string;
 }
 
+/** Manifest JSON di un plugin personalizzato creato dall'utente e salvato localmente. */
 export interface UserPluginManifest {
   id: string;
   title: string;
@@ -1608,9 +1703,10 @@ export interface UserPluginManifest {
 }
 
 // ============================================================================
-// 11. Tipi Voce Locale 100% Offline (Whisper STT / Piper & Kokoro TTS — Fase 24)
+// 20. Tipi Voce Locale 100% Offline (Whisper STT / Piper & Kokoro TTS — Fase 24)
 // ============================================================================
 
+/** Configurazione della pipeline vocale interamente locale (Whisper STT, Kokoro/Piper TTS). */
 export interface LocalVoiceConfig {
   whisper_enabled: boolean;
   whisper_endpoint: string;

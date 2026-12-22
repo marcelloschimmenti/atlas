@@ -1,8 +1,29 @@
 /**
- * ATLAS HUD Frontend - Icone Vettoriali & Helper Atmosfera Meteo
+ * ATLAS HUD Frontend — Libreria Icone Vettoriali SVG & Helper Atmosfera Meteo
  *
- * Raccoglie le icone SVG inline dell'HUD e i componenti meteo animabili
- * con ID gradiente univoci per ogni istanza renderizzata.
+ * @module ui/icons
+ *
+ * @description
+ * Centralizza tutti i simboli grafici vettoriali inline dell'HUD senza dipendere
+ * da icon-font o CDN esterni (garantendo funzionamento 100% offline, zero layout shift
+ * e adattamento cromatico automatico tramite `currentColor` su temi Scuro/Chiaro).
+ *
+ * Sezioni organizzate:
+ * 1. **Helper & Icona Meteo**: classificazione dei codici World Weather Online (WWO)
+ *    e descrizioni testuali italiane/inglesi, determinazione fase del giorno (`alba`..`notte`),
+ *    emoji compatta per `#weather-mini` e componente SVG multi-gradiente `WeatherSvgIcon`.
+ * 2. **Icone HUD Riutilizzabili**: navigazione menu Widget/Sistema, notifiche, controlli
+ *    finestra, hardware, backup e modalità TV.
+ * 3. **Icone Azioni Messaggi Chat**: toolbar inline e menu contestuale (`...`) per copia,
+ *    modifica, feedback, fork conversazione, sintesi TTS, export Markdown/PDF e badge
+ *    provider/dispositivo.
+ *
+ * Accessibilità (WCAG) & Sicurezza SVG:
+ * - Le icone puramente decorative usano `aria-hidden="true"` poiché l'etichetta semantica
+ *   è fornita dal pulsante genitore (`title` / `aria-label` o testo visibile).
+ * - `WeatherSvgIcon` genera ID univoci per `<radialGradient>` e `<linearGradient>` via
+ *   `React.useId()` (depurato dai `:`), evitando collisioni DOM quando più icone meteo
+ *   sono montate contemporaneamente.
  */
 
 import { useId } from "react";
@@ -11,6 +32,7 @@ import { useId } from "react";
 // 1. Helper Classificazione & Fase Giorno Meteo
 // ============================================================================
 
+/** Categoria grafica normalizzata usata per selezionare icona SVG ed emoji meteo. */
 export type WeatherCondition =
   | "clear"
   | "partly-cloudy"
@@ -20,13 +42,29 @@ export type WeatherCondition =
   | "snow"
   | "fog";
 
+/** Fascia oraria della giornata usata per commutare variante diurna/notturna (sole vs luna). */
 export interface WeatherPhase {
+  /** Identificativo della fascia oraria (`alba`, `mattina`, `pomeriggio`, `sera`, `notte`). */
   id: "alba" | "mattina" | "pomeriggio" | "sera" | "notte";
+  /** Etichetta leggibile in italiano. */
   label: string;
+  /** `true` durante sera/notte (dalle 17:30 alle 05:29 ora locale). */
   isNight: boolean;
 }
 
-/** Determina la fascia oraria corrente per adattare sole/luna nelle icone meteo. */
+/**
+ * Determina la fascia oraria locale corrente per adattare la resa grafica sole/luna.
+ *
+ * Soglie in minuti dalla mezzanotte:
+ * - `05:30–08:29` → alba (giorno)
+ * - `08:30–12:29` → mattina (giorno)
+ * - `12:30–17:29` → pomeriggio (giorno)
+ * - `17:30–20:29` → sera (notte)
+ * - `20:30–05:29` → notte (notte)
+ *
+ * @param date Istante di riferimento (default: ora locale corrente).
+ * @returns Oggetto {@link WeatherPhase} con id, etichetta e flag `isNight`.
+ */
 export function getWeatherPhase(date = new Date()): WeatherPhase {
   const mins = date.getHours() * 60 + date.getMinutes();
   if (mins >= 330 && mins < 510) return { id: "alba", label: "Alba", isNight: false };
@@ -36,7 +74,17 @@ export function getWeatherPhase(date = new Date()): WeatherPhase {
   return { id: "notte", label: "Notte", isNight: true };
 }
 
-/** Classifica il codice WWO o la descrizione testuale in una condizione grafica. */
+/**
+ * Classifica il codice numerico WWO (World Weather Online) o, in fallback, la descrizione
+ * testuale italiana/inglese in una delle 7 condizioni grafiche supportate dall'HUD.
+ *
+ * L'ordine di valutazione va dal fenomeno più critico/specifico (`storm` → `snow` → `rain`
+ * → `fog` → `cloudy` → `partly-cloudy`) fino al caso predefinito `clear`.
+ *
+ * @param weatherCode Codice WWO numerico o stringa numerica opzionale.
+ * @param desc Descrizione testuale del meteo fornita dal provider.
+ * @returns Categoria grafica {@link WeatherCondition}.
+ */
 export function classifyWeatherCondition(weatherCode?: string | number, desc = ""): WeatherCondition {
   const code = Number(weatherCode);
   const d = (desc || "").toLowerCase();
@@ -71,7 +119,13 @@ export function classifyWeatherCondition(weatherCode?: string | number, desc = "
   return "clear";
 }
 
-/** Restituisce l'emoji sintetica per il banner `#weather-mini` sotto il nucleo. */
+/**
+ * Restituisce l'emoji sintetica mostrata nella pillola meteo compatta `#weather-mini`.
+ *
+ * @param condition Categoria atmosferica classificata.
+ * @param isNight `true` per sostituire sole/parzialmente nuvoloso con variante notturna.
+ * @returns Singola emoji rappresentativa.
+ */
 export function getWeatherMiniEmoji(condition: WeatherCondition, isNight: boolean): string {
   if (condition === "clear") return isNight ? "🌙" : "☀️";
   if (condition === "partly-cloudy") return isNight ? "☁️" : "⛅";
@@ -82,13 +136,20 @@ export function getWeatherMiniEmoji(condition: WeatherCondition, isNight: boolea
   return "🌫️";
 }
 
-/** Renderizza l'icona meteo SVG vettoriale ad alta definizione. */
+/**
+ * Renderizza l'icona meteo SVG vettoriale ad alta definizione (viewBox `64×64`)
+ * utilizzando ID gradiente univoci generati via `useId()` per istanza.
+ *
+ * @param props Condizione atmosferica e flag notturno.
+ */
 export function WeatherSvgIcon({ condition, isNight }: { condition: WeatherCondition; isNight: boolean }) {
+  // Rimozione dei `:` generati da React 19 `useId()` per garantire compatibilità con i selettori CSS `url(#...)`.
   const uid = useId().replace(/:/g, "");
   const sunId = `sun-${uid}`;
   const cloudId = `cloud-${uid}`;
   const darkCloudId = `dcloud-${uid}`;
 
+  // Sagoma nuvola riutilizzata per le varianti nuvoloso, pioggia, temporale, neve e nebbia.
   const cloudPath = (fill: string) => (
     <path d="M18 46h28a10 10 0 0 0 1-20 13 13 0 0 0-25-3 9 9 0 0 0-4 23z" fill={fill} />
   );
@@ -194,9 +255,12 @@ export function WeatherSvgIcon({ condition, isNight }: { condition: WeatherCondi
 }
 
 // ============================================================================
-// 2. Icone SVG HUD Riutilizzabili
+// 2. Icone SVG HUD Riutilizzabili (Navigazione, Controlli & Sistema)
 // ============================================================================
+// Tutte le icone di questa sezione usano viewBox 24×24, stroke in `currentColor`
+// e classe `.ui-ico` per dimensionamento uniforme tramite variabili CSS HUD.
 
+/** Icona di chiusura (`X`) usata in modali, toast e pulsante chiusura chat/finestra. */
 export function IconClose() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -206,6 +270,7 @@ export function IconClose() {
   );
 }
 
+/** Icona campana notifiche per il trigger del Centro Notifiche & Briefing. */
 export function IconBell() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -215,6 +280,7 @@ export function IconBell() {
   );
 }
 
+/** Icona griglia 2×2 per il menu principale Widget & Sistema. */
 export function IconWidgetsGrid() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -226,6 +292,7 @@ export function IconWidgetsGrid() {
   );
 }
 
+/** Icona hamburger (tre barre orizzontali) per menu compatti e drawer laterali. */
 export function IconMenuLines() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -236,6 +303,7 @@ export function IconMenuLines() {
   );
 }
 
+/** Icona tracciato elettrocardiogramma/impulso per telemetria e monitoraggio sistema. */
 export function IconPulse() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -244,6 +312,7 @@ export function IconPulse() {
   );
 }
 
+/** Icona sole e nuvola monocromatica per voci di menu e intestazioni Meteo. */
 export function IconWeatherSun() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -253,6 +322,7 @@ export function IconWeatherSun() {
   );
 }
 
+/** Icona documento/foglio con righe per Appunti e Annotazioni di memoria. */
 export function IconNotes() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -264,6 +334,7 @@ export function IconNotes() {
   );
 }
 
+/** Icona tavolozza colori per il pannello Aspetto e personalizzazione tema HUD. */
 export function IconPalette() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -276,6 +347,7 @@ export function IconPalette() {
   );
 }
 
+/** Icona microfono per impostazioni Voci TTS e attivazione dettatura. */
 export function IconMic() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -286,6 +358,7 @@ export function IconMic() {
   );
 }
 
+/** Icona chiave per configurazione Chiavi API e segreti Vault. */
 export function IconKey() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -296,6 +369,7 @@ export function IconKey() {
   );
 }
 
+/** Icona televisore con antenne per il toggle della modalità TV D-pad. */
 export function IconTv() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -305,6 +379,7 @@ export function IconTv() {
   );
 }
 
+/** Icona freccia circolare per rigenerazione risposta, refresh e avvio automatico. */
 export function IconRefresh() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
@@ -314,6 +389,7 @@ export function IconRefresh() {
   );
 }
 
+/** Icona interruttore alimentazione per controlli stato/chiusura sessione. */
 export function IconPower() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
@@ -323,6 +399,7 @@ export function IconPower() {
   );
 }
 
+/** Icona cestino per svuotamento notifiche o eliminazione elementi salvati. */
 export function IconTrash() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -332,6 +409,7 @@ export function IconTrash() {
   );
 }
 
+/** Icona tastiera per configurazione scorciatoia globale da tastiera Desktop. */
 export function IconKeyboard() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -349,6 +427,7 @@ export function IconKeyboard() {
   );
 }
 
+/** Icona database cilindrico per la modale Memoria, Backup & Continuità E2EE. */
 export function IconDatabase() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -360,9 +439,12 @@ export function IconDatabase() {
 }
 
 // ============================================================================
-// 3. Icone Azioni Messaggi Chat (Outline Minimal)
+// 3. Icone Azioni Messaggi Chat & Integrazioni (Outline Minimal + Brand)
 // ============================================================================
+// Nota: le icone di brand Google e Microsoft mantengono i colori ufficiali RGB;
+// tutte le altre ereditano `currentColor` dal tema attivo.
 
+/** Icona copia negli appunti (due rettangoli sovrapposti). */
 export function IconCopy() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -372,6 +454,7 @@ export function IconCopy() {
   );
 }
 
+/** Icona spunta di conferma (es. testo copiato o invio modifica prompt). */
 export function IconCheck() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -380,6 +463,7 @@ export function IconCheck() {
   );
 }
 
+/** Icona matita per modifica inline di un prompt utente. */
 export function IconEdit() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -389,6 +473,7 @@ export function IconEdit() {
   );
 }
 
+/** Icona pollice in su per feedback positivo sulla risposta AI. */
 export function IconThumbUp() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -398,6 +483,7 @@ export function IconThumbUp() {
   );
 }
 
+/** Icona pollice in giù per feedback negativo/migliorabile sulla risposta AI. */
 export function IconThumbDown() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -407,6 +493,7 @@ export function IconThumbDown() {
   );
 }
 
+/** Icona ellissi orizzontali (`...`) per aprire il menu azioni secondarie del messaggio. */
 export function IconMoreHorizontal() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -417,6 +504,7 @@ export function IconMoreHorizontal() {
   );
 }
 
+/** Icona diramazione/branch per la creazione di una nuova chat dal messaggio selezionato (`fork`). */
 export function IconBranch() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -429,6 +517,7 @@ export function IconBranch() {
   );
 }
 
+/** Icona altoparlante per la riproduzione vocale (TTS) del messaggio. */
 export function IconSpeaker() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -439,6 +528,7 @@ export function IconSpeaker() {
   );
 }
 
+/** Icona busta email per condivisione rapida o bozza `mailto:`. */
 export function IconMail() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -448,6 +538,7 @@ export function IconMail() {
   );
 }
 
+/** Icona collegamento per fonti web citate e visibilità link. */
 export function IconLink() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -457,6 +548,7 @@ export function IconLink() {
   );
 }
 
+/** Icona download per esportare una risposta come file Markdown (`.md`). */
 export function IconDownload() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -467,6 +559,7 @@ export function IconDownload() {
   );
 }
 
+/** Icona stampante per conversione/stampa della risposta in PDF. */
 export function IconPrinter() {
   return (
     <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -477,6 +570,11 @@ export function IconPrinter() {
   );
 }
 
+// ============================================================================
+// 4. Icone Contestuali, Provider & Plugin (Supporto `className` Opzionale)
+// ============================================================================
+
+/** Icona segnaposto geografico per posizione GPS e città meteo. */
 export function IconMapPin({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -486,6 +584,7 @@ export function IconMapPin({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Icona calendario per eventi, agenda Workspace e briefing giornaliero. */
 export function IconCalendar({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -497,6 +596,7 @@ export function IconCalendar({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Logo vettoriale ufficiale Google policromatico per integrazioni OAuth Workspace. */
 export function IconGoogle({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -520,6 +620,7 @@ export function IconGoogle({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Logo vettoriale ufficiale Microsoft a 4 quadranti per integrazioni OAuth 365. */
 export function IconMicrosoft({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -531,6 +632,7 @@ export function IconMicrosoft({ className = "ui-ico" }: { className?: string }) 
   );
 }
 
+/** Icona smartphone per identificazione dispositivi mobili in continuità/handoff. */
 export function IconSmartphone({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -540,6 +642,7 @@ export function IconSmartphone({ className = "ui-ico" }: { className?: string })
   );
 }
 
+/** Icona computer portatile per identificazione dispositivi desktop. */
 export function IconLaptop({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -549,6 +652,7 @@ export function IconLaptop({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Icona scintille AI per Briefing, Guida iniziale e Richiamo rapido (`Ctrl+K`). */
 export function IconSparkles({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -559,6 +663,7 @@ export function IconSparkles({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Icona casa per controlli Domotica e smart home. */
 export function IconHome({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -569,6 +674,7 @@ export function IconHome({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Icona ingranaggio per il sottomenu Sistema e preferenze globali. */
 export function IconSettings({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -578,6 +684,7 @@ export function IconSettings({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Icona informazione (`i` in un cerchio) per pannello Info di sistema. */
 export function IconInfo({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -588,6 +695,7 @@ export function IconInfo({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Icona freccia destra (`>`) usata come indicatore di apertura sottomenu/flyout. */
 export function IconChevronRight({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -596,6 +704,7 @@ export function IconChevronRight({ className = "ui-ico" }: { className?: string 
   );
 }
 
+/** Icona fotocamera per accesso rapido a Studio (fotocamera, OCR schermo e snippet). */
 export function IconCamera({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -605,6 +714,7 @@ export function IconCamera({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Icona cartellina con clip per gestione clipboard e snippet. */
 export function IconClipboard({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -614,6 +724,7 @@ export function IconClipboard({ className = "ui-ico" }: { className?: string }) 
   );
 }
 
+/** Icona cronometro per la pillola e le sessioni Modalità Focus. */
 export function IconTimer({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -625,6 +736,7 @@ export function IconTimer({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
+/** Icona fumetto con righe per conversazioni, riepiloghi e messaggi. */
 export function IconMessageSquare({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -635,6 +747,7 @@ export function IconMessageSquare({ className = "ui-ico" }: { className?: string
   );
 }
 
+/** Icona scudo con spunta per sicurezza Vault, E2EE e Scudo Notifiche Focus. */
 export function IconShield({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -644,7 +757,7 @@ export function IconShield({ className = "ui-ico" }: { className?: string }) {
   );
 }
 
-/** Icona onde radio / segnale vocale continuo per il pulsante HUD "Live". */
+/** Icona onde radio / segnale vocale continuo per il pulsante HUD "Live" (`Hey ATLAS`). */
 export function IconLive({ className = "ui-ico" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

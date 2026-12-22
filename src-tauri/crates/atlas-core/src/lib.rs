@@ -1,7 +1,40 @@
-//! ATLAS Core - Facciata Unificata Backend Condiviso
+//! ATLAS Core — Facciata Unificata del Backend Condiviso
 //!
-//! Espone la struct thread-safe `AtlasCore` condivisa da Tauri 2 (Desktop/Android/Fire TV)
-//! e predisposta per i futuri binding nativi (Android Auto UniFFI e Amazon Vega OS FFI).
+//! ## Ruolo del modulo
+//! Espone la struct thread-safe [`AtlasCore`], punto di ingresso unico per tutti i servizi di
+//! dominio di ATLAS condiviso da Tauri 2 (Desktop Windows/Linux/macOS, Android, Fire TV, iOS)
+//! e predisposto per i binding nativi futuri (Android Auto UniFFI e Amazon Vega OS FFI).
+//!
+//! ## Architettura e flusso dati
+//! - **Persistenza locale (`store`):** incapsulata in `Arc<MemoriaStore>` (SQLite `atlas.db`
+//!   con indice FTS5 + Vault cifrato AES-256-GCM per API key e token OAuth).
+//! - **Osservabilità e notifiche (`notifiche`):** `Arc<RegistroNotifiche>` condiviso con
+//!   modelli AI, meteo, rete, domotica e watcher web per segnalazioni deduplicate.
+//! - **Client HTTP condiviso (`http_client`):** istanza `reqwest::Client` clonata verso i
+//!   servizi di rete per riutilizzare pool connessioni e sessioni TLS.
+//! - **Orchestrazione multi-dominio:** chat streaming SSE, cloud sync E2EE, Google/Microsoft
+//!   Workspace, controllo dispositivo locale, domotica/MQTT/mDNS, produttività (Vision/Clipboard/
+//!   Snippet), routine contestuali/Focus, memoria semantica/riunioni/messaggistica, manutenzione PC,
+//!   AI locale (Ollama/SLM) + RAG, MCP client, standard aperti (CalDAV/CardDAV/RSS/IMAP/SMTP),
+//!   voce locale offline (`Whisper`/`Kokoro`/`Piper`), Mesh P2P LAN e plugin utente dichiarativi.
+//!
+//! ## Strategia di fallback principale
+//! - **Chat/AI:** provider selezionato → fallback automatici multi-provider / AI locale Ollama →
+//!   messaggio esplicito offline se nessuna chiave/endpoint è disponibile.
+//! - **TTS (`synthesize_tts`):** sintesi cloud AI primaria → fallback automatico TTS locale
+//!   gratuito (`Kokoro` HTTP / `Piper` CLI) se abilitato.
+//! - **Produttività/Riunioni/Semantica:** rifinitura AI se disponibile → fallback deterministico
+//!   100% locale/offline senza bloccare l'utente.
+//!
+//! ## Vincoli di sicurezza e piattaforma
+//! - 100% gratuito: nessuna API a pagamento obbligatoria.
+//! - Nessun segreto in `.env`: tutto passa da `MemoriaStore` / `Vault`.
+//! - Le azioni potenzialmente distruttive o esterne (sistema, file, domotica critica, MCP,
+//!   invio messaggi/email, eliminazione file) richiedono conferma esplicita dell'utente.
+
+// ============================================================================
+// 1. Esposizione Moduli Interni e Importazioni
+// ============================================================================
 
 pub mod ai;
 pub mod cloud_sync;
@@ -84,37 +117,69 @@ use std::path::Path;
 use std::sync::Arc;
 
 // ============================================================================
-// 1. Facciata Principale AtlasCore
+// 2. Facciata Principale AtlasCore (Struttura e Ciclo di Vita)
 // ============================================================================
 
+/// Facciata unificata thread-safe del backend ATLAS.
+///
+/// Incapsula lo stato persistente, i servizi di rete, i moduli di automazione e la
+/// telemetria hardware, offrendo un'API asincrona/sincrona coerente a Tauri IPC,
+/// bridge HTTP locale, Android Auto e futuri binding FFI.
 pub struct AtlasCore {
+    /// Store persistente SQLite + Vault cifrato condiviso tra tutti i servizi.
     store: Arc<MemoriaStore>,
+    /// Ring-buffer thread-safe delle notifiche di sistema e dello stato online/offline AI.
     notifiche: Arc<RegistroNotifiche>,
+    /// Servizio discovery, cache e selezione del modello AI attivo multi-provider.
     modelli: ModelliService,
+    /// Servizio meteo gratuito (Open-Meteo + fallback `wttr.in` + geocoding + cache SQLite).
     meteo: MeteoService,
+    /// Servizio telemetria `sysinfo`, profilo dispositivo e avvio app multipiattaforma.
     sistema: SistemaService,
+    /// Controllo volume/media, luminosità, alimentazione, screenshot e lettura file autorizzati.
     device_control: DeviceControlService,
+    /// Orchestratore conversazionale streaming SSE, vision, riassunti e sintesi TTS cloud.
     ai: AiService,
+    /// Sincronizzazione E2EE Google Drive / Microsoft OneDrive, OAuth PKCE/Device e handoff.
     cloud_sync: CloudSyncService,
+    /// Integrazione Google Calendar/Tasks/Gmail e Microsoft Graph + ricerca documenti cloud.
     workspace: WorkspaceService,
+    /// Motore proattivo locale: briefing mattutino, abitudini private e alert contestuali.
     proactive: ProactiveService,
+    /// Visione webcam/schermo, lettura/elaborazione appunti e template snippet riutilizzabili.
     productivity: ProductivityService,
+    /// Routine contestuali, timer Focus, report settimanale e filtro notifiche intelligenti.
     routines: RoutinesFocusService,
+    /// Memoria semantica trasversale, verbali riunioni e messaggistica rapida Telegram/WhatsApp.
     knowledge_comms: KnowledgeCommsService,
+    /// Manutenzione PC (duplicati/file grandi), rete/VPN, watcher Git/script/web e profili form.
     ops_automation: OpsAutomationService,
+    /// Gestione dispositivi e scene domotiche (Home Assistant, Hue, Shelly, WLED, Tasmota, Webhook).
     smarthome: SmartHomeService,
+    /// Estensioni real-time domotica: WebSocket Home Assistant, MQTT leggero e discovery mDNS LAN.
     smarthome_rt: SmartHomeRealtimeService,
+    /// Integrazioni standard aperti gratuiti: CalDAV/iCal, CardDAV, RSS/Atom, IMAP/SMTP.
     open_standards: OpenStandardsService,
+    /// Indicizzazione incrementale e ricerca ibrida locale (FTS5 + vettori) sui documenti autorizzati.
     rag: RagService,
+    /// Client MCP (`stdio` / `http_sse`) per discovery e invocazione di tool esterni con permessi.
     mcp: McpService,
+    /// Pairing P2P LAN cifrato (`ATLAS Mesh`) e pacchetti di sincronizzazione tra dispositivi.
     mesh: MeshService,
+    /// Engine vocali locali offline (`Whisper` STT, `Kokoro` HTTP / `Piper` CLI TTS).
     local_voice: LocalVoiceService,
+    /// Caricatore dichiarativo dei plugin utente JSON da `<data_dir>/plugins/`.
     user_plugins: UserPluginLoader,
+    /// Client HTTP condiviso riutilizzato dai servizi di rete e dal proxy AI locale LAN.
     http_client: reqwest::Client,
 }
 
 impl AtlasCore {
-    /** Inizializza l'istanza condivisa di ATLAS salvando i dati utente in `data_dir`. */
+    /// Inizializza l'istanza condivisa di `AtlasCore` salvando dati e Vault in `data_dir`.
+    ///
+    /// Crea un singolo `reqwest::Client` condiviso (ripiegando su `Client::new()` in caso
+    /// di errore nel builder TLS) e lo clona verso i servizi asincroni per ottimizzare
+    /// il riutilizzo delle connessioni HTTP/HTTPS.
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         let client = reqwest::Client::builder()
             .build()
@@ -147,17 +212,25 @@ impl AtlasCore {
         }
     }
 
-    /** Legge un valore generico persistito nella tabella `kv_meta` di SQLite. */
+    /// Legge un valore generico persistito nella tabella `kv_meta` di SQLite.
     pub fn get_meta_value(&self, key: &str) -> Option<String> {
         self.store.get_meta_value(key)
     }
 
-    /** Salva o aggiorna un valore generico nella tabella `kv_meta` di SQLite. */
+    /// Salva o aggiorna un valore generico nella tabella `kv_meta` di SQLite.
     pub fn set_meta_value(&self, key: &str, value: &str) -> AtlasResult<()> {
         self.store.set_meta_value(key, value)
     }
 
-    /** Restituisce tutte le impostazioni salvate arricchite dallo stato risolto dei provider. */
+    // ------------------------------------------------------------------------
+    // 2.1 Impostazioni, Modelli AI e Conversazione Streaming
+    // ------------------------------------------------------------------------
+
+    /// Restituisce tutte le impostazioni salvate arricchite dallo stato risolto dei provider AI.
+    ///
+    /// Se `force_refresh` è `true`, forza una nuova interrogazione remota degli elenchi modelli.
+    /// Determina anche i flag di presenza chiave (`providers`), l'identificativo composito
+    /// `ai_uid` (`"{provider}::{model}"`) e se è necessario chiedere il nome utente al primo avvio.
     pub async fn get_settings(&self, force_refresh: bool) -> ImpostazioniComplete {
         let imp = self.store.impostazioni();
         let meteo_valido = valida_nodo_meteo(&imp.meteo).is_some();
@@ -213,7 +286,10 @@ impl AtlasCore {
         }
     }
 
-    /** Aggiorna le impostazioni persistenti e forza la risincronizzazione se cambiano le chiavi. */
+    /// Aggiorna parzialmente le impostazioni persistenti.
+    ///
+    /// Se la patch modifica chiavi API o endpoint provider (`keys_changed == true`),
+    /// svuota la cache dei modelli e azzera lo stato offline AI prima di rileggere le impostazioni.
     pub async fn save_settings(&self, patch: Value) -> ImpostazioniComplete {
         let (_, keys_changed) = self.store.aggiorna_impostazioni(&patch);
         if keys_changed {
@@ -223,12 +299,17 @@ impl AtlasCore {
         self.get_settings(keys_changed).await
     }
 
-    /** Sincronizza l'elenco modelli reali da tutti i provider configurati e dagli eventuali nodi Ollama Mesh LAN. */
+    /// Sincronizza l'elenco modelli reali da tutti i provider configurati e dagli eventuali
+    /// nodi Ollama esposti dai peer **ATLAS Mesh** in LAN.
+    ///
+    /// I modelli Mesh vengono deduplicati per `uid` e aggiunti sotto la chiave di stato
+    /// `"mesh_local"`, abilitando `ai_online = true` anche senza chiavi cloud.
     pub async fn sync_models(&self, force_refresh: bool) -> CatalogoModelliAi {
         let mut cat = self
             .modelli
             .sync_all(&self.store, &self.notifiche, force_refresh)
             .await;
+        // Solo se esistono peer Mesh registrati interroga la rete LAN per non aggiungere latenza.
         if !self.mesh.list_peers(&self.store).is_empty() {
             let nodes = crate::local_ai::discover_mesh_nodes(
                 &self.store,
@@ -244,6 +325,7 @@ impl AtlasCore {
             }
             if !mesh_models.is_empty() {
                 let mesh_count = mesh_models.len();
+                // Evita duplicati qualora lo stesso modello sia già presente da un altro nodo/provider.
                 for m in mesh_models {
                     if !cat.models.iter().any(|x| x.uid == m.uid) {
                         cat.models.push(m);
@@ -264,7 +346,10 @@ impl AtlasCore {
         cat
     }
 
-    /** Elabora un messaggio utente in streaming SSE emettendo chunk e stato finale. */
+    /// Elabora un messaggio utente in streaming emettendo chunk incrementali ed evento finale.
+    ///
+    /// Prima dell'invocazione AI aggiorna il contatore locale delle abitudini (`record_interaction`)
+    /// usato dal motore proattivo per individuare fascia oraria di picco e argomenti ricorrenti.
     pub async fn stream_chat(
         &self,
         message: &str,
@@ -293,64 +378,78 @@ impl AtlasCore {
             .await;
     }
 
+    // ------------------------------------------------------------------------
+    // 2.2 Gestione Conversazioni, Memoria, Storage SQLite e Backup
+    // ------------------------------------------------------------------------
+
+    /// Svuota i messaggi della conversazione attiva senza rimuovere le chat archiviate.
     pub fn clear_chat(&self) {
         self.store.cancella_conversazione();
     }
 
+    /// Mantiene solo i primi `keep_count` messaggi della chat attiva (usato per rigenerazione/edit).
     pub fn truncate_chat(&self, keep_count: usize) {
         self.store.tronca_conversazione(keep_count);
     }
 
+    /// Crea una diramazione (fork) della conversazione corrente conservando `keep_count` messaggi.
     pub fn fork_chat(&self, keep_count: usize) {
         self.store.biforca_chat(keep_count);
     }
 
+    /// Restituisce l'elenco dei metadati di tutte le conversazioni salvate e l'id di quella attiva.
     pub fn get_saved_chats(&self) -> SavedChatsResponse {
         self.store.ottieni_chat_salvate()
     }
 
+    /// Archivia l'eventuale chat corrente e apre una nuova conversazione vuota.
     pub fn new_chat(&self) -> NewChatResponse {
         self.store.nuova_chat()
     }
 
+    /// Ripristina come conversazione attiva la chat identificata da `chat_id`.
     pub fn open_saved_chat(&self, chat_id: &str) -> OpenSavedChatResponse {
         self.store.apri_chat_salvata(chat_id)
     }
 
+    /// Elimina definitivamente una chat salvata da SQLite restituendo `true` se esisteva.
     pub fn delete_saved_chat(&self, chat_id: &str) -> DeleteChatResponse {
         DeleteChatResponse {
             eliminata: self.store.elimina_chat_salvata(chat_id),
         }
     }
 
-    /** Salva o aggiorna la chat attiva corrente in SQLite evitando duplicati. */
+    /// Salva o aggiorna la chat attiva corrente in SQLite evitando duplicati.
     pub fn save_current_chat(&self) -> bool {
         self.store.salva_chat_attiva()
     }
 
+    /// Restituisce il payload completo della memoria attiva (appunti, conversazione e chat salvate).
     pub fn get_memory(&self) -> MemoriaPayload {
         self.store.get_memory_payload()
     }
 
+    /// Aggiunge un nuovo appunto testuale alla memoria locale e lo restituisce con id e data assegnati.
     pub fn add_memory(&self, testo: &str) -> FattoMemoria {
         self.store.aggiungi_fatto(testo)
     }
 
+    /// Elimina l'appunto identificato da `fatto_id` dalla memoria locale.
     pub fn delete_memory(&self, fatto_id: u64) {
         self.store.elimina_fatto(fatto_id);
     }
 
-    /** Restituisce stato del database SQLite e del Vault cifrato. */
+    /// Restituisce stato tecnico del database SQLite (`atlas.db`) e del Vault cifrato.
     pub fn get_storage_status(&self) -> StorageStatus {
         self.store.storage_status()
     }
 
-    /** Esegue una ricerca full-text FTS5 su annotazioni e chat salvate. */
+    /// Esegue una ricerca full-text FTS5 su appunti e chat salvate fino a `limit` risultati.
     pub fn search_memory(&self, query: &str, limit: usize) -> MemorySearchResult {
         self.store.search_memory(query, limit)
     }
 
-    /** Esporta i dati locali (e le chiavi se protette da passphrase) in formato `.atlasbak`. */
+    /// Esporta i dati locali (e le chiavi API se `include_keys` con `passphrase`) in formato `.atlasbak`.
     pub fn export_backup(
         &self,
         passphrase: Option<&str>,
@@ -359,7 +458,9 @@ impl AtlasCore {
         self.store.export_backup(passphrase, include_keys)
     }
 
-    /** Ripristina un backup `.atlasbak` aggiornando eventualmente la cache modelli. */
+    /// Ripristina un backup `.atlasbak` in modalità `mode` (`merge` o `replace`).
+    ///
+    /// Se il backup importa nuove chiavi nel Vault, invalida la cache modelli e lo stato offline AI.
     pub async fn import_backup(
         &self,
         content: &str,
@@ -374,7 +475,11 @@ impl AtlasCore {
         Ok(res)
     }
 
-    /** Restituisce lo stato della configurazione e sincronizzazione Google Drive. */
+    // ------------------------------------------------------------------------
+    // 2.3 Cloud Sync Multi-Provider (Google Drive / OneDrive) e Handoff
+    // ------------------------------------------------------------------------
+
+    /// Restituisce lo stato della configurazione e sincronizzazione cloud multi-provider.
     pub fn get_cloud_sync_status(&self) -> CloudSyncStatus {
         self.cloud_sync.get_status(&self.store)
     }
@@ -516,11 +621,16 @@ impl AtlasCore {
         )
     }
 
-    /** Esegue un ciclo automatico di verifica o push E2EE se abilitato e con passphrase nel Vault. */
+    /// Esegue un ciclo automatico di verifica o push E2EE se abilitato e con passphrase salvata nel Vault.
+    ///
+    /// Salva preventivamente la chat attiva e rileva la condizione di batteria scarica (≤ 20% non in carica)
+    /// per consentire a `cloud_sync` di sospendere l'operazione secondo le preferenze utente.
     pub async fn run_auto_sync(&self, reason: &str) -> AutoSyncResponse {
+        // Assicura che gli ultimi messaggi siano flushati su SQLite prima dello snapshot.
         let _ = self.store.salva_chat_attiva();
         let profile = self.sistema.ottieni_profilo_dispositivo(false);
         let stats = self.sistema.ottieni_stato();
+        // Considera batteria bassa solo se è esplicitamente scollegata dall'alimentazione.
         let low_battery = stats
             .battery_percent
             .map(|pct| pct <= 20.0 && stats.battery_plugged == Some(false))
@@ -561,14 +671,23 @@ impl AtlasCore {
         self.get_continuity_state()
     }
 
-    /** Restituisce la panoramica di Google Calendar, Tasks e Gmail per l'account connesso. */
+    // ------------------------------------------------------------------------
+    // 2.4 Workspace (Calendar, Tasks, Email, Documenti Cloud) e Azioni Confermate
+    // ------------------------------------------------------------------------
+
+    /// Restituisce la panoramica di Calendar, Tasks ed email recenti per gli account connessi.
     pub async fn get_workspace_overview(&self) -> WorkspaceOverview {
         self.workspace
             .get_overview(&self.store, &self.cloud_sync)
             .await
     }
 
-    /** Esegue una scrittura Workspace o un'azione dispositivo locale solo dopo conferma esplicita dell'utente. */
+    /// Esegue un'azione sensibile **solo dopo conferma esplicita dell'utente**, instradandola
+    /// al sottosistema competente in base a `action.kind`:
+    /// - `system_*` / `file_*` → `DeviceControlService`
+    /// - `smarthome_command` → `SmartHomeService`
+    /// - `mcp_call` → `McpService`
+    /// - altro → `WorkspaceService` (Calendar, Tasks, Gmail/Graph)
     pub async fn execute_workspace_action(
         &self,
         action: &PendingAction,
@@ -607,7 +726,11 @@ impl AtlasCore {
             .await
     }
 
-    /** Legge ed estrae il testo di un documento Google Drive / OneDrive con riassunto AI opzionale. */
+    /// Legge ed estrae il testo di un documento Google Drive / OneDrive con riassunto AI opzionale.
+    ///
+    /// Se il file è binario (es. immagine o PDF scansionato) utilizza `analizza_immagine` (Vision AI);
+    /// se è testuale utilizza `riassumi_testo_breve`. In caso di errore AI non blocca la lettura,
+    /// salvando il dettaglio in `doc.summary`.
     pub async fn read_cloud_document(
         &self,
         provider: &str,
@@ -662,7 +785,11 @@ impl AtlasCore {
         Ok(doc)
     }
 
-    /** Restituisce stato capacità di controllo multimediale, luminosità, screenshot e whitelist file locali. */
+    // ------------------------------------------------------------------------
+    // 2.5 Controllo Dispositivo, Domotica, Telemetria, Meteo, Proattività e Voce
+    // ------------------------------------------------------------------------
+
+    /// Restituisce stato capacità di controllo multimediale, luminosità, screenshot e whitelist file locali.
     pub fn get_device_control_state(&self) -> DeviceControlState {
         self.device_control.get_state(&self.store)
     }
@@ -686,7 +813,10 @@ impl AtlasCore {
         self.device_control.execute_power_action(action)
     }
 
-    /** Cattura uno screenshot locale e opzionalmente lo analizza con il provider Vision AI attivo. */
+    /// Cattura uno screenshot locale e opzionalmente lo analizza con il provider Vision AI attivo.
+    ///
+    /// Se l'analisi visiva fallisce (offline o assenza chiave Vision), preserva comunque lo screenshot
+    /// salvato su disco popolando `shot.analysis` con il messaggio di errore.
     pub async fn capture_screenshot(
         &self,
         analyze: bool,
@@ -790,26 +920,29 @@ impl AtlasCore {
             .await
     }
 
+    /// Restituisce lo snapshot istantaneo di CPU, RAM, disco principale e uptime.
     pub fn get_stats(&self) -> SystemStats {
         self.sistema.ottieni_stato()
     }
 
-    /** Restituisce il profilo completo del dispositivo e l'elenco delle app rilevate. */
+    /// Restituisce il profilo completo del dispositivo e l'elenco delle app rilevate.
     pub fn get_device_profile(&self, force_refresh: bool) -> DeviceProfile {
         self.sistema.ottieni_profilo_dispositivo(force_refresh)
     }
 
-    /** Aggiorna il contesto dispositivo con i metadati e le app inviate dal client nativo. */
+    /// Aggiorna il contesto dispositivo con i metadati e le app inviate dal client nativo.
     pub fn sync_device_context(&self, ov: DeviceContextOverride) -> DeviceProfile {
         self.sistema.aggiorna_contesto_dispositivo(ov);
         self.sistema.ottieni_profilo_dispositivo(false)
     }
 
-    /** Avvia un'applicazione di sistema o installata sul dispositivo. */
+    /// Avvia un'applicazione di sistema o installata sul dispositivo (o delega su Android).
     pub fn launch_app(&self, query: &str) -> LaunchAppResponse {
         self.sistema.avvia_app(query)
     }
 
+    /// Recupera il meteo corrente e le previsioni 3 giorni e aggiorna le abitudini locali
+    /// registrando la città rilevata quando `data.ok == true`.
     pub async fn get_weather(&self, params: &str) -> WeatherData {
         let data = self
             .meteo
@@ -865,6 +998,7 @@ impl AtlasCore {
         self.meteo.suggerisci_citta(query).await
     }
 
+    /// Restituisce l'elenco delle voci TTS supportate insieme alla voce attualmente selezionata.
     pub fn get_voices(&self) -> VoicesPayload {
         let current = normalize_voice_id(&self.store.impostazioni().voce);
         VoicesPayload {
@@ -873,6 +1007,7 @@ impl AtlasCore {
         }
     }
 
+    /// Normalizza e salva nelle impostazioni persistenti la voce TTS scelta dall'utente.
     pub fn select_voice(&self, voice_id: &str) -> SelectVoiceResponse {
         let normalized = normalize_voice_id(voice_id);
         self.store
@@ -883,7 +1018,16 @@ impl AtlasCore {
         }
     }
 
+    /// Sintetizza un testo in audio WAV con fallback trasparente cloud → locale.
+    ///
+    /// Flusso decisionale:
+    /// 1. Prova la generazione cloud tramite il provider AI attivo (`ai.genera_audio`).
+    /// 2. Se fallisce (offline, quota esaurita o nessuna chiave), tenta automaticamente il motore
+    ///    TTS locale gratuito (`Kokoro` HTTP o `Piper` CLI) se abilitato nella configurazione voce locale.
+    /// 3. Se anche il motore locale non è disponibile, propaga l'errore cloud originario (`cloud_err`),
+    ///    più informativo per l'utente (es. chiave mancante o errore HTTP).
     pub async fn synthesize_tts(&self, text: &str, voice_id: Option<&str>) -> AtlasResult<Vec<u8>> {
+        // Risolve la voce effettiva in anticipo per mantenerla coerente anche sul fallback locale.
         let effective_voice = voice_id
             .map(normalize_voice_id)
             .unwrap_or_else(|| normalize_voice_id(&self.store.impostazioni().voce));
@@ -904,18 +1048,21 @@ impl AtlasCore {
         }
     }
 
-    /** Verifica la disponibilità dei motori vocali locali offline (`Whisper` STT / `Piper` / `Kokoro`). */
+    /// Verifica la disponibilità dei motori vocali locali offline (`Whisper` STT / `Piper` / `Kokoro`).
     pub async fn get_local_voice_status(&self) -> LocalVoiceStatus {
         self.local_voice.probe_status(&self.store).await
     }
 
-    /** Salva la configurazione dei motori vocali locali offline in SQLite (`kv_meta`). */
+    /// Salva la configurazione dei motori vocali locali offline in SQLite (`kv_meta`).
     pub async fn save_local_voice_config(&self, config: LocalVoiceConfig) -> AtlasResult<LocalVoiceStatus> {
         self.local_voice.save_config(&self.store, config)?;
         Ok(self.local_voice.probe_status(&self.store).await)
     }
 
-    /** Trascrive un file audio (base64) tramite `Whisper` locale (HTTP o CLI). */
+    /// Trascrive un file audio (base64 o data URL) tramite `Whisper` locale (HTTP o CLI).
+    ///
+    /// Se la stringa contiene il prefisso `data:audio/...;base64,`, isola la parte codificata
+    /// prima del decode Base64; in caso di payload corrotto restituisce `ok = false` senza panici.
     pub async fn transcribe_local_audio(
         &self,
         audio_base64: &str,
@@ -925,6 +1072,7 @@ impl AtlasCore {
         use base64::engine::general_purpose::STANDARD as BASE64_STD;
         use base64::Engine as _;
 
+        // Elimina l'eventuale intestazione data URL (`data:mime;base64,`) prima della decodifica.
         let raw = audio_base64
             .split_once(',')
             .map(|(_, b)| b)
@@ -951,27 +1099,36 @@ impl AtlasCore {
             .await
     }
 
+    /// Restituisce tutte le notifiche di sistema correnti calcolando la presenza di chiavi AI.
     pub fn get_notifications(&self) -> NotifichePayload {
         self.notifiche.ottieni(self.store.has_any_provider_key())
     }
 
+    /// Svuota le notifiche visibili marcando come letto l'avviso sintetico di chiavi offline.
     pub fn clear_notifications(&self) -> NotifichePayload {
         self.notifiche.pulisci(self.store.has_any_provider_key())
     }
 
-    /** Restituisce la configurazione attuale della scorciatoia globale senza I/O di rete. */
+    // ------------------------------------------------------------------------
+    // 2.6 Modalità Rapida: Hotkey, Quick Ask e Android Auto
+    // ------------------------------------------------------------------------
+
+    /// Restituisce la configurazione attuale della scorciatoia globale senza I/O di rete.
     pub fn hotkey_config(&self) -> (bool, String) {
         let imp = self.store.impostazioni();
         (imp.hotkey_attiva, imp.hotkey_combo)
     }
 
-    /** Azzera la cache dei modelli e lo stato offline per un riavvio logico pulito. */
+    /// Azzera la cache dei modelli e lo stato offline per un riavvio logico pulito.
     pub async fn reset_caches(&self) {
         self.modelli.reset_cache().await;
         self.notifiche.reset_stato_ai();
     }
 
-    /** Esegue una domanda sincrona (usata da Android Auto, Vega OS e FFI) raccogliendo lo stream finale. */
+    /// Esegue una domanda sincrona (usata da Android Auto, Vega OS e FFI) raccogliendo lo stream finale.
+    ///
+    /// Aggrega i chunk `"delta"` in un buffer locale come fallback nel caso in cui l'evento `"done"`
+    /// non riporti esplicitamente il campo `risposta`.
     pub async fn quick_ask(
         &self,
         message: &str,
@@ -1021,7 +1178,11 @@ impl AtlasCore {
         })
     }
 
-    /** Compone le schede essenziali, proattive e sicure alla guida per Android Auto / modalità auto. */
+    /// Compone le schede essenziali, proattive e sicure alla guida per Android Auto / modalità auto.
+    ///
+    /// Limita rigorosamente l'output a **6 schede** (`truncate(6)`) dando priorità agli alert
+    /// proattivi (max 2), al briefing giornaliero, allo stato ATLAS/meteo/telemetria, alla
+    /// domotica (se configurata) e agli ultimi 3 appunti.
     pub fn get_car_cards(&self) -> CarCardsPayload {
         let has_key = self.store.has_any_ai_backend();
         let notif = self.get_notifications();
@@ -1156,9 +1317,13 @@ impl AtlasCore {
     }
 
     // ------------------------------------------------------------------------
-    // Produttività: Visione Webcam/Schermo, Clipboard Intelligente & Snippet
+    // 2.7 Produttività: Visione Webcam/Schermo, Clipboard Intelligente e Snippet
     // ------------------------------------------------------------------------
 
+    /// Helper interno condiviso tra analisi immagine esplicita e cattura schermo.
+    ///
+    /// Sanitizza il payload base64, verifica la disponibilità di almeno una chiave AI Vision
+    /// e, se `save_as_note == true`, archivia un estratto (max 900 caratteri) negli appunti.
     async fn run_vision_analysis(
         &self,
         raw_b64: &str,
@@ -1503,10 +1668,10 @@ impl AtlasCore {
     }
 
     // ------------------------------------------------------------------------
-    // Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Fase 12)
+    // 2.8 Routine Contestuali, Modalità Focus e Notifiche Intelligenti
     // ------------------------------------------------------------------------
 
-    /** Restituisce la panoramica unificata di routine, Focus, report 7gg e digest notifiche. */
+    /// Restituisce la panoramica unificata di routine, Focus, report 7 giorni e digest notifiche.
     pub fn get_routines_focus_overview(&self) -> RoutinesFocusOverview {
         let notifs = self.get_notifications();
         let top_topics = self.proactive.get_state(&self.store).habits.top_topics;
@@ -1531,7 +1696,11 @@ impl AtlasCore {
         self.routines.delete_routine(&self.store, id)
     }
 
-    /** Esegue in sequenza tutte le azioni di una routine contestuale per ID. */
+    /// Esegue in sequenza tutte le azioni di una routine contestuale per ID.
+    ///
+    /// Supporta `set_focus`, `set_notif_mode`, `launch_app` (gestendo la delega client mobile),
+    /// `smarthome_scene`, `set_brightness` e `chat_prompt`. Aggiorna il timestamp di esecuzione
+    /// al termine del ciclo anche se un singolo step restituisce un avviso non fatale.
     pub async fn run_routine(&self, id: &str) -> RoutineRunResult {
         let items = self.routines.list_routines(&self.store);
         let Some(rule) = items.into_iter().find(|r| r.id == id.trim()) else {
@@ -1634,7 +1803,10 @@ impl AtlasCore {
         }
     }
 
-    /** Valuta ed esegue le routine automatiche corrispondenti a orario, geofence, meteo o evento corrente. */
+    /// Valuta ed esegue le routine automatiche corrispondenti a orario, geofence, meteo o evento corrente.
+    ///
+    /// Riutilizza la cache meteo SQLite fresca entro 1 ora (`3600 s`) per valutare eventuali
+    /// trigger condizionati dal meteo senza effettuare chiamate HTTP aggiuntive.
     pub async fn evaluate_context_routines(
         &self,
         lat: Option<f64>,
@@ -1684,10 +1856,11 @@ impl AtlasCore {
     }
 
     // ------------------------------------------------------------------------
-    // Memoria Semantica Trasversale, Riunioni & Messaggistica (Fase 13)
+    // 2.9 Memoria Semantica Trasversale, Riunioni e Messaggistica
     // ------------------------------------------------------------------------
 
-    /** Esegue ricerca trasversale su appunti, chat, riunioni, file locali ed email Workspace con eventuale sintesi AI. */
+    /// Esegue ricerca trasversale su appunti, chat, riunioni, file locali ed email Workspace
+    /// con eventuale sintesi AI (e fallback automatico elenco locale offline).
     pub async fn query_semantic_memory(
         &self,
         query: &str,
@@ -1801,7 +1974,11 @@ impl AtlasCore {
         self.knowledge_comms.list_meetings(&self.store)
     }
 
-    /** Trascrive/sintetizza una riunione estraendo decisioni e punti d'azione esportabili. */
+    /// Sintetizza la trascrizione di una riunione estraendo sommario, decisioni e punti d'azione.
+    ///
+    /// Prova prima l'estrazione JSON strutturata tramite provider AI (se `use_ai` e chiave valida);
+    /// in caso di fallimento, assenza chiave o JSON invalido ripiega sull'estrattore deterministico
+    /// offline `extract_meeting_structure_offline`.
     pub async fn analyze_meeting_transcript(
         &self,
         title: &str,
@@ -1975,10 +2152,11 @@ impl AtlasCore {
     }
 
     // ------------------------------------------------------------------------
-    // Manutenzione Proattiva PC, Rete/VPN, Dev/Git & Automazione Browser (Fase 14)
+    // 2.10 Manutenzione Proattiva PC, Rete/VPN, Dev/Git e Automazione Browser
     // ------------------------------------------------------------------------
 
-    /** Analizza le cartelle autorizzate rilevando file duplicati e file pesanti. */
+    /// Analizza le cartelle autorizzate rilevando file duplicati e file di grandi dimensioni
+    /// (soglia predefinita: `50 MB`).
     pub fn scan_pc_maintenance(&self, min_size_mb: Option<u64>) -> PcMaintenanceReport {
         self.ops_automation.scan_pc_maintenance(
             &self.store,
@@ -2060,10 +2238,10 @@ impl AtlasCore {
     }
 
     // ------------------------------------------------------------------------
-    // AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+    // 2.11 AI Locale Offline-First (Ollama / SLM) e RAG Documenti Locali
     // ------------------------------------------------------------------------
 
-    /** Verifica la raggiungibilità di un server AI locale (Ollama / LM Studio) e ne elenca i modelli. */
+    /// Verifica la raggiungibilità di un server AI locale (Ollama / LM Studio) e ne elenca i modelli.
     pub async fn probe_local_ai(&self, raw_url: Option<&str>) -> LocalAiProbeResult {
         let imp = self.store.impostazioni();
         let target_raw = raw_url
@@ -2202,30 +2380,30 @@ impl AtlasCore {
     }
 
     // ========================================================================
-    // 10. Facciata Client MCP Esterni & Tool Discovery (Fase 16)
+    // 3. Facciata Client MCP Esterni e Tool Discovery
     // ========================================================================
 
-    /** Elenca tutti i server MCP configurati e i tool esterni scoperti. */
+    /// Elenca tutti i server MCP configurati e i tool esterni scoperti.
     pub fn list_mcp_servers(&self) -> Vec<McpServerConfig> {
         self.mcp.list_servers(&self.store)
     }
 
-    /** Crea o aggiorna la configurazione di un server MCP (`stdio` o `http_sse`). */
+    /// Crea o aggiorna la configurazione di un server MCP (`stdio` o `http_sse`).
     pub fn upsert_mcp_server(&self, input: McpServerInput) -> AtlasResult<Vec<McpServerConfig>> {
         self.mcp.upsert_server(&self.store, input)
     }
 
-    /** Elimina un server MCP configurato e il relativo token dal Vault. */
+    /// Elimina un server MCP configurato e il relativo token dal Vault.
     pub fn delete_mcp_server(&self, server_id: &str) -> AtlasResult<Vec<McpServerConfig>> {
         self.mcp.delete_server(&self.store, server_id)
     }
 
-    /** Esegue discovery (`tools/list`) verso il server MCP selezionato. */
+    /// Esegue discovery (`tools/list`) verso il server MCP selezionato.
     pub async fn sync_mcp_server_tools(&self, server_id: &str) -> AtlasResult<McpServerConfig> {
         self.mcp.sync_server_tools(&self.store, server_id).await
     }
 
-    /** Invoca un tool esposto da un server MCP con controllo granulare permessi. */
+    /// Invoca un tool esposto da un server MCP con controllo granulare dei permessi.
     pub async fn call_mcp_tool(
         &self,
         server_id: &str,
@@ -2239,25 +2417,30 @@ impl AtlasCore {
     }
 
     // ========================================================================
-    // 11. Facciata Standard Aperti (CalDAV, CardDAV, RSS, IMAP/SMTP) — Fase 18
+    // 4. Facciata Standard Aperti (CalDAV, CardDAV, RSS, IMAP/SMTP)
     // ========================================================================
 
+    /// Elenca gli account/sorgenti basati su standard aperti configurati nello store locale.
     pub fn list_open_accounts(&self) -> Vec<OpenAccountConfig> {
         self.open_standards.list_accounts(&self.store)
     }
 
+    /// Crea o aggiorna una sorgente standard aperti (eventuale password cifrata nel Vault).
     pub fn upsert_open_account(&self, input: OpenAccountInput) -> AtlasResult<Vec<OpenAccountConfig>> {
         self.open_standards.upsert_account(&self.store, input)
     }
 
+    /// Elimina una sorgente standard aperti e le relative credenziali dal Vault.
     pub fn delete_open_account(&self, id: &str) -> AtlasResult<Vec<OpenAccountConfig>> {
         self.open_standards.delete_account(&self.store, id)
     }
 
+    /// Sincronizza eventi iCal/CalDAV, contatti CardDAV, feed RSS/Atom ed email IMAP.
     pub async fn sync_open_standards(&self) -> OpenStandardsOverview {
         self.open_standards.sync_overview(&self.store).await
     }
 
+    /// Invia un'email via SMTP richiedendo conferma esplicita dell'utente (`confirmed`).
     pub async fn send_open_smtp_email(
         &self,
         account_id: &str,
@@ -2272,27 +2455,32 @@ impl AtlasCore {
     }
 
     // ========================================================================
-    // 12. Facciata Domotica Real-Time (WebSocket HA, MQTT, mDNS) — Fase 18
+    // 5. Facciata Domotica Real-Time (WebSocket HA, MQTT, mDNS)
     // ========================================================================
 
+    /// Restituisce la configurazione MQTT locale corrente (senza esporre la password cifrata).
     pub fn get_mqtt_config(&self) -> MqttConfig {
         self.smarthome_rt.get_mqtt_config(&self.store)
     }
 
+    /// Salva la configurazione del broker MQTT locale cifrando l'eventuale password nel Vault.
     pub fn save_mqtt_config(&self, input: MqttConfigInput) -> AtlasResult<MqttConfig> {
         self.smarthome_rt.save_mqtt_config(&self.store, input)
     }
 
+    /// Pubblica un payload su un topic MQTT verso il broker LAN configurato.
     pub async fn publish_mqtt_message(&self, topic: &str, payload: &str) -> MqttPublishResult {
         self.smarthome_rt
             .publish_mqtt_message(&self.store, topic, payload)
             .await
     }
 
+    /// Avvia la ricerca di dispositivi domotici in rete locale tramite mDNS e probe rapido.
     pub async fn discover_lan_devices(&self) -> LanDiscoveryResult {
         self.smarthome_rt.discover_lan_devices().await
     }
 
+    /// Sincronizza lo stato di Home Assistant tramite WebSocket real-time con fallback REST.
     pub async fn sync_home_assistant_realtime(&self) -> HaRealtimeSyncResult {
         self.smarthome_rt
             .sync_home_assistant_realtime(&self.store)
@@ -2300,45 +2488,52 @@ impl AtlasCore {
     }
 
     // ========================================================================
-    // 13. Facciata ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+    // 6. Facciata ATLAS Mesh P2P LAN e Plugin Utente Esterni
     // ========================================================================
 
+    /// Restituisce le informazioni locali di pairing Mesh (PIN, QR payload, nome dispositivo e peer).
     pub fn get_mesh_info(&self, primary_url: &str) -> MeshPairingInfo {
         let prof = self.sistema.ottieni_profilo_dispositivo(false);
         self.mesh
             .get_pairing_info(&self.store, primary_url, &prof.device_label)
     }
 
-    /** Esegue auto-discovery mDNS Wi-Fi per individuare nodi ATLAS Mesh e Ollama LAN. */
+    /// Esegue auto-discovery mDNS Wi-Fi per individuare nodi ATLAS Mesh e Ollama LAN.
     pub async fn discover_mesh_lan_candidates(&self) -> Vec<MeshLanDiscoveryCandidate> {
         crate::local_ai::discover_lan_mesh_candidates(&self.http_client).await
     }
 
-    /** Verifica se l'endpoint Ollama / AI Locale è abilitato nelle impostazioni. */
+    /// Verifica se l'endpoint Ollama / AI Locale è abilitato nelle impostazioni.
     pub fn is_local_ai_enabled(&self) -> bool {
         self.store.impostazioni().local_ai_enabled
     }
 
+    /// Rigenera il PIN locale di pairing ATLAS Mesh invalidando il precedente.
     pub fn regenerate_mesh_pin(&self) -> MeshPairingInfo {
         self.mesh.regenerate_local_pin(&self.store)
     }
 
+    /// Aggiunge o aggiorna un nodo peer ATLAS Mesh registrato sulla rete LAN.
     pub fn upsert_mesh_peer(&self, input: MeshPeerInput) -> AtlasResult<Vec<MeshPeerConfig>> {
         self.mesh.upsert_peer(&self.store, input)
     }
 
+    /// Rimuove un nodo peer ATLAS Mesh dall'elenco locale per ID.
     pub fn delete_mesh_peer(&self, id: &str) -> AtlasResult<Vec<MeshPeerConfig>> {
         self.mesh.delete_peer(&self.store, id)
     }
 
+    /// Esegue la sincronizzazione bidirezionale cifrata E2EE con il peer LAN selezionato.
     pub async fn sync_mesh_peer(&self, peer_id: &str) -> MeshSyncResult {
         self.mesh.sync_with_peer(&self.store, peer_id).await
     }
 
+    /// Esporta un pacchetto di sincronizzazione Mesh cifrato usando il PIN locale (o `pin_override`).
     pub fn export_mesh_packet(&self, pin_override: Option<&str>) -> AtlasResult<String> {
         self.mesh.export_encrypted_packet(&self.store, pin_override)
     }
 
+    /// Importa e decifra un pacchetto Mesh restituendo il conteggio di `(appunti, chat)` importati.
     pub fn import_mesh_packet(
         &self,
         packet: &str,
@@ -2348,10 +2543,12 @@ impl AtlasCore {
             .import_encrypted_packet(&self.store, packet, pin_override)
     }
 
+    /// Elenca tutti i manifest JSON sicuri dei plugin utente caricati da `<data_dir>/plugins/`.
     pub fn list_user_plugins(&self) -> Vec<UserPluginManifest> {
         self.user_plugins.list_plugins(&self.store)
     }
 
+    /// Valida e salva un plugin utente dichiarativo restituendo l'elenco aggiornato.
     pub fn save_user_plugin(
         &self,
         manifest: UserPluginManifest,
@@ -2359,13 +2556,14 @@ impl AtlasCore {
         self.user_plugins.save_plugin(&self.store, manifest)
     }
 
+    /// Rimuove un plugin utente esterno per ID.
     pub fn delete_user_plugin(&self, id: &str) -> AtlasResult<Vec<UserPluginManifest>> {
         self.user_plugins.delete_plugin(&self.store, id)
     }
 }
 
 // ============================================================================
-// 2. Unit Test Facciata AtlasCore
+// 7. Unit Test della Facciata AtlasCore
 // ============================================================================
 
 #[cfg(test)]

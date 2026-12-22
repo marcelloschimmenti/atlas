@@ -1,8 +1,23 @@
 /**
  * ATLAS HUD Frontend - Registrazione Centralizzata Plugin Predefiniti (Lazy Code-Splitting)
  *
- * Registra i metadati dei 10 plugin built-in nel PluginRegistry all'avvio
- * caricando i componenti modali on-demand (`React.lazy`) solo all'apertura.
+ * Ruolo del modulo:
+ * Popola il `pluginRegistry` con i metadati essenziali (id, titolo, descrizione, icona,
+ * ordine, visibilità nel menu Widget) dei 10 plugin integrati di ATLAS.
+ *
+ * Strategia di performance (code-splitting):
+ * - I metadati e le icone SVG leggere vengono registrati subito all'avvio affinché i menu
+ *   dell'HUD si aprano istantaneamente.
+ * - I componenti modali effettivi vengono caricati solo on-demand tramite `React.lazy()`
+ *   e `import(...)` dinamico quando l'utente apre per la prima volta ciascun plugin,
+ *   riducendo drasticamente il bundle JS iniziale e il tempo di avvio su mobile/TV.
+ *
+ * Dipendenze: `react` (`createElement`, `lazy`), `../../core/pluginRegistry`, `../icons`.
+ * Vincoli:
+ * - La funzione è idempotente grazie al flag modulo `registered` (compatibile con
+ *   `React.StrictMode` che monta gli effetti due volte in sviluppo).
+ * - I plugin `annotations` e `system` hanno `showInWidgetsMenu: false` perché sono
+ *   esposti da voci dedicate del menu Sistema/barra rapida.
  */
 
 import { createElement, lazy } from "react";
@@ -24,13 +39,21 @@ import {
 // 1. Registrazione Lazy dei Plugin HUD Integrati
 // ============================================================================
 
+/** Guardia booleana modulo-locale per assicurare che la registrazione avvenga una sola volta. */
 let registered = false;
 
-/** Registra una sola volta tutti i plugin integrati di ATLAS con import dinamico. */
+/**
+ * Registra in modo idempotente tutti i 10 plugin integrati nel singleton `pluginRegistry`.
+ *
+ * Effetti collaterali: inserisce definizioni `slot: "modal"` con renderer `React.lazy`
+ * in `pluginRegistry`. Non avvia alcun fetch di rete o import di moduli fino al primo
+ * rendering effettivo della modale richiesta.
+ */
 export function registerBuiltinPlugins(): void {
   if (registered) return;
   registered = true;
 
+  // --- Appunti contestuali alla chat (non mostrato nel menu Widget principale) ---
   pluginRegistry.register({
     id: "annotations",
     title: "Appunti",
@@ -39,9 +62,11 @@ export function registerBuiltinPlugins(): void {
     order: 10,
     showInWidgetsMenu: false,
     icon: createElement(IconNotes),
+    // Adatta l'export nominato del modulo plugin al formato `{ default: Component }` richiesto da `React.lazy`.
     render: lazy(() => import("./annotationsPlugin").then((m) => ({ default: m.annotationsPlugin.render }))),
   });
 
+  // --- Attività, Briefing del giorno e notifiche proattive ---
   pluginRegistry.register({
     id: "proactive",
     title: "Attività",
@@ -53,6 +78,7 @@ export function registerBuiltinPlugins(): void {
     render: lazy(() => import("./proactivePlugin").then((m) => ({ default: m.proactivePlugin.render }))),
   });
 
+  // --- Routine contestuali e timer Focus ---
   pluginRegistry.register({
     id: "routines",
     title: "Routine & Focus",
@@ -64,6 +90,7 @@ export function registerBuiltinPlugins(): void {
     render: lazy(() => import("./routinesPlugin").then((m) => ({ default: m.routinesPlugin.render }))),
   });
 
+  // --- Studio multimodale: visione webcam/schermo OCR, clipboard e snippet ---
   pluginRegistry.register({
     id: "studio",
     title: "Studio",
@@ -75,6 +102,7 @@ export function registerBuiltinPlugins(): void {
     render: lazy(() => import("./productivityPlugin").then((m) => ({ default: m.productivityPlugin.render }))),
   });
 
+  // --- Hub Conoscenza: RAG documenti, memoria semantica, verbali e messaggistica ---
   pluginRegistry.register({
     id: "knowledge",
     title: "Hub Conoscenza",
@@ -86,6 +114,7 @@ export function registerBuiltinPlugins(): void {
     render: lazy(() => import("./knowledgePlugin").then((m) => ({ default: m.knowledgePlugin.render }))),
   });
 
+  // --- Domotica e integrazione Home Assistant ---
   pluginRegistry.register({
     id: "smarthome",
     title: "Domotica",
@@ -97,6 +126,7 @@ export function registerBuiltinPlugins(): void {
     render: lazy(() => import("./smarthomePlugin").then((m) => ({ default: m.smarthomePlugin.render }))),
   });
 
+  // --- Centro Ops: manutenzione, rete/VPN, Git/script, browser e server MCP ---
   pluginRegistry.register({
     id: "ops",
     title: "Centro Ops",
@@ -108,6 +138,7 @@ export function registerBuiltinPlugins(): void {
     render: lazy(() => import("./opsPlugin").then((m) => ({ default: m.opsPlugin.render }))),
   });
 
+  // --- Info sistema, telemetria e Mesh LAN (esposto dal sottomenu Sistema) ---
   pluginRegistry.register({
     id: "system",
     title: "Info",
@@ -119,6 +150,7 @@ export function registerBuiltinPlugins(): void {
     render: lazy(() => import("./systemPlugin").then((m) => ({ default: m.systemPlugin.render }))),
   });
 
+  // --- Meteo locale, ricerca città e previsioni estese ---
   pluginRegistry.register({
     id: "weather",
     title: "Meteo",
@@ -130,6 +162,7 @@ export function registerBuiltinPlugins(): void {
     render: lazy(() => import("./weatherPlugin").then((m) => ({ default: m.weatherPlugin.render }))),
   });
 
+  // --- Workspace: calendario, email, cloud e standard aperti CalDAV/CardDAV ---
   pluginRegistry.register({
     id: "workspace",
     title: "Workspace",

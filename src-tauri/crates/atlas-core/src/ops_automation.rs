@@ -1,10 +1,35 @@
 //! ATLAS Core - Manutenzione Proattiva PC, Rete/VPN, Monitoraggio Dev/Git & Browser (Fase 14)
 //!
-//! Fornisce strumenti locali a costo zero:
-//! 1) Manutenzione proattiva su cartelle autorizzate (file duplicati SHA-256, file pesanti, rimozione con conferma);
-//! 2) Monitoraggio sicurezza locale: rilevamento interfacce VPN, avviso disconnessione e processi pesanti CPU/RAM;
-//! 3) Monitoraggio repository Git (`git status` / `git log`) e script locali;
-//! 4) Automazione browser trasparente: monitoraggio variazioni pagine HTTP e profili compilazione moduli.
+//! # Ruolo del modulo
+//! Fornisce quattro suite di automazione e diagnostica locale 100% gratuite:
+//! 1. **Manutenzione proattiva PC**: scansione ricorsiva limitata delle cartelle
+//!    autorizzate con rilevamento di file pesanti e duplicati esatti tramite hash SHA-256
+//!    (pre-raggruppati per dimensione per velocizzare la scansione) ed eliminazione
+//!    protetta da conferma esplicita;
+//! 2. **Monitoraggio rete, VPN & sicurezza locale**: rilevamento di interfacce VPN attive,
+//!    allerta in caso di disconnessione rispetto al controllo precedente e classifica
+//!    dei processi più energivori per RAM/CPU;
+//! 3. **Monitoraggio Dev & Git**: controllo stato/branch/ultimo commit di repository Git
+//!    locali ed esecuzione manuale di script (`.ps1`, `.bat`/`.cmd`, `.py`, `.js`/`.mjs`, shell);
+//! 4. **Automazione browser trasparente**: watch di pagine HTTP/HTTPS pubbliche con
+//!    confronto SHA-256 del testo ripulito dall'HTML e gestione di profili per la
+//!    compilazione assistita di moduli.
+//!
+//! # Dati persistiti in SQLite (`kv_meta`)
+//! - `atlas_net_monitor_cfg_json`: soglie CPU/RAM e flag `vpn_watch_enabled`.
+//! - `atlas_net_last_vpn`: `"1"`/`"0"` per rilevare transizioni VPN connessa → disconnessa.
+//! - `atlas_dev_watches_json`: elenco dei target `DevWatchTarget` (repository Git / script).
+//! - `atlas_web_watches_json`: elenco delle pagine web monitorate (`WebPageWatch`).
+//! - `atlas_form_profiles_json`: profili `FormAutofillProfile` per compilazione moduli.
+//!
+//! # Guardrail di sicurezza e performance
+//! - La scansione PC opera solo sulle cartelle autorizzate, salta directory pesanti
+//!   (`.git`, `node_modules`, `target`, `.venv`, `__pycache__`, `dist`) e rispetta i limiti
+//!   `MAX_SCAN_DEPTH` (5), `MAX_SCAN_FILES` (4000) e `MAX_HASH_FILE_BYTES` (64 MB).
+//! - L'eliminazione file verifica `validate_path_in_allowed_dirs` (anti path-traversal)
+//!   e richiede sempre `confirmed = true`.
+//! - Su Windows i sottoprocessi (`git`, `powershell`, `cmd`, ecc.) usano `CREATE_NO_WINDOW`.
+//! - I web watch accettano esclusivamente URL `http://` o `https://` con timeout `12 s`.
 
 use crate::device_control::{validate_path_in_allowed_dirs, DeviceControlService};
 use crate::notifications::RegistroNotifiche;
@@ -34,28 +59,41 @@ use uuid::Uuid;
 // 1. Costanti & Helper Puri
 // ============================================================================
 
+/// Chiave `kv_meta` per le soglie e opzioni del monitoraggio rete/VPN.
 const META_NET_CFG_JSON: &str = "atlas_net_monitor_cfg_json";
+/// Chiave `kv_meta` che memorizza `"1"` se una VPN era attiva nell'ultimo snapshot.
 const META_NET_LAST_VPN: &str = "atlas_net_last_vpn";
+/// Chiave `kv_meta` per l'elenco di repository Git e script locali monitorati.
 const META_DEV_WATCHES_JSON: &str = "atlas_dev_watches_json";
+/// Chiave `kv_meta` per le pagine web monitorate via hash SHA-256.
 const META_WEB_WATCHES_JSON: &str = "atlas_web_watches_json";
+/// Chiave `kv_meta` per i profili di autocompilazione moduli browser.
 const META_FORM_PROFILES_JSON: &str = "atlas_form_profiles_json";
 
+/// Profondità massima di ricorsione nelle cartelle autorizzate.
 const MAX_SCAN_DEPTH: usize = 5;
+/// Limite massimo di file indicizzati per singola scansione manutenzione.
 const MAX_SCAN_FILES: usize = 4_000;
+/// Dimensione massima (64 MB) dei file sottoposti ad hashing SHA-256 per ricerca duplicati.
 const MAX_HASH_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Timeout HTTP (in secondi) per il controllo delle pagine monitorate.
 const HTTP_TIMEOUT_SECS: u64 = 12;
 
+/// Flag Win32 (`CREATE_NO_WINDOW`) per lanciare processi CLI senza finestre console visibili.
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Arrotonda un numero decimale a 2 cifre significative dopo la virgola.
 fn round2(val: f64) -> f64 {
     (val * 100.0).round() / 100.0
 }
 
+/// Converte una quantità in byte in MiB (`1024 × 1024`) arrotondata a 2 decimali.
 fn bytes_to_mb(bytes: u64) -> f64 {
     round2((bytes as f64) / 1_048_576.0)
 }
 
+/// Rimuove su Windows il prefisso extended-length `\\?\` restituito da `canonicalize()`.
 fn clean_display_path(p: &Path) -> String {
     let raw = p.to_string_lossy().to_string();
     if cfg!(target_os = "windows") {
@@ -66,7 +104,8 @@ fn clean_display_path(p: &Path) -> String {
     raw
 }
 
-/// Rileva se il nome di un'interfaccia di rete appartiene tipicamente a un tunnel VPN.
+/// Rileva euristicamente se il nome di un'interfaccia di rete appartiene a un tunnel VPN
+/// (WireGuard, OpenVPN, Tailscale, ZeroTier, NordVPN, ProtonVPN, AnyConnect, FortiClient, ecc.).
 pub fn is_vpn_interface_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     [
@@ -90,6 +129,9 @@ pub fn is_vpn_interface_name(name: &str) -> bool {
 }
 
 /// Estrae testo leggibile da HTML ignorando tag e normalizzando gli spazi per il confronto hash.
+///
+/// L'obiettivo non è un parser DOM completo ma eliminare variazioni di markup o formattazione
+/// così da ridurre falsi positivi nel rilevamento modifiche delle pagine monitorate.
 pub fn strip_html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len().min(16_000));
     let mut in_tag = false;
@@ -107,13 +149,15 @@ pub fn strip_html_to_text(html: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Calcola l'impronta SHA-256 esadecimale di una stringa.
+/// Calcola l'impronta SHA-256 esadecimale (lowercase) di una stringa UTF-8.
 pub fn sha256_hex_str(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
     format!("{:x}", hasher.finalize())
 }
 
+/// Calcola l'impronta SHA-256 di un file leggendolo in streaming a blocchi da 8 KB
+/// (evita di caricare interi file pesanti in RAM).
 fn hash_file_sha256(path: &Path) -> AtlasResult<String> {
     let mut f = fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -128,6 +172,7 @@ fn hash_file_sha256(path: &Path) -> AtlasResult<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// Esclude directory di build, dipendenze e metadati VCS dalla scansione manutenzione.
 fn should_skip_dir(name: &str) -> bool {
     matches!(
         name,
@@ -135,6 +180,9 @@ fn should_skip_dir(name: &str) -> bool {
     )
 }
 
+/// Raccoglie ricorsivamente metadati base `(percorso, byte, data_modifica)` rispettando
+/// i limiti `MAX_SCAN_DEPTH` e `MAX_SCAN_FILES`. Errori di lettura su singole cartelle
+/// (es. permessi negati) vengono ignorati senza interrompere l'intera analisi.
 fn collect_files_limited(
     dir: &Path,
     depth: usize,
@@ -170,6 +218,7 @@ fn collect_files_limited(
     }
 }
 
+/// Esegue un comando esterno catturando stdout/stderr e nascondendo la console su Windows.
 fn run_command_hidden(cmd: &str, args: &[&str]) -> AtlasResult<std::process::Output> {
     let mut command = Command::new(cmd);
     command.args(args);
@@ -187,12 +236,17 @@ fn run_command_hidden(cmd: &str, args: &[&str]) -> AtlasResult<std::process::Out
 // 2. Servizio OpsAutomationService
 // ============================================================================
 
+/// Servizio per manutenzione PC, monitoraggio rete/VPN, watch Dev/Git e web watcher.
+///
+/// Riutilizza un `reqwest::Client` condiviso per il controllo periodico delle pagine HTTP.
 #[derive(Debug, Clone)]
 pub struct OpsAutomationService {
+    /// Client HTTP riutilizzabile per il polling delle pagine monitorate.
     client: reqwest::Client,
 }
 
 impl OpsAutomationService {
+    /// Crea una nuova istanza di `OpsAutomationService`.
     pub fn new(client: reqwest::Client) -> Self {
         Self { client }
     }
@@ -201,7 +255,13 @@ impl OpsAutomationService {
     // 2.1 Manutenzione Proattiva del PC
     // ------------------------------------------------------------------------
 
-    /** Analizza le cartelle autorizzate rilevando file duplicati (SHA-256) e file di grandi dimensioni. */
+    /// Analizza le cartelle autorizzate rilevando file duplicati (SHA-256) e file di grandi dimensioni.
+    ///
+    /// Strategia in due fasi per prestazioni ottimali:
+    /// 1. Estrae fino a 25 file più grandi di `min_size_mb` (minimo 1 MB).
+    /// 2. Raggruppa per dimensione esatta i file tra `4 KB` e `MAX_HASH_FILE_BYTES` (64 MB)
+    ///    e calcola SHA-256 **solo** sui bucket con almeno 2 file, restituendo fino a 20 gruppi
+    ///    ordinati per spazio recuperabile decrescente.
     pub fn scan_pc_maintenance(
         &self,
         store: &MemoriaStore,
@@ -255,7 +315,8 @@ impl OpsAutomationService {
         });
         large_files.truncate(25);
 
-        // Raggruppamento per taglia prima di calcolare SHA-256 per mantenere la scansione rapida
+        // Raggruppamento per taglia prima di calcolare SHA-256: due file di taglia diversa
+        // non possono essere duplicati, evitando I/O inutile sulla maggior parte dei file.
         let mut by_size: HashMap<u64, Vec<&PathBuf>> = HashMap::new();
         for (path, size, _) in &collected {
             if *size >= 4096 && *size <= MAX_HASH_FILE_BYTES {
@@ -281,6 +342,7 @@ impl OpsAutomationService {
             }
             for (hash, files) in by_hash {
                 if files.len() >= 2 {
+                    // Lo spazio recuperabile conserva 1 copia originale: `(N - 1) × size`.
                     let reclaim_bytes = size.saturating_mul((files.len() - 1) as u64);
                     total_reclaim_bytes = total_reclaim_bytes.saturating_add(reclaim_bytes);
                     dup_groups.push(DuplicateFileGroup {
@@ -337,7 +399,12 @@ impl OpsAutomationService {
         }
     }
 
-    /** Elimina un file all'interno delle cartelle autorizzate solo previa conferma esplicita. */
+    /// Elimina un file all'interno delle cartelle autorizzate solo previa conferma esplicita.
+    ///
+    /// Doppio guardrail:
+    /// 1. `validate_path_in_allowed_dirs` impedisce l'eliminazione fuori whitelist o via path-traversal;
+    /// 2. con `confirmed == false` non cancella nulla e restituisce `requires_confirmation: true`
+    ///    con lo spazio che verrebbe liberato.
     pub fn delete_maintenance_file(
         &self,
         store: &MemoriaStore,
@@ -408,6 +475,7 @@ impl OpsAutomationService {
     // 2.2 Monitoraggio Rete, VPN & Sicurezza Locale
     // ------------------------------------------------------------------------
 
+    /// Carica la configurazione del monitoraggio rete/VPN da SQLite.
     pub fn get_net_config(&self, store: &MemoriaStore) -> NetworkMonitorConfig {
         if let Some(raw) = store.get_meta_value(META_NET_CFG_JSON) {
             if let Ok(cfg) = serde_json::from_str::<NetworkMonitorConfig>(&raw) {
@@ -417,6 +485,7 @@ impl OpsAutomationService {
         NetworkMonitorConfig::default()
     }
 
+    /// Normalizza le soglie CPU (`10..=100%`) e RAM (`128..=65536 MB`) e salva in SQLite.
     pub fn save_net_config(
         &self,
         store: &MemoriaStore,
@@ -430,7 +499,12 @@ impl OpsAutomationService {
         Ok(cfg)
     }
 
-    /** Rileva stato interfacce VPN, traffico cumulativo e top processi CPU/RAM. */
+    /// Rileva stato interfacce VPN, traffico cumulativo e top 8 processi per RAM/CPU.
+    ///
+    /// Confronta lo stato VPN attuale con `META_NET_LAST_VPN`: se `vpn_watch_enabled` è
+    /// attivo e si osserva la transizione `connessa → disconnessa`, genera un avviso
+    /// immediato e lo registra in `RegistroNotifiche`. Su iOS l'enumerazione delle
+    /// interfacce `sysinfo::Networks` è saltata per vincoli sandbox della piattaforma.
     pub fn get_network_security_snapshot(
         &self,
         store: &MemoriaStore,
@@ -530,6 +604,7 @@ impl OpsAutomationService {
     // 2.3 Monitoraggio Script Locali & Repository Git
     // ------------------------------------------------------------------------
 
+    /// Carica l'elenco dei repository Git e script locali monitorati.
     pub fn list_dev_targets(&self, store: &MemoriaStore) -> Vec<DevWatchTarget> {
         if let Some(raw) = store.get_meta_value(META_DEV_WATCHES_JSON) {
             if let Ok(items) = serde_json::from_str::<Vec<DevWatchTarget>>(&raw) {
@@ -539,12 +614,14 @@ impl OpsAutomationService {
         Vec::new()
     }
 
+    /// Serializza e persiste i target Dev/Git in `kv_meta`.
     fn save_dev_targets(&self, store: &MemoriaStore, items: &[DevWatchTarget]) -> AtlasResult<()> {
         let raw = serde_json::to_string(items)
             .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione dev targets: {e}")))?;
         store.set_meta_value(META_DEV_WATCHES_JSON, &raw)
     }
 
+    /// Crea o aggiorna un target `git_repo` o `script` validando nome e percorso.
     pub fn upsert_dev_target(
         &self,
         store: &MemoriaStore,
@@ -577,6 +654,7 @@ impl OpsAutomationService {
         Ok(items)
     }
 
+    /// Elimina un target Dev/Git tramite ID.
     pub fn delete_dev_target(
         &self,
         store: &MemoriaStore,
@@ -592,7 +670,15 @@ impl OpsAutomationService {
         Ok(items)
     }
 
-    /** Verifica lo stato Git di un repository oppure controlla/esegue uno script locale. */
+    /// Verifica lo stato Git di un repository oppure controlla/esegue uno script locale.
+    ///
+    /// - Per `git_repo`: invoca `git -C <path> status --porcelain=v1 --branch` e `git log -1`
+    ///   ricavando branch corrente, numero di file modificati e ultimo commit.
+    /// - Per `script`: se `run_script == false` verifica soltanto esistenza e dimensione;
+    ///   se `true` sceglie l'interprete in base all'estensione (`.ps1`, `.bat`/`.cmd`, `.py`,
+    ///   `.js`/`.mjs`, fallback `sh`) e limita l'output a `3500` caratteri.
+    ///
+    /// Aggiorna sempre `last_checked_at` e `last_status` sul record persistito in SQLite.
     pub fn check_dev_target(
         &self,
         store: &MemoriaStore,
@@ -779,6 +865,7 @@ impl OpsAutomationService {
     // 2.4 Automazione Browser (Web Watcher & Profili Compilazione Moduli)
     // ------------------------------------------------------------------------
 
+    /// Carica l'elenco delle pagine web monitorate da SQLite.
     pub fn list_web_watches(&self, store: &MemoriaStore) -> Vec<WebPageWatch> {
         if let Some(raw) = store.get_meta_value(META_WEB_WATCHES_JSON) {
             if let Ok(items) = serde_json::from_str::<Vec<WebPageWatch>>(&raw) {
@@ -788,12 +875,14 @@ impl OpsAutomationService {
         Vec::new()
     }
 
+    /// Serializza e persiste i web watch in `kv_meta`.
     fn save_web_watches(&self, store: &MemoriaStore, items: &[WebPageWatch]) -> AtlasResult<()> {
         let raw = serde_json::to_string(items)
             .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione web watches: {e}")))?;
         store.set_meta_value(META_WEB_WATCHES_JSON, &raw)
     }
 
+    /// Crea o aggiorna un monitoraggio pagina web (richiede URL `http://` o `https://`).
     pub fn upsert_web_watch(
         &self,
         store: &MemoriaStore,
@@ -822,6 +911,7 @@ impl OpsAutomationService {
         Ok(items)
     }
 
+    /// Elimina un monitoraggio pagina web tramite ID.
     pub fn delete_web_watch(
         &self,
         store: &MemoriaStore,
@@ -837,7 +927,11 @@ impl OpsAutomationService {
         Ok(items)
     }
 
-    /** Controlla una pagina web pubblica e confronta l'impronta SHA-256 per segnalare modifiche rilevanti. */
+    /// Scarica una pagina web pubblica e confronta l'hash SHA-256 del testo estratto dall'HTML.
+    ///
+    /// Il primo controllo popola `last_hash` senza segnalare una modifica (`changed = false`).
+    /// Nei controlli successivi, se il nuovo hash differisce dal precedente, imposta
+    /// `changed = true` e invia un avviso warning tramite `RegistroNotifiche`.
     pub async fn check_web_watch(
         &self,
         store: &MemoriaStore,
@@ -870,6 +964,7 @@ impl OpsAutomationService {
                     let text = strip_html_to_text(&body);
                     let new_hash = sha256_hex_str(&text);
                     let prev_hash = items[pos].last_hash.clone();
+                    // Segnala modifica solo se esiste già un'impronta di riferimento precedente.
                     let changed = !prev_hash.is_empty() && prev_hash != new_hash;
                     items[pos].last_hash = new_hash;
                     items[pos].last_excerpt = text.chars().take(260).collect();
@@ -897,6 +992,7 @@ impl OpsAutomationService {
         Ok(updated)
     }
 
+    /// Carica i profili salvati per la compilazione rapida dei moduli web.
     pub fn list_form_profiles(&self, store: &MemoriaStore) -> Vec<FormAutofillProfile> {
         if let Some(raw) = store.get_meta_value(META_FORM_PROFILES_JSON) {
             if let Ok(items) = serde_json::from_str::<Vec<FormAutofillProfile>>(&raw) {
@@ -906,6 +1002,7 @@ impl OpsAutomationService {
         Vec::new()
     }
 
+    /// Serializza e persiste i profili moduli in `kv_meta`.
     fn save_form_profiles(
         &self,
         store: &MemoriaStore,
@@ -916,6 +1013,7 @@ impl OpsAutomationService {
         store.set_meta_value(META_FORM_PROFILES_JSON, &raw)
     }
 
+    /// Crea o aggiorna un profilo di compilazione moduli aggiornandone `updated_at`.
     pub fn upsert_form_profile(
         &self,
         store: &MemoriaStore,
@@ -942,6 +1040,7 @@ impl OpsAutomationService {
         Ok(items)
     }
 
+    /// Elimina un profilo di compilazione moduli tramite ID.
     pub fn delete_form_profile(
         &self,
         store: &MemoriaStore,
@@ -957,6 +1056,8 @@ impl OpsAutomationService {
         Ok(items)
     }
 
+    /// Restituisce la vista aggregata di tutti gli elementi di automazione salvati
+    /// (target Dev/Git, pagine monitorate e profili moduli).
     pub fn get_automation_overview(&self, store: &MemoriaStore) -> AutomationOverview {
         AutomationOverview {
             dev_targets: self.list_dev_targets(store),

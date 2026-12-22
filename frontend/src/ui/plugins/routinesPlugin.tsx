@@ -1,10 +1,34 @@
 /**
- * ATLAS HUD Frontend - Plugin Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Fase 12)
+ * ATLAS HUD Plugin — Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Fase 12)
  *
- * Fornisce 3 pannelli integrati:
- * 1) Routine Contestuali multi-step (orario, geofence, evento) con editor ed esecuzione immediata;
- * 2) Modalità Focus con timer live, preset Pomodoro/Deep Work e Report Settimanale abitudini;
- * 3) Filtro Notifiche Intelligenti (Scudo Focus, parole chiave urgenti e Digest raggruppato).
+ * Ruolo del file:
+ *   Registra nello slot `modal` del `PluginRegistry` la console di automazione
+ *   personale e benessere digitale di ATLAS, composta da tre schede integrate:
+ *   1) Routine Contestuali multi-step: trigger manuali, orari/giorni, geofence GPS
+ *      ed eventi di sistema, combinabili con condizioni aggiuntive meteo e frase
+ *      vocale in logica booleana `AND` / `OR` (`require_all_conditions`).
+ *   2) Modalità Focus & Report Settimanale: timer live sincronizzato al secondo,
+ *      preset Pomodoro / Deep Work / Sprint, attivazione opzionale Scudo Notifiche
+ *      e istogramma dei minuti Focus degli ultimi 7 giorni con streak e ora migliore.
+ *   3) Filtro Notifiche Intelligenti: scelta modalità (`all`, `urgent_only`,
+ *      `focus_shield`), parole chiave urgenti, sorgenti silenziate e anteprima
+ *      del Digest raggruppato per sorgente.
+ *
+ * Architettura e flusso dati:
+ *   - Legge e persiste l'intero stato attraverso `getTransport()`
+ *     (`getRoutinesFocusOverview`, `upsertRoutine`, `deleteRoutine`, `runRoutine`,
+ *     `evaluateContextRoutines`, `startFocusSession`, `stopFocusSession`,
+ *     `saveNotificationFilter`).
+ *   - Emette e ascolta l'evento globale `atlas:routines-updated` per mantenere
+ *     allineata la UI con eventuali aggiornamenti esterni (es. altri widget o chat).
+ *   - Per le azioni `chat_prompt` delega a `askAtlasPrompt()` dal context ATLAS;
+ *     per `launch_app` su Android usa il bridge nativo `window.AtlasAndroid.launchApp`
+ *     se disponibile.
+ *
+ * Vincoli e fallback:
+ *   - L'acquisizione GPS nel browser prevede un timeout di 2,5 s e cache di 60 s:
+ *     in caso di errore restituisce coordinate vuote senza bloccare la valutazione
+ *     delle altre condizioni.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -23,11 +47,13 @@ import { DraggableModal } from "../components/DraggableModal";
 import { IconBell, IconRefresh, IconSparkles, IconTimer } from "../icons";
 
 // ============================================================================
-// 1. Costanti & Helper Formattazione
+// 1. Costanti & Helper Formattazione / Geolocalizzazione
 // ============================================================================
 
+/** Schede interne della modale Routine, Focus e Notifiche. */
 type RoutinesTab = "routines" | "focus" | "notifications";
 
+/** Mappatura giorni della settimana secondo la convenzione backend (0 = Lun .. 6 = Dom). */
 const DAY_LABELS: Array<{ idx: number; short: string }> = [
   { idx: 0, short: "Lun" },
   { idx: 1, short: "Mar" },
@@ -38,6 +64,7 @@ const DAY_LABELS: Array<{ idx: number; short: string }> = [
   { idx: 6, short: "Dom" },
 ];
 
+/** Etichette descrittive per ogni tipo di azione eseguibile in sequenza da una routine. */
 const ACTION_KIND_LABELS: Record<RoutineActionKind, string> = {
   set_focus: "Imposta Focus (min / stop)",
   set_notif_mode: "Filtro Notifiche (all/urgent_only/focus_shield)",
@@ -47,6 +74,13 @@ const ACTION_KIND_LABELS: Record<RoutineActionKind, string> = {
   chat_prompt: "Invia Prompt in Chat",
 };
 
+/**
+ * Converte una durata residua in secondi nel formato countdown `MM:SS`.
+ * Esegue il clamp a `0` e arrotonda per difetto evitando valori negativi o decimali.
+ *
+ * @param totalSec Secondi totali rimanenti.
+ * @returns Stringa formattata a due cifre per minuti e secondi (es. `"24:59"`).
+ */
 function formatCountdownMMSS(totalSec: number): string {
   const sec = Math.max(0, Math.floor(totalSec));
   const mm = Math.floor(sec / 60);
@@ -54,10 +88,19 @@ function formatCountdownMMSS(totalSec: number): string {
   return `${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
 }
 
+/**
+ * Genera un riassunto testuale sintetico del trigger configurato su una routine
+ * per mostrarlo nel badge della scheda.
+ *
+ * @param rule Regola di routine completa.
+ * @returns Descrizione sintetica di orario/giorni, geofence, evento o avvio manuale
+ *          comprensiva di eventuali condizioni extra (meteo, frase vocale, AND/OR).
+ */
 function triggerSummary(rule: RoutineRule): string {
   const kind = rule.trigger.kind;
   if (kind === "schedule") {
     const time = rule.trigger.time_hhmm || "09:00";
+    // Lista vuota equivale convenzionalmente a ripetizione giornaliera (tutti i giorni).
     const days =
       rule.trigger.days_of_week.length === 0
         ? "Ogni giorno"
@@ -79,6 +122,15 @@ function triggerSummary(rule: RoutineRule): string {
   return appendExtraTriggerSummary("Avvio manuale", rule);
 }
 
+/**
+ * Accoda alla descrizione del trigger principale eventuali condizioni secondarie
+ * (meteo e frase vocale) e indica il connettore logico applicato (`AND` vs `OR`)
+ * quando sono presenti più condizioni simultaneamente.
+ *
+ * @param base Etichetta del trigger primario.
+ * @param rule Regola di routine da cui estrarre condizioni extra e flag `require_all_conditions`.
+ * @returns Riepilogo combinato separato da ` · `.
+ */
 function appendExtraTriggerSummary(base: string, rule: RoutineRule): string {
   const parts: string[] = [base];
   const wx = (rule.trigger.weather_condition || "").trim();
@@ -89,16 +141,28 @@ function appendExtraTriggerSummary(base: string, rule: RoutineRule): string {
   if (voice) {
     parts.push(`Voce: "${voice}"`);
   }
+  // Esplicita l'operatore booleano solo quando esistono almeno due condizioni combinate.
   if (parts.length > 1) {
     parts.push(rule.trigger.require_all_conditions ? "(AND)" : "(OR)");
   }
   return parts.join(" · ");
 }
 
+/**
+ * Notifica agli altri componenti in ascolto (e alla stessa modale) che lo stato
+ * di routine, sessione Focus o filtro notifiche è variato.
+ */
 function notifyRoutinesUpdated(): void {
   window.dispatchEvent(new CustomEvent("atlas:routines-updated"));
 }
 
+/**
+ * Tenta di ottenere le coordinate GPS correnti tramite Web Geolocation API.
+ * Progettata per non fallire mai: se l'API manca, l'utente rifiuta o scade il
+ * timeout (2,5 s), risolve silenziosamente con un oggetto vuoto `{}`.
+ *
+ * @returns Oggetto con `lat` e `lon` opzionali (cache accettata fino a 60 s).
+ */
 function getBrowserCoords(): Promise<{ lat?: number; lon?: number }> {
   return new Promise((resolve) => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
@@ -117,12 +181,30 @@ function getBrowserCoords(): Promise<{ lat?: number; lon?: number }> {
 // 2. Componente Modale Routine, Focus & Notifiche
 // ============================================================================
 
+/**
+ * Pannello modale per configurare e monitorare Routine contestuali, timer Focus
+ * con report settimanale e filtro Notifiche intelligenti con Digest.
+ *
+ * @param props Proprietà standard iniettate dal `PluginRegistry`.
+ * @param props.isOpen Controlla apertura e visibilità della modale.
+ * @param props.onClose Callback per chiudere il pannello.
+ * @returns La `DraggableModal` di gestione Routine & Focus.
+ *
+ * Effetti collaterali:
+ *   - Chiamate al trasporto per lettura/scrittura SQLite ed esecuzione azioni.
+ *   - Timer `setInterval` (1 s) attivo solo mentre la modale è aperta e vi è una
+ *     sessione Focus in corso.
+ *   - Sottoscrizione all'evento `window` `atlas:routines-updated`.
+ *   - Eventuale invocazione del bridge Android per lanciare app native.
+ */
 function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  // Accesso al dispatcher globale per iniettare prompt generati dalle routine nella chat.
   const { askAtlasPrompt } = useAtlasPluginData();
   const [activeTab, setActiveTab] = useState<RoutinesTab>("routines");
   const [overview, setOverview] = useState<RoutinesFocusOverview | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+  // Countdown locale decrementato ogni secondo tra un refresh backend e il successivo.
   const [liveRemainingSec, setLiveRemainingSec] = useState(0);
 
   // --- Stato Editor Routine ---
@@ -139,6 +221,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [editGeoLon, setEditGeoLon] = useState("");
   const [editGeoRadius, setEditGeoRadius] = useState("250");
   const [editEventKind, setEditEventKind] = useState("startup");
+  // Condizioni aggiuntive combinabili con logica AND/OR (`editRequireAll`).
   const [editWeatherCond, setEditWeatherCond] = useState("any");
   const [editVoicePhrase, setEditVoicePhrase] = useState("");
   const [editRequireAll, setEditRequireAll] = useState(true);
@@ -154,9 +237,16 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [filterMode, setFilterMode] = useState("all");
   const [autoShield, setAutoShield] = useState(true);
   const [digestEnabled, setDigestEnabled] = useState(true);
+  // Liste editabili come stringhe separate da virgola e serializzate in array al salvataggio.
   const [keywordsText, setKeywordsText] = useState("");
   const [mutedText, setMutedText] = useState("");
 
+  /**
+   * Allinea tutto lo stato UI locale (overview, countdown Focus e campi del
+   * filtro notifiche) allo snapshot restituito dal backend.
+   *
+   * @param data Panoramica aggiornata proveniente da `getRoutinesFocusOverview()`.
+   */
   const syncFromOverview = useCallback((data: RoutinesFocusOverview) => {
     setOverview(data);
     setLiveRemainingSec(data.focus.remaining_seconds || 0);
@@ -167,6 +257,10 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setMutedText((data.notif_filter.muted_sources || []).join(", "));
   }, []);
 
+  /**
+   * Recupera la panoramica aggiornata dal trasporto ignorando errori transitori
+   * per non compromettere la visualizzazione dei dati già caricati.
+   */
   const loadOverview = useCallback(async () => {
     try {
       const data = await getTransport().getRoutinesFocusOverview();
@@ -176,10 +270,12 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, [syncFromOverview]);
 
+  // Ricarica i dati ogni volta che la modale viene aperta.
   useEffect(() => {
     if (isOpen) void loadOverview();
   }, [isOpen, loadOverview]);
 
+  // Mantiene sincronizzata la modale quando altri componenti emettono `atlas:routines-updated`.
   useEffect(() => {
     const onUpdated = () => {
       if (isOpen) void loadOverview();
@@ -188,6 +284,8 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     return () => window.removeEventListener("atlas:routines-updated", onUpdated);
   }, [isOpen, loadOverview]);
 
+  // Ticker locale 1 Hz per il countdown Focus: allo scadere riallinea il backend
+  // così da chiudere/registrare la sessione e notificare gli altri pannelli.
   useEffect(() => {
     if (!isOpen || !overview?.focus.active) return;
     const timer = window.setInterval(() => {
@@ -204,6 +302,14 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   }, [isOpen, overview?.focus.active, loadOverview]);
 
   // --- Azioni Routine ---
+  /**
+   * Applica sul frontend gli effetti collaterali restituiti dall'esecuzione di
+   * una routine: accoda eventuali prompt alla chat e delega il lancio delle app
+   * al bridge nativo Android quando presente.
+   *
+   * @param prompts Lista di prompt testuali da inviare in chat.
+   * @param apps Lista di nomi/package di applicazioni da avviare.
+   */
   const dispatchRunEffects = (prompts: string[], apps: string[]) => {
     for (const p of prompts) {
       if (p.trim()) askAtlasPrompt(p);
@@ -222,6 +328,12 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Esegue immediatamente la routine specificata, mostra il riepilogo degli step
+   * completati e propaga eventuali prompt/app delegate.
+   *
+   * @param id Identificativo della routine da eseguire.
+   */
   const handleRunRoutine = async (id: string) => {
     setBusy(true);
     setStatusMsg("Esecuzione routine in corso...");
@@ -242,6 +354,11 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Attiva o disattiva rapidamente una routine esistente salvando la modifica.
+   *
+   * @param rule Regola di routine di cui invertire il flag `enabled`.
+   */
   const handleToggleRoutineEnabled = async (rule: RoutineRule) => {
     setBusy(true);
     try {
@@ -253,6 +370,11 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Elimina una routine dal database SQLite e ricarica la panoramica.
+   *
+   * @param id Identificativo della routine da rimuovere.
+   */
   const handleDeleteRoutine = async (id: string) => {
     setBusy(true);
     try {
@@ -267,6 +389,10 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Chiede al motore backend di valutare immediatamente tutte le routine
+   * automatiche in base a ora corrente, coordinate GPS (se disponibili) ed eventi.
+   */
   const handleEvaluateContext = async () => {
     setBusy(true);
     setStatusMsg("Verifica orario, geofence GPS ed eventi...");
@@ -290,6 +416,12 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Apre l'editor routine inizializzandolo con i valori di una regola esistente
+   * oppure con preset sensati per una nuova automazione (lun-ven 09:00, Focus 25m).
+   *
+   * @param rule Routine da modificare, oppure `null` per crearne una nuova.
+   */
   const openEditor = (rule: RoutineRule | null) => {
     if (rule) {
       setEditId(rule.id);
@@ -329,6 +461,10 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setEditorOpen(true);
   };
 
+  /**
+   * Acquisisce la posizione GPS attuale dal browser e la inserisce nei campi
+   * latitudine/longitudine dell'editor geofence (con 5 cifre decimali ~ 1 m).
+   */
   const handleCaptureGpsForEditor = async () => {
     const coords = await getBrowserCoords();
     if (coords.lat != null && coords.lon != null) {
@@ -340,6 +476,11 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Serializza i campi dell'editor in un oggetto `RoutineRule` pulito e lo salva
+   * in SQLite. Mantiene solo i parametri pertinenti al tipo di trigger scelto,
+   * valida lat/lon/raggio con `Number.isFinite` e scarta azioni prive di `target`.
+   */
   const handleSaveRoutine = async () => {
     const parsedLat = editGeoLat.trim() ? Number(editGeoLat) : null;
     const parsedLon = editGeoLon.trim() ? Number(editGeoLon) : null;
@@ -362,6 +503,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         voice_phrase: editVoicePhrase.trim() || null,
         require_all_conditions: editRequireAll,
       },
+      // Rimuove eventuali righe di azione aggiunte ma lasciate senza target.
       actions: editActions.filter((a) => a.target.trim().length > 0),
       last_triggered_at: null,
       run_count: 0,
@@ -383,6 +525,14 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   };
 
   // --- Azioni Focus ---
+  /**
+   * Avvia una nuova sessione Focus sul backend (con Scudo Notifiche opzionale)
+   * e riallinea subito il countdown e il report settimanale.
+   *
+   * @param mode Identificativo preset (`pomodoro`, `deep_work`, `sprint`).
+   * @param label Nome leggibile della sessione mostrato nell'HUD.
+   * @param mins Durata prevista in minuti.
+   */
   const handleStartFocus = async (mode = focusMode, label = focusLabel, mins = focusMinutes) => {
     setBusy(true);
     try {
@@ -397,6 +547,11 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Chiude la sessione Focus attiva marcandola come completata o interrotta.
+   *
+   * @param completed `true` se portata a termine, `false` se annullata in anticipo.
+   */
   const handleStopFocus = async (completed: boolean) => {
     setBusy(true);
     try {
@@ -412,6 +567,10 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   };
 
   // --- Azioni Notifiche ---
+  /**
+   * Converte le liste testuali (separate da virgola) in array ripuliti e salva
+   * la configurazione del filtro notifiche e del Digest sul backend.
+   */
   const handleSaveNotifFilter = async () => {
     const cfg: NotificationFilterConfig = {
       mode: filterMode,
@@ -439,6 +598,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  // Scala minima 25m per mantenere leggibili le barre del grafico anche con pochi minuti registrati.
   const report = overview?.weekly_report;
   const maxDayMins = Math.max(
     25,
@@ -495,6 +655,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
       {statusMsg && <div className="studio-status-line">{statusMsg}</div>}
 
+      {/* Scheda 1: Routine contestuali multi-condizione (orario, geofence, evento + meteo/voce AND/OR) */}
       {activeTab === "routines" && (
         <div className="studio-pane">
           <div className="studio-vision-actions">
@@ -623,6 +784,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 />
               )}
 
+              {/* Condizioni contestuali aggiuntive valutate in AND (tutte) o OR (almeno una) */}
               <div className="routine-multi-cond-row">
                 <select
                   className="studio-input"
@@ -784,6 +946,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* Scheda 2: Timer Focus live, preset rapidi e grafico report settimanale 7gg */}
       {activeTab === "focus" && (
         <div className="studio-pane">
           <div className="focus-timer-card">
@@ -948,6 +1111,7 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* Scheda 3: Filtro notifiche intelligenti, Scudo Focus e anteprima Digest raggruppato */}
       {activeTab === "notifications" && (
         <div className="studio-pane">
           <div className="studio-modes-row">
@@ -1051,6 +1215,12 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 // 3. Definizione Plugin Esportata
 // ============================================================================
 
+/**
+ * Definizione del plugin "Routine & Focus" registrata nel `PluginRegistry`.
+ * - `slot: "modal"`: finestra draggabile accessibile dal menu widget.
+ * - `order: 26`: ordinata tra Attività (25) e Studio (27).
+ * - `showInWidgetsMenu: true`: visibile nel menu rapido widget dell'HUD.
+ */
 export const routinesPlugin: AtlasPluginDefinition = {
   id: "routines",
   title: "Routine & Focus",

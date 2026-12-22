@@ -1,8 +1,34 @@
 //! ATLAS Shell Nativa Tauri 2 - Comandi IPC, System Tray e Scorciatoia Opzionale
 //!
-//! Collega la WebView React 19 al crate condiviso `atlas-core`, gestisce la
-//! minimizzazione nella system tray su desktop e registra opzionalmente una
-//! scorciatoia globale da tastiera (disattivata di default).
+//! ## Ruolo e architettura
+//! Questo crate libreria costituisce la shell nativa multipiattaforma di ATLAS
+//! (Windows, macOS, Linux, Android, iOS e Android Auto). Collega la WebView
+//! React 19 (compilata in `frontend/dist/`) al motore di dominio condiviso
+//! `atlas-core` esponendo:
+//! - **Comandi IPC Tauri 2** (`#[tauri::command]`) organizzati in sottosezioni
+//!   tematiche (impostazioni, chat streaming su canali `atlas://chat-stream/{id}`,
+//!   memoria FTS5/semantica, cloud sync OAuth, workspace, controlli dispositivo,
+//!   domotica real-time, AI locale Ollama/SLM, RAG, MCP, ATLAS Mesh P2P e plugin).
+//! - **Bridge HTTP/SSE locale (`web_bridge`)** su target desktop, per consentire
+//!   l'accesso da browser/Web Companion LAN e la sincronizzazione Mesh cifrata.
+//! - **Integrazione OS desktop**: system tray con menu contestuale, minimizzazione
+//!   alla chiusura, scorciatoia globale opt-in (disattivata di default), avvio
+//!   automatico multipiattaforma (Registry HKCU su Windows, LaunchAgent plist su
+//!   macOS, `.desktop` XDG su Linux), sincronizzazione tema/barra del titolo via
+//!   DWM su Windows e notifiche native (WinRT Toast con `AppUserModelId` dedicato,
+//!   centro notifiche macOS / AppleScript, `notify-send` su Linux).
+//! - **Bridge JNI Android Auto** (`android_auto_jni`): esporta funzioni `extern "system"`
+//!   integrate in `libatlas_tauri_lib.so` per consentire al servizio auto Kotlin
+//!   di interrogare `AtlasCore` senza WebView.
+//!
+//! ## Sicurezza
+//! - `open_external_url` applica una allowlist stretta di domini HTTPS OAuth/workspace
+//!   e su Windows invoca direttamente `ShellExecuteW` per evitare troncamenti e
+//!   injection tramite `cmd.exe`.
+//! - I segreti (chiavi API, token OAuth, passphrase) restano confinati in `AtlasCore`
+//!   (SQLite `atlas.db` e Vault AES-256-GCM `vault.enc`) e non passano mai da file `.env`.
+//! - Gli script PowerShell per i Toast Windows eseguono escaping XML dei testi e
+//!   ricevono i dati via variabili d'ambiente anziché interpolazione di stringhe.
 
 use atlas_core::types::{
     AutoSyncResponse, BackupExportResponse, BackupImportResponse, CatalogoModelliAi,
@@ -46,41 +72,66 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 // 1. Stato Applicativo & Tipi IPC
 // ============================================================================
 
+/// Stato applicativo condiviso gestito dal container DI di Tauri (`app.manage`).
 pub struct AppState {
+    /// Istanza thread-safe del motore di dominio condiviso `AtlasCore`.
     pub core: Arc<AtlasCore>,
+    /// Flag atomico impostato a `true` solo durante l'uscita esplicita (tray/IPC)
+    /// così da distinguere la chiusura reale dalla minimizzazione nella system tray.
     pub quitting: AtomicBool,
 }
 
+/// Esito dell'attivazione/disattivazione della scorciatoia globale da tastiera.
 #[derive(Debug, Clone, Serialize)]
 pub struct ShortcutStatus {
+    /// Vero se l'operazione richiesta (`register`/`unregister`) è andata a buon fine.
     pub ok: bool,
+    /// Stato effettivo corrente della scorciatoia dopo l'operazione.
     pub enabled: bool,
+    /// Combinazione di tasti normalizzata (es. `Alt+Space` o `DEFAULT_HOTKEY_COMBO`).
     pub shortcut: String,
+    /// Eventuale messaggio di errore (es. combinazione occupata da un'altra app o non valida).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
+/// Esito della lettura o modifica dell'avvio automatico al login del sistema operativo.
 #[derive(Debug, Clone, Serialize)]
 pub struct AutostartStatus {
+    /// Vero se la query o la modifica del registro/plist/file `.desktop` è riuscita.
     pub ok: bool,
+    /// Indica se ATLAS risulta configurato per avviarsi al login utente.
     pub enabled: bool,
+    /// Vero solo su piattaforme desktop supportate (`false` su Android/iOS).
     pub supported: bool,
+    /// Eventuale errore restituito dal sistema operativo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
+/// Stub dello stato `WebBridgeStatus` usato sui target mobile dove il server HTTP locale non esiste.
 #[cfg(not(desktop))]
 #[derive(Debug, Clone, Serialize)]
 pub struct WebBridgeStatus {
+    /// Sempre `false` su mobile.
     pub supported: bool,
+    /// Sempre `false` su mobile.
     pub running: bool,
+    /// Sempre `false` su mobile.
     pub enabled: bool,
+    /// Sempre `false` su mobile.
     pub lan_enabled: bool,
+    /// Sempre `0` su mobile.
     pub port: u16,
+    /// Stringa vuota su mobile.
     pub bind_addr: String,
+    /// Stringa vuota su mobile.
     pub local_url: String,
+    /// Lista vuota su mobile.
     pub lan_urls: Vec<String>,
+    /// Stringa vuota su mobile.
     pub access_token: String,
+    /// Messaggio esplicativo mostrato in UI quando interrogato da mobile.
     pub last_error: Option<String>,
 }
 
@@ -88,6 +139,12 @@ pub struct WebBridgeStatus {
 // 2. Helper Finestra, System Tray & Scorciatoia Globale Desktop
 // ============================================================================
 
+/// Risolve la directory locale in cui persistono `atlas.db`, `vault.enc` e asset temporanei.
+///
+/// Ordine di priorità:
+/// 1. Variabile d'ambiente `ATLAS_DATA_DIR` (utile per istanze portabili o test).
+/// 2. Directory di configurazione app standard risolta da Tauri (`app_config_dir`).
+/// 3. Directory di lavoro corrente come ultimo fallback.
 fn resolve_data_dir(app: &AppHandle) -> PathBuf {
     if let Ok(env_dir) = std::env::var("ATLAS_DATA_DIR") {
         let trimmed = env_dir.trim();
@@ -101,6 +158,7 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// Ripristina, rende visibile e porta in primo piano la finestra principale `"main"`.
 #[cfg(desktop)]
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -110,12 +168,17 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// Mostra la finestra principale e notifica il frontend di aprire il pannello rapido (Overlay).
+///
+/// ### Effetti collaterali
+/// Emette l'evento Tauri `atlas://quick-overlay` indicando la sorgente (`"tray"`, ecc.).
 #[cfg(desktop)]
 fn open_quick_overlay(app: &AppHandle, source: &str) {
     show_main_window(app);
     let _ = app.emit("atlas://quick-overlay", serde_json::json!({ "source": source }));
 }
 
+/// Alterna visibilità della finestra principale: nasconde se già visibile e a fuoco, altrimenti apre l'overlay.
 #[cfg(desktop)]
 fn toggle_main_window(app: &AppHandle, source: &str) {
     if let Some(win) = app.get_webview_window("main") {
@@ -130,6 +193,9 @@ fn toggle_main_window(app: &AppHandle, source: &str) {
 }
 
 /// Converte un colore esadecimale CSS (`#RRGGBB` o `#RGB`) nel formato Windows `COLORREF` (`0x00BBGGRR`).
+///
+/// Nota: la struct Win32 `COLORREF` memorizza i canali nell'ordine inverso BGR
+/// (rosso nei byte meno significativi, blu in quelli più significativi).
 #[cfg(target_os = "windows")]
 fn parse_hex_colorref(hex: &str) -> Option<u32> {
     let raw = hex.trim().trim_start_matches('#');
@@ -152,6 +218,11 @@ fn parse_hex_colorref(hex: &str) -> Option<u32> {
 }
 
 /// Sincronizza tema (chiaro/scuro) e colore della barra del titolo nativa desktop con l'HUD di ATLAS.
+///
+/// Su Windows 11/10 invoca `DwmSetWindowAttribute` tramite FFI su `dwmapi.dll`:
+/// - attributo `20` (`DWMWA_USE_IMMERSIVE_DARK_MODE`) per la cornice scura/chiara;
+/// - attributo `35` (`DWMWA_CAPTION_COLOR`) per il colore di sfondo della barra del titolo;
+/// - attributo `36` (`DWMWA_TEXT_COLOR`) per il contrasto del testo del titolo.
 #[cfg(desktop)]
 fn apply_desktop_window_theme(app: &AppHandle, light: bool, bg_hex: Option<&str>) {
     let Some(win) = app.get_webview_window("main") else {
@@ -166,6 +237,7 @@ fn apply_desktop_window_theme(app: &AppHandle, light: bool, bg_hex: Option<&str>
 
     #[cfg(target_os = "windows")]
     if let Ok(hwnd) = win.hwnd() {
+        // Costanti ufficiali DWM (Desktop Window Manager) Windows 10/11.
         const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
         const DWMWA_CAPTION_COLOR: u32 = 35;
         const DWMWA_TEXT_COLOR: u32 = 36;
@@ -181,11 +253,13 @@ fn apply_desktop_window_theme(app: &AppHandle, light: bool, bg_hex: Option<&str>
         }
 
         let dark_mode: i32 = if light { 0 } else { 1 };
+        // Valori COLORREF (0x00BBGGRR) di fallback coerenti con le palette chiaro/scuro dell'HUD.
         let caption_color: u32 = bg_hex
             .and_then(parse_hex_colorref)
             .unwrap_or(if light { 0x00fbf4ee } else { 0x000f0904 });
         let text_color: u32 = if light { 0x002a170f } else { 0x00f8e8d8 };
 
+        // Sicurezza: passa puntatori a variabili locali vive sull'intero arco della chiamata Win32.
         unsafe {
             let hwnd_val = hwnd.0 as isize;
             let _ = DwmSetWindowAttribute(
@@ -213,9 +287,11 @@ fn apply_desktop_window_theme(app: &AppHandle, light: bool, bg_hex: Option<&str>
     let _ = bg_hex;
 }
 
+/// Verifica su Windows se la chiave `ATLAS` è registrata in `HKCU\...\Run`.
 #[cfg(target_os = "windows")]
 fn read_autostart_enabled() -> bool {
     use std::os::windows::process::CommandExt;
+    // Flag Win32 per impedire lo sfarfallio di una finestra console durante la query del registro.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     std::process::Command::new("reg.exe")
         .args([
@@ -230,6 +306,7 @@ fn read_autostart_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Restituisce il percorso del file plist `LaunchAgents` usato su macOS per l'avvio automatico.
 #[cfg(target_os = "macos")]
 fn autostart_plist_path() -> Option<PathBuf> {
     std::env::var("HOME")
@@ -237,6 +314,7 @@ fn autostart_plist_path() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join("Library/LaunchAgents/com.atlas.assistant.plist"))
 }
 
+/// Verifica su macOS se il file plist di avvio automatico è presente.
 #[cfg(target_os = "macos")]
 fn read_autostart_enabled() -> bool {
     autostart_plist_path()
@@ -244,6 +322,7 @@ fn read_autostart_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Restituisce il percorso XDG del file `atlas.desktop` su Linux (`$XDG_CONFIG_HOME/autostart` o `~/.config/autostart`).
 #[cfg(all(
     unix,
     not(target_os = "macos"),
@@ -261,6 +340,7 @@ fn autostart_desktop_path() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".config/autostart/atlas.desktop"))
 }
 
+/// Verifica su Linux se il file `.desktop` di avvio automatico esiste.
 #[cfg(all(
     unix,
     not(target_os = "macos"),
@@ -273,6 +353,12 @@ fn read_autostart_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Abilita o disabilita l'avvio automatico al login utente passando il flag `--autostart`.
+///
+/// - **Windows**: scrive/elimina il valore `REG_SZ` `"ATLAS"` sotto
+///   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` tramite `reg.exe` senza console.
+/// - **macOS**: crea/rimuove `~/Library/LaunchAgents/com.atlas.assistant.plist` con `RunAtLoad`.
+/// - **Linux**: crea/rimuove `$XDG_CONFIG_HOME/autostart/atlas.desktop` (compatibile GNOME/KDE/XFCE).
 #[cfg(desktop)]
 fn apply_autostart(enabled: bool) -> AutostartStatus {
     let exe_path = match std::env::current_exe() {
@@ -291,8 +377,10 @@ fn apply_autostart(enabled: bool) -> AutostartStatus {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        // Evita l'apertura transitoria di una finestra cmd/console su Windows.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let out = if enabled {
+            // Il flag `--autostart` fa partire ATLAS nascosto direttamente nella system tray.
             let cmd_val = format!("\"{exe_str}\" --autostart");
             std::process::Command::new("reg.exe")
                 .args([
@@ -439,6 +527,10 @@ fn apply_autostart(enabled: bool) -> AutostartStatus {
     }
 }
 
+/// Registra o rimuove la scorciatoia globale da tastiera sul sistema operativo desktop.
+///
+/// Esegue sempre `unregister_all()` prima di procedere, così da evitare registrazioni
+/// duplicate o combinazioni rimaste attive dopo un cambio impostazioni.
 #[cfg(desktop)]
 fn apply_global_shortcut(app: &AppHandle, enabled: bool, raw_combo: &str) -> ShortcutStatus {
     let combo = if raw_combo.trim().is_empty() {
@@ -447,6 +539,7 @@ fn apply_global_shortcut(app: &AppHandle, enabled: bool, raw_combo: &str) -> Sho
         raw_combo.trim().to_string()
     };
 
+    // Rilascia ogni hotkey precedente prima di registrare la nuova combinazione.
     if let Err(err) = app.global_shortcut().unregister_all() {
         if !enabled {
             return ShortcutStatus {
@@ -495,6 +588,17 @@ fn apply_global_shortcut(app: &AppHandle, enabled: bool, raw_combo: &str) -> Sho
     }
 }
 
+/// Crea e configura l'icona persistente nella system tray con menu contestuale.
+///
+/// ### Azioni del menu
+/// - `tray_overlay`: mostra la finestra principale e apre l'overlay di richiamo rapido.
+/// - `tray_toggle`: mostra/nasconde la finestra principale.
+/// - `tray_restart`: salva la chat corrente, azzera le cache di `AtlasCore`, riavvia
+///   il `WebBridgeManager` ed emette `atlas://cache-reset` verso la WebView.
+/// - `tray_quit`: nasconde subito la finestra, imposta `quitting = true`, esegue
+///   `flush_and_sync_before_exit` (con timeout di 6 s) e chiude il processo con `exit(0)`.
+///
+/// Il click sinistro sull'icona della tray riporta direttamente in primo piano ATLAS.
 #[cfg(desktop)]
 fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
     let overlay_item = MenuItem::with_id(app, "tray_overlay", "Richiamo Rapido (Overlay)", true, None::<&str>)?;
@@ -506,6 +610,7 @@ fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id("atlas-tray")
         .menu(&menu)
         .tooltip("ATLAS — Assistente AI")
+        // Mantiene il menu solo sul click destro così il sinistro apre direttamente ATLAS.
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray_overlay" => open_quick_overlay(app, "tray"),
@@ -534,6 +639,7 @@ fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();
                 }
+                // Imposta il flag atomico prima di chiudere affinché `CloseRequested` non blocchi l'uscita.
                 let core_opt = app.try_state::<AppState>().map(|st| {
                     st.quitting.store(true, Ordering::SeqCst);
                     st.core.clone()
@@ -573,21 +679,29 @@ fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
 // 3. Comandi IPC Tauri 2
 // ============================================================================
 
+// ============================================================================
+// 3.1 Impostazioni, Modelli & Chat
+// ============================================================================
+
+/// Restituisce tutte le impostazioni correnti di ATLAS (con refresh opzionale da disco/remoto).
 #[tauri::command]
 async fn get_settings(state: State<'_, AppState>, force_refresh: bool) -> Result<ImpostazioniComplete, String> {
     Ok(state.core.get_settings(force_refresh).await)
 }
 
+/// Applica una patch parziale JSON alle impostazioni e le persiste su `atlas.db`/`vault.enc`.
 #[tauri::command]
 async fn save_settings(state: State<'_, AppState>, patch: Value) -> Result<ImpostazioniComplete, String> {
     Ok(state.core.save_settings(patch).await)
 }
 
+/// Sincronizza e restituisce il catalogo aggiornato dei modelli AI disponibili per i provider configurati.
 #[tauri::command]
 async fn sync_models(state: State<'_, AppState>, force_refresh: bool) -> Result<CatalogoModelliAi, String> {
     Ok(state.core.sync_models(force_refresh).await)
 }
 
+/// Avvia lo streaming di una risposta chat emettendo ogni evento su `atlas://chat-stream/{stream_id}`.
 #[tauri::command]
 async fn stream_chat(
     app: AppHandle,
@@ -606,65 +720,81 @@ async fn stream_chat(
     Ok(())
 }
 
+/// Svuota i messaggi della conversazione attiva senza eliminare le chat salvate in archivio.
 #[tauri::command]
 fn clear_chat(state: State<'_, AppState>) -> Result<(), String> {
     state.core.clear_chat();
     Ok(())
 }
 
+/// Tronca la conversazione attiva mantenendo solo i primi `keep_count` messaggi.
 #[tauri::command]
 fn truncate_chat(state: State<'_, AppState>, keep_count: usize) -> Result<(), String> {
     state.core.truncate_chat(keep_count);
     Ok(())
 }
 
+/// Crea un ramo (fork) della chat attiva a partire dai primi `keep_count` messaggi.
 #[tauri::command]
 fn fork_chat(state: State<'_, AppState>, keep_count: usize) -> Result<(), String> {
     state.core.fork_chat(keep_count);
     Ok(())
 }
 
+/// Restituisce l'elenco delle conversazioni archiviate localmente in SQLite.
 #[tauri::command]
 fn get_saved_chats(state: State<'_, AppState>) -> Result<SavedChatsResponse, String> {
     Ok(state.core.get_saved_chats())
 }
 
+/// Archivia la conversazione corrente (se non vuota) e ne apre una nuova vuota.
 #[tauri::command]
 fn new_chat(state: State<'_, AppState>) -> Result<NewChatResponse, String> {
     Ok(state.core.new_chat())
 }
 
+/// Carica come conversazione attiva la chat identificata da `chat_id`.
 #[tauri::command]
 fn open_saved_chat(state: State<'_, AppState>, chat_id: String) -> Result<OpenSavedChatResponse, String> {
     Ok(state.core.open_saved_chat(&chat_id))
 }
 
+/// Elimina definitivamente dall'archivio locale la chat identificata da `chat_id`.
 #[tauri::command]
 fn delete_saved_chat(state: State<'_, AppState>, chat_id: String) -> Result<DeleteChatResponse, String> {
     Ok(state.core.delete_saved_chat(&chat_id))
 }
 
+// ============================================================================
+// 3.2 Memoria, Archiviazione FTS5 & Backup
+// ============================================================================
+
+/// Restituisce l'elenco dei fatti memorizzati in memoria a lungo termine.
 #[tauri::command]
 fn get_memory(state: State<'_, AppState>) -> Result<MemoriaPayload, String> {
     Ok(state.core.get_memory())
 }
 
+/// Aggiunge un nuovo fatto testuale alla memoria persistente di ATLAS.
 #[tauri::command]
 fn add_memory(state: State<'_, AppState>, testo: String) -> Result<FattoMemoria, String> {
     Ok(state.core.add_memory(&testo))
 }
 
+/// Rimuove il fatto con identificativo `fatto_id` dalla memoria persistente.
 #[tauri::command]
 fn delete_memory(state: State<'_, AppState>, fatto_id: u64) -> Result<(), String> {
     state.core.delete_memory(fatto_id);
     Ok(())
 }
 
+/// Restituisce lo stato di archiviazione locale (`atlas.db`, `vault.enc`, dimensioni e conteggi).
 #[tauri::command]
 fn get_storage_status(state: State<'_, AppState>) -> Result<StorageStatus, String> {
     Ok(state.core.get_storage_status())
 }
 
+/// Esegue una ricerca full-text (FTS5) nei fatti memorizzati e nelle chat archiviate.
 #[tauri::command]
 fn search_memory(
     state: State<'_, AppState>,
@@ -674,6 +804,7 @@ fn search_memory(
     Ok(state.core.search_memory(&query, limit.unwrap_or(20)))
 }
 
+/// Esporta un backup JSON (eventualmente cifrato con `passphrase` e inclusivo di chiavi API).
 #[tauri::command]
 fn export_backup(
     state: State<'_, AppState>,
@@ -686,6 +817,7 @@ fn export_backup(
         .map_err(|e| e.to_string())
 }
 
+/// Importa un backup JSON (in chiaro o cifrato) con strategia `merge` o sostituzione.
 #[tauri::command]
 async fn import_backup(
     state: State<'_, AppState>,
@@ -700,11 +832,17 @@ async fn import_backup(
         .map_err(|e| e.to_string())
 }
 
+// ============================================================================
+// 3.3 Cloud Sync & Continuità Multi-Dispositivo
+// ============================================================================
+
+/// Restituisce lo stato di connessione e sincronizzazione per tutti i provider cloud (Google/Microsoft).
 #[tauri::command]
 fn get_cloud_sync_status(state: State<'_, AppState>) -> Result<CloudSyncStatus, String> {
     Ok(state.core.get_cloud_sync_status())
 }
 
+/// Salva le credenziali OAuth (Client ID e secret opzionale) per Google Drive/Workspace.
 #[tauri::command]
 fn configure_google_oauth(
     state: State<'_, AppState>,
@@ -717,6 +855,7 @@ fn configure_google_oauth(
         .map_err(|e| e.to_string())
 }
 
+/// Salva le credenziali OAuth per un provider cloud generico (`google` o `microsoft`).
 #[tauri::command]
 fn configure_cloud_oauth(
     state: State<'_, AppState>,
@@ -730,6 +869,7 @@ fn configure_cloud_oauth(
         .map_err(|e| e.to_string())
 }
 
+/// Avvia il flusso OAuth Google (`pkce` o `device`) e restituisce URL/codice per il browser.
 #[tauri::command]
 async fn start_google_auth(
     state: State<'_, AppState>,
@@ -742,6 +882,7 @@ async fn start_google_auth(
         .map_err(|e| e.to_string())
 }
 
+/// Avvia il flusso OAuth (`pkce` o `device`) per il provider cloud specificato.
 #[tauri::command]
 async fn start_cloud_auth(
     state: State<'_, AppState>,
@@ -755,21 +896,25 @@ async fn start_cloud_auth(
         .map_err(|e| e.to_string())
 }
 
+/// Annulla un tentativo di autenticazione Google OAuth attualmente in attesa.
 #[tauri::command]
 fn cancel_google_auth(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.core.cancel_google_auth())
 }
 
+/// Annulla il flusso OAuth cloud attualmente in attesa (alias multiproviders).
 #[tauri::command]
 fn cancel_cloud_auth(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.core.cancel_google_auth())
 }
 
+/// Disconnette l'account Google rimuovendo i token OAuth salvati nel Vault locale.
 #[tauri::command]
 fn disconnect_google(state: State<'_, AppState>) -> Result<CloudSyncStatus, String> {
     state.core.disconnect_google().map_err(|e| e.to_string())
 }
 
+/// Disconnette il provider cloud indicato (`google` o `microsoft`) eliminando i relativi token.
 #[tauri::command]
 fn disconnect_cloud(state: State<'_, AppState>, provider: String) -> Result<CloudSyncStatus, String> {
     state
@@ -778,6 +923,7 @@ fn disconnect_cloud(state: State<'_, AppState>, provider: String) -> Result<Clou
         .map_err(|e| e.to_string())
 }
 
+/// Memorizza nel Vault la passphrase di cifratura cloud e la preferenza `include_keys`.
 #[tauri::command]
 fn save_cloud_passphrase(
     state: State<'_, AppState>,
@@ -790,6 +936,7 @@ fn save_cloud_passphrase(
         .map_err(|e| e.to_string())
 }
 
+/// Esegue upload, download o sincronizzazione bidirezionale cifrata su Google Drive.
 #[tauri::command]
 async fn sync_google_drive(
     state: State<'_, AppState>,
@@ -808,6 +955,7 @@ async fn sync_google_drive(
         .map_err(|e| e.to_string())
 }
 
+/// Esegue l'azione di sincronizzazione (`sync`, `push`, `pull`) sul provider cloud scelto.
 #[tauri::command]
 async fn sync_cloud(
     state: State<'_, AppState>,
@@ -828,11 +976,13 @@ async fn sync_cloud(
         .map_err(|e| e.to_string())
 }
 
+/// Restituisce lo stato della continuità multi-dispositivo (auto-sync e session handoff pendente).
 #[tauri::command]
 fn get_continuity_state(state: State<'_, AppState>) -> Result<ContinuityState, String> {
     Ok(state.core.get_continuity_state())
 }
 
+/// Configura intervallo, provider, policy batteria/background e ora del backup giornaliero automatico.
 #[tauri::command]
 fn configure_auto_sync(
     state: State<'_, AppState>,
@@ -856,6 +1006,7 @@ fn configure_auto_sync(
         .map_err(|e| e.to_string())
 }
 
+/// Esegue un ciclo di sincronizzazione automatica motivato da `reason` (es. `check`, `shutdown`).
 #[tauri::command]
 async fn run_auto_sync(
     state: State<'_, AppState>,
@@ -867,6 +1018,7 @@ async fn run_auto_sync(
         .await)
 }
 
+/// Accetta la sessione ricevuta in handoff da un altro dispositivo ATLAS sincronizzato.
 #[tauri::command]
 fn accept_session_handoff(state: State<'_, AppState>) -> Result<HandoffActionResponse, String> {
     state
@@ -875,11 +1027,23 @@ fn accept_session_handoff(state: State<'_, AppState>) -> Result<HandoffActionRes
         .map_err(|e| e.to_string())
 }
 
+/// Ignora e rimuove il banner di handoff di sessione attualmente proposto.
 #[tauri::command]
 fn dismiss_session_handoff(state: State<'_, AppState>) -> Result<ContinuityState, String> {
     Ok(state.core.dismiss_session_handoff())
 }
 
+// ============================================================================
+// 3.4 Apertura URL Esterni, Sistema & Meteo
+// ============================================================================
+
+/// Apre un URL HTTPS esterno nel browser di sistema dopo validazione contro una allowlist stretta.
+///
+/// ### Sicurezza
+/// Sono ammessi esclusivamente domini ufficiali Google e Microsoft per flussi OAuth,
+/// Calendar, Outlook e console Cloud/Azure. Su Windows richiama direttamente la API
+/// Win32 `ShellExecuteW` per evitare che `cmd.exe` interpreti o tronchi la query string
+/// al primo carattere `&`. Su mobile restituisce `Ok(false)` (gestito dal layer nativo).
 #[tauri::command]
 fn open_external_url(url: String) -> Result<bool, String> {
     let clean = url.trim();
@@ -920,6 +1084,7 @@ fn open_external_url(url: String) -> Result<bool, String> {
         let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
         let target: Vec<u16> = OsStr::new(clean).encode_wide().chain(Some(0)).collect();
         // Chiamata diretta Win32 per evitare che cmd.exe tronchi gli URL al primo `&`.
+        // Per convenzione Win32 `ShellExecuteW`, un valore di ritorno `<= 32` indica un errore.
         let rc = unsafe {
             ShellExecuteW(
                 0,
@@ -963,31 +1128,41 @@ fn open_external_url(url: String) -> Result<bool, String> {
     }
 }
 
+/// Rileva le statistiche hardware correnti del dispositivo (CPU, RAM, batteria, disco).
 #[tauri::command]
 fn get_stats(state: State<'_, AppState>) -> Result<SystemStats, String> {
     Ok(state.core.get_stats())
 }
 
+/// Recupera i dati meteo aggiornati per la località o le coordinate indicate in `params`.
 #[tauri::command]
 async fn get_weather(state: State<'_, AppState>, params: String) -> Result<WeatherData, String> {
     Ok(state.core.get_weather(&params).await)
 }
 
+/// Restituisce suggerimenti di autocompletamento città per la configurazione meteo.
 #[tauri::command]
 async fn suggest_cities(state: State<'_, AppState>, query: String) -> Result<Vec<WeatherSuggestion>, String> {
     Ok(state.core.suggest_cities(&query).await)
 }
 
+// ============================================================================
+// 3.5 Voci, Sintesi TTS & Audio Locale (STT)
+// ============================================================================
+
+/// Restituisce il catalogo delle voci TTS disponibili e la voce attualmente selezionata.
 #[tauri::command]
 fn get_voices(state: State<'_, AppState>) -> Result<VoicesPayload, String> {
     Ok(state.core.get_voices())
 }
 
+/// Imposta e persiste la voce TTS attiva identificata da `voice_id`.
 #[tauri::command]
 fn select_voice(state: State<'_, AppState>, voice_id: String) -> Result<SelectVoiceResponse, String> {
     Ok(state.core.select_voice(&voice_id))
 }
 
+/// Sintetizza il testo fornito in byte audio grezzi (WAV o MP3 a seconda del motore attivo).
 #[tauri::command]
 async fn synthesize_tts(
     state: State<'_, AppState>,
@@ -1001,6 +1176,7 @@ async fn synthesize_tts(
         .map_err(|e| e.to_string())
 }
 
+/// Verifica la disponibilità dei motori vocali locali (es. Piper TTS / Whisper STT).
 #[tauri::command]
 async fn get_local_voice_status(
     state: State<'_, AppState>,
@@ -1008,6 +1184,7 @@ async fn get_local_voice_status(
     Ok(state.core.get_local_voice_status().await)
 }
 
+/// Aggiorna e verifica la configurazione di voce/trascrizione locale.
 #[tauri::command]
 async fn save_local_voice_config(
     state: State<'_, AppState>,
@@ -1020,6 +1197,7 @@ async fn save_local_voice_config(
         .map_err(|e| e.to_string())
 }
 
+/// Trascrive un buffer audio codificato in Base64 usando il motore STT locale configurato.
 #[tauri::command]
 async fn transcribe_local_audio(
     state: State<'_, AppState>,
@@ -1033,11 +1211,17 @@ async fn transcribe_local_audio(
         .await)
 }
 
+// ============================================================================
+// 3.6 Notifiche, Profilo Dispositivo, Workspace & Controlli OS
+// ============================================================================
+
+/// Restituisce le notifiche e i promemoria interni gestiti da `AtlasCore`.
 #[tauri::command]
 fn get_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
     Ok(state.core.get_notifications())
 }
 
+/// Rileva il profilo del dispositivo corrente (tipo, piattaforma, runtime e capacità).
 #[tauri::command]
 fn get_device_profile(
     state: State<'_, AppState>,
@@ -1046,6 +1230,7 @@ fn get_device_profile(
     Ok(state.core.get_device_profile(force_refresh.unwrap_or(false)))
 }
 
+/// Aggiorna il contesto dispositivo con eventuali override rilevati dal frontend o dal bridge nativo.
 #[tauri::command]
 fn sync_device_context(
     state: State<'_, AppState>,
@@ -1054,11 +1239,13 @@ fn sync_device_context(
     Ok(state.core.sync_device_context(context))
 }
 
+/// Recupera la panoramica aggregata di email e calendario dai provider Workspace collegati.
 #[tauri::command]
 async fn get_workspace_overview(state: State<'_, AppState>) -> Result<WorkspaceOverview, String> {
     Ok(state.core.get_workspace_overview().await)
 }
 
+/// Esegue un'azione Workspace esplicitamente approvata dall'utente (`PendingAction`).
 #[tauri::command]
 async fn execute_workspace_action(
     state: State<'_, AppState>,
@@ -1071,16 +1258,19 @@ async fn execute_workspace_action(
         .map_err(|e| e.to_string())
 }
 
+/// Avvia un'applicazione installata sul sistema operativo in base al nome richiesto.
 #[tauri::command]
 fn launch_app(state: State<'_, AppState>, query: String) -> Result<LaunchAppResponse, String> {
     Ok(state.core.launch_app(&query))
 }
 
+/// Legge lo stato corrente dei controlli hardware/multimediali (volume, mute, luminosità).
 #[tauri::command]
 fn get_device_control_state(state: State<'_, AppState>) -> Result<DeviceControlState, String> {
     Ok(state.core.get_device_control_state())
 }
 
+/// Esegue un comando multimediale OS (play/pausa, traccia successiva/precedente, volume, mute).
 #[tauri::command]
 fn run_media_control(
     state: State<'_, AppState>,
@@ -1093,6 +1283,7 @@ fn run_media_control(
         .map_err(|e| e.to_string())
 }
 
+/// Imposta la luminosità dello schermo al livello percentuale `level` (`0..=100`).
 #[tauri::command]
 fn set_screen_brightness(
     state: State<'_, AppState>,
@@ -1104,6 +1295,7 @@ fn set_screen_brightness(
         .map_err(|e| e.to_string())
 }
 
+/// Esegue un'azione energetica di sistema (es. blocco schermo, sospensione, riavvio).
 #[tauri::command]
 fn run_power_action(
     state: State<'_, AppState>,
@@ -1115,6 +1307,7 @@ fn run_power_action(
         .map_err(|e| e.to_string())
 }
 
+/// Acquisisce uno screenshot dello schermo e, se `analyze` è attivo, lo analizza con AI Vision.
 #[tauri::command]
 async fn capture_screenshot(
     state: State<'_, AppState>,
@@ -1128,6 +1321,11 @@ async fn capture_screenshot(
         .map_err(|e| e.to_string())
 }
 
+// ============================================================================
+// 3.7 File Locali, Documenti Cloud & Domotica
+// ============================================================================
+
+/// Salva la whitelist delle directory locali accessibili da ricerca/lettura file e RAG.
 #[tauri::command]
 fn save_allowed_file_dirs(
     state: State<'_, AppState>,
@@ -1139,6 +1337,7 @@ fn save_allowed_file_dirs(
         .map_err(|e| e.to_string())
 }
 
+/// Cerca file nelle directory locali autorizzate secondo la query testuale indicata.
 #[tauri::command]
 fn search_local_files(
     state: State<'_, AppState>,
@@ -1150,6 +1349,7 @@ fn search_local_files(
         .search_local_files(query.as_deref().unwrap_or(""), limit.unwrap_or(40)))
 }
 
+/// Legge il contenuto testuale di un file locale verificando che ricada nelle directory consentite.
 #[tauri::command]
 fn read_local_file(
     state: State<'_, AppState>,
@@ -1162,6 +1362,7 @@ fn read_local_file(
         .map_err(|e| e.to_string())
 }
 
+/// Cerca documenti nei provider cloud connessi (Google Drive / OneDrive).
 #[tauri::command]
 async fn search_cloud_documents(
     state: State<'_, AppState>,
@@ -1179,6 +1380,7 @@ async fn search_cloud_documents(
         .await)
 }
 
+/// Scarica e legge il contenuto di un documento cloud, con riassunto AI opzionale.
 #[tauri::command]
 async fn read_cloud_document(
     state: State<'_, AppState>,
@@ -1201,11 +1403,13 @@ async fn read_cloud_document(
         .map_err(|e| e.to_string())
 }
 
+/// Restituisce configurazione, dispositivi e scene Smart Home aggiornati.
 #[tauri::command]
 async fn get_smarthome_state(state: State<'_, AppState>) -> Result<SmartHomeState, String> {
     Ok(state.core.get_smarthome_state().await)
 }
 
+/// Aggiorna la configurazione dei bridge Smart Home (es. Home Assistant, Hue, webhook).
 #[tauri::command]
 fn save_smarthome_config(
     state: State<'_, AppState>,
@@ -1217,6 +1421,7 @@ fn save_smarthome_config(
         .map_err(|e| e.to_string())
 }
 
+/// Inserisce o aggiorna un dispositivo domotico nella configurazione locale.
 #[tauri::command]
 fn upsert_smarthome_device(
     state: State<'_, AppState>,
@@ -1228,6 +1433,7 @@ fn upsert_smarthome_device(
         .map_err(|e| e.to_string())
 }
 
+/// Rimuove il dispositivo domotico identificato da `device_id`.
 #[tauri::command]
 fn remove_smarthome_device(
     state: State<'_, AppState>,
@@ -1239,6 +1445,7 @@ fn remove_smarthome_device(
         .map_err(|e| e.to_string())
 }
 
+/// Inserisce o aggiorna una scena domotica composta da azioni multiple.
 #[tauri::command]
 fn upsert_smarthome_scene(
     state: State<'_, AppState>,
@@ -1250,6 +1457,7 @@ fn upsert_smarthome_scene(
         .map_err(|e| e.to_string())
 }
 
+/// Rimuove la scena domotica identificata da `scene_id`.
 #[tauri::command]
 fn remove_smarthome_scene(
     state: State<'_, AppState>,
@@ -1261,6 +1469,7 @@ fn remove_smarthome_scene(
         .map_err(|e| e.to_string())
 }
 
+/// Invia un comando a un dispositivo domotico, richiedendo `confirmed` per azioni sensibili.
 #[tauri::command]
 async fn run_smarthome_command(
     state: State<'_, AppState>,
@@ -1276,6 +1485,7 @@ async fn run_smarthome_command(
         .map_err(|e| e.to_string())
 }
 
+/// Esegue una scena domotica multi-dispositivo, con guardia di conferma esplicita.
 #[tauri::command]
 async fn run_smarthome_scene(
     state: State<'_, AppState>,
@@ -1289,16 +1499,23 @@ async fn run_smarthome_scene(
         .map_err(|e| e.to_string())
 }
 
+/// Svuota l'elenco delle notifiche interne di ATLAS e restituisce lo stato aggiornato.
 #[tauri::command]
 fn clear_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
     Ok(state.core.clear_notifications())
 }
 
+// ============================================================================
+// 3.8 Motore Proattivo & Notifiche Native OS
+// ============================================================================
+
+/// Restituisce preferenze, avvisi attivi e abitudini apprese del motore proattivo.
 #[tauri::command]
 fn get_proactive_state(state: State<'_, AppState>) -> Result<ProactiveState, String> {
     Ok(state.core.get_proactive_state())
 }
 
+/// Salva le preferenze del motore proattivo (briefing, soglie, orari silenziosi).
 #[tauri::command]
 fn save_proactive_prefs(
     state: State<'_, AppState>,
@@ -1307,6 +1524,7 @@ fn save_proactive_prefs(
     Ok(state.core.save_proactive_prefs(prefs))
 }
 
+/// Valuta contesto corrente (meteo, agenda, sistema, abitudini) generando eventuali alert proattivi.
 #[tauri::command]
 async fn evaluate_proactive(
     state: State<'_, AppState>,
@@ -1319,6 +1537,7 @@ async fn evaluate_proactive(
         .await)
 }
 
+/// Chiude e archivia l'alert proattivo identificato da `alert_id`.
 #[tauri::command]
 fn dismiss_proactive_alert(
     state: State<'_, AppState>,
@@ -1327,20 +1546,25 @@ fn dismiss_proactive_alert(
     Ok(state.core.dismiss_proactive_alert(&alert_id))
 }
 
+/// Azzera i dati statistici delle abitudini utente apprese dal motore proattivo.
 #[tauri::command]
 fn reset_proactive_habits(state: State<'_, AppState>) -> Result<ProactiveState, String> {
     Ok(state.core.reset_proactive_habits())
 }
 
+/// Identificatore `AppUserModelId` registrato su Windows per attribuire icona e nome ATLAS ai Toast WinRT.
 #[cfg(target_os = "windows")]
 const ATLAS_WIN_AUMID: &str = "com.atlas.assistant";
 
+/// Byte PNG dell'icona applicativa incorporati a compile-time per le notifiche desktop (Windows/Linux).
 #[cfg(any(
     target_os = "windows",
     all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios"))
 ))]
 const ATLAS_TOAST_ICON_BYTES: &[u8] = include_bytes!("../icons/icon.png");
 
+/// Script PowerShell che registra l'`AppUserModelId` di ATLAS in `HKCU:\Software\Classes\AppUserModelId`
+/// e abilita la visualizzazione nel Centro Notifiche Windows (`ShowInActionCenter = 1`).
 #[cfg(target_os = "windows")]
 const WINDOWS_ENSURE_AUMID_PS: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
@@ -1360,6 +1584,8 @@ if ($null -eq (Get-ItemProperty -Path $notifPath -Name 'ShowInActionCenter' -Err
 }
 "#;
 
+/// Script PowerShell che mostra un Toast WinRT (`ToastGeneric`) con escaping XML preventivo
+/// di titolo e corpo passati tramite variabili d'ambiente (`ATLAS_TOAST_TITLE`, `ATLAS_TOAST_BODY`).
 #[cfg(target_os = "windows")]
 const WINDOWS_SHOW_TOAST_PS: &str = r#"
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
@@ -1373,7 +1599,11 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toast)
 "#;
 
-/** Estrae l'icona PNG di ATLAS nella directory dati locale e ne restituisce il percorso assoluto. */
+/// Estrae l'icona PNG di ATLAS nella directory dati locale e ne restituisce il percorso assoluto.
+///
+/// Evita riscritture su disco se il file esiste già con la stessa dimensione in byte;
+/// su Windows rimuove l'eventuale prefisso esteso `\\?\` prodotto da `canonicalize()`
+/// perché non sempre accettato da API WinRT/Shell per `IconUri`.
 #[cfg(any(
     target_os = "windows",
     all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios"))
@@ -1393,7 +1623,12 @@ fn ensure_desktop_toast_icon(app: &AppHandle) -> Option<String> {
     Some(raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string())
 }
 
-/** Avvia uno script PowerShell silenzioso senza finestra per registrare o mostrare Toast Windows. */
+/// Avvia uno script PowerShell silenzioso su un thread separato per registrare o mostrare Toast Windows.
+///
+/// ### Sicurezza e UX
+/// - `CREATE_NO_WINDOW` e `-WindowStyle Hidden` impediscono finestre lampeggianti.
+/// - I valori dinamici (titolo, corpo, percorsi) sono passati esclusivamente via
+///   variabili d'ambiente (`cmd.env`) per evitare command/script injection.
 #[cfg(target_os = "windows")]
 fn spawn_windows_ps(script: String, env_vars: Vec<(&'static str, String)>) {
     use std::os::windows::process::CommandExt;
@@ -1417,7 +1652,7 @@ fn spawn_windows_ps(script: String, env_vars: Vec<(&'static str, String)>) {
     });
 }
 
-/** Registra in HKCU l'`AppUserModelId` di ATLAS con nome e icona dedicati per le notifiche Windows. */
+/// Registra in HKCU l'`AppUserModelId` di ATLAS con nome e icona dedicati per le notifiche Windows.
 #[cfg(target_os = "windows")]
 fn ensure_windows_toast_aumid(app: &AppHandle) {
     let icon_path = ensure_desktop_toast_icon(app).unwrap_or_default();
@@ -1431,6 +1666,12 @@ fn ensure_windows_toast_aumid(app: &AppHandle) {
 }
 
 /// Invia una notifica nativa OS con identità e icona ATLAS su Desktop (Windows/macOS/Linux).
+///
+/// - Tronca titolo a 120 caratteri e corpo a 360 per compatibilità con i banner di sistema.
+/// - **Windows**: garantisce l'AUMID in registro e mostra un Toast WinRT via PowerShell hidden.
+/// - **macOS**: usa `tauri-plugin-notification` (bundle `ATLAS.app`), con fallback `osascript`.
+/// - **Linux**: invoca `notify-send` con `--app-name=ATLAS` e icona locale estratta.
+/// - **Mobile**: restituisce `Ok(false)` (gestito dal layer nativo Java/Swift).
 #[tauri::command]
 fn send_native_notification(app: AppHandle, title: String, body: String) -> Result<bool, String> {
     let clean_title: String = title.trim().chars().take(120).collect();
@@ -1528,6 +1769,9 @@ fn send_native_notification(app: AppHandle, title: String, body: String) -> Resu
     }
 }
 
+/// Salva la chat attiva e tenta un ultimo auto-sync di chiusura con timeout di 6 secondi.
+///
+/// Il timeout garantisce che il processo non resti appeso all'uscita in caso di rete assente.
 async fn flush_and_sync_before_exit(core: Arc<AtlasCore>) {
     let _ = core.save_current_chat();
     let _ = tokio::time::timeout(
@@ -1536,6 +1780,10 @@ async fn flush_and_sync_before_exit(core: Arc<AtlasCore>) {
     )
     .await;
 }
+
+// ============================================================================
+// 3.9 Finestra, Ciclo di Vita, Scorciatoia Globale, Autostart & Web Bridge
+// ============================================================================
 
 /// Aggiorna tema e colore della barra del titolo nativa della finestra desktop.
 #[tauri::command]
@@ -1552,17 +1800,20 @@ fn set_window_theme(app: AppHandle, light: bool, bg_hex: Option<String>) -> bool
     }
 }
 
+/// Forza il salvataggio immediato della conversazione corrente su SQLite.
 #[tauri::command]
 fn save_current_chat(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.core.save_current_chat())
 }
 
+/// Svuota le cache interne in memoria di `AtlasCore` per ricaricare stato e modelli freschi.
 #[tauri::command]
 async fn restart_app(state: State<'_, AppState>) -> Result<(), String> {
     state.core.reset_caches().await;
     Ok(())
 }
 
+/// Avvia la chiusura pulita dell'applicazione salvando chat e sync prima di `app.exit(0)`.
 #[tauri::command]
 async fn shutdown_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.quitting.store(true, Ordering::SeqCst);
@@ -1571,6 +1822,7 @@ async fn shutdown_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     Ok(())
 }
 
+/// Abilita, disabilita o aggiorna la scorciatoia globale desktop (non supportata su mobile).
 #[tauri::command]
 fn set_global_shortcut(
     app: AppHandle,
@@ -1594,6 +1846,7 @@ fn set_global_shortcut(
     }
 }
 
+/// Legge se l'avvio automatico al login del sistema operativo è attivo su desktop.
 #[tauri::command]
 fn get_autostart_status() -> Result<AutostartStatus, String> {
     #[cfg(desktop)]
@@ -1616,6 +1869,7 @@ fn get_autostart_status() -> Result<AutostartStatus, String> {
     }
 }
 
+/// Attiva o disattiva l'avvio automatico di ATLAS al login dell'utente su desktop.
 #[tauri::command]
 fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
     #[cfg(desktop)]
@@ -1634,6 +1888,7 @@ fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
     }
 }
 
+/// Restituisce stato, URL locali/LAN e token corrente del Bridge HTTP/SSE desktop.
 #[tauri::command]
 fn get_web_bridge_status(app: AppHandle) -> Result<WebBridgeStatus, String> {
     #[cfg(desktop)]
@@ -1661,6 +1916,7 @@ fn get_web_bridge_status(app: AppHandle) -> Result<WebBridgeStatus, String> {
     }
 }
 
+/// Aggiorna abilitazione, accesso LAN e porta del Bridge HTTP/SSE riavviando il listener.
 #[tauri::command]
 async fn configure_web_bridge(
     app: AppHandle,
@@ -1684,6 +1940,7 @@ async fn configure_web_bridge(
     }
 }
 
+/// Rigenera il PIN/Token LAN del Bridge HTTP/SSE invalidando immediatamente il precedente.
 #[tauri::command]
 fn regenerate_web_bridge_token(app: AppHandle) -> Result<WebBridgeStatus, String> {
     #[cfg(desktop)]
@@ -1699,6 +1956,11 @@ fn regenerate_web_bridge_token(app: AppHandle) -> Result<WebBridgeStatus, String
     }
 }
 
+// ============================================================================
+// 3.10 Visione, Clipboard, Snippet, Routine, Focus, Riunioni & Messaggistica
+// ============================================================================
+
+/// Analizza un'immagine codificata in Base64 tramite il modello AI Vision configurato.
 #[tauri::command]
 async fn analyze_image(
     state: State<'_, AppState>,
@@ -1720,6 +1982,7 @@ async fn analyze_image(
         .await)
 }
 
+/// Cattura lo schermo corrente e analizza il contesto visivo (es. debug errori a video).
 #[tauri::command]
 async fn analyze_screen_context(
     state: State<'_, AppState>,
@@ -1737,11 +2000,13 @@ async fn analyze_screen_context(
         .await)
 }
 
+/// Legge il testo attualmente presente negli appunti di sistema (clipboard).
 #[tauri::command]
 fn read_clipboard(state: State<'_, AppState>) -> Result<atlas_core::types::ClipboardTextResult, String> {
     Ok(state.core.read_clipboard())
 }
 
+/// Elabora un testo copiato con l'azione richiesta (riassunto, traduzione, correzione, prompt custom).
 #[tauri::command]
 async fn process_clipboard(
     state: State<'_, AppState>,
@@ -1761,6 +2026,7 @@ async fn process_clipboard(
         .await)
 }
 
+/// Restituisce l'elenco dei template/snippet salvati dall'utente.
 #[tauri::command]
 fn list_snippets(
     state: State<'_, AppState>,
@@ -1768,6 +2034,7 @@ fn list_snippets(
     Ok(state.core.list_snippets())
 }
 
+/// Crea o aggiorna uno snippet riutilizzabile identificato da `trigger`.
 #[tauri::command]
 fn upsert_snippet(
     state: State<'_, AppState>,
@@ -1783,6 +2050,7 @@ fn upsert_snippet(
         .map_err(|e| e.to_string())
 }
 
+/// Elimina lo snippet con identificativo `id`.
 #[tauri::command]
 fn delete_snippet(
     state: State<'_, AppState>,
@@ -1791,6 +2059,7 @@ fn delete_snippet(
     state.core.delete_snippet(&id).map_err(|e| e.to_string())
 }
 
+/// Compila un template snippet con appunti/oggetto, opzionalmente rifinendolo via AI.
 #[tauri::command]
 async fn generate_snippet(
     state: State<'_, AppState>,
@@ -1810,6 +2079,7 @@ async fn generate_snippet(
         .await)
 }
 
+/// Restituisce routine configurate, sessione Focus attiva e filtri notifiche.
 #[tauri::command]
 fn get_routines_focus_overview(
     state: State<'_, AppState>,
@@ -1817,6 +2087,7 @@ fn get_routines_focus_overview(
     Ok(state.core.get_routines_focus_overview())
 }
 
+/// Inserisce o aggiorna una regola di routine automatica (`RoutineRule`).
 #[tauri::command]
 fn upsert_routine(
     state: State<'_, AppState>,
@@ -1825,6 +2096,7 @@ fn upsert_routine(
     state.core.upsert_routine(rule).map_err(|e| e.to_string())
 }
 
+/// Elimina la regola di routine identificata da `id`.
 #[tauri::command]
 fn delete_routine(
     state: State<'_, AppState>,
@@ -1833,6 +2105,7 @@ fn delete_routine(
     state.core.delete_routine(&id).map_err(|e| e.to_string())
 }
 
+/// Esegue manualmente e immediatamente la routine identificata da `id`.
 #[tauri::command]
 async fn run_routine(
     state: State<'_, AppState>,
@@ -1841,6 +2114,7 @@ async fn run_routine(
     Ok(state.core.run_routine(&id).await)
 }
 
+/// Valuta ed esegue le routine contestuali compatibili con posizione GPS o tipo evento.
 #[tauri::command]
 async fn evaluate_context_routines(
     state: State<'_, AppState>,
@@ -1854,6 +2128,7 @@ async fn evaluate_context_routines(
         .await)
 }
 
+/// Avvia una sessione Focus (es. Deep Work/Pomodoro) con silenziamento notifiche opzionale.
 #[tauri::command]
 fn start_focus_session(
     state: State<'_, AppState>,
@@ -1868,6 +2143,7 @@ fn start_focus_session(
         .map_err(|e| e.to_string())
 }
 
+/// Termina la sessione Focus attiva marcandola come completata o interrotta.
 #[tauri::command]
 fn stop_focus_session(
     state: State<'_, AppState>,
@@ -1879,6 +2155,7 @@ fn stop_focus_session(
         .map_err(|e| e.to_string())
 }
 
+/// Salva le regole di filtraggio e priorità per le notifiche in ingresso.
 #[tauri::command]
 fn save_notification_filter(
     state: State<'_, AppState>,
@@ -1890,6 +2167,7 @@ fn save_notification_filter(
         .map_err(|e| e.to_string())
 }
 
+/// Interroga la memoria semantica (ed eventualmente Workspace/AI) con una domanda naturale.
 #[tauri::command]
 async fn query_semantic_memory(
     state: State<'_, AppState>,
@@ -1903,11 +2181,13 @@ async fn query_semantic_memory(
         .await)
 }
 
+/// Restituisce la lista delle riunioni analizzate e salvate in archivio.
 #[tauri::command]
 fn list_meetings(state: State<'_, AppState>) -> Result<Vec<atlas_core::types::MeetingRecord>, String> {
     Ok(state.core.list_meetings())
 }
 
+/// Analizza una trascrizione di riunione estraendo sintesi, decisioni e action item.
 #[tauri::command]
 async fn analyze_meeting_transcript(
     state: State<'_, AppState>,
@@ -1923,6 +2203,7 @@ async fn analyze_meeting_transcript(
         .map_err(|e| e.to_string())
 }
 
+/// Elimina il verbale di riunione identificato da `id`.
 #[tauri::command]
 fn delete_meeting(
     state: State<'_, AppState>,
@@ -1931,6 +2212,7 @@ fn delete_meeting(
     state.core.delete_meeting(&id).map_err(|e| e.to_string())
 }
 
+/// Esporta un singolo action item di una riunione verso il target richiesto (es. memoria, bozza).
 #[tauri::command]
 async fn export_meeting_action(
     state: State<'_, AppState>,
@@ -1944,6 +2226,7 @@ async fn export_meeting_action(
         .await)
 }
 
+/// Restituisce configurazione, contatti rapidi e messaggi sincronizzati (es. Telegram).
 #[tauri::command]
 fn get_messaging_state(
     state: State<'_, AppState>,
@@ -1951,6 +2234,7 @@ fn get_messaging_state(
     Ok(state.core.get_messaging_state())
 }
 
+/// Aggiorna la configurazione dei canali di messaggistica rapida.
 #[tauri::command]
 fn save_messaging_config(
     state: State<'_, AppState>,
@@ -1962,6 +2246,7 @@ fn save_messaging_config(
         .map_err(|e| e.to_string())
 }
 
+/// Crea o aggiorna un contatto nella rubrica rapida di messaggistica.
 #[tauri::command]
 fn upsert_messaging_contact(
     state: State<'_, AppState>,
@@ -1973,6 +2258,7 @@ fn upsert_messaging_contact(
         .map_err(|e| e.to_string())
 }
 
+/// Elimina il contatto rapido di messaggistica identificato da `id`.
 #[tauri::command]
 fn delete_messaging_contact(
     state: State<'_, AppState>,
@@ -1984,6 +2270,7 @@ fn delete_messaging_contact(
         .map_err(|e| e.to_string())
 }
 
+/// Sincronizza i nuovi messaggi in ingresso dal bot Telegram configurato.
 #[tauri::command]
 async fn sync_telegram_inbox(
     state: State<'_, AppState>,
@@ -1995,6 +2282,7 @@ async fn sync_telegram_inbox(
         .map_err(|e| e.to_string())
 }
 
+/// Invia un messaggio rapido sul canale specificato richiedendo `confirmed` esplicito.
 #[tauri::command]
 async fn send_quick_message(
     state: State<'_, AppState>,
@@ -2009,6 +2297,11 @@ async fn send_quick_message(
         .await)
 }
 
+// ============================================================================
+// 3.11 Manutenzione PC, Rete/VPN, Automazione Dev/Web, AI Locale & RAG
+// ============================================================================
+
+/// Esegue la scansione di file temporanei e file pesanti per il report di manutenzione PC.
 #[tauri::command]
 fn scan_pc_maintenance(
     state: State<'_, AppState>,
@@ -2017,6 +2310,7 @@ fn scan_pc_maintenance(
     Ok(state.core.scan_pc_maintenance(min_size_mb))
 }
 
+/// Elimina un file segnalato dalla manutenzione solo se esplicitamente confermato dall'utente.
 #[tauri::command]
 fn delete_maintenance_file(
     state: State<'_, AppState>,
@@ -2026,6 +2320,7 @@ fn delete_maintenance_file(
     Ok(state.core.delete_maintenance_file(&path, confirmed))
 }
 
+/// Rileva lo snapshot corrente di rete, porte, VPN e indicatori di sicurezza.
 #[tauri::command]
 fn get_network_security_snapshot(
     state: State<'_, AppState>,
@@ -2033,6 +2328,7 @@ fn get_network_security_snapshot(
     Ok(state.core.get_network_security_snapshot())
 }
 
+/// Salva le soglie e le preferenze di monitoraggio sicurezza di rete.
 #[tauri::command]
 fn save_network_monitor_config(
     state: State<'_, AppState>,
@@ -2044,6 +2340,7 @@ fn save_network_monitor_config(
         .map_err(|e| e.to_string())
 }
 
+/// Restituisce la panoramica di target Dev, watcher web e profili di compilazione form.
 #[tauri::command]
 fn get_automation_overview(
     state: State<'_, AppState>,
@@ -2051,6 +2348,7 @@ fn get_automation_overview(
     Ok(state.core.get_automation_overview())
 }
 
+/// Inserisce o aggiorna un target di sviluppo/repository monitorato.
 #[tauri::command]
 fn upsert_dev_target(
     state: State<'_, AppState>,
@@ -2062,6 +2360,7 @@ fn upsert_dev_target(
         .map_err(|e| e.to_string())
 }
 
+/// Rimuove il target di sviluppo identificato da `id`.
 #[tauri::command]
 fn delete_dev_target(
     state: State<'_, AppState>,
@@ -2070,6 +2369,7 @@ fn delete_dev_target(
     state.core.delete_dev_target(&id).map_err(|e| e.to_string())
 }
 
+/// Verifica lo stato del target Dev (es. git/porta) ed esegue opzionalmente lo script associato.
 #[tauri::command]
 fn check_dev_target(
     state: State<'_, AppState>,
@@ -2079,6 +2379,7 @@ fn check_dev_target(
     Ok(state.core.check_dev_target(&id, run_script.unwrap_or(false)))
 }
 
+/// Inserisce o aggiorna una regola di monitoraggio variazioni di una pagina web.
 #[tauri::command]
 fn upsert_web_watch(
     state: State<'_, AppState>,
@@ -2090,6 +2391,7 @@ fn upsert_web_watch(
         .map_err(|e| e.to_string())
 }
 
+/// Rimuove la regola di monitoraggio web identificata da `id`.
 #[tauri::command]
 fn delete_web_watch(
     state: State<'_, AppState>,
@@ -2098,6 +2400,7 @@ fn delete_web_watch(
     state.core.delete_web_watch(&id).map_err(|e| e.to_string())
 }
 
+/// Esegue subito il controllo HTTP e il confronto diff per la pagina web monitorata.
 #[tauri::command]
 async fn check_web_watch(
     state: State<'_, AppState>,
@@ -2110,6 +2413,7 @@ async fn check_web_watch(
         .map_err(|e| e.to_string())
 }
 
+/// Crea o aggiorna un profilo dati per la compilazione guidata di moduli/form.
 #[tauri::command]
 fn upsert_form_profile(
     state: State<'_, AppState>,
@@ -2121,6 +2425,7 @@ fn upsert_form_profile(
         .map_err(|e| e.to_string())
 }
 
+/// Elimina il profilo di autocompilazione form identificato da `id`.
 #[tauri::command]
 fn delete_form_profile(
     state: State<'_, AppState>,
@@ -2132,6 +2437,7 @@ fn delete_form_profile(
         .map_err(|e| e.to_string())
 }
 
+/// Verifica la raggiungibilità e i modelli installati su un endpoint AI locale (es. Ollama).
 #[tauri::command]
 async fn probe_local_ai(
     state: State<'_, AppState>,
@@ -2140,6 +2446,7 @@ async fn probe_local_ai(
     Ok(state.core.probe_local_ai(url.as_deref()).await)
 }
 
+/// Genera una guida personalizzata all'installazione e scelta modello AI locale in base all'hardware.
 #[tauri::command]
 async fn get_local_ai_guide(
     state: State<'_, AppState>,
@@ -2147,6 +2454,7 @@ async fn get_local_ai_guide(
     Ok(state.core.get_local_ai_guide().await)
 }
 
+/// Avvia l'installazione guidata/automatica di Ollama sulla macchina desktop.
 #[tauri::command]
 fn install_local_ollama(
     state: State<'_, AppState>,
@@ -2154,6 +2462,7 @@ fn install_local_ollama(
     Ok(state.core.install_local_ollama())
 }
 
+/// Avvia il servizio locale Ollama e ne verifica la pronta risposta.
 #[tauri::command]
 async fn start_local_ollama(
     state: State<'_, AppState>,
@@ -2161,6 +2470,7 @@ async fn start_local_ollama(
     Ok(state.core.start_local_ollama().await)
 }
 
+/// Scarica sul nodo Ollama locale il modello richiesto (`model`).
 #[tauri::command]
 async fn pull_local_ollama_model(
     state: State<'_, AppState>,
@@ -2169,6 +2479,7 @@ async fn pull_local_ollama_model(
     Ok(state.core.pull_local_ollama_model(&model).await)
 }
 
+/// Restituisce lo stato dei modelli SLM on-device scaricati localmente.
 #[tauri::command]
 fn get_on_device_slm_status(
     state: State<'_, AppState>,
@@ -2176,6 +2487,7 @@ fn get_on_device_slm_status(
     Ok(state.core.get_on_device_slm_status())
 }
 
+/// Scarica un modello SLM on-device dal catalogo integrato identificato da `model_id`.
 #[tauri::command]
 async fn download_on_device_slm_model(
     state: State<'_, AppState>,
@@ -2184,6 +2496,7 @@ async fn download_on_device_slm_model(
     Ok(state.core.download_on_device_slm_model(&model_id).await)
 }
 
+/// Elimina dal disco locale il modello SLM on-device identificato da `model_id`.
 #[tauri::command]
 fn delete_on_device_slm_model(
     state: State<'_, AppState>,
@@ -2192,6 +2505,7 @@ fn delete_on_device_slm_model(
     Ok(state.core.delete_on_device_slm_model(&model_id))
 }
 
+/// Restituisce le metriche dell'indice vettoriale/RAG sui documenti locali.
 #[tauri::command]
 fn get_rag_status(
     state: State<'_, AppState>,
@@ -2199,6 +2513,7 @@ fn get_rag_status(
     state.core.get_rag_status().map_err(|e| e.to_string())
 }
 
+/// Indicizza (o reindicizza con `force = true`) i documenti nelle directory consentite per il RAG.
 #[tauri::command]
 async fn index_rag_documents(
     state: State<'_, AppState>,
@@ -2211,6 +2526,7 @@ async fn index_rag_documents(
         .map_err(|e| e.to_string())
 }
 
+/// Esegue una ricerca semantica RAG sull'indice documentale locale.
 #[tauri::command]
 async fn search_rag_documents(
     state: State<'_, AppState>,
@@ -2224,6 +2540,7 @@ async fn search_rag_documents(
         .map_err(|e| e.to_string())
 }
 
+/// Svuota completamente l'indice RAG locale senza toccare i file originali su disco.
 #[tauri::command]
 fn clear_rag_index(
     state: State<'_, AppState>,
@@ -2235,11 +2552,13 @@ fn clear_rag_index(
 // 3.12 Comandi Client MCP Esterni & Tool Discovery (Fase 16)
 // ============================================================================
 
+/// Elenca i server MCP (Model Context Protocol) configurati dall'utente.
 #[tauri::command]
 fn list_mcp_servers(state: State<'_, AppState>) -> Vec<atlas_core::types::McpServerConfig> {
     state.core.list_mcp_servers()
 }
 
+/// Inserisce o aggiorna la configurazione di un server MCP esterno.
 #[tauri::command]
 fn upsert_mcp_server(
     state: State<'_, AppState>,
@@ -2248,6 +2567,7 @@ fn upsert_mcp_server(
     state.core.upsert_mcp_server(input).map_err(|e| e.to_string())
 }
 
+/// Rimuove il server MCP identificato da `server_id`.
 #[tauri::command]
 fn delete_mcp_server(
     state: State<'_, AppState>,
@@ -2259,6 +2579,7 @@ fn delete_mcp_server(
         .map_err(|e| e.to_string())
 }
 
+/// Interroga il server MCP tramite tool discovery per aggiornare l'elenco degli strumenti esposti.
 #[tauri::command]
 async fn sync_mcp_server_tools(
     state: State<'_, AppState>,
@@ -2271,6 +2592,7 @@ async fn sync_mcp_server_tools(
         .map_err(|e| e.to_string())
 }
 
+/// Invoca uno specifico tool MCP remoto/locale rispettando il flag `confirmed` per azioni sensibili.
 #[tauri::command]
 async fn call_mcp_tool(
     state: State<'_, AppState>,
@@ -2289,11 +2611,13 @@ async fn call_mcp_tool(
 // 3.13 Comandi Standard Aperti & Domotica Real-Time (Fase 18)
 // ============================================================================
 
+/// Elenca gli account configurati basati su standard aperti (IMAP/SMTP, CalDAV, CardDAV).
 #[tauri::command]
 fn list_open_accounts(state: State<'_, AppState>) -> Vec<atlas_core::types::OpenAccountConfig> {
     state.core.list_open_accounts()
 }
 
+/// Crea o aggiorna un account basato su protocolli aperti IMAP/SMTP/CalDAV/CardDAV.
 #[tauri::command]
 fn upsert_open_account(
     state: State<'_, AppState>,
@@ -2302,6 +2626,7 @@ fn upsert_open_account(
     state.core.upsert_open_account(input).map_err(|e| e.to_string())
 }
 
+/// Elimina l'account open-standard identificato da `id`.
 #[tauri::command]
 fn delete_open_account(
     state: State<'_, AppState>,
@@ -2310,6 +2635,7 @@ fn delete_open_account(
     state.core.delete_open_account(&id).map_err(|e| e.to_string())
 }
 
+/// Sincronizza email, calendari e contatti da tutti gli account open-standard configurati.
 #[tauri::command]
 async fn sync_open_standards(
     state: State<'_, AppState>,
@@ -2317,6 +2643,7 @@ async fn sync_open_standards(
     Ok(state.core.sync_open_standards().await)
 }
 
+/// Invia una email via SMTP aperto richiedendo conferma esplicita (`confirmed = true`).
 #[tauri::command]
 async fn send_open_smtp_email(
     state: State<'_, AppState>,
@@ -2332,11 +2659,13 @@ async fn send_open_smtp_email(
         .await)
 }
 
+/// Restituisce la configurazione del broker MQTT locale o domestico.
 #[tauri::command]
 fn get_mqtt_config(state: State<'_, AppState>) -> atlas_core::types::MqttConfig {
     state.core.get_mqtt_config()
 }
 
+/// Aggiorna e persiste la configurazione MQTT (broker, porta, credenziali, topic).
 #[tauri::command]
 fn save_mqtt_config(
     state: State<'_, AppState>,
@@ -2345,6 +2674,7 @@ fn save_mqtt_config(
     state.core.save_mqtt_config(input).map_err(|e| e.to_string())
 }
 
+/// Pubblica un payload testuale sul topic MQTT indicato.
 #[tauri::command]
 async fn publish_mqtt_message(
     state: State<'_, AppState>,
@@ -2354,6 +2684,7 @@ async fn publish_mqtt_message(
     Ok(state.core.publish_mqtt_message(&topic, &payload).await)
 }
 
+/// Avvia la scoperta attiva dei dispositivi domotici sulla rete LAN locale (mDNS/probe).
 #[tauri::command]
 async fn discover_lan_devices(
     state: State<'_, AppState>,
@@ -2361,6 +2692,7 @@ async fn discover_lan_devices(
     Ok(state.core.discover_lan_devices().await)
 }
 
+/// Sincronizza in tempo reale gli stati delle entità da Home Assistant.
 #[tauri::command]
 async fn sync_home_assistant_realtime(
     state: State<'_, AppState>,
@@ -2372,6 +2704,9 @@ async fn sync_home_assistant_realtime(
 // 3.14 Comandi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
 // ============================================================================
 
+/// Restituisce informazioni di accoppiamento ATLAS Mesh P2P (URL preferito e PIN di pairing).
+///
+/// Su desktop interroga `WebBridgeManager` privilegiando l'URL LAN rispetto al loopback.
 #[tauri::command]
 fn get_mesh_info(
     app: AppHandle,
@@ -2392,11 +2727,13 @@ fn get_mesh_info(
     state.core.get_mesh_info(&url)
 }
 
+/// Rigenera il PIN di accoppiamento ATLAS Mesh invalidando il precedente.
 #[tauri::command]
 fn regenerate_mesh_pin(state: State<'_, AppState>) -> atlas_core::types::MeshPairingInfo {
     state.core.regenerate_mesh_pin()
 }
 
+/// Scopre nella rete locale altri nodi ATLAS Mesh annunciati via mDNS.
 #[tauri::command]
 async fn discover_mesh_lan_candidates(
     state: State<'_, AppState>,
@@ -2404,6 +2741,7 @@ async fn discover_mesh_lan_candidates(
     Ok(state.core.discover_mesh_lan_candidates().await)
 }
 
+/// Inserisce o aggiorna un nodo peer fidato nella rete ATLAS Mesh P2P.
 #[tauri::command]
 fn upsert_mesh_peer(
     state: State<'_, AppState>,
@@ -2412,6 +2750,7 @@ fn upsert_mesh_peer(
     state.core.upsert_mesh_peer(input).map_err(|e| e.to_string())
 }
 
+/// Rimuove il nodo peer ATLAS Mesh identificato da `id`.
 #[tauri::command]
 fn delete_mesh_peer(
     state: State<'_, AppState>,
@@ -2420,6 +2759,7 @@ fn delete_mesh_peer(
     state.core.delete_mesh_peer(&id).map_err(|e| e.to_string())
 }
 
+/// Esegue uno scambio cifrato di fatti e chat con il nodo peer Mesh indicato.
 #[tauri::command]
 async fn sync_mesh_peer(
     state: State<'_, AppState>,
@@ -2428,11 +2768,13 @@ async fn sync_mesh_peer(
     Ok(state.core.sync_mesh_peer(&peer_id).await)
 }
 
+/// Elenca i manifest dei plugin utente esterni registrati localmente.
 #[tauri::command]
 fn list_user_plugins(state: State<'_, AppState>) -> Vec<atlas_core::types::UserPluginManifest> {
     state.core.list_user_plugins()
 }
 
+/// Salva o aggiorna un manifest di plugin utente esterno.
 #[tauri::command]
 fn save_user_plugin(
     state: State<'_, AppState>,
@@ -2444,6 +2786,7 @@ fn save_user_plugin(
         .map_err(|e| e.to_string())
 }
 
+/// Elimina il plugin utente esterno identificato da `id`.
 #[tauri::command]
 fn delete_user_plugin(
     state: State<'_, AppState>,
@@ -2459,7 +2802,22 @@ fn delete_user_plugin(
 // 4. Bootstrap Applicazione Tauri 2 (Desktop + Mobile)
 // ============================================================================
 
-/** Inizializza e avvia il runtime Tauri 2 multipiattaforma di ATLAS. */
+/// Inizializza e avvia il runtime Tauri 2 multipiattaforma di ATLAS.
+///
+/// ### Sequenza di bootstrap
+/// 1. Registra i plugin nativi per piattaforma (`tauri-plugin-notification` su macOS,
+///    `tauri-plugin-global-shortcut` su desktop con handler su `ShortcutState::Pressed`).
+/// 2. Nella closure `setup`, risolve `data_dir`, costruisce `AtlasCore` e registra
+///    `AppState` nel container gestito da Tauri.
+/// 3. Solo su desktop: avvia `WebBridgeManager` in background, crea l'icona di
+///    system tray, applica il tema scuro DWM di default, registra l'AUMID Windows
+///    per i Toast WinRT, attiva la scorciatoia globale solo se abilitata nelle
+///    preferenze e nasconde la finestra se lanciato con `--autostart`.
+/// 4. Intercetta `WindowEvent::CloseRequested` sulla finestra `"main"`: se
+///    `AppState::quitting` è `false`, impedisce la chiusura del processo e riduce
+///    ATLAS nella system tray.
+/// 5. Registra tutti i comandi IPC con `tauri::generate_handler![...]` e avvia
+///    il loop eventi con `tauri::generate_context!()`.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -2523,6 +2881,7 @@ pub fn run() {
             #[cfg(desktop)]
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
+                    // Chiude davvero il processo solo se `quitting` è stato impostato da tray/IPC.
                     let should_quit = window
                         .app_handle()
                         .try_state::<AppState>()
@@ -2720,11 +3079,16 @@ mod android_auto_jni {
     use std::sync::OnceLock;
     use tokio::runtime::Runtime;
 
+    /// Fornisce un runtime Tokio multi-thread condiviso per le chiamate asincrone JNI Android Auto.
+    ///
+    /// Viene inizializzato una sola volta tramite `OnceLock` per evitare di ricreare
+    /// thread pool a ogni richiesta vocale proveniente dall'infotainment.
     fn shared_runtime() -> Option<&'static Runtime> {
         static RT: OnceLock<Option<Runtime>> = OnceLock::new();
         RT.get_or_init(|| Runtime::new().ok()).as_ref()
     }
 
+    /// Serializza un valore Rust in stringa JSON e lo alloca come `jstring` JVM.
     fn json_to_jstring<'local, T: Serialize>(env: &mut JNIEnv<'local>, value: &T) -> jstring {
         let json_str = serde_json::to_string(value)
             .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"Serializzazione JSON: {e}\"}}"));
@@ -2733,6 +3097,7 @@ mod android_auto_jni {
             .unwrap_or(std::ptr::null_mut())
     }
 
+    /// Costruisce una risposta JSON standard `{ ok: false, error }` allocata come `jstring`.
     fn error_jstring<'local>(env: &mut JNIEnv<'local>, msg: &str) -> jstring {
         let json_str = serde_json::json!({ "ok": false, "error": msg }).to_string();
         env.new_string(json_str)
@@ -2740,7 +3105,12 @@ mod android_auto_jni {
             .unwrap_or(std::ptr::null_mut())
     }
 
-    /** Inizializza `AtlasCore` sulla directory dati condivisa Android e restituisce il puntatore opaco. */
+    /// Inizializza `AtlasCore` sulla directory dati condivisa Android e restituisce il puntatore opaco.
+    ///
+    /// ### Contratto di ownership JNI
+    /// L'oggetto viene allocato sullo heap Rust con `Box::into_raw` e restituito a Kotlin
+    /// come `jlong`. Il chiamante Java/Kotlin **deve** chiamare esattamente una volta
+    /// `nativeFree(handle_ptr)` al termine della sessione per evitare memory leak.
     #[no_mangle]
     pub extern "system" fn Java_com_atlas_assistant_auto_AtlasCoreBridge_nativeInit<'local>(
         mut env: JNIEnv<'local>,
@@ -2759,7 +3129,11 @@ mod android_auto_jni {
         Box::into_raw(core) as jlong
     }
 
-    /** Libera l'istanza `AtlasCore` allocata per la sessione Android Auto. */
+    /// Libera l'istanza `AtlasCore` allocata per la sessione Android Auto.
+    ///
+    /// ### Sicurezza
+    /// Ignora puntatori nulli (`0`); per valori non nulli ricostruisce il `Box<AtlasCore>`
+    /// originale e lo rilascia immediatamente. Chiamare due volte lo stesso handle è UB.
     #[no_mangle]
     pub extern "system" fn Java_com_atlas_assistant_auto_AtlasCoreBridge_nativeFree<'local>(
         _env: JNIEnv<'local>,
@@ -2767,13 +3141,16 @@ mod android_auto_jni {
         handle_ptr: jlong,
     ) {
         if handle_ptr != 0 {
+            // Sicurezza: `handle_ptr` deve provenire da una precedente `nativeInit` non ancora liberata.
             unsafe {
                 drop(Box::from_raw(handle_ptr as *mut AtlasCore));
             }
         }
     }
 
-    /** Restituisce in JSON le schede rapide sicure alla guida generate da `atlas-core`. */
+    /// Restituisce in JSON le schede rapide sicure alla guida generate da `atlas-core`.
+    ///
+    /// Verifica che `handle_ptr` sia valido prima di dereferenziarlo in sola lettura.
     #[no_mangle]
     pub extern "system" fn Java_com_atlas_assistant_auto_AtlasCoreBridge_nativeGetCarCards<'local>(
         mut env: JNIEnv<'local>,
@@ -2783,12 +3160,17 @@ mod android_auto_jni {
         if handle_ptr == 0 {
             return error_jstring(&mut env, "Handle AtlasCore nullo");
         }
+        // Sicurezza: prestito immutabile valido finché il caller non invoca `nativeFree`.
         let core = unsafe { &*(handle_ptr as *const AtlasCore) };
         let cards = core.get_car_cards();
         json_to_jstring(&mut env, &cards)
     }
 
-    /** Esegue una richiesta testuale rapida su `atlas-core` per la risposta in auto. */
+    /// Esegue una richiesta testuale rapida su `atlas-core` per la risposta in auto.
+    ///
+    /// Sincronizza prima il contesto dispositivo come `car` / `android-auto` affinché
+    /// i prompt e le risposte siano brevi e adatti alla lettura vocale alla guida, poi
+    /// esegue `core.quick_ask` in modo sincrono sul runtime Tokio condiviso.
     #[no_mangle]
     pub extern "system" fn Java_com_atlas_assistant_auto_AtlasCoreBridge_nativeQuickAsk<'local>(
         mut env: JNIEnv<'local>,
@@ -2809,6 +3191,7 @@ mod android_auto_jni {
         let Some(rt) = shared_runtime() else {
             return error_jstring(&mut env, "Runtime Tokio Android Auto non disponibile");
         };
+        // Sicurezza: prestito immutabile valido finché il caller non invoca `nativeFree`.
         let core = unsafe { &*(handle_ptr as *const AtlasCore) };
         core.sync_device_context(atlas_core::types::DeviceContextOverride {
             device_kind: Some("car".to_string()),

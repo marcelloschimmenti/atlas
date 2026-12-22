@@ -1,10 +1,25 @@
 //! ATLAS Core - RAG Locale & Indicizzazione Documenti (Fase 15)
 //!
-//! Indicizza in modo incrementale i documenti nelle cartelle autorizzate
-//! (PDF, DOCX, Markdown, CSV, JSON, testi e codice) dentro SQLite (`rag_docs`,
-//! `rag_chunks`, `rag_chunks_fts`), combinando ricerca BM25 FTS5 con eventuale
-//! embedding locale gratuito su Ollama (`/api/embed` / `/api/embeddings`)
-//! e fallback 100% offline basato su densità TF locale.
+//! ## Ruolo architetturale
+//! Indicizza in modo incrementale i documenti presenti esclusivamente nelle cartelle
+//! autorizzate dall'utente (PDF testuali, DOCX, Markdown, CSV, JSON, configurazioni e
+//! sorgenti di codice) dentro il database SQLite locale (`rag_docs`, `rag_chunks`,
+//! `rag_chunks_fts`).
+//!
+//! ## Architettura di ricerca ibrida e fallback
+//! - **Indice lessicale BM25 (SQLite FTS5):** sempre disponibile 100% offline.
+//! - **Embedding vettoriale locale (opzionale e gratuito):** se Ollama è attivo e espone
+//!   un modello di embedding, calcola vettori via `/api/embed` (con fallback legacy
+//!   `/api/embeddings` per singolo testo) e li confronta con similarità coseno.
+//! - **Fallback lessicale TF locale:** quando gli embedding non sono presenti o Ollama non
+//!   risponde, combina BM25 FTS5 (`0.65`) con overlap lessicale query/chunk (`0.35`).
+//!
+//! ## Sicurezza e limiti operativi
+//! - Ogni file viene canonicalizzato e validato tramite `validate_path_in_allowed_dirs`
+//!   contro path traversal e symlink esterni alla whitelist.
+//! - Scansione limitata in profondità (`MAX_SCAN_DEPTH`), numero di file (`MAX_INDEXED_FILES`),
+//!   dimensione (`MAX_DOC_BYTES` = 4 MB) e chunk per documento (`MAX_CHUNKS_PER_DOC`),
+//!   ignorando directory di build/cache (`node_modules`, `target`, `dist`, ...) e dotfile.
 
 use crate::device_control::{validate_path_in_allowed_dirs, DeviceControlService};
 use crate::models::{discover_local_models, normalize_local_api_base};
@@ -25,29 +40,44 @@ use std::time::{Duration, UNIX_EPOCH};
 // 1. Costanti Limiti Scansione & Chunking
 // ============================================================================
 
+/// Profondità massima di ricorsione nelle sottocartelle delle directory autorizzate.
 const MAX_SCAN_DEPTH: usize = 5;
+/// Limite massimo di file candidati raccolti in una singola scansione dell'indice RAG.
 const MAX_INDEXED_FILES: usize = 400;
+/// Dimensione massima (4 MB) per singolo documento indicizzabile in memoria.
 const MAX_DOC_BYTES: u64 = 4 * 1024 * 1024;
+/// Lunghezza obiettivo (in caratteri) di ciascun chunk estratto da un documento.
 const CHUNK_TARGET_CHARS: usize = 900;
+/// Sovrapposizione (in caratteri) tra chunk consecutivi per preservare il contesto a cavallo.
 const CHUNK_OVERLAP_CHARS: usize = 140;
+/// Numero massimo di chunk generati per un singolo documento (previene indici sproporzionati).
 const MAX_CHUNKS_PER_DOC: usize = 120;
+/// Numero di chunk inviati per batch all'endpoint Ollama `/api/embed`.
 const EMBED_BATCH_SIZE: usize = 16;
 
 // ============================================================================
 // 2. Tipi Interni di Estrazione
 // ============================================================================
 
+/// Porzione logica estratta da un documento (es. una pagina PDF o un blocco di righe).
 #[derive(Debug, Clone)]
 struct ExtractedSegment {
+    /// Etichetta leggibile usata nelle citazioni RAG (es. `"Pag. 3"` o `"Righe 1-55"`).
     page_label: String,
+    /// Testo estratto dal segmento.
     text: String,
 }
 
+/// Chunk pronto per la persistenza SQLite e la sincronizzazione con `rag_chunks_fts`.
 #[derive(Debug, Clone)]
 struct PreparedChunk {
+    /// Indice progressivo 0-based del chunk all'interno del documento sorgente.
     chunk_index: usize,
+    /// Etichetta pagina/righe ereditata dal segmento d'origine.
     page_label: String,
+    /// Contenuto testuale ripulito del chunk.
     content: String,
+    /// Vettore embedding opzionale generato localmente da Ollama (`None` se offline).
     embedding: Option<Vec<f32>>,
 }
 
@@ -55,17 +85,21 @@ struct PreparedChunk {
 // 3. Servizio Principale `RagService`
 // ============================================================================
 
+/// Servizio locale di indicizzazione incrementale, ricerca ibrida e injection di contesto RAG.
 pub struct RagService {
     client: reqwest::Client,
 }
 
 impl RagService {
-    /** Crea una nuova istanza del servizio RAG locale riutilizzando il client HTTP condiviso. */
+    /// Crea una nuova istanza del servizio RAG locale riutilizzando il client HTTP condiviso.
     pub fn new(client: reqwest::Client) -> Self {
         Self { client }
     }
 
-    /** Restituisce lo stato attuale dell'indice RAG e l'elenco dei documenti indicizzati. */
+    /// Restituisce lo stato attuale dell'indice RAG e l'elenco ordinato dei documenti indicizzati.
+    ///
+    /// Interroga `rag_docs`, `rag_chunks` (contando anche quanti chunk hanno un vettore
+    /// embedding salvato) e `kv_meta` (`rag_last_embedding_model`).
     pub fn get_status(&self, store: &MemoriaStore, device: &DeviceControlService) -> AtlasResult<RagIndexStatus> {
         let imp = store.impostazioni();
         let allowed_dirs = device.get_allowed_dirs(store);
@@ -128,7 +162,10 @@ impl RagService {
         })
     }
 
-    /** Azzera completamente l'indice RAG locale lasciando intatte chat e memorie utente. */
+    /// Azzera completamente l'indice RAG locale lasciando intatte chat e memorie utente.
+    ///
+    /// Esegue la pulizia in un'unica transazione SQLite (`rag_chunks_fts` → `rag_chunks` →
+    /// `rag_docs` + metadato modello embedding) per garantire coerenza atomica.
     pub fn clear_index(&self, store: &MemoriaStore, device: &DeviceControlService) -> AtlasResult<RagIndexStatus> {
         store.with_db(|conn| {
             let tx = conn
@@ -149,7 +186,16 @@ impl RagService {
         self.get_status(store, device)
     }
 
-    /** Indicizza in modo incrementale i documenti supportati nelle cartelle autorizzate. */
+    /// Indicizza in modo incrementale i documenti supportati nelle cartelle autorizzate.
+    ///
+    /// Flusso operativo:
+    /// 1. Raccoglie i file candidati rispettando whitelist, profondità e filtri di esclusione.
+    /// 2. Rileva l'eventuale modello di embedding locale su Ollama (se `local_ai_enabled`).
+    /// 3. Confronta `modified_ns` e `size_bytes` con `rag_docs`: se `force == false` e il file
+    ///    non è cambiato, lo salta immediatamente.
+    /// 4. Estrae segmenti e chunk con overlap, calcola opzionalmente gli embedding e riscrive
+    ///    atomically documento, chunk e righe FTS5 in SQLite.
+    /// 5. Rimuove dall'indice i file cancellati o usciti dalla whitelist.
     pub async fn index_allowed_dirs(
         &self,
         store: &MemoriaStore,
@@ -216,6 +262,7 @@ impl RagService {
                 .map(|d| d.as_nanos().to_string())
                 .unwrap_or_else(|| "0".to_string());
 
+            // Rileva modifica tramite coppia (timestamp nanosecondi, dimensione byte) per saltare file invariati.
             if !force {
                 if let Some((prev_mod, prev_sz)) = existing_stamps.get(&norm_path) {
                     if prev_mod == &modified_ns && *prev_sz == size_bytes {
@@ -258,6 +305,7 @@ impl RagService {
                 })
                 .collect();
 
+            // Calcolo opzionale embedding vettoriali su Ollama; in caso di errore mantiene solo FTS5.
             if let Some(ref em_model) = embedding_model {
                 let texts: Vec<&str> = prepared.iter().map(|c| c.content.as_str()).collect();
                 if let Ok(vectors) =
@@ -418,7 +466,17 @@ impl RagService {
         })
     }
 
-    /** Esegue ricerca ibrida locale (FTS5 BM25 + coseno vettori locali o TF fallback). */
+    /// Esegue una ricerca ibrida locale combinando BM25 FTS5, coseno vettoriale e score TF.
+    ///
+    /// Parametri:
+    /// - `query`: testo libero dell'utente (se vuoto restituisce subito risultato vuoto);
+    /// - `limit`: numero massimo di hit restituiti (clamp `1..=20`).
+    ///
+    /// Schema di fusione punteggi:
+    /// - Con embedding query disponibile: `bm25 * 0.45 + cos * 0.45 + lex * 0.10`;
+    /// - Solo modalità offline senza vettori: `bm25 * 0.65 + lex * 0.35`.
+    ///
+    /// Scarta gli hit con punteggio finale inferiore a `0.12` per limitare il rumore nel prompt.
     pub async fn search(
         &self,
         store: &MemoriaStore,
@@ -548,10 +606,11 @@ impl RagService {
         };
         let used_vectors = query_vec.is_some();
 
-        // Unisce punteggi BM25, similarità coseno vettoriale e matching lessicale
+        // Unisce punteggi BM25, similarità coseno vettoriale e matching lessicale per `chunk_id`.
         let mut combined: HashMap<i64, (RagChunkHit, f64, f64, f64)> = HashMap::new();
         for (cid, doc_path, doc_name, page_label, chunk_index, content, bm25_raw) in fts_rows_iter(fts_candidates) {
-            // In SQLite FTS5 `bm25()` restituisce numeri negativi (più negativo = migliore)
+            // In SQLite FTS5 `bm25()` restituisce numeri negativi (più negativo = migliore).
+            // La trasformazione `1 / (1 + 1 / |bm25|)` mappa lo score in `(0, 1]` monotono crescente.
             let bm25_norm = 1.0 / (1.0 + (-bm25_raw).max(0.0).recip_or_zero());
             let snippet = make_rag_snippet(&content, q, 220);
             combined.insert(
@@ -586,6 +645,8 @@ impl RagService {
                 _ => 0.0,
             };
 
+            // Se il chunk è già presente da FTS5 arricchisce coseno e score lessicale; altrimenti
+            // lo ammette comunque se supera una soglia semantica (`>= 0.36`) o lessicale (`>= 0.28`).
             if let Some(entry) = combined.get_mut(&cid) {
                 entry.2 = cos;
                 entry.3 = lex;
@@ -615,6 +676,7 @@ impl RagService {
         let mut ranked: Vec<RagChunkHit> = combined
             .into_values()
             .map(|(mut hit, bm25, cos, lex)| {
+                // Fusione pesata dei segnali e classificazione leggibile del tipo di match.
                 let score = if used_vectors {
                     bm25 * 0.45 + cos * 0.45 + lex * 0.10
                 } else {
@@ -657,7 +719,10 @@ impl RagService {
         })
     }
 
-    /** Costruisce il blocco compatto di contesto RAG da iniettare nel prompt di chat. */
+    /// Costruisce il blocco compatto di contesto RAG da iniettare nel prompt di chat.
+    ///
+    /// Se `rag_auto_inject` è disattivato o il prompt è troppo breve (< 4 caratteri),
+    /// restituisce stringa vuota senza interrogare SQLite. Tronca ogni estratto a 520 caratteri.
     pub async fn build_prompt_context(
         &self,
         store: &MemoriaStore,
@@ -701,7 +766,9 @@ impl RagService {
 // 4. Helper Puri di Estrazione, Chunking, Vettori & Query
 // ============================================================================
 
+/// Estensione interna usata nella normalizzazione monotona del punteggio BM25 di FTS5.
 trait Bm25NormExt {
+    /// Restituisce `self` se positivo sopra la soglia epsilon (`0.0001`), altrimenti `0.0`.
     fn recip_or_zero(self) -> f64;
 }
 
@@ -715,16 +782,19 @@ impl Bm25NormExt for f64 {
     }
 }
 
+/// Helper identità per mantenere tipizzata ed esplicita la tupla dei candidati FTS5.
 fn fts_rows_iter(
     rows: Vec<(i64, String, String, String, usize, String, f64)>,
 ) -> Vec<(i64, String, String, String, usize, String, f64)> {
     rows
 }
 
+/// Rimuove il prefisso extended-length path Windows (`\\?\`) per chiavi uniformi in SQLite.
 fn strip_win_extended(raw: &str) -> String {
     raw.strip_prefix(r"\\?\").unwrap_or(raw).to_string()
 }
 
+/// Verifica se l'estensione (già minuscola e senza punto) appartiene ai formati indicizzabili.
 fn is_supported_rag_ext(ext: &str) -> bool {
     matches!(
         ext,
@@ -759,6 +829,7 @@ fn is_supported_rag_ext(ext: &str) -> bool {
     )
 }
 
+/// Raccoglie i file candidati da tutte le cartelle autorizzate fino a `MAX_INDEXED_FILES`.
 fn collect_candidate_files(allowed_dirs: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for dir_raw in allowed_dirs {
@@ -774,6 +845,7 @@ fn collect_candidate_files(allowed_dirs: &[String]) -> Vec<PathBuf> {
     out
 }
 
+/// Visita ricorsiva di una directory saltando dotfile e cartelle pesanti di build/dipendenze.
 fn walk_dir_collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > MAX_SCAN_DEPTH || out.len() >= MAX_INDEXED_FILES {
         return;
@@ -809,6 +881,10 @@ fn walk_dir_collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Estrae segmenti testuali etichettati in base al formato del documento (`docx`, `pdf`, testo).
+///
+/// Per i file generici scarta quelli che contengono byte NUL nei primi 512 byte così da
+/// evitare di indicizzare file binari camuffati da estensione testuale.
 fn extract_document_segments(ext: &str, bytes: &[u8]) -> Vec<ExtractedSegment> {
     match ext {
         "docx" => extract_docx_text_from_bytes(bytes)
@@ -825,6 +901,10 @@ fn extract_document_segments(ext: &str, bytes: &[u8]) -> Vec<ExtractedSegment> {
     }
 }
 
+/// Suddivide un PDF in segmenti per pagina usando il form-feed (`\x0c`) quando presente.
+///
+/// Delega l'estrazione testuale lossy a `workspace::extract_pdf_text_lossy`. Se non trova
+/// separatori pagina, tenta un'estrazione unica etichettata `"Pag. 1"`.
 fn extract_pdf_segments(bytes: &[u8]) -> Vec<ExtractedSegment> {
     let raw = String::from_utf8_lossy(bytes);
     if raw.contains('\x0c') {
@@ -852,6 +932,7 @@ fn extract_pdf_segments(bytes: &[u8]) -> Vec<ExtractedSegment> {
     }]
 }
 
+/// Partiziona un testo in blocchi logici di `lines_per_block` righe con etichetta `"Righe A-B"`.
 fn split_text_by_line_pages(text: &str, lines_per_block: usize) -> Vec<ExtractedSegment> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
@@ -873,7 +954,11 @@ fn split_text_by_line_pages(text: &str, lines_per_block: usize) -> Vec<Extracted
     out
 }
 
-/** Divide i segmenti del documento in chunk con overlap mantenendo i riferimenti pagina/righe. */
+/// Divide i segmenti del documento in chunk con overlap mantenendo i riferimenti pagina/righe.
+///
+/// Quando un segmento supera `CHUNK_TARGET_CHARS` (900 caratteri), cerca all'indietro nella
+/// seconda metà della finestra un confine naturale (`\n`, `.`, `!`, `?`) per evitare di
+/// spezzare frasi o parole, poi avanza retrocedendo di `CHUNK_OVERLAP_CHARS` (140 caratteri).
 fn build_chunks_from_segments(segments: &[ExtractedSegment]) -> Vec<(String, String)> {
     let mut chunks = Vec::new();
     for seg in segments {
@@ -917,6 +1002,10 @@ fn build_chunks_from_segments(segments: &[ExtractedSegment]) -> Vec<(String, Str
     chunks
 }
 
+/// Converte la query libera dell'utente in una query `MATCH` sicura per SQLite FTS5.
+///
+/// Estrae fino a 10 token alfanumerici (lunghezza >= 2), rimuove eventuali doppi apici per
+/// prevenire errori di sintassi FTS5 e applica ricerca prefisso (`"token"*`) unita in `OR`.
 fn build_rag_fts_query(raw: &str) -> Option<String> {
     let tokens: Vec<String> = raw
         .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -932,6 +1021,9 @@ fn build_rag_fts_query(raw: &str) -> Option<String> {
     }
 }
 
+/// Calcola la frazione (`0.0..=1.0`) di token unici della query presenti nel testo del chunk.
+///
+/// Funge sia da segnale ausiliario nella fusione ibrida sia da fallback lessicale puro offline.
 fn lexical_overlap_score(query: &str, text: &str) -> f64 {
     if text.trim().is_empty() {
         return 0.0;
@@ -951,6 +1043,10 @@ fn lexical_overlap_score(query: &str, text: &str) -> f64 {
     matched as f64 / q_tokens.len() as f64
 }
 
+/// Calcola la similarità coseno (`-1.0..=1.0`) tra due vettori embedding di pari lunghezza.
+///
+/// Esegue i prodotti scalari e le norme in `f64` per maggiore stabilità numerica; restituisce
+/// `0.0` in caso di vettori vuoti, lunghezze incompatibili o norma nulla.
 fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     if a.is_empty() || a.len() != b.len() {
         return 0.0;
@@ -973,6 +1069,10 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     }
 }
 
+/// Genera uno snippet compatto centrato sul primo token significativo della query.
+///
+/// Usa indici caratteri (non byte) per tagliare sempre su confini UTF-8 validi anche con
+/// lettere accentate italiane o simboli Unicode.
 fn make_rag_snippet(text: &str, query: &str, max_chars: usize) -> String {
     let compact: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = compact.chars().collect();
@@ -1002,6 +1102,7 @@ fn make_rag_snippet(text: &str, query: &str, max_chars: usize) -> String {
     format!("{slice}...")
 }
 
+/// Tronca una stringa a un massimo di `max_chars` caratteri Unicode aggiungendo `"..."`.
 fn truncate_text(raw: &str, max_chars: usize) -> String {
     let count = raw.chars().count();
     if count <= max_chars {
@@ -1012,6 +1113,10 @@ fn truncate_text(raw: &str, max_chars: usize) -> String {
     }
 }
 
+/// Richiede embedding locali a Ollama in batch tramite `/api/embed` con fallback legacy `/api/embeddings`.
+///
+/// Rimuove l'eventuale suffisso `/v1` dal base URL normalizzato perché gli endpoint embedding
+/// nativi di Ollama risiedono direttamente alla root del server.
 async fn fetch_ollama_embeddings(
     client: &reqwest::Client,
     raw_url: &str,
@@ -1088,12 +1193,14 @@ mod tests {
     use super::*;
     use uuid::Uuid;
 
+    /// Crea una directory temporanea univoca per isolare SQLite e documenti fittizi dei test.
     fn temp_workspace_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("atlas-rag-{label}-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
 
+    /// Verifica indicizzazione incrementale, skip dei file invariati, ricerca FTS5 e cleanup rimozioni.
     #[tokio::test]
     async fn test_rag_indicizzazione_incrementale_e_ricerca_fts() {
         let root = temp_workspace_dir("fts");
@@ -1163,6 +1270,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Verifica che un segmento lungo venga suddiviso in almeno due chunk conservando `page_label`.
     #[test]
     fn test_rag_chunking_con_overlap() {
         let long_text = "ATLAS assistente locale. ".repeat(80);
@@ -1175,6 +1283,7 @@ mod tests {
         assert!(chunks.iter().all(|(p, c)| p == "Pag. 3" && !c.is_empty()));
     }
 
+    /// Verifica la similarità coseno su vettori identici (`1.0`) e ortogonali (`0.0`).
     #[test]
     fn test_rag_cosine_similarity_e_clear() {
         let a = vec![1.0_f32, 0.0, 1.0];

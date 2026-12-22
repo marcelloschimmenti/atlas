@@ -1,9 +1,29 @@
 //! ATLAS Core - Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Fase 12)
 //!
-//! Gestisce la persistenza SQLite e la logica deterministica offline per:
-//! 1) Routine multi-step basate su orario, geofence (Haversine) ed eventi di sistema;
-//! 2) Timer Focus (Pomodoro / Deep Work / custom), auto-completamento e report settimanale abitudini;
-//! 3) Filtro notifiche intelligenti con Scudo Focus e riepilogo raggruppato per sorgente.
+//! # Ruolo del modulo
+//! Gestisce in modo completamente locale, deterministico e a costo zero:
+//! 1. **Routine contestuali multi-step**: regole abilitabili con trigger singoli o
+//!    multi-condizione in logica AND/OR (orario + giorni, geofence GPS tramite formula
+//!    di Haversine, eventi di sistema, condizione meteo e frase vocale);
+//! 2. **Modalità Focus & Report settimanale**: timer Pomodoro / Deep Work / custom con
+//!    auto-completamento persistente, calcolo della serie di giorni consecutivi (streak),
+//!    fascia oraria più produttiva e riepilogo degli ultimi 7 giorni;
+//! 3. **Filtro notifiche intelligenti & Digest**: separazione tra notifiche urgenti e
+//!    notifiche silenziate tramite Scudo Focus automatico, con raggruppamento per sorgente.
+//!
+//! # Dati persistiti in SQLite (`kv_meta`)
+//! - `atlas_routines_json`: elenco delle `RoutineRule` (inizializzato con 3 routine builtin).
+//! - `atlas_focus_state_json`: stato della sessione Focus attiva e storico (`StoredFocusContainer`,
+//!   limitato a `MAX_FOCUS_HISTORY` record).
+//! - `atlas_notif_filter_json`: preferenze del filtro notifiche (`NotificationFilterConfig`).
+//!
+//! # Flussi operativi e guardrail
+//! - **Cooldown anti-duplicazione**: evita attivazioni ripetute della stessa routine
+//!   (55 min per orario, 30 min per geofence, 5 min per eventi di sistema).
+//! - **Limiti di sicurezza**: raggio geofence minimo `50 m`, durata Focus compresa tra
+//!   `1` e `240` minuti, storico potato automaticamente oltre 90 record.
+//! - **Resilienza**: se SQLite è vuoto o la lista routine viene svuotata, vengono
+//!   rigenerate le routine predefinite così la UI rimane sempre operativa.
 
 use crate::storage::MemoriaStore;
 use crate::types::{
@@ -20,18 +40,27 @@ use uuid::Uuid;
 // 1. Costanti & Stato Interno Persistito
 // ============================================================================
 
+/// Chiave `kv_meta` per la lista JSON delle routine contestuali.
 const META_ROUTINES_JSON: &str = "atlas_routines_json";
+/// Chiave `kv_meta` per sessione Focus attiva e storico delle sessioni concluse.
 const META_FOCUS_STATE_JSON: &str = "atlas_focus_state_json";
+/// Chiave `kv_meta` per la configurazione del filtro notifiche intelligenti.
 const META_NOTIF_FILTER_JSON: &str = "atlas_notif_filter_json";
+/// Numero massimo di sessioni Focus conservate nello storico locale per evitare crescita illimitata.
 const MAX_FOCUS_HISTORY: usize = 90;
 
+/// Struttura contenitore serializzata in SQLite per stato attivo e storico Focus.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct StoredFocusContainer {
+    /// Sessione attualmente in corso (oppure stato inattivo di default).
     active_session: FocusSessionState,
+    /// Cronologia ordinata cronologicamente delle sessioni completate o interrotte.
     history: Vec<FocusSessionRecord>,
 }
 
+/// Restituisce le 3 routine predefinite (`work_mode`, `deep_focus_25`, `relax_mode`)
+/// usate come seed iniziale al primo avvio o quando la lista viene svuotata.
 fn default_routines() -> Vec<RoutineRule> {
     vec![
         RoutineRule {
@@ -120,6 +149,10 @@ fn default_routines() -> Vec<RoutineRule> {
     ]
 }
 
+/// Restituisce la configurazione predefinita del filtro notifiche intelligenti.
+///
+/// Parte in modalità `all` con Scudo Focus automatico attivo (`auto_shield_in_focus = true`)
+/// e un set di parole chiave urgenti in italiano per non perdere mai errori o scadenze.
 fn default_notif_filter() -> NotificationFilterConfig {
     NotificationFilterConfig {
         mode: "all".to_string(),
@@ -144,19 +177,33 @@ fn default_notif_filter() -> NotificationFilterConfig {
 // ============================================================================
 
 /// Calcola la distanza geodetica in metri tra due coordinate WGS84 tramite formula di Haversine.
+///
+/// # Parametri
+/// - `lat1`, `lon1`: latitudine e longitudine del primo punto in gradi decimali.
+/// - `lat2`, `lon2`: latitudine e longitudine del secondo punto in gradi decimali.
+///
+/// # Valore restituito
+/// Distanza superficiale approssimata lungo il cerchio massimo terrestre (raggio medio `6.371 km`).
 pub fn haversine_meters(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     const EARTH_RADIUS_M: f64 = 6_371_000.0;
     let d_lat = (lat2 - lat1).to_radians();
     let d_lon = (lon2 - lon1).to_radians();
     let r_lat1 = lat1.to_radians();
     let r_lat2 = lat2.to_radians();
+    // Termine `a` = quadrato della semicorda tra i due punti sulla sfera unitaria.
     let a = (d_lat / 2.0).sin().powi(2)
         + r_lat1.cos() * r_lat2.cos() * (d_lon / 2.0).sin().powi(2);
+    // Angolo centrale `c` in radianti moltiplicato per il raggio medio terrestre.
     let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
     EARTH_RADIUS_M * c
 }
 
 /// Valuta se il meteo attuale soddisfa una condizione semplificata (`rain`/`clear`/`cold`/`hot`).
+///
+/// Accetta sia alias inglesi sia italiani. Se `cond` è vuota o `"any"`, restituisce `true`
+/// così le routine senza vincolo meteo non vengono bloccate. Le soglie termiche sono:
+/// - `cold` / `freddo`: `<= 12°C`;
+/// - `hot` / `caldo`: `>= 28°C`.
 pub fn weather_matches_condition(weather: Option<&WeatherData>, cond: &str) -> bool {
     let norm = cond.trim().to_ascii_lowercase();
     if norm.is_empty() || norm == "any" {
@@ -166,6 +213,7 @@ pub fn weather_matches_condition(weather: Option<&WeatherData>, cond: &str) -> b
         return false;
     };
     let desc = w.desc.to_ascii_lowercase();
+    // Accetta sia numeri tipizzati sia stringhe con virgola decimale (formato locale italiano).
     let temp = match &w.temp_c {
         ValoreMetrico::Intero(n) => Some(*n as f64),
         ValoreMetrico::Decimale(f) => Some(*f),
@@ -188,10 +236,12 @@ pub fn weather_matches_condition(weather: Option<&WeatherData>, cond: &str) -> b
     }
 }
 
+/// Converte il giorno della settimana in indice `0..=6` (`0` = Lunedì, `6` = Domenica).
 fn weekday_index(w: Weekday) -> u8 {
     w.num_days_from_monday() as u8
 }
 
+/// Restituisce l'abbreviazione italiana di 3 lettere del giorno della settimana.
 fn weekday_short_it(w: Weekday) -> &'static str {
     match w {
         Weekday::Mon => "Lun",
@@ -204,6 +254,10 @@ fn weekday_short_it(w: Weekday) -> &'static str {
     }
 }
 
+/// Calcola quanti minuti interi sono trascorsi da un timestamp RFC3339 fino a `now`.
+///
+/// Restituisce `None` se la stringa manca, è vuota o non è in formato RFC3339 valido
+/// (in tal caso il cooldown anti-duplicazione non blocca l'esecuzione).
 fn minutes_since_rfc3339(ts: Option<&str>, now: DateTime<Local>) -> Option<i64> {
     let raw = ts?.trim();
     if raw.is_empty() {
@@ -218,10 +272,15 @@ fn minutes_since_rfc3339(ts: Option<&str>, now: DateTime<Local>) -> Option<i64> 
 // 3. Servizio RoutinesFocusService
 // ============================================================================
 
+/// Servizio stateless per routine contestuali, sessioni Focus e digest notifiche.
+///
+/// Tutto lo stato persistente risiede in `MemoriaStore` (`kv_meta`), così il servizio
+/// può essere clonato e condiviso senza lock aggiuntivi tra i comandi IPC.
 #[derive(Debug, Default, Clone)]
 pub struct RoutinesFocusService;
 
 impl RoutinesFocusService {
+    /// Crea una nuova istanza di `RoutinesFocusService`.
     pub fn new() -> Self {
         Self
     }
@@ -230,7 +289,7 @@ impl RoutinesFocusService {
     // Gestione Routine Contestuali
     // ------------------------------------------------------------------------
 
-    /** Carica le routine salvate in SQLite (esegue il seed delle 3 routine predefinite se vuoto). */
+    /// Carica le routine salvate in SQLite (eseguendo il seed delle 3 routine predefinite se vuoto).
     pub fn list_routines(&self, store: &MemoriaStore) -> Vec<RoutineRule> {
         if let Some(raw) = store.get_meta_value(META_ROUTINES_JSON) {
             if let Ok(items) = serde_json::from_str::<Vec<RoutineRule>>(&raw) {
@@ -246,13 +305,18 @@ impl RoutinesFocusService {
         defaults
     }
 
+    /// Serializza e salva l'intero elenco delle routine in `kv_meta`.
     fn save_routines(&self, store: &MemoriaStore, items: &[RoutineRule]) -> AtlasResult<()> {
         let serialized = serde_json::to_string(items)
             .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione routine: {e}")))?;
         store.set_meta_value(META_ROUTINES_JSON, &serialized)
     }
 
-    /** Crea o aggiorna una routine contestuale validando nome e azioni. */
+    /// Crea o aggiorna una routine contestuale validando nome e tipo di trigger.
+    ///
+    /// Se `rule.id` è vuoto genera un ID univoco `routine_<10 hex>` con `is_builtin = false`.
+    /// Quando aggiorna una routine esistente preserva il flag `is_builtin`, il contatore
+    /// `run_count` (se il payload arriva a 0) e l'ultimo timestamp di attivazione.
     pub fn upsert_routine(
         &self,
         store: &MemoriaStore,
@@ -275,6 +339,7 @@ impl RoutinesFocusService {
             rule.is_builtin = false;
             items.push(rule);
         } else if let Some(pos) = items.iter().position(|r| r.id == incoming_id) {
+            // Preserva metadati gestiti dal runtime così l'edit dalla UI non li azzera.
             rule.is_builtin = items[pos].is_builtin;
             if rule.run_count == 0 {
                 rule.run_count = items[pos].run_count;
@@ -291,7 +356,7 @@ impl RoutinesFocusService {
         Ok(items)
     }
 
-    /** Elimina una routine per ID (ricrea i default se la lista resta vuota). */
+    /// Elimina una routine per ID; se la lista resta vuota rigenera quelle predefinite.
     pub fn delete_routine(&self, store: &MemoriaStore, id: &str) -> AtlasResult<Vec<RoutineRule>> {
         let clean = id.trim();
         let mut items = self.list_routines(store);
@@ -307,7 +372,9 @@ impl RoutinesFocusService {
         Ok(items)
     }
 
-    /** Segna una routine come appena eseguita incrementando il contatore. */
+    /// Segna una routine come appena eseguita aggiornando `last_triggered_at` e `run_count`.
+    ///
+    /// Restituisce `Ok(None)` se l'ID indicato non è presente in SQLite.
     pub fn mark_routine_triggered(
         &self,
         store: &MemoriaStore,
@@ -324,7 +391,9 @@ impl RoutinesFocusService {
         Ok(Some(updated))
     }
 
-    /** Valuta quali routine abilitate soddisfano ora orario, geofence, evento, meteo o frase vocale. */
+    /// Valuta quali routine abilitate soddisfano orario, geofence o evento al timestamp `now`.
+    ///
+    /// Wrapper semplificato di `find_due_routines_multi` senza vincoli meteo o vocali.
     pub fn find_due_routines_at(
         &self,
         store: &MemoriaStore,
@@ -336,7 +405,17 @@ impl RoutinesFocusService {
         self.find_due_routines_multi(store, now, lat, lon, event_kind, None, None)
     }
 
-    /** Variante multi-condizione (Fase 25) con supporto meteo e frase vocale in logica AND/OR. */
+    /// Valuta le routine abilitate con supporto multi-condizione AND/OR (Fase 25).
+    ///
+    /// Combina fino a 5 condizioni indipendenti:
+    /// 1. **Orario (`schedule`)**: giorno settimana opzionale, tolleranza `±2 min`, cooldown `55 min`.
+    /// 2. **Geofence (`geofence`)**: distanza Haversine `<= radius` (min `50 m`), cooldown `30 min`.
+    /// 3. **Evento di sistema (`event`)**: confronto case-insensitive, cooldown `5 min`.
+    /// 4. **Meteo (`weather_condition`)**: valutato tramite `weather_matches_condition`.
+    /// 5. **Frase vocale (`voice_phrase`)**: ricerca sottostringa case-insensitive nel testo trascritto.
+    ///
+    /// Se `require_all_conditions` è `true` (oppure è presente una sola condizione attiva),
+    /// tutte le condizioni devono risultare vere (AND); altrimenti ne basta una (OR).
     #[allow(clippy::too_many_arguments)]
     pub fn find_due_routines_multi(
         &self,
@@ -365,6 +444,7 @@ impl RoutinesFocusService {
             let trig = &rule.trigger;
             let primary_kind = trig.kind.trim().to_ascii_lowercase();
 
+            // Raccoglie l'esito booleano di ogni condizione configurata per il trigger.
             let mut checks: Vec<bool> = Vec::new();
 
             // Condizione orario (attiva se kind == schedule oppure valorizzata con multi-condizione)
@@ -376,6 +456,7 @@ impl RoutinesFocusService {
                 } else if let Some(hhmm) = trig.time_hhmm.as_deref() {
                     if let Ok(target_time) = NaiveTime::parse_from_str(hhmm.trim(), "%H:%M") {
                         let target_min = (target_time.hour() * 60 + target_time.minute()) as i32;
+                        // Finestra ±2 minuti per tollerare il polling periodico; cooldown 55 min anti-doppio avvio.
                         let diff = (now_min - target_min).abs();
                         diff <= 2 && elapsed_min.map(|m| m >= 55).unwrap_or(true)
                     } else {
@@ -393,6 +474,7 @@ impl RoutinesFocusService {
             {
                 let ok = match (lat, lon, trig.geo_lat, trig.geo_lon) {
                     (Some(cur_lat), Some(cur_lon), Some(t_lat), Some(t_lon)) => {
+                        // Impone raggio minimo 50 m per assorbire il jitter GPS; cooldown 30 min.
                         let radius = trig.geo_radius_m.unwrap_or(250).max(50) as f64;
                         let dist = haversine_meters(cur_lat, cur_lon, t_lat, t_lon);
                         dist <= radius && elapsed_min.map(|m| m >= 30).unwrap_or(true)
@@ -408,6 +490,7 @@ impl RoutinesFocusService {
             {
                 let ok = match (clean_event, trig.event_kind.as_deref()) {
                     (Some(in_evt), Some(rule_evt)) => {
+                        // Cooldown breve (5 min) per evitare raffiche sullo stesso evento OS.
                         in_evt.eq_ignore_ascii_case(rule_evt.trim())
                             && elapsed_min.map(|m| m >= 5).unwrap_or(true)
                     }
@@ -440,6 +523,7 @@ impl RoutinesFocusService {
                 checks.push(ok);
             }
 
+            // Nessuna condizione automatica (es. routine manuale): non scatta mai da sola.
             if checks.is_empty() {
                 continue;
             }
@@ -455,6 +539,7 @@ impl RoutinesFocusService {
         matched
     }
 
+    /// Scorciatoia che valuta le routine dovute usando l'ora locale corrente (`Local::now()`).
     pub fn find_due_routines(
         &self,
         store: &MemoriaStore,
@@ -469,6 +554,7 @@ impl RoutinesFocusService {
     // Gestione Modalità Focus & Storico
     // ------------------------------------------------------------------------
 
+    /// Carica il contenitore Focus (sessione attiva + storico) da SQLite.
     fn load_focus_container(&self, store: &MemoriaStore) -> StoredFocusContainer {
         if let Some(raw) = store.get_meta_value(META_FOCUS_STATE_JSON) {
             if let Ok(c) = serde_json::from_str::<StoredFocusContainer>(&raw) {
@@ -478,6 +564,7 @@ impl RoutinesFocusService {
         StoredFocusContainer::default()
     }
 
+    /// Serializza e persiste il contenitore Focus in `kv_meta`.
     fn save_focus_container(
         &self,
         store: &MemoriaStore,
@@ -488,6 +575,11 @@ impl RoutinesFocusService {
         store.set_meta_value(META_FOCUS_STATE_JSON, &serialized)
     }
 
+    /// Sincronizza il timer Focus rispetto a `now`, auto-completandolo se scaduto.
+    ///
+    /// Quando `ends_at <= now`, sposta la sessione nello storico come `completed = true`,
+    /// pota eventuali record oltre `MAX_FOCUS_HISTORY` e persiste immediatamente lo stato.
+    /// In caso contrario aggiorna solo `remaining_seconds` in memoria senza scrivere su disco.
     fn sync_focus_container(&self, store: &MemoriaStore, now: DateTime<Local>) -> StoredFocusContainer {
         let mut container = self.load_focus_container(store);
         if container.active_session.active {
@@ -495,6 +587,7 @@ impl RoutinesFocusService {
                 if let Ok(ends_dt) = DateTime::parse_from_rfc3339(&ends_raw) {
                     let ends_local = ends_dt.with_timezone(&Local);
                     if ends_local <= now {
+                        // Sessione terminata: usa `started_at` se valido, altrimenti `ends_local` come ripiego.
                         let started = container
                             .active_session
                             .started_at
@@ -512,6 +605,7 @@ impl RoutinesFocusService {
                             completed_minutes: container.active_session.duration_minutes.max(1),
                             completed: true,
                         });
+                        // Mantiene solo gli ultimi `MAX_FOCUS_HISTORY` record rimuovendo i più vecchi in testa.
                         if container.history.len() > MAX_FOCUS_HISTORY {
                             let excess = container.history.len() - MAX_FOCUS_HISTORY;
                             container.history.drain(0..excess);
@@ -519,6 +613,7 @@ impl RoutinesFocusService {
                         container.active_session = FocusSessionState::default();
                         let _ = self.save_focus_container(store, &container);
                     } else {
+                        // Timer ancora attivo: ricalcola i secondi residui al volo per la UI.
                         container.active_session.remaining_seconds =
                             (ends_local - now).num_seconds().max(0) as u64;
                     }
@@ -528,12 +623,15 @@ impl RoutinesFocusService {
         container
     }
 
-    /** Restituisce lo stato corrente del timer Focus aggiornato e auto-completato se scaduto. */
+    /// Restituisce lo stato corrente del timer Focus aggiornato e auto-completato se scaduto.
     pub fn get_focus_state(&self, store: &MemoriaStore) -> FocusSessionState {
         self.sync_focus_container(store, Local::now()).active_session
     }
 
-    /** Avvia una nuova sessione Focus con durata e modalità specificate. */
+    /// Avvia una nuova sessione Focus con modalità, etichetta e durata (`1..=240` min).
+    ///
+    /// Eventuali sessioni già scadute vengono prima finalizzate da `sync_focus_container`;
+    /// una sessione attiva precedente viene sostituita dalla nuova.
     pub fn start_focus_session(
         &self,
         store: &MemoriaStore,
@@ -574,7 +672,10 @@ impl RoutinesFocusService {
         Ok(container.active_session)
     }
 
-    /** Arresta o completa anticipatamente la sessione Focus registrandola nello storico settimanale. */
+    /// Arresta o completa anticipatamente la sessione Focus registrandola nello storico settimanale.
+    ///
+    /// Se `completed = true` accredita almeno 1 minuto anche per chiusure rapide;
+    /// azzera sempre la sessione attiva in SQLite.
     pub fn stop_focus_session(
         &self,
         store: &MemoriaStore,
@@ -616,7 +717,7 @@ impl RoutinesFocusService {
         Ok(container.active_session)
     }
 
-    /** Inserisce un record Focus nello storico locale (usato da test o migrazioni). */
+    /// Inserisce un record Focus nello storico locale (usato da test o migrazioni).
     pub fn append_focus_record(&self, store: &MemoriaStore, record: FocusSessionRecord) -> AtlasResult<()> {
         let mut container = self.load_focus_container(store);
         container.history.push(record);
@@ -627,7 +728,7 @@ impl RoutinesFocusService {
         self.save_focus_container(store, &container)
     }
 
-    /** Calcola il report settimanale delle sessioni Focus e abitudini degli ultimi 7 giorni. */
+    /// Calcola il report settimanale delle sessioni Focus degli ultimi 7 giorni alla data odierna.
     pub fn build_weekly_report(
         &self,
         store: &MemoriaStore,
@@ -636,6 +737,11 @@ impl RoutinesFocusService {
         self.build_weekly_report_at(store, Local::now().date_naive(), top_topics)
     }
 
+    /// Variante deterministica di `build_weekly_report` che accetta una data di riferimento `today`.
+    ///
+    /// Costruisce una mappa ordinata di esattamente 7 giorni (`today - 6 ..= today`),
+    /// calcola la serie consecutiva di giorni attivi (`streak`, partendo da ieri se oggi
+    /// non ha ancora sessioni registrate) e individua l'ora più produttiva.
     pub fn build_weekly_report_at(
         &self,
         store: &MemoriaStore,
@@ -689,6 +795,8 @@ impl RoutinesFocusService {
 
         let active_days = daily_minutes.iter().filter(|d| d.minutes > 0 || d.sessions > 0).count();
 
+        // Calcola la serie consecutiva: se oggi non risulta ancora attivo, parte da ieri
+        // per non azzerare prematuramente la streak durante la giornata in corso.
         let mut streak = 0usize;
         let mut cursor = today;
         if !all_active_dates.contains(&cursor) {
@@ -738,7 +846,7 @@ impl RoutinesFocusService {
     // Notifiche Intelligenti & Digest
     // ------------------------------------------------------------------------
 
-    /** Carica la configurazione del filtro notifiche intelligenti. */
+    /// Carica la configurazione del filtro notifiche intelligenti (eseguendo seed se assente).
     pub fn get_notif_filter(&self, store: &MemoriaStore) -> NotificationFilterConfig {
         if let Some(raw) = store.get_meta_value(META_NOTIF_FILTER_JSON) {
             if let Ok(mut cfg) = serde_json::from_str::<NotificationFilterConfig>(&raw) {
@@ -755,7 +863,10 @@ impl RoutinesFocusService {
         defaults
     }
 
-    /** Salva il filtro notifiche intelligenti in SQLite. */
+    /// Normalizza e salva la configurazione del filtro notifiche intelligenti in SQLite.
+    ///
+    /// Limita `mode` ai valori supportati (`all`, `urgent_only`, `focus_shield`),
+    /// ripulisce parole chiave in minuscolo e scarta sorgenti silenziate vuote.
     pub fn save_notif_filter(
         &self,
         store: &MemoriaStore,
@@ -784,7 +895,11 @@ impl RoutinesFocusService {
         Ok(cfg)
     }
 
-    /** Classifica le notifiche separando quelle urgenti e raggruppando il resto in Digest. */
+    /// Classifica le notifiche separando quelle urgenti e raggruppando il resto in Digest.
+    ///
+    /// Se una sessione Focus con `silence_notifications` è attiva e `auto_shield_in_focus`
+    /// è abilitato, forza la modalità effettiva `focus_shield`. Le sorgenti presenti in
+    /// `muted_sources` vengono sempre trattenute nel Digest anche se contengono parole urgenti.
     pub fn build_notification_digest(
         &self,
         store: &MemoriaStore,
@@ -793,6 +908,7 @@ impl RoutinesFocusService {
         let cfg = self.get_notif_filter(store);
         let focus = self.get_focus_state(store);
 
+        // Determina la modalità effettiva combinando preferenza salvata e Scudo Focus automatico.
         let effective_mode = if cfg.mode == "focus_shield"
             || (focus.active && focus.silence_notifications && cfg.auto_shield_in_focus)
         {
@@ -820,6 +936,7 @@ impl RoutinesFocusService {
             let src_lower = item.sorgente.to_lowercase();
             let msg_lower = item.messaggio.to_lowercase();
             let is_muted = muted_lower.iter().any(|m| src_lower.contains(m));
+            // Le sorgenti silenziate prevalgono su urgenza e livello "error".
             let is_urgent = !is_muted
                 && (item.livello == "error"
                     || keywords_lower
@@ -839,6 +956,7 @@ impl RoutinesFocusService {
             }
         }
 
+        // Aggrega le notifiche filtrate per sorgente mantenendo l'ultima occorrenza incontrata.
         let mut groups_map: BTreeMap<String, NotificationDigestGroup> = BTreeMap::new();
         for f in &filtered_items {
             let entry = groups_map
@@ -857,6 +975,7 @@ impl RoutinesFocusService {
         } else {
             Vec::new()
         };
+        // Ordina i gruppi dal più rumoroso al meno rumoroso.
         digest_groups.sort_by_key(|g| std::cmp::Reverse(g.count));
 
         NotificationDigestSummary {

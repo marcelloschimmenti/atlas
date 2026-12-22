@@ -1,11 +1,25 @@
 //! ATLAS Core - Connettori Standard Aperti: CalDAV/iCal, CardDAV, RSS/Atom & IMAP/SMTP (Fase 18)
 //!
-//! Offre integrazioni 100% gratuite e indipendenti da vendor cloud tramite protocolli aperti:
-//! - Feed calendari iCalendar (`.ics` / `webcal://`) e server `CalDAV` (Nextcloud, Radicale, iCloud);
-//! - Rubriche `CardDAV` / vCard (`.vcf`);
-//! - Feed `RSS 2.0` / `Atom` per notizie e aggiornamenti locali;
-//! - Client `IMAP` (sola lettura header) e `SMTP` (invio protetto da conferma esplicita) compatibili
-//!   con Proton Mail Bridge (`127.0.0.1:1143/1025`) e server mail locali/LAN.
+//! ## Ruolo architetturale
+//! Offre integrazioni 100% gratuite, locali e indipendenti da vendor cloud tramite protocolli
+//! aperti standardizzati:
+//! - **Calendari `CalDAV` / iCalendar (`.ics`, `webcal://`, `webcals://`):** compatibile con
+//!   Nextcloud, Radicale, iCloud e feed pubblici;
+//! - **Rubriche `CardDAV` / vCard (`.vcf`):** estrazione di nome, email, telefono e organizzazione;
+//! - **Feed `RSS 2.0` / `Atom`:** aggregazione leggera di notizie/articoli senza servizi terzi;
+//! - **Posta `IMAP` / `SMTP`:** client TCP leggero compatibile con Proton Mail Bridge
+//!   (`127.0.0.1:1143/1025`) e server mail locali/LAN.
+//!
+//! ## Sicurezza, persistenza e fallback
+//! - I metadati non sensibili degli account sono salvati in SQLite (`kv_meta`, chiave
+//!   `open_standards_accounts_v1`); le password risiedono esclusivamente nel Vault cifrato
+//!   AES-256-GCM con prefisso `open_std_pwd_`.
+//! - Il client `IMAP` opera **in sola lettura** (`BODY.PEEK`) così da non alterare il flag
+//!   `\Seen` delle email dell'utente sul server remoto.
+//! - Il client `SMTP` è protetto da **conferma esplicita obbligatoria** (`confirmed == true`)
+//!   e applica il dot-stuffing RFC 5321 (`\n.` → `\n..`) nel corpo del messaggio.
+//! - Le operazioni socket bloccanti (`IMAP`/`SMTP`) girano dentro `tokio::task::spawn_blocking`
+//!   con timeout espliciti (6s in lettura/scrittura) per non bloccare il runtime asincrono.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
@@ -26,16 +40,24 @@ use crate::types::{
 // 1. Costanti di Configurazione & Limiti Sicurezza
 // ============================================================================
 
+/// Chiave in `kv_meta` SQLite dove viene serializzata la lista di account standard aperti.
 const OPEN_ACCOUNTS_META_KEY: &str = "open_standards_accounts_v1";
+/// Prefisso usato nel Vault cifrato per isolare le credenziali di ogni account (`open_std_pwd_<id>`).
 const OPEN_PWD_VAULT_PREFIX: &str = "open_std_pwd_";
+/// Numero massimo di articoli estratti per singolo feed RSS 2.0 o Atom.
 const MAX_FEED_ITEMS: usize = 12;
+/// Numero massimo di eventi `VEVENT` estratti per singola sorgente `.ics`/CalDAV.
 const MAX_EVENTS_PER_SOURCE: usize = 20;
+/// Numero massimo di contatti `VCARD` estratti per singola rubrica `.vcf`/CardDAV.
 const MAX_CONTACTS_PER_SOURCE: usize = 30;
 
 // ============================================================================
 // 2. Parser Puri iCalendar (.ics), vCard (.vcf) & RSS/Atom XML
 // ============================================================================
 
+/// Normalizza il tipo di connettore aperto in uno dei quattro identificativi canonici.
+///
+/// Qualsiasi valore sconosciuto ripiega in modo sicuro su `"caldav_ics"`.
 fn normalize_kind(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "carddav" | "vcard" => "carddav".to_string(),
@@ -45,10 +67,16 @@ fn normalize_kind(raw: &str) -> String {
     }
 }
 
+/// Compone la chiave univoca del Vault associata all'account standard aperto `id`.
 fn secret_key_for_account(id: &str) -> String {
     format!("{OPEN_PWD_VAULT_PREFIX}{id}")
 }
 
+/// Ricompone le righe ripiegate (line folding RFC 5545 / RFC 6350) di file `.ics` e `.vcf`.
+///
+/// Negli standard iCalendar e vCard una riga lunga viene spezzata andando a capo e iniziando
+/// la riga successiva con uno spazio (`' '`) o una tabulazione (`'\t'`). Questa funzione
+/// normalizza i terminatori `\r\n` e riaggancia i segmenti continuati alla riga precedente.
 fn unfold_ical_lines(raw: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for line in raw.replace("\r\n", "\n").lines() {
@@ -63,6 +91,10 @@ fn unfold_ical_lines(raw: &str) -> Vec<String> {
     lines
 }
 
+/// Ripulisce un frammento testuale XML/HTML rimuovendo `CDATA`, tag e principali entità HTML.
+///
+/// Collassa inoltre sequenze multiple di whitespace in singoli spazi per ottenere titoli
+/// e riassunti leggibili nella UI.
 fn decode_xml_text(raw: &str) -> String {
     let without_cdata = raw.replace("<![CDATA[", "").replace("]]>", "");
     let tag_re = Regex::new(r"<[^>]+>").expect("regex xml tag valida");
@@ -78,6 +110,9 @@ fn decode_xml_text(raw: &str) -> String {
         .join(" ")
 }
 
+/// Estrae e decodifica il contenuto testuale del primo tag `<tag ...>...</tag>` nel blocco XML.
+///
+/// I flag regex `(?is)` rendono il matching case-insensitive e multiriga (`.` include `\n`).
 fn extract_tag_value(block: &str, tag: &str) -> String {
     let pattern = format!(r"(?is)<{tag}(?:\s[^>]*)?>(.*?)</{tag}>");
     let Ok(re) = Regex::new(&pattern) else {
@@ -88,7 +123,10 @@ fn extract_tag_value(block: &str, tag: &str) -> String {
         .unwrap_or_default()
 }
 
-/** Estrae eventi `VEVENT` da testo iCalendar (`.ics`) o risposta XML CalDAV. */
+/// Estrae eventi `VEVENT` da testo iCalendar (`.ics`) o risposta XML CalDAV.
+///
+/// Gestisce il line folding RFC 5545, i parametri di proprietà (es. `DTSTART;TZID=...:`),
+/// l'unescape base (`\,`, `\n`) e tronca il risultato a `MAX_EVENTS_PER_SOURCE`.
 pub fn parse_ical_events(raw_text: &str, account_name: &str) -> Vec<OpenCalendarEvent> {
     let mut events = Vec::new();
     let lines = unfold_ical_lines(raw_text);
@@ -96,6 +134,7 @@ pub fn parse_ical_events(raw_text: &str, account_name: &str) -> Vec<OpenCalendar
 
     for line in lines {
         let t = line.trim();
+        // Inizio di un nuovo blocco evento iCalendar.
         if t.eq_ignore_ascii_case("BEGIN:VEVENT") {
             current = Some(OpenCalendarEvent {
                 account_name: account_name.to_string(),
@@ -103,6 +142,7 @@ pub fn parse_ical_events(raw_text: &str, account_name: &str) -> Vec<OpenCalendar
             });
             continue;
         }
+        // Chiusura blocco: salva l'evento solo se possiede un titolo (`SUMMARY`).
         if t.eq_ignore_ascii_case("END:VEVENT") {
             if let Some(ev) = current.take() {
                 if !ev.summary.is_empty() {
@@ -117,6 +157,7 @@ pub fn parse_ical_events(raw_text: &str, account_name: &str) -> Vec<OpenCalendar
         let Some(ref mut ev) = current else {
             continue;
         };
+        // Separa `CHIAVE;PARAM=VAL:CONTENUTO` estraendo solo la chiave canonica in maiuscolo.
         if let Some((prop, val)) = t.split_once(':') {
             let key = prop.split(';').next().unwrap_or("").to_ascii_uppercase();
             let clean = val
@@ -137,7 +178,11 @@ pub fn parse_ical_events(raw_text: &str, account_name: &str) -> Vec<OpenCalendar
     events
 }
 
-/** Estrae contatti `VCARD` da file `.vcf` o risposta CardDAV. */
+/// Estrae contatti `VCARD` da file `.vcf` o risposta CardDAV.
+///
+/// Conserva il primo `EMAIL` e il primo `TEL` incontrati (evitando che recapiti secondari
+/// sovrascrivano quelli principali) e sostituisce il separatore `;` di `ORG` con uno spazio.
+/// Risulta limitato a `MAX_CONTACTS_PER_SOURCE` voci per proteggere memoria e UI.
 pub fn parse_vcard_contacts(raw_text: &str, account_name: &str) -> Vec<OpenContactEntry> {
     let mut contacts = Vec::new();
     let lines = unfold_ical_lines(raw_text);
@@ -152,6 +197,7 @@ pub fn parse_vcard_contacts(raw_text: &str, account_name: &str) -> Vec<OpenConta
             });
             continue;
         }
+        // Scarta eventuali vCard prive sia di nome completo (`FN`) sia di email.
         if t.eq_ignore_ascii_case("END:VCARD") {
             if let Some(c) = current.take() {
                 if !c.full_name.is_empty() || !c.email.is_empty() {
@@ -181,10 +227,15 @@ pub fn parse_vcard_contacts(raw_text: &str, account_name: &str) -> Vec<OpenConta
     contacts
 }
 
-/** Estrae notizie/articoli da feed XML `RSS 2.0` (`<item>`) oppure `Atom` (`<entry>`). */
+/// Estrae notizie/articoli da feed XML `RSS 2.0` (`<item>`) oppure `Atom` (`<entry>`).
+///
+/// Prova prima il formato `RSS 2.0`; solo se non produce risultati esegue il fallback sul
+/// formato `Atom` (dove il link può risiedere nell'attributo `href` di `<link .../>` e il
+/// testo riassuntivo in `<summary>` o `<content>`). Ogni riassunto è troncato a 220 caratteri.
 pub fn parse_rss_atom_items(xml_text: &str, account_name: &str) -> Vec<OpenFeedItem> {
     let mut items = Vec::new();
 
+    // Passata 1: feed RSS 2.0 (`<item>...</item>`).
     if let Ok(re_rss) = Regex::new(r"(?is)<item(?:\s[^>]*)?>(.*?)</item>") {
         for cap in re_rss.captures_iter(xml_text).take(MAX_FEED_ITEMS) {
             let block = cap.get(1).map(|m| m.as_str()).unwrap_or("");
@@ -207,6 +258,7 @@ pub fn parse_rss_atom_items(xml_text: &str, account_name: &str) -> Vec<OpenFeedI
         }
     }
 
+    // Passata 2 (fallback): feed Atom (`<entry>...</entry>`) se non sono stati trovati item RSS.
     if items.is_empty() {
         if let Ok(re_atom) = Regex::new(r"(?is)<entry(?:\s[^>]*)?>(.*?)</entry>") {
             let link_href_re = Regex::new(r#"(?i)<link[^>]*href=["']([^"']+)["']"#)
@@ -214,6 +266,7 @@ pub fn parse_rss_atom_items(xml_text: &str, account_name: &str) -> Vec<OpenFeedI
             for cap in re_atom.captures_iter(xml_text).take(MAX_FEED_ITEMS) {
                 let block = cap.get(1).map(|m| m.as_str()).unwrap_or("");
                 let title = extract_tag_value(block, "title");
+                // In Atom `<link href="...">` ha priorità sul testo interno del tag.
                 let link = link_href_re
                     .captures(block)
                     .and_then(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
@@ -248,6 +301,14 @@ pub fn parse_rss_atom_items(xml_text: &str, account_name: &str) -> Vec<OpenFeedI
 // 3. Client IMAP (Sola Lettura Header) & SMTP (Invio Protetto da Conferma)
 // ============================================================================
 
+/// Legge gli ultimi 8 messaggi della `INBOX` tramite protocollo TCP `IMAP4rev1` in sola lettura.
+///
+/// Parametri e default:
+/// - `host_port`: `host:porta` (usa `:143` se la porta è omessa; Proton Bridge usa `127.0.0.1:1143`).
+/// - Applica timeout di 6s in lettura/scrittura e limita le iterazioni di parsing per evitare
+///   loop infiniti su server lenti o risposte anomale.
+/// - Usa `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]` per **non** marcare come letti i messaggi.
+/// - Rimuove eventuali virgolette doppie da username/password prima del comando `LOGIN`.
 fn imap_fetch_recent_headers(
     host_port: &str,
     username: &str,
@@ -264,12 +325,15 @@ fn imap_fetch_recent_headers(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(6)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
 
+    // Clona lo stream TCP per separare lettura bufferizzata e scrittura dei comandi taggati.
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut greeting = String::new();
     let _ = reader.read_line(&mut greeting);
 
+    // Previene injection di apici doppi nella stringa quotata del comando IMAP `LOGIN`.
     let safe_user = username.replace('"', "");
     let safe_pwd = password.replace('"', "");
+    // Pipelining dei comandi A1 (autenticazione) e A2 (selezione INBOX per leggere `EXISTS`).
     writeln!(stream, "A1 LOGIN \"{safe_user}\" \"{safe_pwd}\"\r")?;
     writeln!(stream, "A2 SELECT INBOX\r")?;
     stream.flush()?;
@@ -282,6 +346,7 @@ fn imap_fetch_recent_headers(
             break;
         }
         let up = buf.to_ascii_uppercase();
+        // Estrae N dalla risposta untagged `* N EXISTS` che indica il totale messaggi in INBOX.
         if up.contains(" EXISTS") {
             if let Some(num) = buf
                 .split_whitespace()
@@ -304,6 +369,7 @@ fn imap_fetch_recent_headers(
 
     let mut emails = Vec::new();
     if exists > 0 {
+        // Scarica solo la coda degli ultimi 8 messaggi (`exists - 7` ..= `exists`, almeno da 1).
         let start_seq = exists.saturating_sub(7).max(1);
         writeln!(
             stream,
@@ -317,12 +383,14 @@ fn imap_fetch_recent_headers(
         let mut cur_date = String::new();
         let mut cur_unseen = true;
 
+        // Limite di 400 righe per tutelarsi da header anomali o stream non terminati.
         for _ in 0..400 {
             buf.clear();
             if reader.read_line(&mut buf).unwrap_or(0) == 0 {
                 break;
             }
             let t = buf.trim_end_matches(['\r', '\n']);
+            // Inizio di una risposta untagged `* <seq> FETCH (...)`.
             if t.starts_with("* ") && t.to_ascii_uppercase().contains("FETCH") {
                 cur_uid = t.split_whitespace().nth(1).unwrap_or("0").to_string();
                 cur_from.clear();
@@ -336,6 +404,7 @@ fn imap_fetch_recent_headers(
             } else if let Some(val) = t.strip_prefix("Date:").or_else(|| t.strip_prefix("DATE:")) {
                 cur_date = val.trim().to_string();
             } else if t == ")" && (!cur_subj.is_empty() || !cur_from.is_empty()) {
+                // La riga `)` chiude il blocco FETCH corrente: finalizza l'header raccolto.
                 emails.push(OpenEmailItem {
                     account_name: account_name.to_string(),
                     uid: cur_uid.clone(),
@@ -351,10 +420,21 @@ fn imap_fetch_recent_headers(
     }
 
     let _ = writeln!(stream, "A4 LOGOUT\r");
+    // Inverte l'ordine così le email più recenti compaiono per prime nella UI.
     emails.reverse();
     Ok(emails)
 }
 
+/// Invia una email di testo semplice tramite protocollo TCP `SMTP` (es. Proton Mail Bridge).
+///
+/// Effetti collaterali e sicurezza:
+/// - Usa `:1025` come porta di default (tipica di Proton Bridge locale) se omessa.
+/// - Autentica con `AUTH PLAIN` Base64 (`\0username\0password`) solo se entrambe le credenziali
+///   sono valorizzate.
+/// - Esegue il dot-stuffing RFC 5321 (`\n.` → `\n..`) affinché un punto a inizio riga nel
+///   corpo email non chiuda prematuramente la fase `DATA`.
+/// - **Nota:** il guardrail di conferma esplicita (`confirmed`) è applicato dal chiamante
+///   `OpenStandardsService::send_smtp_email`.
 fn smtp_send_plain(
     host_port: &str,
     username: &str,
@@ -374,6 +454,8 @@ fn smtp_send_plain(
     let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
     let mut reader = BufReader::new(stream.try_clone()?);
 
+    // Legge una risposta SMTP possibilmente multiriga: le righe intermedie hanno `-` al byte 3,
+    // mentre l'ultima riga termina con spazio (`' '`) dopo il codice numerico a 3 cifre.
     let read_reply = |r: &mut BufReader<TcpStream>| -> String {
         let mut out = String::new();
         let mut line = String::new();
@@ -396,6 +478,7 @@ fn smtp_send_plain(
     stream.flush()?;
     let _ = read_reply(&mut reader);
 
+    // Autenticazione SASL `AUTH PLAIN` solo quando username e password sono forniti.
     if !username.trim().is_empty() && !password.trim().is_empty() {
         let auth_raw = format!("\0{}\0{}", username.trim(), password.trim());
         let b64 = base64::engine::general_purpose::STANDARD.encode(auth_raw.as_bytes());
@@ -424,6 +507,7 @@ fn smtp_send_plain(
     stream.flush()?;
     let _ = read_reply(&mut reader);
 
+    // Trasmissione intestazioni UTF-8, corpo con dot-stuffing e terminatore `\r\n.\r\n`.
     writeln!(
         stream,
         "From: <{sender}>\r\nTo: <{}>\r\nSubject: {}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n.\r",
@@ -446,16 +530,22 @@ fn smtp_send_plain(
 // ============================================================================
 
 /// Gestisce account standard aperti (`CalDAV/iCal`, `CardDAV`, `RSS/Atom`, `IMAP/SMTP`).
+///
+/// Riutilizza il client HTTP condiviso per feed e endpoint DAV, e isola l'I/O TCP
+/// sincrono di `IMAP`/`SMTP` in thread bloccanti dedicati.
 pub struct OpenStandardsService {
     client: Client,
 }
 
 impl OpenStandardsService {
+    /// Crea una nuova istanza del servizio `OpenStandardsService`.
     pub fn new(client: Client) -> Self {
         Self { client }
     }
 
-    /** Elenca gli account standard aperti salvati localmente. */
+    /// Elenca gli account standard aperti salvati localmente aggiornando il flag `has_password`.
+    ///
+    /// La password in chiaro non viene mai inclusa nella struttura restituita alla UI.
     pub fn list_accounts(&self, store: &MemoriaStore) -> Vec<OpenAccountConfig> {
         let mut list: Vec<OpenAccountConfig> = store
             .get_meta_value(OPEN_ACCOUNTS_META_KEY)
@@ -470,11 +560,16 @@ impl OpenStandardsService {
         list
     }
 
+    /// Persiste la lista degli account standard aperti come JSON in SQLite (`kv_meta`).
     fn save_accounts(&self, store: &MemoriaStore, list: &[OpenAccountConfig]) -> AtlasResult<()> {
         store.set_meta_value(OPEN_ACCOUNTS_META_KEY, &serde_json::to_string(list)?)
     }
 
-    /** Crea o aggiorna una sorgente standard aperta salvando la password cifrata nel Vault. */
+    /// Crea o aggiorna una sorgente standard aperta salvando la password cifrata nel Vault.
+    ///
+    /// Converte automaticamente gli schemi `webcal://` e `webcals://` in `https://` per la
+    /// compatibilità con `reqwest`. Se `input.password` è `Some("")`, rimuove il segreto
+    /// esistente; se è `None`, mantiene la password precedentemente salvata nel Vault.
     pub fn upsert_account(
         &self,
         store: &MemoriaStore,
@@ -544,7 +639,7 @@ impl OpenStandardsService {
         Ok(self.list_accounts(store))
     }
 
-    /** Elimina un account standard aperto e la relativa password nel Vault. */
+    /// Elimina un account standard aperto da SQLite e cancella la relativa password dal Vault.
     pub fn delete_account(
         &self,
         store: &MemoriaStore,
@@ -558,7 +653,11 @@ impl OpenStandardsService {
         Ok(self.list_accounts(store))
     }
 
-    /** Sincronizza tutte le sorgenti aperte abilitate (`CalDAV/.ics`, `CardDAV`, `RSS/Atom`, `IMAP`). */
+    /// Sincronizza in sequenza tutte le sorgenti aperte abilitate (`CalDAV/.ics`, `CardDAV`, `RSS/Atom`, `IMAP`).
+    ///
+    /// Aggiorna `last_sync` e `last_error` per ciascun account senza interrompere la sync
+    /// globale in caso di errore su una singola sorgente. Per `imap_smtp` esegue il client TCP
+    /// in un thread separato tramite `tokio::task::spawn_blocking`.
     pub async fn sync_overview(&self, store: &MemoriaStore) -> OpenStandardsOverview {
         let mut accounts = self.list_accounts(store);
         let mut events = Vec::new();
@@ -667,7 +766,10 @@ impl OpenStandardsService {
         }
     }
 
-    /** Invia una email via SMTP aperto (Proton Bridge / server locale) solo previa conferma esplicita. */
+    /// Invia una email via SMTP aperto (Proton Bridge / server locale) solo previa conferma esplicita.
+    ///
+    /// Se `confirmed == false`, non apre alcuna connessione di rete e restituisce
+    /// `requires_confirmation = true` per permettere alla UI di mostrare il riepilogo di conferma.
     pub async fn send_smtp_email(
         &self,
         store: &MemoriaStore,
@@ -744,6 +846,10 @@ impl OpenStandardsService {
         }
     }
 
+    /// Scarica il testo HTTP/HTTPS di una sorgente CalDAV/iCal, CardDAV o RSS/Atom.
+    ///
+    /// Imposta header `Accept` appropriati in base a `carddav_report`, applica timeout di 12s
+    /// e aggiunge autenticazione HTTP Basic quando `username` è valorizzato.
     async fn fetch_http_text(
         &self,
         url: &str,
@@ -788,11 +894,13 @@ impl OpenStandardsService {
 mod tests {
     use super::*;
 
+    /// Crea uno `MemoriaStore` isolato in una directory temporanea univoca per i unit test.
     fn test_store() -> MemoriaStore {
         let dir = std::env::temp_dir().join(format!("atlas_openstd_{}", uuid::Uuid::new_v4()));
         MemoriaStore::new(&dir)
     }
 
+    /// Verifica i parser puri `.ics` (incluso line folding), `.vcf` e `RSS 2.0` con `CDATA`.
     #[test]
     fn test_parse_ical_vcard_e_rss_atom() {
         let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:ev-1\r\nSUMMARY:Riunione Sprint\r\nDTSTART:20261217T093000Z\r\nDTEND:20261217T103000Z\r\nLOCATION:Sala \r\n A\r\nEND:VEVENT\r\nEND:VCALENDAR";
@@ -814,6 +922,7 @@ mod tests {
         assert_eq!(feeds[0].link, "https://example.org/r");
     }
 
+    /// Verifica CRUD account con password nel Vault, guardrail di conferma SMTP ed eliminazione.
     #[tokio::test]
     async fn test_open_accounts_crud_e_smtp_guardrail() {
         let store = test_store();

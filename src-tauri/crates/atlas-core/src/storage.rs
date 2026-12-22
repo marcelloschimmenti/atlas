@@ -1,9 +1,57 @@
-//! ATLAS Core - Persistenza SQLite (`atlas.db` WAL + FTS5) & Vault Segreti
+//! ATLAS Core — Persistenza SQLite (`atlas.db` WAL + FTS5) & Vault Segreti
 //!
-//! Gestisce la persistenza transazionale su SQLite di annotazioni, chat,
-//! conversazione attiva e preferenze (con ricerca full-text FTS5), la
-//! migrazione automatica dal vecchio `memoria_atlas.json`, la custodia delle
-//! chiavi API nel `SecretVault` cifrato e l'export/import `.atlasbak`.
+//! ## Ruolo del modulo
+//! Implementa il livello di persistenza principale di ATLAS Core (`MemoriaStore`),
+//! responsabile di memorizzare e interrogare in modo transazionale annotazioni
+//! (`fatti`), cronologia conversazionale attiva (`conversazione`), chat archiviate
+//! (`chat_salvate`), preferenze applicative (`impostazioni`), metadati operativi
+//! (`kv_meta`) e tabelle di supporto RAG (`rag_docs`, `rag_chunks`, `rag_chunks_fts`).
+//!
+//! ## Schema SQLite (`atlas.db`)
+//! - `kv_meta(key, value)`: dizionario chiave/valore per flag di schema, `device_id`,
+//!   `chat_attiva_id`, `active_session_id`, `active_session_updated_at`, tombstones
+//!   di sincronizzazione (`sync_deleted_chats_json`, `sync_deleted_facts_json`) e
+//!   candidato di continuità cross-device (`pending_handoff_json`).
+//! - `impostazioni(id=1, json_data)`: riga singola sanitizzata — le chiavi API
+//!   vengono sempre svuotate prima del salvataggio su SQLite.
+//! - `fatti(id, data, testo)` + indice virtuale `fatti_fts(fatto_id UNINDEXED, testo)`:
+//!   appunti legati alla conversazione attiva con ricerca full-text BM25.
+//! - `conversazione(seq, json_data)`: sequenza ordinata dei messaggi correnti
+//!   (limitata agli ultimi 60 messaggi in `registra_turno_chat_con_stadio`).
+//! - `chat_salvate(id, titolo, creata_il, aggiornata_il, messaggi_json, appunti_json)`
+//!   + indice virtuale `chat_fts(chat_id UNINDEXED, titolo, contenuto)`: archivio
+//!     conversazioni comprensivo degli appunti di ciascuna chat.
+//! - `rag_docs`, `rag_chunks`, `rag_chunks_fts`: tabelle create insieme allo schema
+//!   principale per l'indicizzazione documentale locale.
+//!
+//! ## Architettura e flusso dati
+//! - **Modalità WAL + busy timeout**: consente letture concorrenti e scrittura
+//!   sicura tra più istanze di `MemoriaStore` (es. Tauri e server Express locale).
+//! - **Invalidazione cache in tempo reale (`StorageStamp`)**: la cache in RAM
+//!   viene validata confrontando `(mtime_ns, file_size)` di quattro file chiave:
+//!   `atlas.db`, `atlas.db-wal`, `vault.enc` e `.atlas_device.key`.
+//! - **Separazione segreti**: le chiavi API e i token OAuth vivono esclusivamente
+//!   in `SecretVault` (`vault.enc`); `read_mem_from_db` li reinietta solo in RAM.
+//! - **Migrazione legacy**: al primo avvio, se esiste `memoria_atlas.json`, viene
+//!   importato in SQLite + Vault, salvata una copia sanitizzata `.json.migrated`
+//!   e rimosso il file originale in chiaro.
+//! - **Sync, Tombstones & Handoff**: supporta export/import `.atlasbak` in modalità
+//!   `merge` o `replace`, tombstones con timestamp UTC RFC 3339 (tetto 500 voci)
+//!   per propagare le cancellazioni senza far "risorgere" dati eliminati, e snapshot
+//!   `active_session` per il passaggio di sessione cross-device.
+//!
+//! ## Dipendenze rilevanti
+//! - `rusqlite` (SQLite bundled con supporto FTS5).
+//! - `crate::vault` (`SecretVault`, `VaultSecrets`, `seal_backup_payload`, `open_backup_payload`).
+//! - `chrono` (formati locali UI e timestamp UTC RFC 3339 per merge/ordinamento).
+//! - `uuid` (identificativi stabili per `device_id` e `session_id`).
+//!
+//! ## Vincoli di sicurezza e piattaforma
+//! - Nessuna chiave API deve mai essere scritta in chiaro dentro `atlas.db` o
+//!   dentro `memoria_atlas.json.migrated`.
+//! - Tutte le operazioni su DB e Vault passano sotto `db_lock` per evitare race
+//!   condition e clobbering intra-processo; i lock avvelenati vengono recuperati
+//!   in modo resiliente con `into_inner()` per non bloccare il runtime.
 
 use crate::types::{
     ActiveSessionSnapshot, AtlasError, AtlasResult, BackupExportResponse, BackupImportResponse,
@@ -28,12 +76,22 @@ use uuid::Uuid;
 // 1. Catalogo Voci Gemini TTS & Costanti Schema
 // ============================================================================
 
+/// Versione corrente dello schema SQLite di `atlas.db`, salvata in `kv_meta`.
 const SCHEMA_VERSION: u32 = 1;
+/// Chiave `kv_meta` contenente la mappa JSON dei tombstones delle chat eliminate (`chat_id -> timestamp UTC`).
 const META_DELETED_CHATS: &str = "sync_deleted_chats_json";
+/// Chiave `kv_meta` contenente la mappa JSON dei tombstones degli appunti eliminati (`testo_norm -> timestamp UTC`).
 const META_DELETED_FACTS: &str = "sync_deleted_facts_json";
+/// Numero massimo di tombstones mantenuti per ciascuna mappa (i più vecchi vengono potati).
 const MAX_TOMBSTONES: usize = 500;
+/// Firma di freschezza su disco composta dalle coppie `(mtime_ns, size_bytes)` di
+/// `[atlas.db, atlas.db-wal, vault.enc, .atlas_device.key]`.
 type StorageStamp = [(u128, u64); 4];
 
+/// Calcola l'impronta `(mtime_ns, byte_len)` di un file per invalidare la cache in RAM.
+///
+/// Restituisce `(0, 0)` se il file non esiste o non espone metadati leggibili (ad esempio
+/// quando `atlas.db-wal` non è ancora stato creato o è stato appena rimosso dal checkpoint).
 fn file_stamp(path: &Path) -> (u128, u64) {
     let Ok(meta) = fs::metadata(path) else {
         return (0, 0);
@@ -47,12 +105,17 @@ fn file_stamp(path: &Path) -> (u128, u64) {
     (nanos, meta.len())
 }
 
+/// Metadati descrittivi di una voce del catalogo Gemini TTS.
 pub struct VoceMeta {
+    /// Identificativo tecnico atteso dall'API Gemini TTS (es. `"Kore"`).
     pub id: &'static str,
+    /// Etichetta leggibile mostrata nei selettori dell'interfaccia utente.
     pub label: &'static str,
+    /// Descrizione sintetica di timbro e registro passata nel prompt di sintesi vocale.
     pub style: &'static str,
 }
 
+/// Catalogo statico delle voci italiane supportate da Gemini TTS.
 pub const VOCI_GEMINI: &[VoceMeta] = &[
     VoceMeta {
         id: "Kore",
@@ -85,12 +148,25 @@ pub const VOCI_GEMINI: &[VoceMeta] = &[
 // 2. Store Persistente SQLite + Vault Thread-Safe
 // ============================================================================
 
+/// Store centrale thread-safe che coordina SQLite (`atlas.db`), il file WAL adiacente,
+/// la migrazione dal JSON legacy e il `SecretVault` cifrato.
+///
+/// La sincronizzazione interna usa due mutex distinti:
+/// - `db_lock`: serializza gli accessi transazionali a SQLite e Vault intra-processo.
+/// - `cache`: memorizza l'ultimo `MemoriaAtlas` letto associato al suo `StorageStamp`,
+///   invalidandosi automaticamente se un altro processo modifica DB, WAL o Vault su disco.
 pub struct MemoriaStore {
+    /// Percorso del database SQLite principale (`atlas.db`).
     db_path: PathBuf,
+    /// Percorso del Write-Ahead Log (`atlas.db-wal`), monitorato dallo stamp della cache.
     wal_path: PathBuf,
+    /// Percorso del file storico `memoria_atlas.json` da migrare al primo avvio.
     legacy_json_path: PathBuf,
+    /// Gestore del vault cifrato AES-256-GCM per chiavi API, token OAuth e segreti extra.
     vault: SecretVault,
+    /// Mutex di serializzazione per tutte le operazioni su SQLite e `SecretVault`.
     db_lock: Mutex<()>,
+    /// Cache in memoria `(stamp_disco, snapshot_completo)` invalidata su cambio di file.
     cache: Mutex<Option<(StorageStamp, MemoriaAtlas)>>,
 }
 
@@ -98,13 +174,18 @@ pub struct MemoriaStore {
 // 3. Helper Puri di Validazione, Formattazione & Ricerca
 // ============================================================================
 
-/** Verifica che una chiave API sia valorizzata e non sia il segnaposto di esempio. */
+/// Verifica che una chiave API sia valorizzata e non coincida con il segnaposto di esempio.
+///
+/// - **Parametri**: `val` — stringa grezza proveniente da UI, JSON legacy o vault.
+/// - **Ritorno**: `true` se non vuota dopo `trim` e non inizia con `"INCOLLA_QUI"`.
 pub fn chiave_valida(val: &str) -> bool {
     let trimmed = val.trim();
     !trimmed.is_empty() && !trimmed.starts_with("INCOLLA_QUI")
 }
 
-/** Normalizza l'identificativo della voce Gemini TTS gestendo anche i vecchi nomi Edge TTS. */
+/// Normalizza l'identificativo della voce Gemini TTS mappando anche i vecchi nomi Edge TTS.
+///
+/// In caso di valore sconosciuto o vuoto restituisce `DEFAULT_VOCE_ATLAS`.
 pub fn normalize_voice_id(voice_id: &str) -> String {
     let trimmed = voice_id.trim();
     if VOCI_GEMINI.iter().any(|v| v.id == trimmed) {
@@ -120,7 +201,7 @@ pub fn normalize_voice_id(voice_id: &str) -> String {
     }
 }
 
-/** Restituisce l'elenco delle voci Gemini TTS disponibili per l'UI. */
+/// Restituisce l'elenco completo delle voci Gemini TTS disponibili per l'UI.
 pub fn ottieni_voci_disponibili() -> Vec<VoiceItem> {
     VOCI_GEMINI
         .iter()
@@ -131,7 +212,7 @@ pub fn ottieni_voci_disponibili() -> Vec<VoiceItem> {
         .collect()
 }
 
-/** Restituisce lo stile vocale associato a una voce Gemini TTS. */
+/// Restituisce la descrizione stilistica associata alla voce Gemini TTS richiesta.
 pub fn stile_voce_gemini(voice_id: &str) -> &'static str {
     let norm = normalize_voice_id(voice_id);
     VOCI_GEMINI
@@ -141,7 +222,9 @@ pub fn stile_voce_gemini(voice_id: &str) -> &'static str {
         .unwrap_or(VOCI_GEMINI[0].style)
 }
 
-/** Valida la sezione `meteo` delle impostazioni e restituisce `None` se incompleta. */
+/// Valida e normalizza la configurazione `meteo`, restituendo `None` se incoerente.
+///
+/// In modalità `"manuale"` esige almeno un nome di città oppure una coppia `(lat, lon)`.
 pub fn valida_nodo_meteo(m: &MeteoSetting) -> Option<MeteoSetting> {
     let modo = m.modo.trim().to_lowercase();
     if modo != "auto" && modo != "manuale" {
@@ -161,28 +244,39 @@ pub fn valida_nodo_meteo(m: &MeteoSetting) -> Option<MeteoSetting> {
     })
 }
 
+/// Formatta data e ora correnti locali come `GG/MM/AAAA HH:MM` (usato per appunti/UI).
 pub fn format_date_time_now() -> String {
     Local::now().format("%d/%m/%Y %H:%M").to_string()
 }
 
+/// Formatta data e ora correnti locali in ordine lessicografico `AAAA-MM-GG HH:MM` (usato per ordinare chat).
 pub fn format_iso_date_time_now() -> String {
     Local::now().format("%Y-%m-%d %H:%M").to_string()
 }
 
+/// Formatta l'orario corrente locale come `HH:MM` (usato per i singoli messaggi in chat).
 pub fn format_time_now() -> String {
     Local::now().format("%H:%M").to_string()
 }
 
+/// Restituisce il timestamp UTC corrente in formato RFC 3339 con millisecondi e suffisso `Z`.
+///
+/// Questo formato garantisce confronti lessicografici coerenti tra dispositivi con fusi orari diversi
+/// (usato per tombstones e risoluzione conflitti handoff).
 pub fn format_utc_rfc3339_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// Contenitore persistito in `kv_meta["pending_handoff_json"]` per il banner di handoff cross-device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredPendingHandoff {
+    /// Provider cloud da cui è stato scaricato lo snapshot (`"google"` o `"microsoft"`).
     provider: String,
+    /// Snapshot completo della sessione attiva sul dispositivo remoto.
     snapshot: ActiveSessionSnapshot,
 }
 
+/// Genera un'anteprima compatta (max 120 caratteri) partendo dall'ultimo messaggio o appunto non vuoto.
 fn build_session_preview(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> String {
     let raw = messaggi
         .iter()
@@ -197,6 +291,7 @@ fn build_session_preview(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -
                 .map(|f| f.testo.as_str())
         })
         .unwrap_or("");
+    // Collassa spazi multipli e interruzioni di riga in una singola riga leggibile.
     let compact: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = compact.chars().collect();
     if chars.len() <= 120 {
@@ -206,10 +301,14 @@ fn build_session_preview(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -
     format!("{}...", slice.trim_end())
 }
 
+/// Compone un token univoco `session_id::updated_at` per deduplicare i banner handoff già gestiti.
 fn handoff_token(session_id: &str, updated_at: &str) -> String {
     format!("{}::{}", session_id.trim(), updated_at.trim())
 }
 
+/// Ricava un titolo automatico per la chat usando il primo messaggio utente o il primo appunto.
+///
+/// Tronca in modo pulito a circa 45 caratteri preferendo spezzare sull'ultimo spazio disponibile.
 fn titolo_fallback(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> String {
     for msg in messaggi {
         if msg.role == "user" && !msg.text.trim().is_empty() {
@@ -237,6 +336,7 @@ fn titolo_fallback(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> Stri
     "Nuova conversazione".to_string()
 }
 
+/// Converte una `ChatSalvata` nei suoi metadati `ChatSalvataMeta`, includendo opzionalmente i corpi completi.
 fn riassunto_chat(chat: &ChatSalvata, includi_messaggi: bool) -> ChatSalvataMeta {
     ChatSalvataMeta {
         id: chat.id.clone(),
@@ -262,6 +362,9 @@ fn riassunto_chat(chat: &ChatSalvata, includi_messaggi: bool) -> ChatSalvataMeta
     }
 }
 
+/// Restituisce una copia di `Impostazioni` priva di tutte le chiavi API AI.
+///
+/// Indispensabile prima di scrivere su SQLite, nei backup non cifrati o nel file `.json.migrated`.
 fn sanitize_impostazioni_for_db(imp: &Impostazioni) -> Impostazioni {
     let mut clean = imp.clone();
     clean.gemini_api_key.clear();
@@ -271,6 +374,10 @@ fn sanitize_impostazioni_for_db(imp: &Impostazioni) -> Impostazioni {
     clean
 }
 
+/// Trasforma una query utente libera in un'espressione FTS5 sicura con matching per prefisso.
+///
+/// Separa la stringa sui caratteri non alfanumerici (evitando errori di sintassi FTS5 con
+/// apostrofi, trattini o operatori riservati) e racchiude ogni token tra doppi apici con `*`.
 fn build_fts_query(raw: &str) -> Option<String> {
     let tokens: Vec<String> = raw
         .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -285,6 +392,9 @@ fn build_fts_query(raw: &str) -> Option<String> {
     }
 }
 
+/// Estrae un estratto (`snippet`) di lunghezza `max_chars` centrato sulla prima occorrenza della query.
+///
+/// Lavora su indici di carattere (`Vec<char>`) per non tagliare mai a metà un carattere UTF-8 multibyte.
 fn make_snippet(text: &str, query: &str, max_chars: usize) -> String {
     let compact: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = compact.chars().collect();
@@ -308,6 +418,7 @@ fn make_snippet(text: &str, query: &str, max_chars: usize) -> String {
     format!("{slice}...")
 }
 
+/// Concatena in testo semplice tutti i messaggi e gli appunti di una chat per l'indicizzazione FTS5.
 fn chat_plain_content(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> String {
     let mut parts: Vec<&str> = messaggi
         .iter()
@@ -327,6 +438,13 @@ fn chat_plain_content(messaggi: &[MessaggioChat], appunti: &[FattoMemoria]) -> S
 // 4. Schema SQLite, Connessione & Migrazione Legacy
 // ============================================================================
 
+/// Apre una connessione a `atlas.db`, applica i PRAGMA WAL/timeout e assicura
+/// in modo idempotente l'esistenza di tutte le tabelle, degli indici FTS5 e delle migrazioni.
+///
+/// - `PRAGMA busy_timeout = 5000`: attende fino a 5 s in caso di contesa tra processi.
+/// - `PRAGMA journal_mode = WAL`: consente letture concorrenti durante una scrittura.
+/// - `PRAGMA synchronous = NORMAL`: compromesso raccomandato per durabilità e velocità in WAL.
+/// - `PRAGMA foreign_keys = ON`: abilita l'integrità referenziale SQLite.
 fn open_connection(db_path: &Path) -> AtlasResult<Connection> {
     let conn = Connection::open(db_path)
         .map_err(|e| AtlasError::Messaggio(format!("Errore apertura SQLite: {e}")))?;
@@ -399,7 +517,8 @@ fn open_connection(db_path: &Path) -> AtlasResult<Connection> {
     )
     .map_err(|e| AtlasError::Messaggio(format!("Errore inizializzazione schema SQLite: {e}")))?;
 
-    // Migrazione incrementale sicura per DB esistenti senza colonna `appunti_json`
+    // Migrazione incrementale sicura per DB esistenti creati prima dell'introduzione
+    // degli appunti associati a ciascuna chat (`chat_salvate.appunti_json`).
     let has_appunti_col = conn
         .prepare("PRAGMA table_info(chat_salvate)")
         .ok()
@@ -419,6 +538,7 @@ fn open_connection(db_path: &Path) -> AtlasResult<Connection> {
     Ok(conn)
 }
 
+/// Legge un valore testuale opzionale dalla tabella `kv_meta` data una connessione aperta.
 fn read_meta_flag(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row("SELECT value FROM kv_meta WHERE key = ?1", params![key], |row| {
         row.get::<_, String>(0)
@@ -428,6 +548,7 @@ fn read_meta_flag(conn: &Connection, key: &str) -> Option<String> {
     .flatten()
 }
 
+/// Inserisce o aggiorna una coppia `(key, value)` dentro `kv_meta` all'interno di una transazione.
 fn set_meta_flag(tx: &rusqlite::Transaction<'_>, key: &str, value: &str) -> AtlasResult<()> {
     tx.execute(
         "INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?1, ?2)",
@@ -437,10 +558,13 @@ fn set_meta_flag(tx: &rusqlite::Transaction<'_>, key: &str, value: &str) -> Atla
     Ok(())
 }
 
+/// Decodifica un vecchio file `memoria_atlas.json` supportando sia lo schema strutturato
+/// sia il formato primordiale costituito da un semplice array di appunti/stringhe.
 fn parse_legacy_json(raw: &str) -> Option<MemoriaAtlas> {
     if let Ok(parsed) = serde_json::from_str::<MemoriaAtlas>(raw) {
         return Some(parsed);
     }
+    // Retrocompatibilità con il primissimo formato JSON (array semplice di note).
     if let Ok(arr) = serde_json::from_str::<Vec<Value>>(raw) {
         let fatti = arr
             .into_iter()
@@ -464,7 +588,11 @@ fn parse_legacy_json(raw: &str) -> Option<MemoriaAtlas> {
 // ============================================================================
 
 impl MemoriaStore {
-    /** Crea lo store SQLite + Vault nella directory dati e migra l'eventuale JSON legacy. */
+    /// Crea lo store SQLite + Vault nella directory dati e migra l'eventuale JSON legacy.
+    ///
+    /// - **Parametri**: `data_dir` — directory persistente condivisa (creata se assente).
+    /// - **Effetti collaterali**: apre/crea `atlas.db`, esegue le migrazioni schema e può
+    ///   convertire e rimuovere `memoria_atlas.json`.
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         let dir = data_dir.as_ref();
         let _ = fs::create_dir_all(dir);
@@ -480,11 +608,15 @@ impl MemoriaStore {
         store
     }
 
-    /** Restituisce il percorso completo su disco del database SQLite `atlas.db`. */
+    /// Restituisce il percorso completo su disco del database SQLite `atlas.db`.
     pub fn file_path(&self) -> &Path {
         &self.db_path
     }
 
+    /// Normalizza campi mancanti o legacy della struttura `MemoriaAtlas` in memoria.
+    ///
+    /// Garantisce valori di default coerenti per voce TTS, hotkey, modello AI, provider,
+    /// città meteo, `session_id` e `session_updated_at`.
     fn normalize(mut mem: MemoriaAtlas) -> MemoriaAtlas {
         let voce_raw = if !mem.impostazioni.voce.trim().is_empty() {
             mem.impostazioni.voce.clone()
@@ -522,6 +654,12 @@ impl MemoriaStore {
         mem
     }
 
+    /// Scrive atomicamente l'intero stato `mem` dentro `atlas.db` e rigenera gli indici FTS5.
+    ///
+    /// - **Sicurezza**: sanitizza `impostazioni` con `sanitize_impostazioni_for_db` prima del
+    ///   salvataggio, garantendo che nessuna chiave API finisca mai in SQLite.
+    /// - **Transazionalità**: esegue cancellazioni, inserimenti in tabelle principali, indici
+    ///   virtuali `fatti_fts`/`chat_fts` e flag in `kv_meta` dentro un'unica transazione SQLite.
     fn write_mem_to_db(conn: &mut Connection, mem: &MemoriaAtlas, migrated: Option<bool>) -> AtlasResult<()> {
         let tx = conn
             .transaction()
@@ -612,6 +750,10 @@ impl MemoriaStore {
         Ok(())
     }
 
+    /// Ricostruisce `MemoriaAtlas` leggendo le tabelle SQLite e reiniettando i segreti dal Vault.
+    ///
+    /// Le chiavi API non risiedono mai nel DB: vengono lette da `self.vault.load_secrets()` e
+    /// applicate in memoria tramite `apply_to_impostazioni`.
     fn read_mem_from_db(&self, conn: &Connection) -> MemoriaAtlas {
         let mut imp = conn
             .query_row("SELECT json_data FROM impostazioni WHERE id = 1", [], |row| {
@@ -702,6 +844,8 @@ impl MemoriaStore {
         })
     }
 
+    /// Salva le 4 chiavi API AI nel Vault preservando intatti i token OAuth, la passphrase
+    /// E2EE, i segreti domotici, Telegram ed `extra_tokens` già presenti.
     fn save_secrets_preserving_oauth(&self, imp: &Impostazioni) {
         let mut secrets = self.vault.load_secrets();
         secrets.gemini_api_key = imp.gemini_api_key.trim().to_string();
@@ -711,6 +855,13 @@ impl MemoriaStore {
         let _ = self.vault.save_secrets(&secrets);
     }
 
+    /// Inizializza `atlas.db` al primo avvio ed esegue l'eventuale migrazione da `memoria_atlas.json`.
+    ///
+    /// - Se il DB è già inizializzato (`kv_meta.initialized == "1"`), si limita ad assicurare
+    ///   che `device_id` e `active_session_id` siano valorizzati (upgrade da versioni precedenti).
+    /// - Se il DB è nuovo ed esiste `memoria_atlas.json`, salva le chiavi nel Vault cifrato,
+    ///   scrive i dati sanitizzati in SQLite, lascia una copia di sicurezza `.json.migrated`
+    ///   priva di chiavi e rimuove il file JSON legacy in chiaro.
     fn ensure_initialized_and_migrated(&self) {
         let _guard = match self.db_lock.lock() {
             Ok(g) => g,
@@ -721,6 +872,7 @@ impl MemoriaStore {
         };
         let initialized = read_meta_flag(&conn, "initialized").as_deref() == Some("1");
         if initialized {
+            // Backfill idempotente per installazioni create prima dell'introduzione del sync cross-device.
             if read_meta_flag(&conn, "device_id")
                 .filter(|s| !s.trim().is_empty())
                 .is_none()
@@ -774,6 +926,10 @@ impl MemoriaStore {
         let _ = Self::write_mem_to_db(&mut conn, &def, Some(false));
     }
 
+    /// Costruisce l'impronta composita dei 4 file osservati per invalidare la cache in RAM.
+    ///
+    /// Includere anche `atlas.db-wal` è essenziale perché in modalità WAL le nuove transazioni
+    /// possono aggiornare il file WAL prima che vengano riversate in `atlas.db` da un checkpoint.
     fn storage_stamp(&self) -> StorageStamp {
         [
             file_stamp(&self.db_path),
@@ -783,7 +939,11 @@ impl MemoriaStore {
         ]
     }
 
-    /** Carica la memoria completa unendo SQLite e segreti dal Vault cifrato (con invalidazione real-time su disco). */
+    /// Carica la memoria completa unendo SQLite e segreti dal Vault cifrato.
+    ///
+    /// Sfrutta la cache in memoria solo se `storage_stamp()` coincide esattamente con quello
+    /// registrato all'ultima lettura/scrittura; qualsiasi modifica esterna su DB, WAL, `vault.enc`
+    /// o `.atlas_device.key` forza automaticamente un ricaricamento pulito dal disco.
     pub fn carica(&self) -> MemoriaAtlas {
         let current_stamp = self.storage_stamp();
         {
@@ -815,7 +975,10 @@ impl MemoriaStore {
         mem
     }
 
-    /** Salva la memoria in RAM, le chiavi nel Vault cifrato e i dati in SQLite. */
+    /// Persiste le chiavi nel Vault cifrato, i dati in SQLite e aggiorna la cache con il nuovo stamp.
+    ///
+    /// - **Effetti collaterali**: acquisisce `db_lock`, scrive `vault.enc` (preservando i token
+    ///   OAuth), esegue commit su `atlas.db` e ricalcola `storage_stamp()` dopo la scrittura.
     pub fn salva(&self, mem: MemoriaAtlas) {
         let norm = Self::normalize(mem);
 
@@ -835,17 +998,20 @@ impl MemoriaStore {
         *cache_guard = Some((stamp, norm));
     }
 
+    /// Restituisce le impostazioni correnti comprensive delle chiavi decifrate dal Vault.
     pub fn impostazioni(&self) -> Impostazioni {
         self.carica().impostazioni
     }
 
-    /** Verifica se è configurata almeno una chiave AI cloud oppure il provider AI locale. */
+    /// Verifica se è configurata almeno una chiave AI cloud oppure un endpoint AI locale attivo.
     pub fn has_any_ai_backend(&self) -> bool {
         let imp = self.impostazioni();
         self.has_any_provider_key() || (imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty())
     }
 
-    /** Esegue un'operazione transazionale sul database SQLite condiviso sotto lock. */
+    /// Esegue una closure transazionale arbitraria su `atlas.db` mantenendo acquisito `db_lock`.
+    ///
+    /// Utile per i moduli esterni (es. indice documentale RAG) che condividono lo stesso file SQLite.
     pub fn with_db<F, T>(&self, f: F) -> AtlasResult<T>
     where
         F: FnOnce(&mut Connection) -> AtlasResult<T>,
@@ -855,6 +1021,7 @@ impl MemoriaStore {
         f(&mut conn)
     }
 
+    /// Restituisce `true` se almeno uno dei provider AI cloud ha una chiave API valida.
     pub fn has_any_provider_key(&self) -> bool {
         let imp = self.impostazioni();
         chiave_valida(&imp.gemini_api_key)
@@ -863,6 +1030,7 @@ impl MemoriaStore {
             || chiave_valida(&imp.anthropic_api_key)
     }
 
+    /// Risolve la città meteo predefinita dando precedenza alla posizione manuale validata.
     pub fn citta_default(&self) -> String {
         let imp = self.impostazioni();
         if let Some(m) = valida_nodo_meteo(&imp.meteo) {
@@ -882,7 +1050,11 @@ impl MemoriaStore {
         }
     }
 
-    /** Applica una patch parziale alle impostazioni e indica se le chiavi API sono cambiate. */
+    /// Applica una patch JSON parziale alle impostazioni e la persiste su SQLite/Vault.
+    ///
+    /// - **Parametri**: `patch` — oggetto JSON contenente solo i campi da aggiornare.
+    /// - **Ritorno**: `(impostazioni_aggiornate, keys_changed)`, dove `keys_changed` è `true`
+    ///   quando cambiano chiavi API oppure configurazione del provider AI locale.
     pub fn aggiorna_impostazioni(&self, patch: &Value) -> (Impostazioni, bool) {
         let mut mem = self.carica();
         let imp = &mut mem.impostazioni;
@@ -979,6 +1151,7 @@ impl MemoriaStore {
                 imp.citta_default = v.trim().to_string();
             }
 
+            // Mantiene sincronizzati `ai_model` e il campo storico `gemini_model` per compatibilità UI.
             if obj.contains_key("ai_model") && (imp.ai_provider.is_empty() || imp.ai_provider == "gemini") {
                 imp.gemini_model = imp.ai_model.clone();
             } else if obj.contains_key("gemini_model") && !obj.contains_key("ai_model") {
@@ -1016,6 +1189,7 @@ impl MemoriaStore {
 
     // --- Annotazioni & Memoria ---
 
+    /// Costruisce il payload leggero `MemoriaPayload` per l'UI (chat archiviate senza corpi completi).
     pub fn get_memory_payload(&self) -> MemoriaPayload {
         let mem = self.carica();
         let chats = mem
@@ -1033,6 +1207,10 @@ impl MemoriaStore {
         }
     }
 
+    /// Aggiunge un nuovo appunto alla chat attiva e rimuove l'eventuale tombstone omonimo.
+    ///
+    /// Rimuovere il tombstone garantisce che un appunto reinserito intenzionalmente dall'utente
+    /// non venga successivamente cancellato da un merge cloud con vecchi timestamp.
     pub fn aggiungi_fatto(&self, testo: &str) -> FattoMemoria {
         self.clear_deleted_fact(testo);
         let mut mem = self.carica();
@@ -1049,6 +1227,9 @@ impl MemoriaStore {
         voce
     }
 
+    /// Elimina un appunto per `fatto_id` e registra un tombstone per propagare la cancellazione nel sync.
+    ///
+    /// Restituisce `true` se l'appunto è stato trovato e rimosso, `false` altrimenti.
     pub fn elimina_fatto(&self, fatto_id: u64) -> bool {
         let mut mem = self.carica();
         let deleted_text = mem
@@ -1059,6 +1240,7 @@ impl MemoriaStore {
         let prima = mem.fatti.len();
         mem.fatti.retain(|f| f.id != fatto_id);
         if mem.fatti.len() < prima {
+            // Registra il testo normalizzato tra i tombstones così che vecchi snapshot cloud non lo resuscitino.
             if let Some(txt) = deleted_text {
                 self.record_deleted_fact(&txt);
             }
@@ -1073,6 +1255,7 @@ impl MemoriaStore {
 
     // --- Conversazione & Chat Salvate ---
 
+    /// Aggiorna `session_updated_at` (e genera `session_id` se mancante) dopo una modifica alla sessione attiva.
     fn touch_active_session(mem: &mut MemoriaAtlas) {
         if mem.session_id.trim().is_empty() {
             mem.session_id = Uuid::new_v4().to_string();
@@ -1080,6 +1263,7 @@ impl MemoriaStore {
         mem.session_updated_at = format_utc_rfc3339_now();
     }
 
+    /// Mantiene allineata in-place la voce corrispondente in `chat_salvate` se la chat attiva è già archiviata.
     fn sync_attiva_se_presente(mem: &mut MemoriaAtlas) {
         let Some(attiva_id) = mem.chat_attiva_id.as_deref() else {
             return;
@@ -1091,6 +1275,7 @@ impl MemoriaStore {
         }
     }
 
+    /// Svuota i messaggi della conversazione corrente e ruota `session_id` senza eliminare le chat archiviate.
     pub fn cancella_conversazione(&self) {
         let mut mem = self.carica();
         mem.conversazione.clear();
@@ -1100,6 +1285,7 @@ impl MemoriaStore {
         self.salva(mem);
     }
 
+    /// Tronca la conversazione attiva mantenendo solo i primi `keep_count` messaggi.
     pub fn tronca_conversazione(&self, keep_count: usize) {
         let mut mem = self.carica();
         mem.conversazione.truncate(keep_count);
@@ -1108,6 +1294,8 @@ impl MemoriaStore {
         self.salva(mem);
     }
 
+    /// Archivia la conversazione corrente (con i suoi appunti) aggiornando la chat attiva se esiste
+    /// oppure creando un nuovo record in testa a `chat_salvate`.
     fn salva_chat_corrente(mem: &mut MemoriaAtlas) -> Option<ChatSalvata> {
         if mem.conversazione.is_empty() && mem.fatti.is_empty() {
             return None;
@@ -1127,6 +1315,7 @@ impl MemoriaStore {
             }
         }
 
+        // Riutilizza il `session_id` come ID chat quando non collisiona, facilitando il matching cross-device.
         let sid = mem.session_id.trim();
         let new_id = if !sid.is_empty() && !mem.chat_salvate.iter().any(|c| c.id == sid) {
             sid.to_string()
@@ -1146,12 +1335,16 @@ impl MemoriaStore {
         Some(nuova)
     }
 
-    /** Salva o aggiorna la chat attiva su SQLite solo se contiene novità rispetto all'ultimo salvataggio. */
+    /// Salva o aggiorna la chat attiva su SQLite solo se contiene novità rispetto all'ultimo salvataggio.
+    ///
+    /// È idempotente: se la chat attiva ha già stesso titolo, messaggi e appunti restituisce `false`
+    /// senza effettuare alcuna scrittura su disco.
     pub fn salva_chat_attiva(&self) -> bool {
         let mut mem = self.carica();
         if mem.conversazione.is_empty() && mem.fatti.is_empty() {
             return false;
         }
+        // Confronto di uguaglianza strutturale per evitare scritture e timestamp ridondanti.
         if let Some(attiva_id) = mem.chat_attiva_id.as_deref() {
             if let Some(existing) = mem.chat_salvate.iter().find(|c| c.id == attiva_id) {
                 if !existing.titolo.trim().is_empty()
@@ -1181,6 +1374,7 @@ impl MemoriaStore {
         true
     }
 
+    /// Archivia lo stato corrente e crea una diramazione indipendente troncata ai primi `keep_count` messaggi.
     pub fn biforca_chat(&self, keep_count: usize) {
         let mut mem = self.carica();
         let conv = mem.conversazione.clone();
@@ -1196,6 +1390,7 @@ impl MemoriaStore {
         self.salva(mem);
     }
 
+    /// Salva l'eventuale chat corrente (con relativi appunti) e azzera la sessione attiva per iniziarne una nuova.
     pub fn nuova_chat(&self) -> NewChatResponse {
         let mut mem = self.carica();
         let salvata = Self::salva_chat_corrente(&mut mem);
@@ -1221,6 +1416,7 @@ impl MemoriaStore {
         }
     }
 
+    /// Restituisce la lista ordinata (dalla più recente) delle chat archiviate senza i corpi messaggi.
     pub fn ottieni_chat_salvate(&self) -> SavedChatsResponse {
         let mem = self.carica();
         let mut chats = mem.chat_salvate.clone();
@@ -1231,6 +1427,7 @@ impl MemoriaStore {
         }
     }
 
+    /// Apre una chat archiviata salvando prima l'eventuale chat attiva precedente e ripristinando messaggi e appunti.
     pub fn apri_chat_salvata(&self, chat_id: &str) -> OpenSavedChatResponse {
         let mut mem = self.carica();
         let target = mem.chat_salvate.iter().find(|c| c.id == chat_id).cloned();
@@ -1257,11 +1454,15 @@ impl MemoriaStore {
         }
     }
 
+    /// Elimina una chat dall'archivio e registra il relativo tombstone in `kv_meta`.
+    ///
+    /// Se era la chat attiva, azzera `chat_attiva_id` lasciando intatta la vista in memoria.
     pub fn elimina_chat_salvata(&self, chat_id: &str) -> bool {
         let mut mem = self.carica();
         let prima = mem.chat_salvate.len();
         mem.chat_salvate.retain(|c| c.id != chat_id);
         if mem.chat_salvate.len() < prima {
+            // Il tombstone evita che un successivo sync cloud ripristini la chat eliminata.
             self.record_deleted_chat(chat_id);
             if mem.chat_attiva_id.as_deref() == Some(chat_id) {
                 mem.chat_attiva_id = None;
@@ -1273,12 +1474,14 @@ impl MemoriaStore {
         }
     }
 
-    /** Appende un turno utente/modello alla conversazione attiva (max 60 messaggi). */
+    /// Appende un turno utente/modello alla conversazione attiva (tetto massimo di 60 messaggi).
     pub fn registra_turno_chat(&self, user_msg: &str, model_reply: &str) {
         self.registra_turno_chat_con_stadio(user_msg, model_reply, None, None);
     }
 
-    /** Appende un turno utente/modello registrando opzionalmente lo stadio AI utilizzato (Fase 21). */
+    /// Appende un turno utente/modello registrando opzionalmente lo stadio/provider AI utilizzato (Fase 21).
+    ///
+    /// Mantiene una finestra scorrevole di al più 60 messaggi per contenere dimensione DB e contesto LLM.
     pub fn registra_turno_chat_con_stadio(
         &self,
         user_msg: &str,
@@ -1308,6 +1511,7 @@ impl MemoriaStore {
             ai_stage,
             ai_provider_label,
         });
+        // Finestra scorrevole: scarta i messaggi più vecchi oltre la soglia di 60 elementi.
         if mem.conversazione.len() > 60 {
             let drain_len = mem.conversazione.len() - 60;
             mem.conversazione.drain(0..drain_len);
@@ -1319,7 +1523,7 @@ impl MemoriaStore {
 
     // --- Diagnostica Storage, Ricerca FTS5 & Backup Cifrato ---
 
-    /** Restituisce lo stato attuale dell'archivio SQLite e del Vault cifrato. */
+    /// Restituisce lo stato diagnostico dell'archivio SQLite, del Vault cifrato e della migrazione legacy.
     pub fn storage_status(&self) -> StorageStatus {
         let mem = self.carica();
         let secrets = self.vault.load_secrets();
@@ -1351,7 +1555,11 @@ impl MemoriaStore {
         }
     }
 
-    /** Esegue ricerca full-text FTS5 su annotazioni e chat salvate (con fallback LIKE). */
+    /// Esegue ricerca full-text FTS5 (ordinata per rilevanza `bm25`) su annotazioni e chat salvate.
+    ///
+    /// Se FTS5 non restituisce risultati (es. sottostringa parziale interna a una parola o caratteri
+    /// speciali), ricade automaticamente su una query SQL `LIKE` con escaping di `%` e `_`.
+    /// Il limite viene vincolato nell'intervallo `[1, 50]`.
     pub fn search_memory(&self, query: &str, limit: usize) -> MemorySearchResult {
         let clean_q = query.trim().to_string();
         let max_hits = limit.clamp(1, 50);
@@ -1377,7 +1585,7 @@ impl MemoriaStore {
         let mut hits = Vec::new();
         let fts_expr = build_fts_query(&clean_q);
 
-        // 1. Ricerca annotazioni
+        // 1. Ricerca annotazioni attive tramite indice virtuale `fatti_fts` (ranking BM25).
         let mut fact_found = false;
         if let Some(ref expr) = fts_expr {
             if let Ok(mut stmt) = conn.prepare(
@@ -1403,6 +1611,7 @@ impl MemoriaStore {
                 }
             }
         }
+        // Fallback LIKE per sottostringhe interne non coperte dal matching per prefisso FTS5.
         if !fact_found {
             let like_pat = format!("%{}%", clean_q.replace('%', "\\%").replace('_', "\\_"));
             if let Ok(mut stmt) = conn.prepare(
@@ -1428,7 +1637,7 @@ impl MemoriaStore {
             }
         }
 
-        // 2. Ricerca chat salvate
+        // 2. Ricerca chat salvate (titolo, messaggi e appunti archiviati) tramite `chat_fts`.
         let remaining = max_hits.saturating_sub(hits.len());
         if remaining > 0 {
             let mut chat_found = false;
@@ -1457,6 +1666,7 @@ impl MemoriaStore {
                     }
                 }
             }
+            // Fallback LIKE sull'intero contenuto testuale e JSON di chat archiviate.
             if !chat_found {
                 let like_pat = format!("%{}%", clean_q.replace('%', "\\%").replace('_', "\\_"));
                 if let Ok(mut stmt) = conn.prepare(
@@ -1495,7 +1705,7 @@ impl MemoriaStore {
         }
     }
 
-    /** Esporta annotazioni, chat salvate, preferenze (e chiavi se cifrato) in `.atlasbak`. */
+    /// Esporta annotazioni, chat salvate, preferenze sanitizzate (e chiavi se cifrato) in `.atlasbak`.
     pub fn export_backup(
         &self,
         passphrase: Option<&str>,
@@ -1505,7 +1715,13 @@ impl MemoriaStore {
         self.export_backup_with_session(passphrase, include_keys, active_session.as_ref())
     }
 
-    /** Esporta `.atlasbak` includendo uno snapshot `active_session` esplicito (anti-clobbering). */
+    /// Esporta `.atlasbak` includendo uno snapshot `active_session` esplicito (anti-clobbering).
+    ///
+    /// - **Parametri**:
+    ///   - `passphrase`: se valorizzata abilita cifratura E2EE PBKDF2 + AES-256-GCM.
+    ///   - `include_keys`: se `true` inserisce nel payload le 4 chiavi API (mai i token OAuth o la passphrase cloud).
+    ///   - `active_session`: snapshot esplicito scelto dal chiamante (es. quello remoto se più recente).
+    /// - **Contenuto tombstones**: allega sempre `deleted_chats` e `deleted_facts` per propagare le cancellazioni.
     pub fn export_backup_with_session(
         &self,
         passphrase: Option<&str>,
@@ -1551,7 +1767,7 @@ impl MemoriaStore {
         })
     }
 
-    /** Ripristina un backup `.atlasbak` in modalità `merge` (predefinita) o `replace`. */
+    /// Ripristina un backup `.atlasbak` in modalità `merge` (predefinita) o `replace`.
     pub fn import_backup(
         &self,
         raw_content: &str,
@@ -1562,7 +1778,17 @@ impl MemoriaStore {
         Ok(res)
     }
 
-    /** Ripristina `.atlasbak` con supporto tombstones ed estrazione `active_session` per handoff. */
+    /// Ripristina `.atlasbak` gestendo merge/replace, tombstones ed estrazione di `active_session` per handoff.
+    ///
+    /// - **Modalità `"replace"`**: sostituisce interamente appunti e chat salvate, azzera la
+    ///   conversazione corrente e preserva le vecchie chiavi AI se il pacchetto non ne include di nuove.
+    /// - **Modalità `"merge"`**:
+    ///   1. Unisce le mappe tombstones `deleted_chats` e `deleted_facts` mantenendo il timestamp UTC più recente.
+    ///   2. Rimuove immediatamente le chat e gli appunti colpiti da tombstone.
+    ///   3. In caso di cloud sync (`from_cloud_sync == true`), unisce gli appunti remoti nella sessione
+    ///      attiva solo se provengono da un altro dispositivo sulla stessa `session_id` (evita fughe tra chat).
+    ///   4. Per ogni chat salvata non eliminata, inserisce se nuova o sostituisce se ha `aggiornata_il` più recente.
+    /// - **Ritorno**: `(statistiche_importazione, active_session_remota_opzionale)`.
     pub fn import_backup_with_session(
         &self,
         raw_content: &str,
@@ -1607,6 +1833,7 @@ impl MemoriaStore {
         let mut keys_imported = 0usize;
 
         if norm_mode == "replace" {
+            // Sostituzione integrale dell'archivio locale rinumerando gli ID degli appunti da 1.
             mem.fatti = incoming_facts
                 .into_iter()
                 .enumerate()
@@ -1623,11 +1850,13 @@ impl MemoriaStore {
             mem.chat_attiva_id = None;
 
             if let Some(imp_new) = incoming_imp {
+                // Non azzera mai le chiavi AI locali se il backup in modalità replace ne è privo.
                 let old_keys = VaultSecrets::from_impostazioni(&mem.impostazioni);
                 mem.impostazioni = imp_new;
                 old_keys.apply_to_impostazioni(&mut mem.impostazioni);
             }
         } else {
+            // 1. Merge dei tombstones delle chat salvate (vince il timestamp UTC più recente).
             let mut merged_deleted_chats = self.load_tombstone_map(META_DELETED_CHATS);
             for (cid, ts) in &incoming_deleted_chats {
                 let clean_cid = cid.trim();
@@ -1653,6 +1882,7 @@ impl MemoriaStore {
                 }
             }
 
+            // 2. Merge dei tombstones degli appunti (chiave normalizzata lowercase per evitare duplicati).
             let mut merged_deleted_facts = self.load_tombstone_map(META_DELETED_FACTS);
             for (ftext, ts) in &incoming_deleted_facts {
                 let norm_ftext = ftext.trim().to_lowercase();
@@ -1677,6 +1907,8 @@ impl MemoriaStore {
                 });
             }
 
+            // 3. Guardia anti-contaminazione degli appunti attivi durante il sync cloud:
+            //    evita che appunti di una vecchia sessione (stesso device o altra chat) rientrino nella chat corrente.
             let local_device_id = self.get_or_create_device_id();
             let should_merge_active_facts = if !from_cloud_sync {
                 true
@@ -1711,6 +1943,7 @@ impl MemoriaStore {
                 }
             }
 
+            // 4. Merge delle chat salvate saltando quelle presenti nei tombstones (vince `aggiornata_il` più recente).
             for chat in incoming_chats {
                 if merged_deleted_chats.contains_key(chat.id.trim()) {
                     continue;
@@ -1729,6 +1962,7 @@ impl MemoriaStore {
                 .sort_by(|a, b| b.aggiornata_il.cmp(&a.aggiornata_il));
         }
 
+        // Applicazione selettiva delle chiavi API eventualmente incluse nello snapshot cifrato.
         if let Some(kobj) = incoming_keys {
             let apply_key = |field: &str, target: &mut String, count: &mut usize| {
                 if let Some(val) = kobj.get(field).and_then(|v| v.as_str()) {
@@ -1759,7 +1993,8 @@ impl MemoriaStore {
         ))
     }
 
-    /** Restituisce l'identificativo univoco persistente di questo dispositivo (`device_id`). */
+    /// Restituisce l'UUID persistente univoco di questo dispositivo (`kv_meta["device_id"]`),
+    /// generandolo e salvandolo alla prima invocazione.
     pub fn get_or_create_device_id(&self) -> String {
         if let Some(existing) = self
             .get_meta_value("device_id")
@@ -1772,7 +2007,7 @@ impl MemoriaStore {
         fresh
     }
 
-    /** Costruisce lo snapshot della sessione locale attiva, se contiene messaggi o appunti. */
+    /// Costruisce lo snapshot completo della sessione attiva locale, oppure `None` se è vuota.
     pub fn build_local_active_session(
         &self,
         device_kind: &str,
@@ -1820,7 +2055,15 @@ impl MemoriaStore {
         })
     }
 
-    /** Valuta uno snapshot remoto e lo memorizza come candidato handoff se proveniente da un altro dispositivo. */
+    /// Valuta se uno snapshot `active_session` remoto debba essere proposto all'utente come handoff.
+    ///
+    /// Scarta il candidato se:
+    /// - è vuoto o privo di `session_id` / `device_id`;
+    /// - proviene dallo stesso dispositivo locale;
+    /// - la sua chat/sessione risulta eliminata nei tombstones;
+    /// - il token `(session_id, updated_at)` è già stato accettato o ignorato dall'utente;
+    /// - è la stessa sessione locale ma non ha un timestamp più recente;
+    /// - esiste già in attesa un candidato handoff ancora più recente.
     pub fn evaluate_and_store_handoff(
         &self,
         remote: &ActiveSessionSnapshot,
@@ -1885,7 +2128,9 @@ impl MemoriaStore {
         false
     }
 
-    /** Restituisce l'eventuale candidato handoff pendente (metadati leggeri per il banner UI). */
+    /// Restituisce i metadati leggeri dell'eventuale candidato handoff pendente per il banner UI.
+    ///
+    /// Se rileva un candidato obsoleto (stesso dispositivo o token già gestito), lo ripulisce automaticamente.
     pub fn get_pending_handoff_candidate(&self) -> Option<SessionHandoffCandidate> {
         let raw = self.get_meta_value("pending_handoff_json")?;
         let stored = serde_json::from_str::<StoredPendingHandoff>(&raw).ok()?;
@@ -1923,7 +2168,9 @@ impl MemoriaStore {
         })
     }
 
-    /** Accetta l'handoff pendente caricando conversazione e appunti del dispositivo remoto senza perdere quelli locali. */
+    /// Accetta l'handoff pendente archiviando prima l'eventuale sessione locale per evitare perdita dati.
+    ///
+    /// Registra infine `handoff_handled_token` e rimuove `pending_handoff_json` così da chiudere il banner.
     pub fn accept_pending_handoff(&self) -> AtlasResult<(bool, String, MemoriaPayload)> {
         let Some(raw) = self.get_meta_value("pending_handoff_json") else {
             return Ok((
@@ -1987,7 +2234,7 @@ impl MemoriaStore {
         ))
     }
 
-    /** Ignora l'attuale banner di handoff registrando il token già gestito. */
+    /// Ignora l'attuale banner di handoff marcando il relativo token come già gestito.
     pub fn dismiss_pending_handoff(&self) -> bool {
         let Some(raw) = self.get_meta_value("pending_handoff_json") else {
             return false;
@@ -2000,7 +2247,7 @@ impl MemoriaStore {
         true
     }
 
-    /** Restituisce una copia dei segreti correnti dal Vault cifrato. */
+    /// Restituisce una copia dei segreti correnti decifrati dal Vault sotto `db_lock`.
     pub fn get_vault_secrets(&self) -> VaultSecrets {
         let _db_guard = match self.db_lock.lock() {
             Ok(g) => g,
@@ -2009,7 +2256,11 @@ impl MemoriaStore {
         self.vault.load_secrets()
     }
 
-    /** Aggiorna atomicamente i segreti nel Vault cifrato (inclusi token Google OAuth). */
+    /// Aggiorna atomicamente i segreti nel Vault cifrato e invalida la cache in RAM.
+    ///
+    /// - **Parametri**: `mutator` — closure che riceve `&mut VaultSecrets` già decifrato.
+    /// - **Effetti collaterali**: riscrive `vault.enc` e svuota `self.cache` per garantire
+    ///   coerenza immediata alla lettura successiva.
     pub fn update_vault_secrets<F>(&self, mutator: F) -> AtlasResult<VaultSecrets>
     where
         F: FnOnce(&mut VaultSecrets),
@@ -2027,7 +2278,7 @@ impl MemoriaStore {
         Ok(secrets)
     }
 
-    /** Legge un segreto arbitrario dal dizionario cifrato `extra_tokens` del Vault. */
+    /// Legge un segreto arbitrario non vuoto dalla mappa cifrata `extra_tokens` del Vault.
     pub fn get_secret(&self, key: &str) -> Option<String> {
         self.get_vault_secrets()
             .extra_tokens
@@ -2036,7 +2287,7 @@ impl MemoriaStore {
             .filter(|v| !v.trim().is_empty())
     }
 
-    /** Salva un segreto arbitrario nel dizionario cifrato `extra_tokens` del Vault. */
+    /// Salva o rimuove (se vuoto) un segreto arbitrario nella mappa cifrata `extra_tokens` del Vault.
     pub fn save_secret(&self, key: &str, value: &str) -> AtlasResult<()> {
         let k = key.trim().to_string();
         let v = value.trim().to_string();
@@ -2050,7 +2301,7 @@ impl MemoriaStore {
         Ok(())
     }
 
-    /** Rimuove un segreto arbitrario dal dizionario cifrato `extra_tokens` del Vault. */
+    /// Rimuove un segreto arbitrario dalla mappa cifrata `extra_tokens` del Vault.
     pub fn delete_secret(&self, key: &str) -> AtlasResult<()> {
         let k = key.trim().to_string();
         self.update_vault_secrets(|s| {
@@ -2059,7 +2310,7 @@ impl MemoriaStore {
         Ok(())
     }
 
-    /** Legge un valore testuale dalla tabella `kv_meta` di SQLite. */
+    /// Legge un valore testuale dalla tabella `kv_meta` di SQLite sotto `db_lock`.
     pub fn get_meta_value(&self, key: &str) -> Option<String> {
         let _db_guard = match self.db_lock.lock() {
             Ok(g) => g,
@@ -2069,7 +2320,7 @@ impl MemoriaStore {
         read_meta_flag(&conn, key)
     }
 
-    /** Salva un valore testuale nella tabella `kv_meta` di SQLite. */
+    /// Inserisce o aggiorna (`UPSERT`) un valore testuale nella tabella `kv_meta` di SQLite.
     pub fn set_meta_value(&self, key: &str, value: &str) -> AtlasResult<()> {
         let _db_guard = match self.db_lock.lock() {
             Ok(g) => g,
@@ -2085,7 +2336,7 @@ impl MemoriaStore {
         Ok(())
     }
 
-    /** Rimuove una chiave dalla tabella `kv_meta` di SQLite. */
+    /// Rimuove una chiave dalla tabella `kv_meta` di SQLite.
     pub fn delete_meta_value(&self, key: &str) -> AtlasResult<()> {
         let _db_guard = match self.db_lock.lock() {
             Ok(g) => g,
@@ -2097,12 +2348,14 @@ impl MemoriaStore {
         Ok(())
     }
 
+    /// Carica una mappa di tombstones (`id_o_testo -> timestamp UTC RFC 3339`) da `kv_meta`.
     fn load_tombstone_map(&self, key: &str) -> HashMap<String, String> {
         self.get_meta_value(key)
             .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
             .unwrap_or_default()
     }
 
+    /// Persiste una mappa di tombstones in `kv_meta` limitandola alle `MAX_TOMBSTONES` voci più recenti.
     fn save_tombstone_map(&self, key: &str, map: &HashMap<String, String>) {
         let mut entries: Vec<(&String, &String)> = map.iter().collect();
         if entries.len() > MAX_TOMBSTONES {
@@ -2118,6 +2371,7 @@ impl MemoriaStore {
         }
     }
 
+    /// Registra un tombstone UTC per `chat_id` quando una chat salvata viene eliminata.
     fn record_deleted_chat(&self, chat_id: &str) {
         let clean = chat_id.trim();
         if clean.is_empty() {
@@ -2128,6 +2382,7 @@ impl MemoriaStore {
         self.save_tombstone_map(META_DELETED_CHATS, &map);
     }
 
+    /// Registra un tombstone UTC per un appunto eliminato (normalizzato lowercase per matching case-insensitive).
     fn record_deleted_fact(&self, text: &str) {
         let clean = text.trim().to_lowercase();
         if clean.is_empty() {
@@ -2138,6 +2393,7 @@ impl MemoriaStore {
         self.save_tombstone_map(META_DELETED_FACTS, &map);
     }
 
+    /// Cancella l'eventuale tombstone di un appunto quando l'utente lo reinserisce esplicitamente.
     fn clear_deleted_fact(&self, text: &str) {
         let clean = text.trim().to_lowercase();
         if clean.is_empty() {
@@ -2159,10 +2415,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Genera una directory temporanea univoca per isolare ogni test su SQLite e Vault.
     fn temp_test_dir() -> PathBuf {
         std::env::temp_dir().join(format!("atlas_storage_test_{}", Uuid::new_v4()))
     }
 
+    /// Verifica valori di default, patch parziale, persistenza su SQLite + Vault e assenza di chiavi in chiaro in `atlas.db`.
     #[test]
     fn test_default_e_persistenza_impostazioni() {
         let dir = temp_test_dir();
@@ -2206,6 +2464,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Verifica la migrazione automatica da `memoria_atlas.json` verso SQLite + Vault con copia sanitizzata `.json.migrated`.
     #[test]
     fn test_retrocompatibilita_memoria_legacy() {
         let dir = temp_test_dir();
@@ -2241,6 +2500,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Verifica ciclo CRUD completo per appunti, turni chat, archiviazione, apertura, biforcazione e troncamento.
     #[test]
     fn test_crud_fatti_e_chat_salvate() {
         let dir = temp_test_dir();
@@ -2283,6 +2543,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Verifica isolamento degli appunti per singola chat e indicizzazione FTS5 anche sulle chat archiviate.
     #[test]
     fn test_appunti_legati_alle_singole_chat() {
         let dir = temp_test_dir();
@@ -2330,6 +2591,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Verifica validazione di chiavi API segnaposto e configurazione meteo manuale/automatica.
     #[test]
     fn test_validazione_chiavi_e_meteo() {
         assert!(!chiave_valida(""));
@@ -2359,6 +2621,7 @@ mod tests {
         assert!(valida_nodo_meteo(&valid_auto).is_some());
     }
 
+    /// Verifica ricerca FTS5 BM25 su appunti/chat e import/export cifrato `.atlasbak` in modalità `merge` e `replace`.
     #[test]
     fn test_fts5_search_e_backup_merge_replace() {
         let dir_src = temp_test_dir();
@@ -2412,6 +2675,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir_dst);
     }
 
+    /// Verifica invalidazione automatica della cache via `StorageStamp` quando un secondo store scrive su DB/WAL/Vault.
     #[test]
     fn test_condivisione_realtime_tra_due_store() {
         let dir = temp_test_dir();
@@ -2438,6 +2702,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Verifica generazione `device_id`, export/import `active_session` e ciclo completo di handoff cross-device.
     #[test]
     fn test_session_uuid_e_handoff_cross_device() {
         let dir_phone = temp_test_dir();
@@ -2496,6 +2761,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir_pc);
     }
 
+    /// Verifica che i tombstones impediscano la resurrezione di chat/appunti eliminati e si puliscano su reinserimento.
     #[test]
     fn test_tombstones_cancellazione_chat_e_appunti() {
         let dir_a = temp_test_dir();
@@ -2581,6 +2847,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir_b);
     }
 
+    /// Verifica idempotenza di `salva_chat_attiva` evitando duplicati e riscritture superflue.
     #[test]
     fn test_salva_chat_attiva_idempotente() {
         let dir = std::env::temp_dir().join(format!("atlas_test_autosave_{}", Uuid::new_v4()));

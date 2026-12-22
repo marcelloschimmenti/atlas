@@ -1,11 +1,34 @@
 /**
- * ATLAS HUD Frontend - Renderer Canvas 2D ad Alta Fedeltà (`Variante 3C: Fluid Orbit`)
+ * ATLAS HUD Frontend — Renderer Canvas 2D ad Alta Fedeltà (`Variante 3C: Fluid Orbit`)
  *
- * Riproduce in tempo reale il nucleo olografico della proposta 3C Fluid Orbit:
- * sfera cristallina ampia con bordo Fresnel azzurro-ghiaccio, riflesso vetroso
- * curvo in alto a sinistra, vortice interno viola/ciano/oro attorno a un cuore
- * a spirale bianco-azzurro, fasci setosi multi-filamento oro e ciano in 3D
- * continuo (passaggio back e front senza tagli netti) e stelle concave a 4 punte.
+ * @module ui/components/fluidOrbitRenderer
+ *
+ * @description
+ * Motore grafico procedurale che disegna in tempo reale il nucleo olografico ATLAS
+ * (`3C Fluid Orbit`) direttamente su `<canvas>` 2D senza dipendenze WebGL:
+ * 1. **Aura esterna respirante** con gradiente radiale adattivo al tema Chiaro/Scuro.
+ * 2. **Passaggio posteriore dei nastri orbitali 3D** (`GOLD_RIBBON`, `CYAN_RIBBON`) composti
+ *    da 7 filamenti ondulanti ciascuno e 2 comete luminose con coda sfumata.
+ * 3. **Interno sfera di cristallo** (clip circolare): base vetro traslucido, 8 orbite interne
+ *    di plasma viola/oro/ciano, nebulosa centrale, spirale a 6 bracci, cuore incandescente e
+ *    14 particelle di pulviscolo interno orbitanti.
+ * 4. **Guscio cristallo**: bagliore Fresnel interno, mezzaluna di riflesso vetroso (`evenodd`),
+ *    riflesso inferiore destro e bordo esterno nitido con bloom morbido.
+ * 5. **Passaggio anteriore dei nastri orbitali 3D** (sovrapposti al vetro con dissolvenza
+ *    continua attorno a `z = 0` per evitare tagli netti) e **5 stelle concave a 4 punte**
+ *    più 18 particelle di polvere esterna.
+ *
+ * Prestazioni, Fluidità Mobile & Accessibilità (`prefers-reduced-motion`):
+ * - Il rapporto pixel (`devicePixelRatio`) viene limitato a `2` per evitare sovraccarico GPU
+ *   sui display 3x/4x mobile mantenendo la nitidezza Retina.
+ * - Il delta-time `dt` è limitato a `0.05 s` per prevenire salti bruschi dopo lo sblocco scheda.
+ * - Il loop `requestAnimationFrame` si mette automaticamente in pausa (renderizzando un frame
+ *   statico coerente) quando:
+ *   - la scheda è nascosta (`document.hidden`);
+ *   - una modale è aperta (`body.has-open-modal`) per riservare GPU/batteria al contenuto attivo;
+ *   - l'utente ha attivato la preferenza di accessibilità `prefers-reduced-motion: reduce`.
+ * - Un `MutationObserver` sulle classi di `document.body` forza il ridisegno istantaneo quando
+ *   si alterna tema Scuro/Chiaro (`mode-light`) o stato modale (`has-open-modal`).
  */
 
 import type { OrbState } from "../../core/types";
@@ -14,24 +37,42 @@ import type { OrbState } from "../../core/types";
 // 1. Costanti Geometriche & Configurazione Visiva
 // ============================================================================
 
+/** Dimensione logica quadrata (px CSS) dello spazio coordinate del canvas. */
 const LOGICAL_SIZE = 320;
+/** Ascissa del centro della sfera e delle orbite ellittiche. */
 const CX = LOGICAL_SIZE / 2;
+/** Ordinata del centro della sfera e delle orbite ellittiche. */
 const CY = LOGICAL_SIZE / 2;
+/** Raggio logico (px) della sfera di cristallo centrale. */
 const SPHERE_R = 96;
 
+/**
+ * Configurazione parametrica di un nastro orbitale 3D multi-filamento.
+ */
 interface RibbonConfig {
+  /** Semiasse orizzontale locale dell'orbita ellittica (px). */
   rx: number;
+  /** Semiasse verticale locale dell'orbita ellittica (px). */
   ry: number;
+  /** Inclinazione base del piano orbitale in radianti. */
   tiltRad: number;
+  /** Senso di rotazione/propagazione di onde e comete (`+1` orario, `-1` antiorario). */
   pulseDir: number;
+  /** Sfasamento deterministico che differenzia fase di precessione e onde del nastro. */
   seed: number;
+  /** Colore RGB esterno (alone morbido) per tema Scuro. */
   rgbOuter: string;
+  /** Colore RGB intermedio per tema Scuro. */
   rgbMid: string;
+  /** Colore RGB nucleo brillante per tema Scuro. */
   rgbCore: string;
+  /** Colore RGB esterno/intermedio calibrato per contrasto su tema Chiaro. */
   rgbLightOuter: string;
+  /** Colore RGB nucleo calibrato per evitare saturazione bianca su tema Chiaro. */
   rgbLightCore: string;
 }
 
+/** Nastro orbitale dorato inclinato a +31° con rotazione oraria (`pulseDir = +1`). */
 const GOLD_RIBBON: RibbonConfig = {
   rx: 135,
   ry: 46,
@@ -45,6 +86,7 @@ const GOLD_RIBBON: RibbonConfig = {
   rgbLightCore: "254, 240, 138",
 };
 
+/** Nastro orbitale ciano inclinato a -27° con rotazione antioraria (`pulseDir = -1`). */
 const CYAN_RIBBON: RibbonConfig = {
   rx: 138,
   ry: 49,
@@ -58,17 +100,29 @@ const CYAN_RIBBON: RibbonConfig = {
   rgbLightCore: "125, 211, 252",
 };
 
+/**
+ * Descrittore di una stella scintillante a 4 punte concave posizionata attorno alla sfera.
+ */
 interface StarSpec {
+  /** Coordinata X di ancoraggio nello spazio logico 320×320. */
   x: number;
+  /** Coordinata Y di ancoraggio nello spazio logico 320×320. */
   y: number;
+  /** Raggio punta-centro nominale (px). */
   size: number;
+  /** Fase iniziale di scintillio, deriva e rotazione (radianti). */
   phase: number;
+  /** Velocità angolare del battito di luminosità (`twinkle`). */
   speed: number;
+  /** Ampiezza massima della deriva oscillatoria orizzontale (px). */
   driftX: number;
+  /** Ampiezza massima della deriva oscillatoria verticale (px). */
   driftY: number;
+  /** Tonalità cromatica della stella (`ice`, `gold`, `white`). */
   tint: "ice" | "gold" | "white";
 }
 
+/** Set precalcolato di 5 stelle distribuite sui quadranti attorno ai nastri orbitali. */
 const QUADRANTS_STARS: StarSpec[] = [
   { x: 236, y: 72, size: 8.6, phase: 0.2, speed: 1.8, driftX: 2.3, driftY: 1.9, tint: "ice" },
   { x: 82, y: 240, size: 7.2, phase: 1.8, speed: 2.0, driftX: 2.1, driftY: 2.4, tint: "ice" },
@@ -77,18 +131,31 @@ const QUADRANTS_STARS: StarSpec[] = [
   { x: 263, y: 134, size: 3.6, phase: 2.5, speed: 2.4, driftX: 1.8, driftY: 2.3, tint: "gold" },
 ];
 
+/**
+ * Descrittore di un granello di pulviscolo luminoso su orbita quasi circolare modulata.
+ */
 interface OrbitDustDot {
+  /** Raggio orbitale medio dal centro della sfera (px). */
   orbitR: number;
+  /** Angolo di partenza sull'orbita (radianti). */
   baseAngle: number;
+  /** Velocità angolare (rad/s simulato; segno determina il verso). */
   angularSpeed: number;
+  /** Ampiezza della respirazione radiale (px). */
   radialAmp: number;
+  /** Frequenza dell'oscillazione radiale. */
   radialFreq: number;
+  /** Raggio del punto disegnato (px). */
   r: number;
+  /** Opacità di picco del granello (`0..1`). */
   alpha: number;
+  /** Fase iniziale per scintillio e oscillazione radiale (radianti). */
   phase: number;
+  /** Famiglia cromatica adattata automaticamente a tema Scuro/Chiaro. */
   tint: "ice" | "gold" | "violet";
 }
 
+/** Pulviscolo orbitante esterno (18 punti deterministici distribuiti tra 108 e 146 px). */
 const OUTER_DUST: OrbitDustDot[] = [
   { orbitR: 112, baseAngle: 0.35, angularSpeed: 0.085, radialAmp: 4.5, radialFreq: 1.1, r: 1.15, alpha: 0.78, phase: 0.4, tint: "ice" },
   { orbitR: 126, baseAngle: 0.95, angularSpeed: -0.072, radialAmp: 5.2, radialFreq: 0.9, r: 0.95, alpha: 0.68, phase: 1.2, tint: "gold" },
@@ -110,6 +177,7 @@ const OUTER_DUST: OrbitDustDot[] = [
   { orbitR: 132, baseAngle: 3.64, angularSpeed: -0.062, radialAmp: 5.0, radialFreq: 0.92, r: 0.8, alpha: 0.56, phase: 2.8, tint: "ice" },
 ];
 
+/** Pulviscolo stellare interno (14 punti deterministici racchiusi entro `SPHERE_R = 96 px`). */
 const INNER_DUST: OrbitDustDot[] = [
   { orbitR: 36, baseAngle: 0.4, angularSpeed: 0.24, radialAmp: 2.8, radialFreq: 1.4, r: 0.95, alpha: 0.78, phase: 0.3, tint: "ice" },
   { orbitR: 48, baseAngle: 1.1, angularSpeed: -0.19, radialAmp: 3.2, radialFreq: 1.2, r: 0.85, alpha: 0.7, phase: 1.4, tint: "violet" },
@@ -131,7 +199,11 @@ const INNER_DUST: OrbitDustDot[] = [
 // 2. Tipi Opzioni Renderer
 // ============================================================================
 
+/**
+ * Opzioni richieste per montare il motore Canvas `Fluid Orbit 3C`.
+ */
 export interface FluidOrbitMountOptions {
+  /** Funzione getter invocata a ogni frame per leggere lo stato corrente del nucleo (`idle`/`thinking`/`active`). */
   getOrbState: () => OrbState;
 }
 
@@ -139,7 +211,17 @@ export interface FluidOrbitMountOptions {
 // 3. Helper Geometrici & Disegno Strati 3D
 // ============================================================================
 
-/** Valuta un punto sull'orbita 3D inclinata con precessione giroscopica e ondulazione setosa. */
+/**
+ * Valuta la posizione 2D proiettata e la profondità pseudo-3D (`z`) di un punto
+ * lungo un'orbita ellittica inclinata soggetta a precessione giroscopica e ondulazione armonica.
+ *
+ * @param cfg Parametri geometrici del nastro orbitale (oro o ciano).
+ * @param u Parametro angolare lungo l'ellisse in `[0, 2π]`.
+ * @param radialOffset Scostamento laterale del filamento rispetto all'asse centrale del nastro (px).
+ * @param strandIdx Indice del filamento usato per sfasare l'ondulazione setosa ed evitare pattern rigidi.
+ * @param t Tempo simulato corrente (secondi, già scalato per stato del nucleo).
+ * @returns Coordinate canvas `{ x, y }` e profondità normalizzata `z` in `[-1, +1]` (`> 0` davanti al vetro).
+ */
 function sampleOrbitPoint(
   cfg: RibbonConfig,
   u: number,
@@ -147,25 +229,41 @@ function sampleOrbitPoint(
   strandIdx: number,
   t: number,
 ): { x: number; y: number; z: number } {
+  // Precessione lenta del piano orbitale (±0.085 rad ≈ ±4.9°).
   const dynamicTilt = cfg.tiltRad + Math.sin(t * 0.48 + cfg.seed) * 0.085;
+  // Oscillazione dell'eccentricità per suggerire un'inclinazione verticale viva in 3D.
   const ryScale = 1 + Math.sin(t * 0.62 + cfg.seed * 1.7) * 0.09;
+  // Sovrapposizione di due armoniche (modo 3 e modo 5) per produrre un moto fluido simile a seta.
   const wave =
     Math.sin(u * 3 - t * 1.9 * cfg.pulseDir + cfg.seed + strandIdx * 0.72) * 2.6 +
     Math.cos(u * 5 + t * 1.35 * cfg.pulseDir + strandIdx * 1.15) * 1.15;
   const rx = cfg.rx + radialOffset + wave * 0.68;
   const ry = cfg.ry * ryScale + radialOffset * 0.58 + wave * 0.55;
+  // Coordinate nel sistema locale dell'ellisse.
   const lx = rx * Math.cos(u);
   const ly = ry * Math.sin(u);
+  // Rotazione 2D del piano inclinato e traslazione sul centro della sfera.
   const cosT = Math.cos(dynamicTilt);
   const sinT = Math.sin(dynamicTilt);
   return {
     x: CX + lx * cosT - ly * sinT,
     y: CY + lx * sinT + ly * cosT,
+    // `sin(u)` funge da profondità pseudo-3D: positivo nel semi-arco frontale, negativo dietro la sfera.
     z: Math.sin(u),
   };
 }
 
-/** Disegna comete luminose continue che scorrono lungo il nastro rispettando l'occlusione 3D. */
+/**
+ * Disegna due comete luminose diametralmente opposte lungo un nastro orbitale,
+ * sfumando coda e opacità in base alla profondità `z` rispetto alla sfera di cristallo.
+ *
+ * @param ctx Contesto di disegno 2D del canvas.
+ * @param cfg Configurazione cromatica e geometrica del nastro.
+ * @param isFront `true` per il passaggio sopra la sfera, `false` per il passaggio posteriore.
+ * @param t Tempo simulato corrente (s).
+ * @param stateBoost Fattore di energia (`0` idle, `0.65` active, `1.0` thinking).
+ * @param lightMode Indica se il tema chiaro è attivo (sceglie colori ad alto contrasto).
+ */
 function drawRibbonComets(
   ctx: CanvasRenderingContext2D,
   cfg: RibbonConfig,
@@ -175,29 +273,35 @@ function drawRibbonComets(
   lightMode: boolean,
 ): void {
   const tailSegments = 14;
+  // In stati `active`/`thinking` le comete accelerano visibilmente per segnalare elaborazione.
   const cometSpeed = (1.28 + stateBoost * 0.62) * cfg.pulseDir;
   const cometColor = lightMode ? cfg.rgbLightCore : "255, 255, 255";
   const glowColor = lightMode ? cfg.rgbLightOuter : cfg.rgbCore;
 
+  // Due comete opposte di π radianti mantengono bilanciamento visivo lungo l'orbita.
   for (let c = 0; c < 2; c++) {
     const headU = t * cometSpeed + cfg.seed * 1.3 + c * Math.PI;
     const offset = c === 0 ? -0.4 : 0.7;
     for (let s = 0; s < tailSegments; s++) {
       const k0 = s / tailSegments;
       const k1 = (s + 1) / tailSegments;
+      // Coda di 0.58 rad che si estende dietro la testa rispettando il verso `pulseDir`.
       const u0 = headU - k0 * 0.58 * cfg.pulseDir;
       const u1 = headU - k1 * 0.58 * cfg.pulseDir;
       const p0 = sampleOrbitPoint(cfg, u0, offset, c + 8, t);
       const p1 = sampleOrbitPoint(cfg, u1, offset, c + 8, t);
       const pmZ = (p0.z + p1.z) * 0.5;
+      // Occlusione morbida: salta il segmento quando appartiene nettamente all'altro emisfero.
       const signedDepth = isFront ? pmZ : -pmZ;
       if (signedDepth <= -0.12) continue;
 
       const depthFade = Math.min(1, Math.max(0, (signedDepth + 0.12) / 0.25));
+      // Decadimento esponenziale lungo la coda per ottenere una testa brillante e scia sottile.
       const tailFade = Math.pow(1 - k0, 1.8);
       const alpha = Math.min(1, (isFront ? 0.92 : 0.42) * depthFade * tailFade);
       if (alpha < 0.02) continue;
 
+      // Passata 1: alone esterno soffuso.
       ctx.strokeStyle = `rgba(${glowColor}, ${(alpha * 0.55).toFixed(3)})`;
       ctx.lineWidth = (isFront ? 5.2 : 3.4) * (1 - k0 * 0.6);
       ctx.beginPath();
@@ -205,6 +309,7 @@ function drawRibbonComets(
       ctx.lineTo(p1.x, p1.y);
       ctx.stroke();
 
+      // Passata 2: filamento centrale nitido.
       ctx.strokeStyle = `rgba(${cometColor}, ${alpha.toFixed(3)})`;
       ctx.lineWidth = (isFront ? 2.2 : 1.3) * (1 - k0 * 0.55);
       ctx.beginPath();
@@ -215,7 +320,17 @@ function drawRibbonComets(
   }
 }
 
-/** Disegna la parte posteriore o anteriore di un fascio multi-filamento setoso senza giunzioni rigide. */
+/**
+ * Disegna il semi-passaggio posteriore (`back`) o anteriore (`front`) di un fascio orbitale
+ * composto da 7 filamenti concentrici con impulsi energetici e dissolvenza continua a `z = 0`.
+ *
+ * @param ctx Contesto 2D del canvas.
+ * @param cfg Configurazione geometrica e cromatica del nastro.
+ * @param pass Semispazio di profondità da renderizzare (`"back"` dietro la sfera, `"front"` davanti).
+ * @param t Tempo simulato corrente (s).
+ * @param stateBoost Fattore di intensità legato allo stato AI.
+ * @param lightMode Se `true` usa `source-over` e tinte più scure per evitare aloni bianchi su sfondo chiaro.
+ */
 function drawRibbonPass(
   ctx: CanvasRenderingContext2D,
   cfg: RibbonConfig,
@@ -230,10 +345,12 @@ function drawRibbonPass(
   const coreRgb = lightMode ? cfg.rgbLightCore : cfg.rgbCore;
 
   ctx.save();
+  // Blending: additivo (`lighter`) davanti e `screen` dietro in Dark Mode; `source-over` in Light Mode.
   ctx.globalCompositeOperation = lightMode ? "source-over" : isFront ? "lighter" : "screen";
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
+  // Stratificazione di 7 filamenti: dall'alone largo di fondo fino all'anima centrale pulsante.
   const strands: Array<{
     offset: number;
     width: number;
@@ -250,8 +367,10 @@ function drawRibbonPass(
     { offset: -0.2, width: isFront ? 1.35 : 0.9, alpha: lightMode ? (isFront ? 0.82 : 0.3) : (isFront ? 0.86 : 0.32), color: coreRgb, hasPulse: true },
   ];
 
+  // Suddivisione in 116 segmenti per garantire curve ellittiche lisce senza spezzature visibili.
   const steps = 116;
   const du = (Math.PI * 2) / steps;
+  // Due impulsi luminosi viaggianti sfasati di ~1.05π per asimmetria organica.
   const pulsePhaseA = t * 2.15 * cfg.pulseDir + cfg.seed;
   const pulsePhaseB = pulsePhaseA + Math.PI * 1.05;
 
@@ -265,13 +384,14 @@ function drawRibbonPass(
       const p1 = sampleOrbitPoint(cfg, u1, strand.offset, sIdx, t);
       const pmZ = (p0.z + p1.z) * 0.5;
 
-      // Sfumatura morbida attorno a z = 0 per eliminare qualsiasi bordo di clipping sul vetro
+      // Sfumatura morbida attorno a z = 0 per eliminare qualsiasi bordo di clipping sul vetro.
       const signedDepth = isFront ? pmZ : -pmZ;
       if (signedDepth <= -0.14) continue;
       const edgeFade = Math.min(1, Math.max(0, (signedDepth + 0.14) / 0.28));
 
       let pulseFactor = 1;
       if (strand.hasPulse) {
+        // Picchi stretti ottenuti con potenze del coseno per creare treni d'onda brillanti.
         const waveA = Math.pow(0.5 + 0.5 * Math.cos(um - pulsePhaseA), 3.6);
         const waveB = Math.pow(0.5 + 0.5 * Math.cos(um - pulsePhaseB), 5.2) * 0.78;
         pulseFactor = 0.28 + (waveA + waveB) * (0.95 + 0.35 * stateBoost);
@@ -289,12 +409,20 @@ function drawRibbonPass(
     }
   }
 
+  // Disegna le comete sovrapposte ai filamenti dello stesso semispazio Z.
   drawRibbonComets(ctx, cfg, isFront, t, stateBoost, lightMode);
 
   ctx.restore();
 }
 
-/** Disegna il bagliore radiale soffuso attorno alla sfera di cristallo. */
+/**
+ * Disegna il bagliore radiale soffuso attorno alla sfera di cristallo con respirazione sinusoidale.
+ *
+ * @param ctx Contesto 2D del canvas.
+ * @param t Tempo simulato corrente (s).
+ * @param stateBoost Espansione extra del raggio aureo negli stati attivi (`0..1`).
+ * @param lightMode Adatta palette da neon ciano/viola a cielo azzurro/indaco su sfondo chiaro.
+ */
 function drawOuterAura(
   ctx: CanvasRenderingContext2D,
   t: number,
@@ -324,7 +452,18 @@ function drawOuterAura(
   ctx.restore();
 }
 
-/** Disegna un'orbita interna curva di plasma dentro la sfera di cristallo. */
+/**
+ * Disegna un'orbita ellittica interna di plasma ondulante interamente contenuta nel clip della sfera.
+ *
+ * @param ctx Contesto 2D del canvas (si presume già ritagliato sul disco della sfera).
+ * @param rx Semiasse orizzontale locale (px).
+ * @param ry Semiasse verticale locale (px).
+ * @param tiltRad Inclinazione dell'orbita interna (radianti).
+ * @param rgb Tripla RGB come stringa `"r, g, b"`.
+ * @param width Spessore base del tratto (px).
+ * @param alpha Opacità massima del plasma.
+ * @param phase Fase di ondulazione e impulso viaggiante (radianti).
+ */
 function drawInternalPlasmaLoop(
   ctx: CanvasRenderingContext2D,
   rx: number,
@@ -346,6 +485,7 @@ function drawInternalPlasmaLoop(
     const u0 = i * du;
     const u1 = (i + 1) * du;
     const um = (u0 + u1) * 0.5;
+    // Deformazione radiale a 3 lobi per conferire moto fluido organico alle correnti interne.
     const w0 = Math.sin(u0 * 3 + phase) * 1.9;
     const w1 = Math.sin(u1 * 3 + phase) * 1.9;
     const x0 = (rx + w0) * Math.cos(u0);
@@ -366,7 +506,16 @@ function drawInternalPlasmaLoop(
   ctx.restore();
 }
 
-/** Disegna l'interno della sfera di cristallo: vetro traslucido adattato al tema, correnti viola/oro/ciano e cuore a spirale. */
+/**
+ * Disegna l'interno della sfera di cristallo: base vetro traslucido adattata al tema,
+ * correnti di plasma viola/oro/ciano, nebulosa centrale, spirale a 6 bracci, nucleo
+ * incandescente e pulviscolo interno orbitante.
+ *
+ * @param ctx Contesto 2D del canvas.
+ * @param t Tempo simulato corrente (s).
+ * @param stateBoost Incremento di velocità e dimensione del nucleo in stato attivo/pensiero.
+ * @param lightMode Se `true` usa vetro ghiaccio chiaro e blending calibrato `source-over`.
+ */
 function drawCrystalInterior(
   ctx: CanvasRenderingContext2D,
   t: number,
@@ -507,7 +656,13 @@ function drawCrystalInterior(
   ctx.restore();
 }
 
-/** Disegna il bordo Fresnel azzurro-ghiaccio e la mezzaluna di riflesso vetroso sulla sfera. */
+/**
+ * Disegna il bordo Fresnel azzurro-ghiaccio, la mezzaluna speculare in alto a sinistra
+ * e il riflesso inferiore destro che conferiscono volume vitreo alla sfera.
+ *
+ * @param ctx Contesto 2D del canvas.
+ * @param lightMode Adatta opacità e colore del bordo esterno al tema Chiaro/Scuro.
+ */
 function drawCrystalShell(ctx: CanvasRenderingContext2D, lightMode: boolean): void {
   ctx.save();
   ctx.beginPath();
@@ -574,7 +729,18 @@ function drawCrystalShell(ctx: CanvasRenderingContext2D, lightMode: boolean): vo
   ctx.restore();
 }
 
-/** Disegna una stella nitida a 4 punte concave in stile Fluid Orbit 3C. */
+/**
+ * Disegna una stella nitida a 4 punte concave realizzata con 4 curve di Bézier quadratiche.
+ *
+ * @param ctx Contesto 2D del canvas.
+ * @param x Coordinata centrale X (px).
+ * @param y Coordinata centrale Y (px).
+ * @param size Lunghezza dal centro a ogni punta (px).
+ * @param rotation Rotazione attorno al centro (radianti).
+ * @param alpha Opacità corrente (`0..1`).
+ * @param tint Tonalità (`ice`, `gold` o `white`).
+ * @param lightMode Adatta colore e intensità ombra al tema Chiaro/Scuro.
+ */
 function drawFourPointStar(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -616,7 +782,15 @@ function drawFourPointStar(
   ctx.restore();
 }
 
-/** Disegna le 5 stelle a 4 punte animate e il pulviscolo orbitante attorno al nucleo. */
+/**
+ * Disegna le 5 stelle a 4 punte animate (scintillio, scala e deriva orbitale)
+ * insieme ai 18 granelli di pulviscolo esterno attorno ai nastri.
+ *
+ * @param ctx Contesto 2D del canvas.
+ * @param t Tempo simulato corrente (s).
+ * @param stateBoost Incrementa frequenza di scintillio e velocità del pulviscolo in stato attivo/pensiero.
+ * @param lightMode Se `true` usa tonalità più profonde ad alto contrasto sul tema chiaro.
+ */
 function drawStarsAndDust(
   ctx: CanvasRenderingContext2D,
   t: number,
@@ -660,7 +834,17 @@ function drawStarsAndDust(
 // 4. Montaggio & Ciclo di Animazione sul Canvas
 // ============================================================================
 
-/** Monta e anima il nucleo `Fluid Orbit 3C` sul canvas fornito restituendo la funzione di cleanup. */
+/**
+ * Monta e anima il nucleo `Fluid Orbit 3C` sul canvas fornito, gestendo:
+ * - adattamento DPR (`<= 2`) su display HiDPI e resize finestra;
+ * - accelerazione fluida della simulazione in base allo stato (`idle` / `active` / `thinking`);
+ * - pausa automatica su scheda nascosta, modali aperte e `prefers-reduced-motion`;
+ * - ridisegno istantaneo al cambio classi su `document.body` (es. toggle tema Chiaro/Scuro).
+ *
+ * @param canvas Elemento `<canvas>` di destinazione.
+ * @param options Opzioni di collegamento allo stato del nucleo React.
+ * @returns Funzione di cleanup che cancella `rAF`, listener DOM e `MutationObserver`.
+ */
 export function mountFluidOrbitCanvas(
   canvas: HTMLCanvasElement,
   options: FluidOrbitMountOptions,
@@ -668,6 +852,7 @@ export function mountFluidOrbitCanvas(
   const ctx = canvas.getContext("2d");
   if (!ctx) return () => {};
 
+  /** Sincronizza la risoluzione fisica del canvas al DPR (limitato a 2× per fluidità mobile). */
   const applyDpr = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const target = Math.round(LOGICAL_SIZE * dpr);
@@ -681,23 +866,29 @@ export function mountFluidOrbitCanvas(
 
   let rafId: number | null = null;
   let lastTs = performance.now();
+  // Tempo simulato accumulato: cresce a velocità diversa per stato senza salti quando `speedMult` cambia.
   let simTime = 0;
 
+  // Preferenza di sistema WCAG per ridurre o fermare animazioni continue.
   const reducedMotionQuery =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-reduced-motion: reduce)")
       : null;
 
+  /** Stabilisce se sospendere il ciclo continuo `requestAnimationFrame` per accessibilità o risparmio energetico. */
   const isPaused = (): boolean =>
     typeof document !== "undefined" &&
     (document.hidden ||
       document.body.classList.contains("has-open-modal") ||
       Boolean(reducedMotionQuery?.matches));
 
+  /** Avanza la simulazione di un passo limitato e ridisegna i 5 livelli grafici nell'ordine Z corretto. */
   const renderFrame = (now: number) => {
+    // Clamp `dt` tra 1 ms e 50 ms per evitare salti temporali al ritorno da sleep/tab background.
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
     lastTs = now;
 
+    // Scala la velocità orbitale e l'energia visiva in base allo stato dell'assistente.
     const orbState = options.getOrbState();
     const speedMult = orbState === "thinking" ? 2.6 : orbState === "active" ? 1.9 : 1.0;
     const stateBoost = orbState === "thinking" ? 1.0 : orbState === "active" ? 0.65 : 0;
@@ -723,6 +914,7 @@ export function mountFluidOrbitCanvas(
     drawStarsAndDust(ctx, simTime, stateBoost, lightMode);
   };
 
+  /** Tick del ciclo `requestAnimationFrame`: si auto-arresta subito se entra in stato di pausa. */
   const loop = (now: number) => {
     rafId = null;
     if (isPaused()) return;
@@ -730,6 +922,7 @@ export function mountFluidOrbitCanvas(
     rafId = window.requestAnimationFrame(loop);
   };
 
+  /** Avvia o mette in pausa il loop rAF mantenendo comunque un frame aggiornato visibile. */
   const syncAnimationState = () => {
     if (isPaused()) {
       if (rafId !== null) {
@@ -760,6 +953,7 @@ export function mountFluidOrbitCanvas(
   window.addEventListener("resize", onResize);
   reducedMotionQuery?.addEventListener?.("change", onReducedMotion);
 
+  // Ridisegna immediatamente al cambio delle classi sul body (`mode-light`, `has-open-modal`).
   const observer = new MutationObserver(() => {
     renderFrame(performance.now());
     syncAnimationState();

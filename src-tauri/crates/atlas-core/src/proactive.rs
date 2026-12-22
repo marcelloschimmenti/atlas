@@ -1,10 +1,41 @@
 //! ATLAS Core - Motore Proattivo, Consapevolezza Abitudini & Briefing Mattutino
 //!
-//! Analizza localmente le abitudini d'uso dell'utente (fasce orarie, temi ricorrenti,
-//! città preferite) senza inviare nulla a server terzi, valuta regole contestuali
-//! (Briefing Mattutino, meteo avverso prima degli eventi in calendario, impegni
-//! imminenti, attività in scadenza e batteria scarica) e persiste alert deduplicati
-//! in `kv_meta` di SQLite.
+//! # Ruolo del modulo
+//! Implementa l'intelligenza proattiva locale di ATLAS: apprende le abitudini
+//! d'uso dell'utente in modo completamente on-device, valuta periodicamente un
+//! insieme di regole contestuali deterministiche (Briefing Mattutino, incrocio
+//! meteo × agenda, appuntamenti imminenti, attività in scadenza, batteria bassa
+//! ed email urgenti) e genera avvisi deduplicati pronti per la UI e per il
+//! System Prompt del modello AI.
+//!
+//! # Dati persistiti in SQLite (`kv_meta`)
+//! - `proactive_prefs_json`: preferenze utente normalizzate (`ProactivePreferences`).
+//! - `proactive_habits_json`: istogramma orario (24 slot), contatori per macro-tema
+//!   e località meteo frequenti (`StoredHabits`).
+//! - `proactive_alerts_json`: cronologia recente degli alert (max `MAX_STORED_ALERTS`)
+//!   inclusi quelli chiusi (`dismissed = true`) per preservare la deduplicazione giornaliera.
+//! - `proactive_briefing_json`: ultimo snapshot `MorningBriefingSnapshot` generato.
+//! - `proactive_last_eval_at`: timestamp UTC RFC3339 dell'ultima valutazione eseguita.
+//!
+//! # Flussi operativi
+//! 1. **Apprendimento abitudini locale**: `record_interaction` e `record_city`
+//!    aggiornano contatori aggregati senza inviare mai testi o profili a server esterni.
+//! 2. **Valutazione asincrona (`evaluate`)**: rispetta le ore silenziose, riusa il
+//!    meteo passato dalla UI o dalla cache SQLite (< 20 min), interroga Workspace
+//!    solo se Google o Microsoft risultano collegati, raccoglie telemetria locale
+//!    (`SistemaService`) e delega il calcolo delle regole alla funzione pura `evaluate_rules_pure`.
+//! 3. **Briefing 2.0**: combina meteo, impegni odierni, consigli meteo × agenda,
+//!    email urgenti classificate localmente, task aperti e testo `spoken_script` per TTS.
+//! 4. **Refresh periodico silenzioso**: aggiorna lo snapshot del briefing (incluso il
+//!    cambio fascia saluto Buongiorno/Buon pomeriggio/Buonasera) senza generare popup rumorosi.
+//!
+//! # Guardrail di privacy e sicurezza
+//! - Nessun testo grezzo dell'utente viene memorizzato nei contatori abitudini:
+//!   solo etichette tematiche aggregate e frequenze numeriche.
+//! - Nessuna chiamata di rete viene eseguita quando il modulo è disattivato o in
+//!   fascia silenziosa (salvo richiesta esplicita `force_briefing = true`).
+//! - Tutte le preferenze numeriche vengono normalizzate (`sanitize_prefs`) entro
+//!   intervalli sicuri prima della persistenza e della valutazione.
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
@@ -27,21 +58,36 @@ use crate::workspace::WorkspaceService;
 // 1. Costanti & Tipi Interni Persistiti in SQLite (`kv_meta`)
 // ============================================================================
 
+/// Chiave `kv_meta` per le preferenze del motore proattivo.
 const META_PROACTIVE_PREFS: &str = "proactive_prefs_json";
+/// Chiave `kv_meta` per i contatori aggregati delle abitudini locali.
 const META_PROACTIVE_HABITS: &str = "proactive_habits_json";
+/// Chiave `kv_meta` per lo storico degli alert proattivi (inclusi quelli chiusi).
 const META_PROACTIVE_ALERTS: &str = "proactive_alerts_json";
+/// Chiave `kv_meta` per l'ultimo snapshot del briefing del giorno.
 const META_PROACTIVE_BRIEFING: &str = "proactive_briefing_json";
+/// Chiave `kv_meta` per il timestamp UTC dell'ultima valutazione completata.
 const META_PROACTIVE_LAST_EVAL: &str = "proactive_last_eval_at";
 
+/// Numero massimo di alert mantenuti in SQLite per contenere dimensione e costo di lettura.
 const MAX_STORED_ALERTS: usize = 40;
 
+/// Contenitore interno serializzato in SQLite per le abitudini d'uso aggregate.
+///
+/// L'attributo `#[serde(default)]` garantisce retrocompatibilità se vengono
+/// introdotti nuovi campi in versioni future di ATLAS.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredHabits {
+    /// Numero complessivo di messaggi utente registrati localmente.
     total_interactions: u64,
+    /// Vettore di 24 contatori indicizzati per ora locale (`0..=23`).
     hour_counts: Vec<u32>,
+    /// Frequenza dei macro-temi individuati localmente (`etichetta -> conteggio`).
     topic_counts: HashMap<String, u32>,
+    /// Frequenza delle località meteo consultate (`nome città -> conteggio`).
     city_counts: HashMap<String, u32>,
+    /// Timestamp UTC RFC3339 dell'ultima interazione registrata.
     last_interaction_at: String,
 }
 
@@ -61,18 +107,34 @@ impl Default for StoredHabits {
 // 2. Helper Puri di Validazione, Abitudini, Parsing Date & Regole
 // ============================================================================
 
-/** Normalizza le preferenze proattive entro intervalli sicuri. */
+/// Normalizza le preferenze proattive entro intervalli sicuri e coerenti.
+///
+/// # Parametri
+/// - `prefs`: configurazione grezza letta da SQLite o arrivata dal frontend.
+///
+/// # Valore restituito
+/// Una copia validata con:
+/// - `morning_briefing_hour` limitata alla finestra mattutina `5..=12`;
+/// - `calendar_lead_minutes` limitata a `10..=240` minuti di preavviso;
+/// - `quiet_hours_start` e `quiet_hours_end` riportati nel modulo `0..=23`;
+/// - `briefing_refresh_minutes` lasciato a `0` (disabilitato) oppure compreso in `5..=720` min.
 pub fn sanitize_prefs(mut prefs: ProactivePreferences) -> ProactivePreferences {
     prefs.morning_briefing_hour = prefs.morning_briefing_hour.clamp(5, 12);
     prefs.calendar_lead_minutes = prefs.calendar_lead_minutes.clamp(10, 240);
     prefs.quiet_hours_start %= 24;
     prefs.quiet_hours_end %= 24;
+    // Il valore 0 disabilita il refresh periodico; ogni valore positivo viene
+    // vincolato tra 5 minuti (anti-polling aggressivo) e 12 ore.
     if prefs.briefing_refresh_minutes != 0 {
         prefs.briefing_refresh_minutes = prefs.briefing_refresh_minutes.clamp(5, 720);
     }
     prefs
 }
 
+/// Restituisce l'indice di fascia oraria del saluto (`0` = mattina, `1` = pomeriggio, `2` = sera).
+///
+/// Usato per forzare l'aggiornamento del briefing quando si cambia fascia del giorno
+/// anche se non è ancora trascorso l'intero intervallo `briefing_refresh_minutes`.
 fn greeting_bucket(hour: u32) -> u8 {
     if hour < 13 {
         0
@@ -83,6 +145,17 @@ fn greeting_bucket(hour: u32) -> u8 {
     }
 }
 
+/// Determina se lo snapshot del briefing esistente richiede un aggiornamento periodico silenzioso.
+///
+/// # Parametri
+/// - `now`: data/ora locale corrente.
+/// - `existing`: eventuale snapshot precedente salvato in SQLite.
+/// - `refresh_minutes`: intervallo configurato in minuti (`0` = refresh disabilitato).
+///
+/// # Valore restituito
+/// `true` se non esiste snapshot, se appartiene a un giorno diverso, se il timestamp
+/// non è parsabile, se è cambiata la fascia del saluto oppure se sono trascorsi almeno
+/// `refresh_minutes` minuti dall'ultima generazione.
 fn briefing_needs_periodic_refresh(
     now: DateTime<Local>,
     existing: Option<&MorningBriefingSnapshot>,
@@ -95,6 +168,7 @@ fn briefing_needs_periodic_refresh(
         return true;
     };
     let today_iso = now.format("%Y-%m-%d").to_string();
+    // Cambio mezzanotte: il riepilogo del giorno precedente va rigenerato subito.
     if prev.date != today_iso {
         return true;
     }
@@ -102,13 +176,19 @@ fn briefing_needs_periodic_refresh(
         return true;
     };
     let gen_local = dt.with_timezone(&Local);
+    // Cambio saluto (es. da "Buongiorno" a "Buon pomeriggio" o "Buonasera"):
+    // evita testi incoerenti con l'ora attuale.
     if greeting_bucket(gen_local.hour()) != greeting_bucket(now.hour()) {
         return true;
     }
     now.signed_duration_since(gen_local).num_minutes() >= refresh_minutes as i64
 }
 
-/** Verifica se l'ora locale corrente rientra nella fascia silenziosa configurata. */
+/// Verifica se l'ora locale corrente rientra nella fascia silenziosa configurata.
+///
+/// Gestisce correttamente sia intervalli diurni (es. `13..15`) sia intervalli
+/// che attraversano la mezzanotte (es. `22..7`). Se `start == end` (modulo 24)
+/// le ore silenziose sono considerate disattivate (`false`).
 pub fn is_quiet_hours(hour: u8, start: u8, end: u8) -> bool {
     let h = hour % 24;
     let s = start % 24;
@@ -117,12 +197,15 @@ pub fn is_quiet_hours(hour: u8, start: u8, end: u8) -> bool {
         return false;
     }
     if s < e {
+        // Intervallo normale contenuto nella stessa giornata.
         h >= s && h < e
     } else {
+        // Intervallo "a cavallo" della mezzanotte (es. dalle 22:00 alle 07:00).
         h >= s || h < e
     }
 }
 
+/// Formatta un `ValoreMetrico` in testo compatto (1 cifra decimale per i float).
 fn format_metrico(v: &ValoreMetrico) -> String {
     match v {
         ValoreMetrico::Intero(n) => n.to_string(),
@@ -131,6 +214,7 @@ fn format_metrico(v: &ValoreMetrico) -> String {
     }
 }
 
+/// Traduce un'ora di picco (`0..=23`) in un'etichetta leggibile di fascia d'uso.
 fn format_active_window(hour: u8) -> String {
     match hour {
         5..=8 => "Mattina presto (05:00-09:00)".to_string(),
@@ -141,9 +225,14 @@ fn format_active_window(hour: u8) -> String {
     }
 }
 
-/** Classifica localmente un messaggio utente in macro-temi per apprendere le abitudini. */
+/// Classifica localmente un messaggio utente in macro-temi per apprendere le abitudini.
+///
+/// Utilizza un dizionario deterministico di parole chiave (zero chiamate AI o rete).
+/// Restituisce al massimo 3 etichette distinte per evitare che un singolo messaggio
+/// lungo distorca eccessivamente i contatori globali.
 pub fn detect_topics_from_text(text: &str) -> Vec<&'static str> {
     let lower = text.to_lowercase();
+    // Ignora saluti o input minimi troppo corti per contenere un argomento significativo.
     if lower.trim().chars().count() < 3 {
         return Vec::new();
     }
@@ -219,12 +308,20 @@ pub fn detect_topics_from_text(text: &str) -> Vec<&'static str> {
     matched
 }
 
+/// Aggrega i contatori grezzi `StoredHabits` in un riepilogo leggibile per UI e prompt AI.
+///
+/// Estrae:
+/// - ora di picco (a parità di conteggio privilegia l'ora più bassa tramite `24 - *hr`);
+/// - i primi 4 macro-temi più frequenti (ordine decrescente, poi alfabetico);
+/// - le prime 3 città più consultate (ordine decrescente, poi alfabetico).
 fn summarize_habits(raw: &StoredHabits) -> UserHabitsSummary {
     let mut hours = raw.hour_counts.clone();
+    // Difesa contro JSON corrotti o incompleti con meno di 24 bucket orari.
     if hours.len() < 24 {
         hours.resize(24, 0);
     }
 
+    // Filtra solo le ore con almeno una interazione; a parità sceglie la più mattutina.
     let peak_hour = hours
         .iter()
         .enumerate()
@@ -254,6 +351,12 @@ fn summarize_habits(raw: &StoredHabits) -> UserHabitsSummary {
     }
 }
 
+/// Converte una stringa data/ora di un evento calendario (Google o Microsoft) in `DateTime<Local>`.
+///
+/// Supporta tre formati in ordine di precisione decrescente:
+/// 1. RFC3339 completo con offset/timezone (es. `2026-12-08T10:30:00+01:00`);
+/// 2. ISO locale senza timezone (`YYYY-MM-DDTHH:MM`) per eventi con orario;
+/// 3. Solo data (`YYYY-MM-DD`) per eventi giornalieri, fissata convenzionalmente alle `09:00`.
 fn parse_event_local_start(raw: &str, all_day: bool) -> Option<DateTime<Local>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -270,6 +373,7 @@ fn parse_event_local_start(raw: &str, all_day: bool) -> Option<DateTime<Local>> 
     }
     if all_day && trimmed.len() >= 10 {
         if let Ok(d) = NaiveDate::parse_from_str(&trimmed[..10], "%Y-%m-%d") {
+            // Gli eventi "tutto il giorno" non hanno ora: 09:00 evita slittamenti al giorno precedente.
             if let Some(naive) = d.and_hms_opt(9, 0, 0) {
                 return Local.from_local_datetime(&naive).single();
             }
@@ -278,7 +382,12 @@ fn parse_event_local_start(raw: &str, all_day: bool) -> Option<DateTime<Local>> 
     None
 }
 
-/** Verifica se il meteo segnala precipitazioni o condizioni avverse rilevanti per spostamenti. */
+/// Verifica se il meteo segnala precipitazioni o condizioni avverse rilevanti per gli spostamenti.
+///
+/// # Valore restituito
+/// Tupla `(alert_attivo, probabilita_pioggia_odierna, dettaglio_testuale)`.
+/// Considera critiche le parole chiave meteo avverse nella condizione attuale oppure
+/// una probabilità di precipitazioni `>= 50%` nella previsione odierna.
 pub fn extract_rain_signal(weather: &WeatherData) -> (bool, Option<i64>, String) {
     if !weather.ok {
         return (false, None, String::new());
@@ -290,6 +399,7 @@ pub fn extract_rain_signal(weather: &WeatherData) -> (bool, Option<i64>, String)
         .map(|f| f.desc.to_lowercase())
         .unwrap_or_default();
 
+    // Radici lessicali italiane per catturare flessioni (es. pioggia/piovoso, temporale/temporali).
     let adverse_words = [
         "piogg", "temporal", "rovesc", "pioviggin", "neve", "grandin", "burrasc",
     ];
@@ -297,6 +407,7 @@ pub fn extract_rain_signal(weather: &WeatherData) -> (bool, Option<i64>, String)
     let adverse_today = adverse_words.iter().any(|w| forecast_desc.contains(w));
     let high_prob = rain_chance.map(|p| p >= 50).unwrap_or(false);
 
+    // Trigger attivo se sta già piovendo/nevicando oppure se la probabilità odierna è elevata.
     let trigger = adverse_now || (high_prob && (adverse_today || rain_chance.unwrap_or(0) >= 60)) || high_prob;
     if !trigger {
         return (false, rain_chance, String::new());
@@ -317,6 +428,10 @@ pub fn extract_rain_signal(weather: &WeatherData) -> (bool, Option<i64>, String)
     (true, rain_chance, detail)
 }
 
+/// Inserisce un alert candidato in testa alla lista storica solo se il suo `id` non esiste già.
+///
+/// La deduplicazione controlla l'intera lista persistita (compresi gli alert con `dismissed = true`),
+/// impedendo che un avviso già chiuso dall'utente ricompaia durante la stessa giornata.
 fn append_alert_if_missing(
     alerts: &mut Vec<ProactiveAlert>,
     new_alerts: &mut Vec<ProactiveAlert>,
@@ -329,8 +444,16 @@ fn append_alert_if_missing(
     alerts.insert(0, candidate);
 }
 
-/** Classifica localmente le email non lette individuando mittenti prioritari e urgenze. */
+/// Classifica localmente le email non lette individuando mittenti prioritari e urgenze.
+///
+/// Applica tre livelli di priorità crescenti (numero più basso = più urgente):
+/// - `0`: **Mittente prioritario** (corrispondenza con token in `priority_senders`, separati da `,` o `;`);
+/// - `1`: **Urgente / Scadenza** (parole chiave in oggetto o snippet);
+/// - `2`: **Richiede risposta** (punto interrogativo nell'oggetto o frasi d'attesa).
+///
+/// Restituisce al massimo 4 email ordinate per priorità senza effettuare chiamate di rete.
 pub fn classify_urgent_emails(emails: &[GmailSummary], priority_senders: &str) -> Vec<UrgentEmailItem> {
+    // Scarta token troppo corti (< 2 caratteri) per evitare falsi positivi su sottostringhe banali.
     let vip_tokens: Vec<String> = priority_senders
         .split([',', ';'])
         .map(|s| s.trim().to_lowercase())
@@ -405,10 +528,18 @@ pub fn classify_urgent_emails(emails: &[GmailSummary], priority_senders: &str) -
         ));
     }
 
+    // Ordina per priorità crescente (0 VIP -> 1 parola chiave -> 2 richiesta risposta) e limita a 4.
     ranked.sort_by_key(|(prio, _)| *prio);
     ranked.into_iter().take(4).map(|(_, item)| item).collect()
 }
 
+/// Incrocia le condizioni meteo critiche con gli appuntamenti odierni a orario fisso.
+///
+/// Genera fino a 3 consigli pratici quando rileva almeno una tra:
+/// - precipitazioni o maltempo (`extract_rain_signal`);
+/// - vento forte (`>= 35 km/h`);
+/// - freddo intenso (`<= 6°C`);
+/// - caldo intenso (`>= 33°C`).
 fn build_weather_agenda_advice(
     now: DateTime<Local>,
     weather_opt: Option<&WeatherData>,
@@ -475,6 +606,11 @@ fn build_weather_agenda_advice(
     out
 }
 
+/// Costruisce lo snapshot completo del Briefing 2.0 (card UI + testo vocale TTS).
+///
+/// Combina saluto contestuale (mattina/pomeriggio/sera), sintesi meteo con estremi
+/// giornalieri, agenda di oggi, attività aperte, email urgenti classificate localmente,
+/// consigli meteo × agenda e conteggio degli appunti salvati nella chat attiva.
 #[allow(clippy::too_many_arguments)]
 fn build_morning_briefing_snapshot(
     now: DateTime<Local>,
@@ -654,6 +790,12 @@ fn build_morning_briefing_snapshot(
     }
 }
 
+/// Funzione pura che valuta tutte le regole proattive senza I/O né chiamate di rete.
+///
+/// Separare il motore decisionale da SQLite/HTTP semplifica i test deterministici offline.
+/// Aggiorna `existing_alerts` in-place (deduplicando per `id` giornaliero e troncando a
+/// `MAX_STORED_ALERTS`) e restituisce l'eventuale nuovo snapshot briefing insieme alla
+/// sola lista di alert generati in questa passata.
 #[allow(clippy::too_many_arguments)]
 fn evaluate_rules_pure(
     now: DateTime<Local>,
@@ -675,6 +817,7 @@ fn evaluate_rules_pure(
     let now_hour = now.hour() as u8;
     let quiet_now = is_quiet_hours(now_hour, prefs.quiet_hours_start, prefs.quiet_hours_end);
 
+    // Se l'utente ha disattivato il motore proattivo, non emette nulla salvo richiesta esplicita.
     if !prefs.enabled && !force_briefing {
         return (updated_briefing, new_alerts);
     }
@@ -702,6 +845,8 @@ fn evaluate_rules_pure(
             &prefs.priority_senders,
             notes_count,
         );
+        // Il refresh periodico aggiorna solo lo snapshot silenziosamente; l'alert visivo
+        // viene emesso solo al primo briefing automatico della giornata o su `force_briefing`.
         if force_briefing || auto_briefing_due {
             let summary_body = snap.highlights.iter().take(3).cloned().collect::<Vec<_>>().join(" · ");
             let alert_id = format!("briefing:{today_iso}");
@@ -717,6 +862,7 @@ fn evaluate_rules_pure(
             };
 
             if let Some(pos) = existing_alerts.iter().position(|a| a.id == alert_id) {
+                // Solo una rigenerazione forzata sostituisce l'alert briefing già presente.
                 if force_briefing {
                     existing_alerts[pos] = briefing_alert.clone();
                     new_alerts.push(briefing_alert);
@@ -729,6 +875,7 @@ fn evaluate_rules_pure(
         updated_briefing = Some(snap);
     }
 
+    // Durante le ore silenziose (o con motore spento) le regole 2..6 vengono soppresse.
     if quiet_now || !prefs.enabled {
         return (updated_briefing, new_alerts);
     }
@@ -743,6 +890,7 @@ fn evaluate_rules_pure(
             continue;
         };
         let mins_to_start = ev_start.signed_duration_since(now).num_minutes();
+        // Considera solo eventi nelle prossime 12 ore (con margine di 10 min su eventi appena iniziati).
         if !(-10..=720).contains(&mins_to_start) {
             continue;
         }
@@ -829,6 +977,8 @@ fn evaluate_rules_pure(
         if let Some(st) = stats {
             if let (Some(pct), Some(plugged)) = (st.battery_percent, st.battery_plugged) {
                 if !plugged && pct <= 18.0 {
+                    // Deduplica per slot da 2 ore: evita notifiche ripetute ogni minuto
+                    // ma riavvisa se la batteria resta scarica a distanza di tempo.
                     let slot = now_hour / 2;
                     let bat_alert = ProactiveAlert {
                         id: format!("battery_low:{today_iso}:{slot}"),
@@ -860,6 +1010,8 @@ fn evaluate_rules_pure(
                 .map(|u| format!("{} — {} ({})", u.subject, u.from, u.reason))
                 .collect::<Vec<_>>()
                 .join("; ");
+            // L'ID include il conteggio giornaliero: se arriva una nuova email urgente
+            // nel corso della giornata viene generato un nuovo alert aggiornato.
             let mail_alert = ProactiveAlert {
                 id: format!("urgent_email:{today_iso}:{count}"),
                 kind: "urgent_email".to_string(),
@@ -878,6 +1030,7 @@ fn evaluate_rules_pure(
         }
     }
 
+    // Tronca lo storico mantenendo gli alert più recenti (inseriti in testa).
     if existing_alerts.len() > MAX_STORED_ALERTS {
         existing_alerts.truncate(MAX_STORED_ALERTS);
     }
@@ -889,15 +1042,21 @@ fn evaluate_rules_pure(
 // 3. Servizio ProactiveService Persistente
 // ============================================================================
 
+/// Servizio stateless che coordina persistenza SQLite, apprendimento abitudini
+/// e valutazione asincrona del motore proattivo di ATLAS.
+///
+/// Lo stato reale è interamente salvato in `MemoriaStore` (`kv_meta`), rendendo il
+/// servizio sicuro da clonare e condividere tra thread/comandi IPC Tauri.
 #[derive(Clone, Default)]
 pub struct ProactiveService;
 
 impl ProactiveService {
+    /// Crea una nuova istanza del servizio proattivo.
     pub fn new() -> Self {
         Self
     }
 
-    /** Legge le preferenze proattive salvate in `kv_meta`. */
+    /// Legge e normalizza le preferenze proattive salvate in `kv_meta`.
     pub fn get_prefs(&self, store: &MemoriaStore) -> ProactivePreferences {
         let raw = store
             .get_meta_value(META_PROACTIVE_PREFS)
@@ -906,7 +1065,7 @@ impl ProactiveService {
         sanitize_prefs(raw)
     }
 
-    /** Aggiorna le preferenze proattive e restituisce lo stato completo aggiornato. */
+    /// Salva in SQLite le preferenze normalizzate e restituisce lo stato aggiornato.
     pub fn save_prefs(&self, store: &MemoriaStore, prefs: ProactivePreferences) -> ProactiveState {
         let clean = sanitize_prefs(prefs);
         if let Ok(json) = serde_json::to_string(&clean) {
@@ -915,6 +1074,7 @@ impl ProactiveService {
         self.get_state(store)
     }
 
+    /// Carica i contatori abitudini assicurando sempre 24 slot orari validi.
     fn load_habits(&self, store: &MemoriaStore) -> StoredHabits {
         let mut raw = store
             .get_meta_value(META_PROACTIVE_HABITS)
@@ -926,12 +1086,14 @@ impl ProactiveService {
         raw
     }
 
+    /// Serializza e persiste i contatori abitudini in `kv_meta`.
     fn save_habits(&self, store: &MemoriaStore, habits: &StoredHabits) {
         if let Ok(json) = serde_json::to_string(habits) {
             let _ = store.set_meta_value(META_PROACTIVE_HABITS, &json);
         }
     }
 
+    /// Carica l'elenco completo degli alert proattivi (inclusi quelli già chiusi).
     fn load_alerts(&self, store: &MemoriaStore) -> Vec<ProactiveAlert> {
         store
             .get_meta_value(META_PROACTIVE_ALERTS)
@@ -939,25 +1101,31 @@ impl ProactiveService {
             .unwrap_or_default()
     }
 
+    /// Serializza e persiste lo storico degli alert proattivi in `kv_meta`.
     fn save_alerts(&self, store: &MemoriaStore, alerts: &[ProactiveAlert]) {
         if let Ok(json) = serde_json::to_string(alerts) {
             let _ = store.set_meta_value(META_PROACTIVE_ALERTS, &json);
         }
     }
 
+    /// Carica l'ultimo snapshot salvato del briefing del giorno, se presente e valido.
     fn load_briefing(&self, store: &MemoriaStore) -> Option<MorningBriefingSnapshot> {
         store
             .get_meta_value(META_PROACTIVE_BRIEFING)
             .and_then(|s| serde_json::from_str::<MorningBriefingSnapshot>(&s).ok())
     }
 
+    /// Persiste lo snapshot aggiornato del briefing in `kv_meta`.
     fn save_briefing(&self, store: &MemoriaStore, snap: &MorningBriefingSnapshot) {
         if let Ok(json) = serde_json::to_string(snap) {
             let _ = store.set_meta_value(META_PROACTIVE_BRIEFING, &json);
         }
     }
 
-    /** Registra localmente l'orario e gli argomenti principali di un'interazione utente. */
+    /// Registra localmente l'orario e i macro-temi di un'interazione utente.
+    ///
+    /// Non salva il testo del messaggio: incrementa soltanto il bucket orario corrente,
+    /// il contatore totale e le frequenze delle categorie rilevate da `detect_topics_from_text`.
     pub fn record_interaction(&self, store: &MemoriaStore, message: &str) {
         let mut habits = self.load_habits(store);
         let hour = (Local::now().hour() as usize).min(23);
@@ -971,7 +1139,10 @@ impl ProactiveService {
         self.save_habits(store, &habits);
     }
 
-    /** Registra la località meteo consultata per riconoscere le città frequenti dell'utente. */
+    /// Registra la località meteo consultata per riconoscere le città frequenti dell'utente.
+    ///
+    /// Scarta placeholder generici (`""`, `"--"`, `"Posizione GPS"`) per non inquinare
+    /// la classifica delle località preferite.
     pub fn record_city(&self, store: &MemoriaStore, city: &str) {
         let clean = city.trim();
         if clean.is_empty() || clean == "--" || clean.eq_ignore_ascii_case("Posizione GPS") {
@@ -983,13 +1154,17 @@ impl ProactiveService {
         self.save_habits(store, &habits);
     }
 
-    /** Azzera completamente i contatori locali delle abitudini apprese. */
+    /// Azzera completamente i contatori locali delle abitudini apprese in SQLite.
     pub fn reset_habits(&self, store: &MemoriaStore) -> ProactiveState {
         let _ = store.delete_meta_value(META_PROACTIVE_HABITS);
         self.get_state(store)
     }
 
-    /** Costruisce un blocco compatto da iniettare nel System Prompt di ATLAS. */
+    /// Costruisce un blocco testuale compatto da iniettare nel System Prompt di ATLAS.
+    ///
+    /// Include statistiche sulle abitudini locali, briefing odierno (se presente) e
+    /// titoli dei primi 3 avvisi proattivi ancora aperti. Restituisce stringa vuota
+    /// se non ci sono ancora dati contestuali significativi.
     pub fn build_habits_prompt_block(&self, store: &MemoriaStore) -> String {
         let habits = summarize_habits(&self.load_habits(store));
         let alerts: Vec<ProactiveAlert> = self
@@ -1040,7 +1215,7 @@ impl ProactiveService {
         lines.join("\n")
     }
 
-    /** Restituisce lo stato proattivo corrente (filtrando gli alert non chiusi). */
+    /// Restituisce lo stato proattivo corrente esposto al frontend (max 15 alert non chiusi).
     pub fn get_state(&self, store: &MemoriaStore) -> ProactiveState {
         let prefs = self.get_prefs(store);
         let habits = summarize_habits(&self.load_habits(store));
@@ -1067,7 +1242,10 @@ impl ProactiveService {
         }
     }
 
-    /** Contrassegna un alert proattivo come chiuso mantenendo la deduplicazione giornaliera. */
+    /// Contrassegna un alert proattivo come chiuso mantenendolo in SQLite per deduplicazione.
+    ///
+    /// In questo modo lo stesso avviso non verrà ricreato fino al giorno successivo
+    /// (o allo slot orario successivo nel caso della batteria scarica).
     pub fn dismiss_alert(&self, store: &MemoriaStore, alert_id: &str) -> ProactiveState {
         let target = alert_id.trim();
         if !target.is_empty() {
@@ -1086,7 +1264,15 @@ impl ProactiveService {
         self.get_state(store)
     }
 
-    /** Valuta tutte le regole proattive e aggiorna alert e briefing persistenti. */
+    /// Valuta in modo asincrono tutte le regole proattive e aggiorna alert e briefing in SQLite.
+    ///
+    /// # Parametri
+    /// - `weather_context`: eventuale meteo già caricato dalla UI per evitare richieste duplicate.
+    /// - `force_briefing`: se `true`, ignora il blocco ore silenziose e rigenera il briefing on-demand.
+    ///
+    /// # Effetti collaterali
+    /// Può interrogare `MeteoService` (se la cache SQLite ha più di 20 minuti) e `WorkspaceService`
+    /// (solo se Google o Microsoft risultano connessi), quindi aggiorna `kv_meta`.
     #[allow(clippy::too_many_arguments)]
     pub async fn evaluate(
         &self,

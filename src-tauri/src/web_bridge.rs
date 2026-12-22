@@ -1,8 +1,39 @@
 //! ATLAS Bridge HTTP/SSE Desktop & Web Companion LAN
 //!
-//! Espone `AtlasCore` su HTTP/SSE locale (`127.0.0.1:47821` di default) per consentire
-//! l'esecuzione reale di ATLAS anche via browser (sviluppo Vite `localhost:5173` o
-//! accesso opt-in da dispositivi sulla rete LAN protetto da PIN/Token).
+//! ## Ruolo e architettura
+//! Questo modulo espone l'istanza condivisa di `AtlasCore` su un server HTTP e
+//! Server-Sent Events (SSE) basato su `axum`, avviato direttamente dal runtime
+//! desktop di Tauri (`127.0.0.1:47821` di default). Permette di utilizzare la
+//! Web UI reale di ATLAS da browser (sviluppo Vite su `localhost:5173`, Web
+//! Companion locale o dispositivi sulla rete LAN in modalità opt-in), fungere
+//! da nodo di sincronizzazione cifrata **ATLAS Mesh P2P**, e condividere
+//! l'endpoint locale Ollama con altri dispositivi fidati sulla LAN.
+//!
+//! ## Flusso dati principale
+//! - `/api/health`: stato sintetico del bridge e indicazione `is_loopback`.
+//! - `/api/auth/verify`: verifica del PIN/Token per i client non loopback.
+//! - `/api/rpc/{method}`: dispatcher unificato che mappa le chiamate JSON sui
+//!   metodi di `AtlasCore` (con le stesse convenzioni camelCase/snake_case).
+//! - `/api/chat/stream`: streaming SSE degli eventi di generazione chat.
+//! - `/api/tts`: sintesi vocale con rilevamento automatico `audio/wav`/`audio/mpeg`.
+//! - `/api/mesh/exchange`: scambio bidirezionale di pacchetti Mesh cifrati.
+//! - `/api/local-ai/*`: proxy protetto verso il server Ollama locale (`/v1` e `/api/embed`).
+//! - `/` e `/{*path}`: erogazione degli asset statici embedded della Web UI con
+//!   fallback SPA verso `index.html`.
+//!
+//! ## Sicurezza e vincoli di rete
+//! - Accesso loopback diretto (`127.0.0.1`/`::1`) consentito senza token SOLO
+//!   se mancano header di forwarding (`X-Forwarded-For`, `Forwarded`), per
+//!   impedire bypass tramite reverse proxy locali.
+//! - Confronto del token/PIN eseguito in tempo costante (XOR cumulativo) per
+//!   mitigare attacchi timing side-channel.
+//! - Limiti espliciti sui body HTTP (`DefaultBodyLimit` 16 MiB) e sui pacchetti
+//!   Mesh (8 MiB), più header di sicurezza standard (`nosniff`, `DENY`,
+//!   `no-referrer`) su tutte le risposte.
+//! - Operazioni ad alto impatto (`run_power_action`, `restart_app`) bloccate
+//!   da client LAN; `access_token` oscurato fuori dal loopback.
+//! - Responder mDNS best-effort su `224.0.0.251:5353` attivo solo quando la
+//!   modalità LAN è abilitata.
 
 use atlas_core::smarthome_realtime::{build_mdns_service_announcement, extract_mdns_ascii_tokens};
 use atlas_core::types::{
@@ -31,58 +62,92 @@ use tokio::sync::{mpsc, oneshot};
 // 1. Costanti di Configurazione
 // ============================================================================
 
+/// Porta TCP predefinita su cui ascolta il Bridge HTTP/SSE locale.
 pub const DEFAULT_WEB_BRIDGE_PORT: u16 = 47821;
+/// Chiave di persistenza nella tabella SQLite `kv_meta` per la configurazione del bridge.
 const META_KEY_WEB_BRIDGE: &str = "web_bridge_config";
+/// Alfabeto leggibile per il PIN/Token LAN (esclude caratteri ambigui come `0`, `O`, `1`, `I`).
 const TOKEN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/// Limite massimo del body HTTP accettato dal router `axum` (16 MiB) per upload immagini/audio.
 const MAX_BRIDGE_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Limite massimo ammesso per un pacchetto cifrato in ingresso su `/api/mesh/exchange` (8 MiB).
 const MAX_MESH_PACKET_BYTES: usize = 8 * 1024 * 1024;
 
 // ============================================================================
 // 2. Tipi Configurazione, Stato & Errori HTTP
 // ============================================================================
 
+/// Configurazione persistente del Bridge HTTP/SSE salvata in SQLite (`kv_meta`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebBridgeConfig {
+    /// Indica se il server HTTP/SSE deve avviarsi automaticamente con la shell desktop.
     pub enabled: bool,
+    /// Se `true`, effettua il bind su `0.0.0.0` (LAN opt-in) e avvia il responder mDNS.
     pub lan_enabled: bool,
+    /// Porta TCP di ascolto (sempre `>= 1024` per evitare porte privilegiate OS).
     pub port: u16,
+    /// PIN/Token condiviso (`XXXX-XXXX`) richiesto ai client non loopback.
     pub access_token: String,
 }
 
+/// Fotografia dello stato operativo del Bridge HTTP/SSE restituita a UI e IPC.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebBridgeStatus {
+    /// Sempre `true` su target desktop (la variante mobile restituisce `false`).
     pub supported: bool,
+    /// Indica se il listener TCP `axum` è attualmente attivo.
     pub running: bool,
+    /// Valore persistito di abilitazione bridge.
     pub enabled: bool,
+    /// Indica se l'esposizione su rete LAN (`0.0.0.0`) è abilitata.
     pub lan_enabled: bool,
+    /// Porta TCP configurata.
     pub port: u16,
+    /// Indirizzo completo di bind (`127.0.0.1:PORT` o `0.0.0.0:PORT`).
     pub bind_addr: String,
+    /// URL locale garantito raggiungibile dalla stessa macchina.
     pub local_url: String,
+    /// Elenco degli URL IPv4 raggiungibili dai dispositivi in LAN quando attivo.
     pub lan_urls: Vec<String>,
+    /// Token di accesso corrente (azzerato nelle risposte RPC verso client LAN).
     pub access_token: String,
+    /// Eventuale ultimo errore di bind o interruzione del server HTTP.
     pub last_error: Option<String>,
 }
 
+/// Stato runtime volatile protetto da `Mutex` all'interno di `WebBridgeManager`.
 struct BridgeRuntime {
+    /// Canale one-shot usato per innescare lo shutdown ordinato di `axum` e del responder mDNS.
     shutdown_tx: Option<oneshot::Sender<()>>,
+    /// Vero finché il task del server HTTP è in esecuzione.
     running: bool,
+    /// Ultimo messaggio di errore diagnostico registrato durante avvio o esecuzione.
     last_error: Option<String>,
 }
 
+/// Stato condiviso (`Arc`) iniettato in tutti gli handler e middleware del router `axum`.
 struct BridgeHttpState {
+    /// Riferimento condiviso al motore di dominio `AtlasCore`.
     core: Arc<AtlasCore>,
+    /// Handle dell'app Tauri per risolvere gli asset embedded (assente nei test HTTP isolati).
     app: Option<AppHandle>,
+    /// Riferimento al manager per leggere configurazione, stato e token aggiornati.
     manager: Arc<WebBridgeManager>,
 }
 
+/// Errore HTTP strutturato convertito in risposta JSON uniformata per tutti i client.
 #[derive(Debug)]
 struct RpcError {
+    /// Codice di stato HTTP da restituire al client.
     status: StatusCode,
+    /// Messaggio diagnostico leggibile dall'utente o dal frontend.
     message: String,
+    /// Segnala alla UI Web Companion se deve richiedere l'inserimento del PIN/Token.
     auth_required: bool,
 }
 
 impl RpcError {
+    /// Costruisce un errore `400 Bad Request` (parametri mancanti, non validi o troppo grandi).
     fn bad_request(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
@@ -91,6 +156,7 @@ impl RpcError {
         }
     }
 
+    /// Costruisce un errore `500 Internal Server Error` per guasti interni o upstream.
     fn internal(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -99,6 +165,7 @@ impl RpcError {
         }
     }
 
+    /// Costruisce un errore `401 Unauthorized` marcando `auth_required = true`.
     fn unauthorized(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
@@ -107,6 +174,7 @@ impl RpcError {
         }
     }
 
+    /// Costruisce un errore `403 Forbidden` per operazioni bloccate da policy di sicurezza.
     fn forbidden(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
@@ -116,6 +184,7 @@ impl RpcError {
     }
 }
 
+/// Serializza `RpcError` nel formato JSON standard `{ ok: false, error, auth_required }`.
 impl IntoResponse for RpcError {
     fn into_response(self) -> Response {
         (
@@ -134,7 +203,10 @@ impl IntoResponse for RpcError {
 // 3. Helper Puri: Token, Rete, Autenticazione & Parsing Argomenti JSON
 // ============================================================================
 
-/** Genera un PIN/Token leggibile (formato `XXXX-XXXX`) per autenticare i client LAN. */
+/// Genera un PIN/Token leggibile (formato `XXXX-XXXX`) per autenticare i client LAN.
+///
+/// Usa un generatore crittograficamente sicuro (`rand::thread_rng`) sull'alfabeto
+/// privo di caratteri visivamente ambigui e inserisce il trattino separatore a metà.
 fn generate_access_token() -> String {
     let mut rng = rand::thread_rng();
     let mut chars = Vec::with_capacity(9);
@@ -148,7 +220,10 @@ fn generate_access_token() -> String {
     String::from_utf8(chars).unwrap_or_else(|_| "ATLS-2026".to_string())
 }
 
-/** Risolve la porta configurata da env `ATLAS_WEB_BRIDGE_PORT` o fallback di default. */
+/// Risolve la porta TCP del bridge leggendo la variabile `ATLAS_WEB_BRIDGE_PORT`.
+///
+/// Accetta solo porte non privilegiate (`>= 1024`) e ripiega su
+/// `DEFAULT_WEB_BRIDGE_PORT` se la variabile è assente o non valida.
 fn default_bridge_port() -> u16 {
     std::env::var("ATLAS_WEB_BRIDGE_PORT")
         .ok()
@@ -157,7 +232,12 @@ fn default_bridge_port() -> u16 {
         .unwrap_or(DEFAULT_WEB_BRIDGE_PORT)
 }
 
-/** Confronta due token in tempo costante normalizzando spazi e maiuscole/minuscole. */
+/// Confronta due token in tempo costante normalizzando spazi e maiuscole/minuscole.
+///
+/// ### Sicurezza
+/// Dopo aver verificato che le lunghezze coincidano e che il token atteso non sia
+/// vuoto, accumula le differenze bit a bit tramite XOR (`diff |= x ^ y`) senza
+/// uscite anticipate sul primo byte diverso, riducendo l'esposizione a timing attack.
 fn verify_token_constant_time(expected: &str, provided: &str) -> bool {
     let a = expected.trim().to_ascii_uppercase();
     let b = provided.trim().to_ascii_uppercase();
@@ -171,7 +251,9 @@ fn verify_token_constant_time(expected: &str, provided: &str) -> bool {
     diff == 0
 }
 
-/** Estrae il token dell'header `X-Atlas-Token` o `Authorization: Bearer ...`. */
+/// Estrae il token dall'header `X-Atlas-Token` o, in alternativa, da `Authorization: Bearer ...`.
+///
+/// Restituisce `None` se nessuno degli header è presente o se il valore risulta vuoto.
 fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
     if let Some(v) = headers.get("x-atlas-token").and_then(|h| h.to_str().ok()) {
         let trimmed = v.trim();
@@ -194,7 +276,10 @@ fn extract_token_from_headers(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-/** Determina se la richiesta proviene direttamente da loopback senza header proxy forward. */
+/// Determina se la richiesta proviene direttamente da loopback senza header proxy forward.
+///
+/// Controlla sia l'indirizzo IP sorgente TCP (`addr.ip().is_loopback()`) sia
+/// l'assenza di header `X-Forwarded-For` / `Forwarded`.
 fn is_direct_loopback(addr: SocketAddr, headers: &HeaderMap) -> bool {
     if !addr.ip().is_loopback() {
         return false;
@@ -203,7 +288,10 @@ fn is_direct_loopback(addr: SocketAddr, headers: &HeaderMap) -> bool {
     !headers.contains_key("x-forwarded-for") && !headers.contains_key("forwarded")
 }
 
-/** Verifica l'autorizzazione di una richiesta HTTP verso `WebBridgeManager`. */
+/// Verifica l'autorizzazione di una richiesta HTTP verso `WebBridgeManager`.
+///
+/// Restituisce `Ok(true)` per traffico loopback diretto, `Ok(false)` per client LAN
+/// autenticati correttamente con `expected_token`, oppure `Err(RpcError::unauthorized)`.
 fn check_peer_auth(
     addr: SocketAddr,
     headers: &HeaderMap,
@@ -221,7 +309,13 @@ fn check_peer_auth(
     Ok(false)
 }
 
-/** Autorizza richieste peer LAN verso il proxy Ollama (`/api/local-ai/...`) tramite Web Token o PIN ATLAS Mesh. */
+/// Autorizza richieste peer LAN verso il proxy Ollama (`/api/local-ai/...`) tramite Web Token o PIN ATLAS Mesh.
+///
+/// Accetta nell'ordine:
+/// 1. Connessione loopback diretta (`Ok(true)`).
+/// 2. Header `X-Atlas-Mesh-Pin` validato da `AtlasCore::verify_mesh_pin` (`Ok(false)`),
+///    utile quando un telefono o secondo PC accoppiato via Mesh interroga Ollama Desktop.
+/// 3. Header `X-Atlas-Token` / `Authorization: Bearer` verificato in tempo costante (`Ok(false)`).
 fn check_local_ai_peer_auth(
     addr: SocketAddr,
     headers: &HeaderMap,
@@ -231,6 +325,7 @@ fn check_local_ai_peer_auth(
     if is_direct_loopback(addr, headers) {
         return Ok(true);
     }
+    // Consente l'accesso ai nodi accoppiati nella rete P2P Mesh tramite PIN dedicato.
     if let Some(pin) = headers.get("x-atlas-mesh-pin").and_then(|h| h.to_str().ok()) {
         if core.verify_mesh_pin(pin) {
             return Ok(false);
@@ -246,7 +341,11 @@ fn check_local_ai_peer_auth(
     ))
 }
 
-/** Rileva gli URL LAN raggiungibili sulla rete locale senza dipendenze esterne. */
+/// Rileva gli URL IPv4 LAN raggiungibili sulla rete locale senza dipendenze esterne.
+///
+/// Apre un socket UDP e invoca `connect` verso un indirizzo instradabile (`1.1.1.1:80`):
+/// sui socket UDP questa operazione non invia pacchetti in rete, ma interroga la tabella
+/// di routing del sistema operativo per scoprire l'IP locale dell'interfaccia predefinita.
 fn detect_lan_urls(port: u16, lan_enabled: bool) -> Vec<String> {
     if !lan_enabled {
         return Vec::new();
@@ -265,6 +364,7 @@ fn detect_lan_urls(port: u16, lan_enabled: bool) -> Vec<String> {
     urls
 }
 
+/// Cerca il primo valore non `null` tra una lista di alias di chiave (es. `camelCase` e `snake_case`).
 fn find_arg<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     let obj = params.as_object()?;
     for key in keys {
@@ -277,6 +377,7 @@ fn find_arg<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     None
 }
 
+/// Estrae una stringa obbligatoria da `params`, restituendo `400 Bad Request` se assente.
 fn arg_str(params: &Value, keys: &[&str]) -> Result<String, RpcError> {
     find_arg(params, keys)
         .and_then(|v| v.as_str())
@@ -284,46 +385,55 @@ fn arg_str(params: &Value, keys: &[&str]) -> Result<String, RpcError> {
         .ok_or_else(|| RpcError::bad_request(format!("Parametro mancante: {}", keys.join(" / "))))
 }
 
+/// Estrae una stringa opzionale da `params` accettando alias multipli.
 fn arg_opt_str(params: &Value, keys: &[&str]) -> Option<String> {
     find_arg(params, keys)
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
 }
 
+/// Estrae un booleano opzionale da `params`.
 fn arg_bool(params: &Value, keys: &[&str]) -> Option<bool> {
     find_arg(params, keys).and_then(|v| v.as_bool())
 }
 
+/// Estrae un intero senza segno (`usize`) opzionale da `params`.
 fn arg_usize(params: &Value, keys: &[&str]) -> Option<usize> {
     find_arg(params, keys).and_then(|v| v.as_u64()).map(|n| n as usize)
 }
 
+/// Estrae un intero `u64` opzionale da `params`.
 fn arg_u64(params: &Value, keys: &[&str]) -> Option<u64> {
     find_arg(params, keys).and_then(|v| v.as_u64())
 }
 
+/// Estrae un intero `u32` opzionale da `params` verificando assenza di overflow.
 fn arg_u32(params: &Value, keys: &[&str]) -> Option<u32> {
     find_arg(params, keys)
         .and_then(|v| v.as_u64())
         .and_then(|n| u32::try_from(n).ok())
 }
 
+/// Estrae un intero con segno `i32` opzionale da `params` verificando assenza di overflow.
 fn arg_i32(params: &Value, keys: &[&str]) -> Option<i32> {
     find_arg(params, keys)
         .and_then(|v| v.as_i64())
         .and_then(|n| i32::try_from(n).ok())
 }
 
+/// Estrae un byte (`u8`) opzionale da `params` (es. livello luminosità/volume 0..=100).
 fn arg_u8(params: &Value, keys: &[&str]) -> Option<u8> {
     find_arg(params, keys)
         .and_then(|v| v.as_u64())
         .and_then(|n| u8::try_from(n).ok())
 }
 
+/// Estrae un numero in virgola mobile (`f64`) opzionale da `params` (es. coordinate GPS).
 fn arg_f64(params: &Value, keys: &[&str]) -> Option<f64> {
     find_arg(params, keys).and_then(|v| v.as_f64())
 }
 
+/// Deserializza un parametro JSON complesso nel tipo `T`, segnalando errori con `400 Bad Request`.
 fn arg_json<T: DeserializeOwned>(params: &Value, keys: &[&str]) -> Result<T, RpcError> {
     let v = find_arg(params, keys)
         .ok_or_else(|| RpcError::bad_request(format!("Parametro JSON mancante: {}", keys.join(" / "))))?;
@@ -335,15 +445,22 @@ fn arg_json<T: DeserializeOwned>(params: &Value, keys: &[&str]) -> Result<T, Rpc
 // 4. Manager Ciclo di Vita & Persistenza Bridge
 // ============================================================================
 
-/** Gestisce avvio, configurazione, PIN LAN e graceful shutdown del server HTTP/SSE locale. */
+/// Gestisce avvio, configurazione, PIN LAN e graceful shutdown del server HTTP/SSE locale.
 pub struct WebBridgeManager {
+    /// Riferimento condiviso a `AtlasCore` per persistenza `kv_meta` ed esecuzione comandi.
     core: Arc<AtlasCore>,
+    /// Configurazione corrente protetta da `Mutex`.
     config: Mutex<WebBridgeConfig>,
+    /// Stato volatile del server `axum` e canale di arresto.
     runtime: Mutex<BridgeRuntime>,
 }
 
 impl WebBridgeManager {
-    /** Inizializza `WebBridgeManager` caricando la configurazione da SQLite (`kv_meta`). */
+    /// Inizializza `WebBridgeManager` caricando la configurazione da SQLite (`kv_meta`).
+    ///
+    /// Se non esiste ancora una configurazione valida, genera un nuovo token LAN,
+    /// mantiene disattivata l'esposizione di rete (`lan_enabled: false`) per sicurezza
+    /// e salva subito i valori normalizzati su database.
     pub fn new(core: Arc<AtlasCore>) -> Self {
         let mut cfg = core
             .get_meta_value(META_KEY_WEB_BRIDGE)
@@ -355,6 +472,7 @@ impl WebBridgeManager {
                 access_token: generate_access_token(),
             });
 
+        // Ripristina parametri corrotti o vuoti prima di persisterli.
         if cfg.port < 1024 {
             cfg.port = default_bridge_port();
         }
@@ -376,6 +494,7 @@ impl WebBridgeManager {
         }
     }
 
+    /// Restituisce una copia della configurazione recuperando anche eventuali `Mutex` poisoned.
     fn current_config(&self) -> WebBridgeConfig {
         match self.config.lock() {
             Ok(g) => g.clone(),
@@ -383,6 +502,7 @@ impl WebBridgeManager {
         }
     }
 
+    /// Aggiorna la configurazione in memoria e la persiste in SQLite (`kv_meta`).
     fn save_config(&self, cfg: &WebBridgeConfig) {
         if let Ok(mut g) = self.config.lock() {
             *g = cfg.clone();
@@ -392,7 +512,7 @@ impl WebBridgeManager {
         }
     }
 
-    /** Restituisce lo stato attuale del Bridge HTTP/SSE (incluso URL LAN e token per la UI locale). */
+    /// Restituisce lo stato attuale del Bridge HTTP/SSE (incluso URL LAN e token per la UI locale).
     pub fn status(&self) -> WebBridgeStatus {
         let cfg = self.current_config();
         let (running, last_error) = match self.runtime.lock() {
@@ -417,7 +537,16 @@ impl WebBridgeManager {
         }
     }
 
-    /** Avvia o riavvia il server `axum` in base alla configurazione attiva. */
+    /// Avvia o riavvia il server `axum` in base alla configurazione attiva.
+    ///
+    /// ### Ciclo di vita
+    /// 1. Invia il segnale sul canale `shutdown_tx` dell'eventuale server precedente
+    ///    e attende 80 ms affinché il SO rilasci la porta TCP prima del nuovo `bind`.
+    /// 2. Se il bridge è disabilitato (`enabled: false`), si ferma qui.
+    /// 3. Esegue il `TcpListener::bind` su `127.0.0.1` o `0.0.0.0` (LAN opt-in).
+    /// 4. Avvia in background il server `axum` con `ConnectInfo<SocketAddr>` e,
+    ///    se in modalità LAN, il responder mDNS (`run_mesh_mdns_responder`), usando
+    ///    `Arc::downgrade` per evitare cicli di riferimento in memoria.
     pub async fn start_or_restart(self: &Arc<Self>, app: AppHandle) -> WebBridgeStatus {
         let prev_shutdown = {
             let mut rt = match self.runtime.lock() {
@@ -430,6 +559,7 @@ impl WebBridgeManager {
         };
         if let Some(tx) = prev_shutdown {
             let _ = tx.send(());
+            // Breve pausa tecnica per lasciare al kernel il rilascio della porta TCP.
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         }
 
@@ -471,6 +601,7 @@ impl WebBridgeManager {
             manager: self.clone(),
         });
         let router = build_router(state);
+        // Riferimento debole per non trattenere il manager se l'app sta chiudendo.
         let manager_weak = Arc::downgrade(self);
         let lan_enabled_flag = cfg.lan_enabled;
         let bridge_port = cfg.port;
@@ -485,12 +616,14 @@ impl WebBridgeManager {
                     mdns_stop_rx,
                 ));
             }
+            // Espone l'IP del client a ogni handler tramite `ConnectInfo<SocketAddr>`.
             let svc = router.into_make_service_with_connect_info::<SocketAddr>();
             let res = axum::serve(listener, svc)
                 .with_graceful_shutdown(async move {
                     let _ = shutdown_rx.await;
                 })
                 .await;
+            // Termina sempre il responder mDNS insieme al server HTTP.
             let _ = mdns_stop_tx.send(());
             if let Some(mgr) = manager_weak.upgrade() {
                 if let Ok(mut rt) = mgr.runtime.lock() {
@@ -505,7 +638,7 @@ impl WebBridgeManager {
         self.status()
     }
 
-    /** Aggiorna abilitazione, accesso LAN o porta del bridge e applica il riavvio. */
+    /// Aggiorna abilitazione, accesso LAN o porta del bridge e applica il riavvio.
     pub async fn configure(
         self: &Arc<Self>,
         app: AppHandle,
@@ -525,7 +658,7 @@ impl WebBridgeManager {
         self.start_or_restart(app).await
     }
 
-    /** Genera un nuovo PIN/Token di accesso LAN invalidando il precedente. */
+    /// Genera un nuovo PIN/Token di accesso LAN invalidando immediatamente il precedente.
     pub fn regenerate_token(&self) -> WebBridgeStatus {
         let mut cfg = self.current_config();
         cfg.access_token = generate_access_token();
@@ -538,7 +671,13 @@ impl WebBridgeManager {
 // 5. Router Axum, SSE Chat, TTS & Asset Statici
 // ============================================================================
 
-/** Applica header di sicurezza HTTP standard su tutte le risposte del bridge locale/LAN. */
+/// Applica header di sicurezza HTTP standard su tutte le risposte del bridge locale/LAN.
+///
+/// Usa `entry(...).or_insert(...)` per non sovrascrivere eventuali header già
+/// impostati da un handler specifico:
+/// - `X-Content-Type-Options: nosniff` impedisce il MIME sniffing del browser;
+/// - `X-Frame-Options: DENY` blocca l'inclusione in `<iframe>` (anti-clickjacking);
+/// - `Referrer-Policy: no-referrer` evita la fuga di URL locali verso terzi.
 async fn apply_security_headers(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
@@ -548,6 +687,11 @@ async fn apply_security_headers(req: Request, next: Next) -> Response {
     resp
 }
 
+/// Costruisce il router `axum` completo con endpoint API, asset statici e layer di sicurezza.
+///
+/// Applica globalmente `DefaultBodyLimit::max(MAX_BRIDGE_BODY_BYTES)` (16 MiB) per
+/// consentire caricamenti di immagini/audio proteggendo la memoria da payload anomali,
+/// e il middleware `apply_security_headers` su ogni risposta.
 fn build_router(state: Arc<BridgeHttpState>) -> Router {
     Router::new()
         .route("/api/health", get(handle_health))
@@ -567,6 +711,10 @@ fn build_router(state: Arc<BridgeHttpState>) -> Router {
         .with_state(state)
 }
 
+/// Handler `GET /api/health` per probe di raggiungibilità e stato autenticazione.
+///
+/// Restituisce versione crate, stato LAN e `auth_required = !is_loopback` così
+/// che la Web UI sappia se mostrare la schermata di inserimento PIN/Token.
 async fn handle_health(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -584,6 +732,11 @@ async fn handle_health(
     }))
 }
 
+/// Handler `POST /api/mesh/exchange` per la sincronizzazione P2P cifrata tra nodi ATLAS.
+///
+/// Verifica che la modalità LAN sia attiva per richieste non loopback, controlla
+/// la dimensione del pacchetto (`MAX_MESH_PACKET_BYTES`), importa i dati cifrati
+/// validando il PIN Mesh e restituisce il pacchetto di risposta del nodo corrente.
 async fn handle_mesh_exchange(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -598,6 +751,7 @@ async fn handle_mesh_exchange(
         .get("packet")
         .and_then(|v| v.as_str())
         .ok_or_else(|| RpcError::bad_request("Pacchetto Mesh cifrato mancante."))?;
+    // Difesa aggiuntiva rispetto al DefaultBodyLimit globale per payload Mesh eccessivi.
     if incoming.len() > MAX_MESH_PACKET_BYTES {
         return Err(RpcError::bad_request("Pacchetto Mesh troppo grande."));
     }
@@ -617,6 +771,10 @@ async fn handle_mesh_exchange(
     })))
 }
 
+/// Handler `POST /api/auth/verify` per convalidare il PIN/Token da un client LAN.
+///
+/// Accetta il token sia da header (`X-Atlas-Token` / `Authorization: Bearer`) sia
+/// nel campo JSON `token`, confrontandolo in tempo costante.
 async fn handle_auth_verify(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -642,6 +800,11 @@ async fn handle_auth_verify(
     Ok(Json(json!({ "ok": true, "loopback": false })))
 }
 
+/// Handler `POST /api/chat/stream` che inoltra gli eventi di `AtlasCore::stream_chat` via SSE.
+///
+/// Usa un canale `mpsc::unbounded_channel` tra il task asincrono che genera la risposta
+/// e lo stream `futures_util::stream::unfold` consumato da `axum::response::Sse`,
+/// mantenendo attiva la connessione con `KeepAlive::default()`.
 async fn handle_chat_stream(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -659,6 +822,7 @@ async fn handle_chat_stream(
 
     let (tx, rx) = mpsc::unbounded_channel::<String>();
     let core = state.core.clone();
+    // Esegue lo streaming su un task separato così l'handler restituisce subito gli header SSE.
     tauri::async_runtime::spawn(async move {
         core.stream_chat(&message, weather_context, |evt| {
             if let Ok(raw) = serde_json::to_string(&evt) {
@@ -680,6 +844,11 @@ async fn handle_chat_stream(
         .into_response())
 }
 
+/// Handler `POST /api/tts` per sintetizzare testo in audio binario (`audio/wav` o `audio/mpeg`).
+///
+/// Rileva il formato dai magic byte `RIFF....WAVE` nei primi 12 byte del buffer
+/// restituito da `AtlasCore::synthesize_tts` (tipicamente WAV per Piper/SAPI locale,
+/// MP3 per motori cloud o Edge TTS).
 async fn handle_tts(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -697,6 +866,7 @@ async fn handle_tts(
         .await
         .map_err(|e| RpcError::internal(e.to_string()))?;
 
+    // Rilevamento del formato tramite intestazione RIFF/WAVE.
     let content_type = if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
         "audio/wav"
     } else {
@@ -708,6 +878,9 @@ async fn handle_tts(
     Ok(resp)
 }
 
+/// Handler `GET /api/local-ai/status` per sondare la disponibilità di Ollama sul nodo Desktop.
+///
+/// Protetto da `check_local_ai_peer_auth` (loopback, `X-Atlas-Mesh-Pin` o Web Token).
 async fn handle_local_ai_status(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -721,6 +894,10 @@ async fn handle_local_ai_status(
     })?))
 }
 
+/// Handler `POST /api/local-ai/chat` che fa da proxy non-streaming verso Ollama `/v1/chat/completions`.
+///
+/// Forza `stream: false` nel payload per garantire una risposta JSON unica e normalizza
+/// il suffisso `/v1` sull'URL di destinazione configurato in `AtlasCore`.
 async fn handle_local_ai_chat(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -765,6 +942,10 @@ async fn handle_local_ai_chat(
     Ok(Json(payload))
 }
 
+/// Handler `POST /api/local-ai/chat/stream` per inoltrare token Ollama come `text/event-stream`.
+///
+/// Forza `stream: true` e collega direttamente il `bytes_stream()` di `reqwest` al
+/// body della risposta HTTP evitando buffering intermedio in memoria.
 async fn handle_local_ai_chat_stream(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -812,6 +993,10 @@ async fn handle_local_ai_chat_stream(
     Ok(out)
 }
 
+/// Handler `POST /api/local-ai/embeddings` che inoltra richieste di embedding a Ollama `/api/embed`.
+///
+/// Rimuove l'eventuale suffisso `/v1` perché `/api/embed` è esposto sulla radice
+/// nativa dell'API Ollama.
 async fn handle_local_ai_embeddings(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -846,6 +1031,7 @@ async fn handle_local_ai_embeddings(
     Ok(Json(payload))
 }
 
+/// Handler `GET /` che serve il documento principale `index.html` dagli asset embedded Tauri.
 async fn handle_index_asset(State(state): State<Arc<BridgeHttpState>>) -> Response {
     match state.app.as_ref() {
         Some(app) => serve_embedded_asset(app, "index.html"),
@@ -853,6 +1039,7 @@ async fn handle_index_asset(State(state): State<Arc<BridgeHttpState>>) -> Respon
     }
 }
 
+/// Handler `GET /{*path}` che serve JS, CSS, icone e manifest dagli asset embedded Tauri.
 async fn handle_static_asset(
     State(state): State<Arc<BridgeHttpState>>,
     Path(path): Path<String>,
@@ -863,7 +1050,10 @@ async fn handle_static_asset(
     }
 }
 
-/** Normalizza il Content-Type per icone, manifest e asset statici serviti dal bridge. */
+/// Normalizza il Content-Type per icone, manifest e asset statici serviti dal bridge.
+///
+/// Necessario perché alcune build di `asset_resolver` restituiscono
+/// `application/octet-stream` o `text/plain` per file SVG, manifest PWA o script.
 fn resolve_asset_mime<'a>(path: &str, fallback: &'a str) -> &'a str {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".svg") {
@@ -887,9 +1077,14 @@ fn resolve_asset_mime<'a>(path: &str, fallback: &'a str) -> &'a str {
     }
 }
 
+/// Risolve un asset statico dal bundle Tauri con protezione anti path-traversal e fallback SPA.
+///
+/// Rifiuta con `403 Forbidden` qualunque percorso contenente `..`, `\` o byte nulli.
+/// Per le rotte senza estensione (navigazione SPA client-side) ripiega su `index.html`.
 fn serve_embedded_asset(app: &AppHandle, req_path: &str) -> Response {
     let clean = req_path.trim_start_matches('/').split('?').next().unwrap_or("");
     let target = if clean.is_empty() { "index.html" } else { clean };
+    // Blocca tentativi di path traversal o caratteri di controllo nel percorso richiesto.
     if target.contains("..") || target.contains('\\') || target.contains('\0') {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -897,6 +1092,7 @@ fn serve_embedded_asset(app: &AppHandle, req_path: &str) -> Response {
     let resolver = app.asset_resolver();
     let (resolved_path, asset) = match resolver.get(target.to_string()) {
         Some(a) => (target, a),
+        // Fallback SPA verso index.html solo per percorsi privi di estensione file.
         None if !target.contains('.') => match resolver.get("index.html".to_string()) {
             Some(a) => ("index.html", a),
             None => {
@@ -928,6 +1124,11 @@ fn serve_embedded_asset(app: &AppHandle, req_path: &str) -> Response {
 // 6. Dispatcher RPC Unificato su AtlasCore
 // ============================================================================
 
+/// Dispatcher unificato `POST /api/rpc/{method}` verso i metodi di `AtlasCore`.
+///
+/// Autentica ogni chiamata con `check_peer_auth`, accetta un body JSON opzionale
+/// (sia `camelCase` sia `snake_case`) e applica restrizioni specifiche ai client
+/// non loopback (`run_power_action`, `restart_app` e oscuramento `access_token`).
 async fn handle_rpc(
     State(state): State<Arc<BridgeHttpState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -1192,6 +1393,7 @@ async fn handle_rpc(
             )?
         }
         "run_power_action" => {
+            // Azioni di spegnimento/riavvio/blocco consentite solo dalla sessione locale.
             if !is_loopback {
                 return Err(RpcError::forbidden("Azioni energetiche disabilitate da client LAN."));
             }
@@ -1775,6 +1977,7 @@ async fn handle_rpc(
 
         // --- Manutenzione Server & Stato Bridge ---
         "restart_app" => {
+            // Impedisce ai client LAN di invalidare le cache interne del server desktop.
             if !is_loopback {
                 return Err(RpcError::forbidden("Riavvio cache riservato alla sessione locale."));
             }
@@ -1783,6 +1986,7 @@ async fn handle_rpc(
         }
         "get_web_bridge_status" => {
             let mut st = state.manager.status();
+            // Non espone mai il PIN/Token condiviso verso chiamate non loopback.
             if !is_loopback {
                 st.access_token = String::new();
             }
@@ -1797,11 +2001,21 @@ async fn handle_rpc(
     Ok(Json(result))
 }
 
+/// Helper generico che serializza il valore di ritorno di `AtlasCore` in `serde_json::Value`.
 fn to_val<T: Serialize>(value: T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|e| RpcError::internal(e.to_string()))
 }
 
-/** Responder mDNS best-effort su `224.0.0.251:5353` per annunciare ATLAS Mesh + Ollama LAN in Wi-Fi. */
+/// Responder mDNS best-effort su `224.0.0.251:5353` per annunciare ATLAS Mesh + Ollama LAN in Wi-Fi.
+///
+/// ### Funzionamento
+/// - Effettua il bind sulla porta UDP `5353` e si unisce al gruppo multicast mDNS IPv4
+///   `224.0.0.251`. Se un altro demone occupa la porta (es. Avahi/Bonjour) esce
+///   silenziosamente senza bloccare il bridge HTTP.
+/// - Ascolta le query DNS-SD estraendo i token ASCII (`extract_mdns_ascii_tokens`) e
+///   risponde sia in unicast al mittente sia in multicast al gruppo quando la query
+///   richiede `_atlas-mesh`, `_http` o `_ollama` (quest'ultimo solo se AI Locale attiva).
+/// - Si arresta immediatamente quando `stop_rx` viene notificato alla chiusura del bridge.
 async fn run_mesh_mdns_responder(
     core: Arc<AtlasCore>,
     bridge_port: u16,
@@ -1832,6 +2046,7 @@ async fn run_mesh_mdns_responder(
                         bridge_port,
                         &["kind=atlas_mesh", "proto=atlas-v1"],
                     );
+                    // Risposta doppia (unicast + multicast) per compatibilità con resolver mobili e desktop.
                     let _ = sock.send_to(&pkt, src).await;
                     let _ = sock.send_to(&pkt, "224.0.0.251:5353").await;
                 }
@@ -1857,6 +2072,7 @@ async fn run_mesh_mdns_responder(
 mod tests {
     use super::*;
 
+    /// Verifica lunghezza, separatore e confronto case-insensitive constant-time del token.
     #[test]
     fn test_token_format_e_constant_time() {
         let tok = generate_access_token();
@@ -1868,6 +2084,7 @@ mod tests {
         assert!(!verify_token_constant_time("", ""));
     }
 
+    /// Verifica che gli helper di estrazione JSON accettino sia `camelCase` sia `snake_case`.
     #[test]
     fn test_arg_helpers_camel_e_snake() {
         let payload = json!({
@@ -1882,6 +2099,7 @@ mod tests {
         assert_eq!(arg_u32(&payload, &["durationMinutes", "duration_minutes"]), Some(25));
     }
 
+    /// Verifica l'esenzione loopback e la validazione `X-Atlas-Token` / `Bearer` per la LAN.
     #[test]
     fn test_auth_loopback_e_lan() {
         let loop_addr: SocketAddr = "127.0.0.1:55555".parse().unwrap();
@@ -1909,6 +2127,7 @@ mod tests {
         assert!(!check_peer_auth(lan_addr, &bearer_headers, "ATLS-1234").unwrap());
     }
 
+    /// Verifica la normalizzazione MIME di SVG, PNG, ICO, manifest PWA, JS e fallback font.
     #[test]
     fn test_resolve_asset_mime_icone() {
         assert_eq!(resolve_asset_mime("static/icon.svg", "application/octet-stream"), "image/svg+xml");
@@ -1919,6 +2138,7 @@ mod tests {
         assert_eq!(resolve_asset_mime("assets/font.woff2", "font/woff2"), "font/woff2");
     }
 
+    /// Invia una richiesta HTTP/1.1 grezza su socket TCP loopback e restituisce `(status, body)`.
     async fn send_raw_http_request(addr: SocketAddr, req_raw: &str) -> (u16, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr)
@@ -1943,6 +2163,10 @@ mod tests {
         (status, body.to_string())
     }
 
+    /// Test di integrazione end-to-end del router `axum` su porta effimera `127.0.0.1:0`.
+    ///
+    /// Copre `GET /api/health`, `POST /api/rpc/get_stats` e l'autenticazione tramite
+    /// `X-Atlas-Mesh-Pin` su `GET /api/local-ai/status` con header proxy `X-Forwarded-For`.
     #[tokio::test]
     async fn test_integrazione_http_reale_web_bridge() {
         let dir = std::env::temp_dir().join(format!("atlas_web_bridge_http_{}", std::process::id()));

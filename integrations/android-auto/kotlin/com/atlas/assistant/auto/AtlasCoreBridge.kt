@@ -1,9 +1,31 @@
 /**
  * ATLAS Android Auto - Ponte Kotlin Thread-Safe verso `libatlas_tauri_lib.so` (o `libatlas_ffi.so`)
  *
- * Carica la libreria nativa integrata nell'APK Tauri (`atlas_tauri_lib`, con fallback
- * su `atlas_ffi` per build standalone) e gestisce il ciclo di vita dell'handle condiviso
- * sulla stessa directory dati `atlas.db` + `vault.enc` dell'app Android.
+ * Ruolo del file:
+ *   Fornisce il layer di interoperabilita' JNI tra le schermate Android Auto
+ *   (`AtlasCarScreen`, `AtlasCarReplyScreen`) e il motore condiviso Rust `atlas-core`.
+ *
+ * Architettura e flusso dati:
+ *   1. Al primo caricamento della classe, il blocco `companion object` tenta
+ *      `System.loadLibrary("atlas_tauri_lib")` (libreria integrata nell'APK Tauri)
+ *      e in fallback `"atlas_ffi"` (build standalone C-ABI/JNI).
+ *   2. L'handle nativo (`Long` rappresentante il puntatore `*mut AtlasHandle`)
+ *      viene inizializzato in modo pigro e sincronizzato (`@Synchronized`) sulla
+ *      stessa directory dati `context.filesDir.absolutePath` usata dall'app Tauri
+ *      (`atlas.db` e `vault.enc`).
+ *   3. Le risposte JSON restituite dalle funzioni `external fun` vengono decodificate
+ *      con `org.json.JSONObject` in modelli Kotlin tipizzati o stringhe pronte per
+ *      visualizzazione e lettura vocale TTS.
+ *
+ * Componenti principali:
+ *   - `CarCardItem` e `CarCardsResult`: modelli dati immutabili per il `ListTemplate`.
+ *   - `AtlasCoreBridge`: wrapper JNI con gestione sicura dell'handle e fallback di errore.
+ *
+ * Vincoli di sicurezza e memoria:
+ *   - `ensureHandle()` e `close()` sono `@Synchronized` per prevenire race condition,
+ *     doppie inizializzazioni o double-free sul puntatore nativo.
+ *   - Se la libreria nativa non e' presente nell'APK, nessun crash: i metodi restituiscono
+ *     schede e messaggi informativi di fallback.
  */
 package com.atlas.assistant.auto
 
@@ -14,6 +36,14 @@ import org.json.JSONObject
 // 1. Modelli Dati per Schede Android Auto
 // ============================================================================
 
+/**
+ * Singola scheda rapida mostrata nella lista principale di Android Auto.
+ *
+ * @property id Identificativo univoco della scheda (usato come fallback `"card-$i"`).
+ * @property titolo Titolo sintetico ben leggibile sul cruscotto.
+ * @property sottotitolo Breve testo di contesto sotto al titolo.
+ * @property prompt Prompt opzionale inviato ad ATLAS al tocco; se `null` la riga non e' cliccabile.
+ */
 data class CarCardItem(
     val id: String,
     val titolo: String,
@@ -21,6 +51,14 @@ data class CarCardItem(
     val prompt: String?
 )
 
+/**
+ * Risultato aggregato restituito da `nativeGetCarCards`.
+ *
+ * @property aiOnline Indica se almeno un provider AI locale/cloud risulta operativo.
+ * @property hasApiKey Indica se una chiave API cloud e' configurata nel vault locale.
+ * @property cittaDefault Citta' predefinita usata per meteo e briefing contestuali.
+ * @property cards Elenco ordinato delle schede rapide da mostrare in `ListTemplate`.
+ */
 data class CarCardsResult(
     val aiOnline: Boolean,
     val hasApiKey: Boolean,
@@ -32,23 +70,46 @@ data class CarCardsResult(
 // 2. Wrapper Bridge JNI `AtlasCoreBridge`
 // ============================================================================
 
+/**
+ * Adattatore JNI thread-safe che gestisce il ciclo di vita di `AtlasHandle`.
+ *
+ * @param context Contesto Android usato unicamente per ricavare `context.filesDir`.
+ */
 class AtlasCoreBridge(context: Context) {
+    /** Percorso assoluto della directory privata interna condivisa con Tauri (`atlas.db`, `vault.enc`). */
     private val dataDirPath: String = context.filesDir.absolutePath
+
+    /** Indirizzo numerico del puntatore opaco nativo (`0L` = non inizializzato o liberato). */
     private var handlePtr: Long = 0L
 
+    /** Crea lato nativo un nuovo `AtlasHandle` legato a `dataDir` e restituisce il puntatore. */
     private external fun nativeInit(dataDir: String): Long
+
+    /** Distrugge lato nativo l'istanza `AtlasHandle` puntata da `handlePtr`. */
     private external fun nativeFree(handlePtr: Long)
+
+    /** Restituisce il JSON `CarCardsPayload` prodotto da `atlas-core`. */
     private external fun nativeGetCarCards(handlePtr: Long): String
+
+    /** Esegue `atlas-core::quick_ask` e restituisce il JSON `QuickAskResponse`. */
     private external fun nativeQuickAsk(handlePtr: Long, prompt: String): String
 
     companion object {
+        /** Stato globale condiviso del caricamento della libreria nativa `.so`. */
         @Volatile
         private var nativeLoaded = false
 
         init {
+            // Preferisce la libreria integrata nell'APK Tauri, con fallback sulla libreria FFI standalone.
             nativeLoaded = loadFirstAvailable("atlas_tauri_lib", "atlas_ffi")
         }
 
+        /**
+         * Tenta di caricare in ordine la prima libreria nativa disponibile nell'APK.
+         *
+         * @param names Nomi logici delle librerie senza prefisso `lib` ne' estensione `.so`.
+         * @return `true` se una libreria e' stata caricata con successo, `false` altrimenti.
+         */
         private fun loadFirstAvailable(vararg names: String): Boolean {
             for (lib in names) {
                 try {
@@ -65,6 +126,14 @@ class AtlasCoreBridge(context: Context) {
     /** Verifica se la libreria nativa ATLAS e' disponibile nell'APK. */
     fun isNativeAvailable(): Boolean = nativeLoaded
 
+    /**
+     * Restituisce un puntatore valido a `AtlasHandle`, inizializzandolo se necessario.
+     *
+     * Protetto da `@Synchronized` per impedire che due chiamate concorrenti creino
+     * due handle nativi sovrascrivendo e disperdendo in memoria il primo puntatore.
+     *
+     * @return Indirizzo nativo valido oppure `0L` se la libreria `.so` non e' disponibile.
+     */
     @Synchronized
     private fun ensureHandle(): Long {
         if (!nativeLoaded) return 0L
@@ -74,7 +143,15 @@ class AtlasCoreBridge(context: Context) {
         return handlePtr
     }
 
-    /** Restituisce le schede essenziali e sicure alla guida generate da `atlas-core`. */
+    /**
+     * Restituisce le schede essenziali e sicure alla guida generate da `atlas-core`.
+     *
+     * Gestisce in sicurezza due fallback distinti:
+     * - modulo nativo assente (`ptr == 0L`): scheda informativa di attesa collegamento;
+     * - JSON non valido o eccezione JNI: scheda di errore leggibile senza crash.
+     *
+     * @return Istanza di [CarCardsResult] sempre utilizzabile dalla UI automotive.
+     */
     fun getCarCards(): CarCardsResult {
         val ptr = ensureHandle()
         if (ptr == 0L) {
@@ -106,6 +183,7 @@ class AtlasCoreBridge(context: Context) {
                             id = obj.optString("id", "card-$i"),
                             titolo = obj.optString("titolo", "ATLAS"),
                             sottotitolo = obj.optString("sottotitolo", ""),
+                            // Distingue esplicitamente `null` JSON dalla stringa letterale `"null"` di optString.
                             prompt = if (obj.has("prompt") && !obj.isNull("prompt")) {
                                 obj.optString("prompt")
                             } else {
@@ -138,7 +216,15 @@ class AtlasCoreBridge(context: Context) {
         }
     }
 
-    /** Esegue una richiesta testuale rapida su `atlas-core` restituendo la risposta pulita. */
+    /**
+     * Esegue una richiesta testuale rapida su `atlas-core` restituendo la risposta pulita.
+     *
+     * Effetti collaterali: operazione bloccante (rete/AI sul `Runtime` Tokio nativo);
+     * va invocata esclusivamente su un thread in background.
+     *
+     * @param prompt Richiesta utente in linguaggio naturale.
+     * @return Campo `"risposta"` del JSON se valorizzato, altrimenti `"error"` o messaggio di fallback.
+     */
     fun quickAsk(prompt: String): String {
         val ptr = ensureHandle()
         if (ptr == 0L) {
@@ -155,7 +241,12 @@ class AtlasCoreBridge(context: Context) {
         }
     }
 
-    /** Libera esplicitamente la memoria nativa associata ad `AtlasHandle`. */
+    /**
+     * Libera esplicitamente la memoria nativa associata ad `AtlasHandle`.
+     *
+     * Sincronizzato con [ensureHandle] e idempotente: dopo la liberazione resetta
+     * `handlePtr = 0L` per scongiurare double-free o use-after-free.
+     */
     @Synchronized
     fun close() {
         if (nativeLoaded && handlePtr != 0L) {

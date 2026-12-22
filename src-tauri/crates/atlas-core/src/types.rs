@@ -1,88 +1,148 @@
-//! ATLAS Core - Tipi, Modelli Dati ed Errori di Dominio
+//! ATLAS Core — Tipi, Modelli Dati ed Errori di Dominio
 //!
-//! Definisce le strutture dati condivise con parità 1:1 rispetto a
-//! `frontend/src/core/types.ts` e allo schema persistente `memoria_atlas.json`.
+//! ## Ruolo del modulo
+//! Definisce il contratto dati condiviso dell'intero backend `atlas-core`, mantenendo parità
+//! 1:1 con `frontend/src/core/types.ts` e con lo schema di persistenza SQLite / JSON legacy
+//! (`memoria_atlas.json`).
+//!
+//! ## Convenzioni architetturali di serializzazione (`serde`)
+//! - Quasi tutte le struct applicano `#[serde(default)]` così che payload parziali o backup
+//!   generati da versioni precedenti vengano deserializzati senza errori di campo mancante.
+//! - I campi opzionali di sola presentazione usano `#[serde(skip_serializing_if = "Option::is_none")]`
+//!   per ridurre il peso del JSON trasmesso via Tauri IPC, Web Bridge ed FFI.
+//! - `ValoreMetrico` usa `#[serde(untagged)]` per rappresentare in modo trasparente valori
+//!   numerici reali o il segnaposto testuale `"--"` quando un dato meteo non è disponibile.
+//!
+//! ## Dipendenze rilevanti
+//! - `serde`: serializzazione/deserializzazione JSON cross-layer.
+//! - `thiserror`: definizione ergonomica di `AtlasError`.
+//! - `std::collections::HashMap`: mappa stato dei provider AI.
+//!
+//! ## Vincoli di compatibilità
+//! Modificare nomi di campi o varianti enum implica aggiornare in sincrono il frontend
+//! TypeScript (`frontend/src/core/types.ts`) e gli eventuali wrapper FFI.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
 
 // ============================================================================
-// 1. Costanti Predefinite & Errori
+// 1. Costanti Predefinite ed Errori di Dominio
 // ============================================================================
 
+/// Modello Gemini predefinito usato quando l'utente non ha selezionato un altro ID.
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-4-hydrogen";
+/// Endpoint locale predefinito di Ollama per l'esecuzione AI offline-first.
 pub const DEFAULT_LOCAL_AI_URL: &str = "http://localhost:11434";
+/// Località meteo di ripiego utilizzata in assenza di coordinate GPS o città configurata.
 pub const DEFAULT_CITTA_METEO: &str = "Palermo";
+/// Voce TTS predefinita per la sintesi vocale dell'assistente.
 pub const DEFAULT_VOCE_ATLAS: &str = "Kore";
+/// Scorciatoia globale predefinita multipiattaforma per richiamare rapidamente ATLAS.
 pub const DEFAULT_HOTKEY_COMBO: &str = "CommandOrControl+Shift+Space";
+/// Messaggio di stato mostrato nel centro notifiche quando nessuna chiave AI risulta operativa.
 pub const MSG_CHIAVI_API_OFFLINE: &str =
     "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
 
+/// Errore di dominio unificato restituito dai servizi e dalla facciata `AtlasCore`.
 #[derive(Debug, Error)]
 pub enum AtlasError {
+    /// Errore di lettura/scrittura su filesystem o storage locale.
     #[error("Errore I/O memoria: {0}")]
     Io(#[from] std::io::Error),
+    /// Errore di serializzazione o parsing JSON.
     #[error("Errore serializzazione JSON: {0}")]
     Json(#[from] serde_json::Error),
+    /// Errore di trasporto o risposta HTTP da `reqwest`.
     #[error("Errore rete HTTP: {0}")]
     Http(#[from] reqwest::Error),
+    /// Errore applicativo leggibile destinato direttamente alla UI o al chiamante.
     #[error("{0}")]
     Messaggio(String),
 }
 
+/// Alias standard per i risultati restituiti dalle API di `atlas-core`.
 pub type AtlasResult<T> = Result<T, AtlasError>;
 
-/// Valore meteo numerico o segnaposto testuale ("--").
+/// Valore meteo numerico (intero/decimale) oppure segnaposto testuale (es. `"--"`).
+///
+/// L'attributo `#[serde(untagged)]` evita l'incapsulamento JSON a oggetto,
+/// producendo direttamente numeri o stringhe compatibili con il frontend TS.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ValoreMetrico {
+    /// Misura arrotondata a numero intero (es. temperatura in °C o umidità %).
     Intero(i64),
+    /// Misura in virgola mobile per grandezze non arrotondate.
     Decimale(f64),
+    /// Valore testuale alternativo o segnaposto `"--"` in caso di dato mancante.
     Testo(String),
 }
 
 // ============================================================================
-// 2. Tipi Conversazione, Memoria & Impostazioni
+// 2. Tipi Conversazione, Memoria e Impostazioni
 // ============================================================================
 
+/// Riferimento a una sorgente web allegata a una risposta dell'assistente.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FonteWeb {
+    /// Titolo leggibile della pagina o dell'articolo.
     pub title: String,
+    /// URL completo della fonte.
     pub url: String,
 }
 
+/// Singolo messaggio scambiato nella conversazione attiva o archiviato in una chat salvata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessaggioChat {
+    /// Identificativo opzionale univoco del messaggio per operazioni di UI/diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Ruolo mittente (tipicamente `"user"`, `"assistant"` o `"system"`).
     pub role: String,
+    /// Contenuto testuale (Markdown supportato lato frontend).
     pub text: String,
+    /// Orario formattato per la visualizzazione nella bolla chat.
     pub time: String,
+    /// Eventuali fonti web usate per grounding della risposta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fonti: Option<Vec<FonteWeb>>,
+    /// Indica se il messaggio è un avviso di sistema (rinominato in camelCase `isSystem` in JSON).
     #[serde(rename = "isSystem", default, skip_serializing_if = "Option::is_none")]
     pub is_system: Option<bool>,
+    /// Etichetta dello stadio di esecuzione AI (es. fallback locale/cloud).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_stage: Option<String>,
+    /// Nome leggibile del provider/modello che ha generato la risposta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_provider_label: Option<String>,
 }
 
+/// Conversazione completa archiviata nello storico SQLite insieme ai relativi appunti.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatSalvata {
+    /// Identificativo univoco della chat archiviata.
     pub id: String,
+    /// Titolo sintetico mostrato nella cronologia.
     pub titolo: String,
+    /// Timestamp ISO/formattato di creazione.
     #[serde(default)]
     pub creata_il: String,
+    /// Timestamp dell'ultimo aggiornamento o salvataggio.
     #[serde(default)]
     pub aggiornata_il: String,
+    /// Elenco ordinato dei messaggi appartenenti alla chat.
     #[serde(default)]
     pub messaggi: Vec<MessaggioChat>,
+    /// Appunti locali contestuali associati a questa conversazione.
     #[serde(default)]
     pub appunti: Vec<FattoMemoria>,
 }
 
+/// Metadati leggeri di una chat salvata per il rendering veloce della lista laterale.
+///
+/// I campi `messaggi` e `appunti` vengono popolati solo quando il chiamante richiede
+/// esplicitamente l'apertura della singola chat.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatSalvataMeta {
     pub id: String,
@@ -101,20 +161,30 @@ pub struct ChatSalvataMeta {
     pub appunti: Option<Vec<FattoMemoria>>,
 }
 
+/// Singolo appunto o fatto memorizzato esplicitamente dall'utente.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FattoMemoria {
+    /// Identificativo numerico progressivo dell'appunto.
     pub id: u64,
+    /// Data leggibile di inserimento.
     pub data: String,
+    /// Contenuto testuale dell'appunto.
     pub testo: String,
 }
 
+/// Preferenze di localizzazione meteo salvate dall'utente.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MeteoSetting {
+    /// Modalità di risoluzione: `"auto"` (GPS/default) oppure `"manuale"`.
     pub modo: String,
+    /// Nome città scelto manualmente dall'utente.
     pub citta: String,
+    /// Latitudine opzionale associata alla scelta manuale.
     pub lat: Option<f64>,
+    /// Longitudine opzionale associata alla scelta manuale.
     pub lon: Option<f64>,
+    /// Etichetta visualizzata della località selezionata.
     pub nome: String,
 }
 
@@ -130,6 +200,10 @@ impl Default for MeteoSetting {
     }
 }
 
+/// Configurazione utente completa persistita localmente tra SQLite e Vault cifrato.
+///
+/// Nota sicurezza: le chiavi API non devono mai essere committate né esportate in chiaro;
+/// in runtime vengono hydrate dal Vault cifrato AES-256-GCM.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Impostazioni {
@@ -186,6 +260,7 @@ impl Default for Impostazioni {
     }
 }
 
+/// Snapshot radice della memoria utente (usato anche per migrazione da `memoria_atlas.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemoriaAtlas {
@@ -214,6 +289,7 @@ impl Default for MemoriaAtlas {
     }
 }
 
+/// Payload compatto della memoria attiva esposto al frontend ad ogni aggiornamento chat/note.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoriaPayload {
     pub fatti: Vec<FattoMemoria>,
@@ -227,18 +303,25 @@ pub struct MemoriaPayload {
 }
 
 // ============================================================================
-// 3. Tipi Modelli AI & Streaming
+// 3. Tipi Modelli AI e Streaming
 // ============================================================================
 
+/// Descrizione normalizzata di un singolo modello AI disponibile (cloud, locale o Mesh LAN).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelloAi {
+    /// Identificativo univoco composito `"{provider}::{id}"`.
     pub uid: String,
+    /// Codice provider (`"gemini"`, `"groq"`, `"openai"`, `"anthropic"`, `"local"`, ecc.).
     pub provider: String,
+    /// Nome leggibile del provider per la UI.
     pub provider_label: String,
+    /// Identificativo nativo del modello lato API provider.
     pub id: String,
+    /// Etichetta leggibile mostrata nel selettore modelli.
     pub label: String,
 }
 
+/// Stato diagnostico di un singolo provider AI durante la sincronizzazione modelli.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderStato {
     pub configured: bool,
@@ -248,6 +331,7 @@ pub struct ProviderStato {
     pub error: Option<String>,
 }
 
+/// Catalogo aggregato dei modelli utilizzabili e stato globale di raggiungibilità AI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogoModelliAi {
     pub models: Vec<ModelloAi>,
@@ -257,6 +341,10 @@ pub struct CatalogoModelliAi {
     pub ai_online: bool,
 }
 
+/// Evento incrementale emesso durante lo streaming SSE di `AtlasCore::stream_chat`.
+///
+/// Il campo `event_type` (serializzato come `"type"`) discrimina la fase:
+/// `"delta"`, `"done"`, `"error"`, `"status"` o eventuale richiesta di `pending_action`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamEvent {
     #[serde(rename = "type")]
@@ -287,6 +375,7 @@ pub struct StreamEvent {
     pub ai_provider_label: Option<String>,
 }
 
+/// Flag booleani rapidi che indicano quali provider AI risultano configurati.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ProvidersFlag {
@@ -297,6 +386,7 @@ pub struct ProvidersFlag {
     pub local: bool,
 }
 
+/// Stato derivato e risolto a runtime a partire dalle impostazioni salvate e dal catalogo modelli.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImpostazioniRisolte {
     pub nome_utente: String,
@@ -314,6 +404,8 @@ pub struct ImpostazioniRisolte {
     pub providers: ProvidersFlag,
 }
 
+/// Risposta completa impostazioni che unisce in JSON piatto (`flatten`) le preferenze base
+/// al sotto-oggetto `resolved` calcolato a runtime.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImpostazioniComplete {
     #[serde(flatten)]
@@ -322,20 +414,29 @@ pub struct ImpostazioniComplete {
 }
 
 // ============================================================================
-// 4. Tipi Meteo, Sistema, Voci & Notifiche
+// 4. Tipi Meteo, Sistema, Voci e Notifiche
 // ============================================================================
 
+/// Previsione giornaliera sintetica normalizzata da Open-Meteo o dal fallback `wttr.in`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WeatherForecastDay {
+    /// Data ISO (`YYYY-MM-DD`).
     pub date: String,
+    /// Temperatura minima prevista (°C o `"--"`).
     pub min_c: ValoreMetrico,
+    /// Temperatura massima prevista (°C o `"--"`).
     pub max_c: ValoreMetrico,
+    /// Descrizione sintetica in italiano (es. `"Sereno"`, `"Pioggia"`).
     pub desc: String,
+    /// Codice icona compatibile WWO usato dal frontend.
     pub weather_code: String,
+    /// Probabilità massima di precipitazione in percentuale (0..=100).
     pub rain_chance: i64,
+    /// Velocità massima del vento in km/h (o `"--"`).
     pub wind_kmph: ValoreMetrico,
 }
 
+/// Snapshot meteo completo (condizioni attuali, astronomia giornaliera e 3 giorni di previsioni).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WeatherData {
     pub citta: String,
@@ -362,6 +463,7 @@ pub struct WeatherData {
     pub cached_at: Option<String>,
 }
 
+/// Voce di autocompletamento località restituita da Open-Meteo Geocoding o Nominatim.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WeatherSuggestion {
     pub name: String,
@@ -371,6 +473,7 @@ pub struct WeatherSuggestion {
     pub lon: f64,
 }
 
+/// Metriche istantanee di telemetria hardware e stato di esecuzione del backend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemStats {
     pub cpu: f64,
@@ -385,6 +488,7 @@ pub struct SystemStats {
     pub uptime_seconds: u64,
 }
 
+/// Applicazione di sistema o installata rilevata localmente oppure inviata dal client nativo.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstalledApp {
     pub id: String,
@@ -393,6 +497,7 @@ pub struct InstalledApp {
     pub category: String,
 }
 
+/// Profilo hardware, OS e runtime del dispositivo corrente (incluso il catalogo app).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct DeviceProfile {
@@ -414,6 +519,8 @@ pub struct DeviceProfile {
     pub runtime: String,
 }
 
+/// Patch parziale inviata da WebView o client nativi (Android/Fire TV/iOS) per aggiornare
+/// il profilo hardware reale e il catalogo app quando Rust non può accedervi direttamente.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct DeviceContextOverride {
@@ -434,6 +541,7 @@ pub struct DeviceContextOverride {
     pub runtime: Option<String>,
 }
 
+/// Esito della richiesta di avvio applicazione (`delegated_to_client = true` su Android).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchAppResponse {
     pub ok: bool,
@@ -456,6 +564,9 @@ pub struct VoicesPayload {
     pub current: String,
 }
 
+/// Singola notifica gestita dal ring-buffer di `RegistroNotifiche`.
+///
+/// Nota: `id == 0` identifica la notifica sintetica di chiavi API offline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificaSistema {
     pub id: u64,
@@ -1205,7 +1316,7 @@ pub struct SmartHomeCommandResult {
 }
 
 // ============================================================================
-// 12. Tipi Produttività, Visione Webcam/Schermo, Clipboard & Snippet (Fase 11)
+// 13. Tipi Produttività, Visione Webcam/Schermo, Clipboard e Snippet (Fase 11)
 // ============================================================================
 
 /// Esito dell'analisi visiva di un fotogramma webcam, immagine caricata o contesto schermo.
@@ -1274,7 +1385,7 @@ pub struct SnippetGenerateResult {
 }
 
 // ============================================================================
-// 13. Tipi Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Fase 12)
+// 14. Tipi Routine Contestuali, Modalità Focus e Notifiche Intelligenti (Fase 12)
 // ============================================================================
 
 /// Condizione di attivazione per una routine contestuale automatica.
@@ -1464,7 +1575,7 @@ pub struct RoutinesFocusOverview {
 }
 
 // ============================================================================
-// 14. Tipi Memoria Semantica, Riunioni & Messaggistica Istantanea (Fase 13)
+// 15. Tipi Memoria Semantica, Riunioni e Messaggistica Istantanea (Fase 13)
 // ============================================================================
 
 /// Singola corrispondenza trovata dalla ricerca semantica trasversale sulle fonti di ATLAS.
@@ -1612,7 +1723,7 @@ pub struct SendMessageResult {
 }
 
 // ============================================================================
-// 15. Tipi Manutenzione PC, Rete/VPN, Script/Git & Automazione Browser (Fase 14)
+// 16. Tipi Manutenzione PC, Rete/VPN, Script/Git e Automazione Browser (Fase 14)
 // ============================================================================
 
 /// Singolo file di grandi dimensioni individuato nelle cartelle monitorate.
@@ -1805,7 +1916,7 @@ pub struct AutomationOverview {
 }
 
 // ============================================================================
-// 10. Tipi AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+// 17. Tipi AI Locale Offline-First e RAG Documenti Locali (Fase 15)
 // ============================================================================
 
 /// Esito della verifica connettività verso un runtime AI locale (`Ollama` / `LM Studio`).
@@ -1984,7 +2095,7 @@ pub struct RagSearchResult {
 }
 
 // ============================================================================
-// 11. Tipi Motore Agentico Multi-Step & Client MCP (Fase 16)
+// 18. Tipi Motore Agentico Multi-Step e Client MCP (Fase 16)
 // ============================================================================
 
 /// Singolo tool esposto da un server Model Context Protocol (`MCP`).
@@ -2069,7 +2180,7 @@ pub struct AgentPlanStep {
 }
 
 // ============================================================================
-// 12. Tipi Standard Aperti: CalDAV/CardDAV, IMAP/SMTP, RSS/iCal (Fase 18)
+// 19. Tipi Standard Aperti: CalDAV/CardDAV, IMAP/SMTP, RSS/iCal (Fase 18)
 // ============================================================================
 
 /// Configurazione di un account/sorgente basato su standard aperti e gratuiti.
@@ -2180,7 +2291,7 @@ pub struct OpenSmtpSendResult {
 }
 
 // ============================================================================
-// 13. Tipi Domotica Real-Time: WebSocket HA, MQTT & Auto-Discovery mDNS (Fase 18)
+// 20. Tipi Domotica Real-Time: WebSocket HA, MQTT e Auto-Discovery mDNS (Fase 18)
 // ============================================================================
 
 /// Configurazione persistita del client MQTT locale leggero (v3.1.1).
@@ -2252,7 +2363,7 @@ pub struct HaRealtimeSyncResult {
 }
 
 // ============================================================================
-// 14. Tipi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+// 21. Tipi ATLAS Mesh P2P LAN e Plugin Utente Esterni (Fase 19)
 // ============================================================================
 
 /// Configurazione di un nodo peer sulla stessa rete LAN per **ATLAS Mesh**.
@@ -2356,7 +2467,7 @@ pub struct UserPluginManifest {
 }
 
 // ============================================================================
-// 11. Tipi Voce Locale 100% Offline (Whisper STT / Piper & Kokoro TTS — Fase 24)
+// 22. Tipi Voce Locale 100% Offline (Whisper STT / Piper e Kokoro TTS — Fase 24)
 // ============================================================================
 
 /// Configurazione dei motori vocali locali gratuiti per STT (`Whisper`) e TTS (`Piper` / `Kokoro`).

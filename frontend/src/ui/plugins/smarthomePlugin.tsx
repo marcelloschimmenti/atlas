@@ -1,10 +1,29 @@
 /**
- * ATLAS HUD Plugin - Modale Casa & Domotica (`SMARTHOME`)
+ * ATLAS HUD Frontend — Plugin Casa & Domotica (`smarthomePlugin.tsx`)
  *
- * Controlla dispositivi domestici via Home Assistant REST API e connettori
- * LAN diretti gratuiti (Shelly, Philips Hue Bridge, WLED, Tasmota, Webhook).
- * Uniformato al design system HUD di ATLAS (Workspace / Briefing), con
- * aggiornamento manuale tramite tasto `Aggiorna` e schedulazione periodica automatica.
+ * Ruolo del modulo:
+ *   Implementa la modale "Domotica" registrata in `PluginRegistry` (`id: "smarthome"`,
+ *   `slot: "modal"`, `order: 28`, visibile nel menu Widget).
+ *   Controlla dispositivi domestici gratuiti e locali via Home Assistant (REST e WebSocket)
+ *   e protocolli LAN diretti (Shelly, Philips Hue Bridge, WLED, Tasmota, Webhook HTTP, MQTT v3.1.1).
+ *
+ * Architettura e tab esposti:
+ *   1. `dashboard` ("Stanze & Controlli"): filtra i dispositivi per stanza e renderizza controlli
+ *      adattivi in base alla categoria (`lock`, `alarm`, `cover`, `climate`, `light`/`wled`, toggle).
+ *   2. `scenes` ("Scene"): gestione ed esecuzione di scene multi-step che combinano più comandi
+ *      su dispositivi eterogenei.
+ *   3. `setup` ("Dispositivi & Hub"): configurazione Home Assistant, Hue Bridge, frequenza di
+ *      aggiornamento periodico, auto-discovery LAN tramite mDNS, client MQTT locale e CRUD dei
+ *      dispositivi LAN diretti o alias.
+ *
+ * Sicurezza, I/O e fallback:
+ *   - Guardrail critico (`require_confirm_critical`): qualsiasi comando o scena che coinvolga
+ *     serrature (`lock`), allarmi (`alarm`), dispositivi marcati `is_critical`, oppure azioni di
+ *     sblocco/inserimento/disinserimento richiede conferma esplicita inline prima dell'invio.
+ *   - Long-Lived Token Home Assistant, API Key Hue e password MQTT sono salvati cifrati nel
+ *     Vault lato backend; i campi password del form vengono svuotati subito dopo il salvataggio.
+ *   - La dashboard supporta sia aggiornamento manuale sia polling automatico configurabile
+ *     (clamped tra 5s e 3600s) attivo solo mentre la modale è aperta.
  */
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
@@ -25,6 +44,10 @@ import { IconHome } from "../icons";
 // 1. Etichette, Opzioni Schedulazione & Helper Puri
 // ============================================================================
 
+/**
+ * Traduzioni italiane per la categoria funzionale (`SmartHomeDevice.kind`)
+ * visualizzate nelle schede dispositivo.
+ */
 const KIND_LABELS: Record<string, string> = {
   light: "Luce",
   switch: "Interruttore",
@@ -39,6 +62,9 @@ const KIND_LABELS: Record<string, string> = {
   media: "Media",
 };
 
+/**
+ * Traduzioni leggibili dei protocolli di integrazione supportati dal modulo domotica.
+ */
 const PROTOCOL_LABELS: Record<string, string> = {
   home_assistant: "Home Assistant",
   shelly: "Shelly LAN",
@@ -48,6 +74,10 @@ const PROTOCOL_LABELS: Record<string, string> = {
   webhook: "Webhook",
 };
 
+/**
+ * Preset di intervallo (in secondi) per il polling automatico dello stato domestico.
+ * Il valore `0` disattiva il timer lasciando esclusivamente l'aggiornamento manuale.
+ */
 const SMARTHOME_REFRESH_OPTIONS: Array<{ value: number; label: string; shortLabel: string }> = [
   { value: 0, label: "Solo manuale (tasto Aggiorna)", shortLabel: "Solo manuale" },
   { value: 10, label: "Ogni 10 secondi", shortLabel: "Auto ogni 10s" },
@@ -58,6 +88,13 @@ const SMARTHOME_REFRESH_OPTIONS: Array<{ value: number; label: string; shortLabe
   { value: 900, label: "Ogni 15 minuti", shortLabel: "Auto ogni 15 min" },
 ];
 
+/**
+ * Determina se un dispositivo va evidenziato come attivo/acceso nella UI,
+ * normalizzando i vari stati testuali restituiti da Home Assistant e dai connettori LAN.
+ *
+ * @param dev - Dispositivo domotico da valutare.
+ * @returns `true` se lo stato corrisponde a un'attività in corso (acceso, aperto, clima attivo, allarme inserito, sbloccato, play).
+ */
 function isDeviceActive(dev: SmartHomeDevice): boolean {
   const s = dev.state.toLowerCase();
   return (
@@ -71,6 +108,13 @@ function isDeviceActive(dev: SmartHomeDevice): boolean {
   );
 }
 
+/**
+ * Converte lo stato tecnico di un dispositivo in un'etichetta italiana leggibile.
+ * Per i sensori numerici o stati custom concatena l'unità di misura se presente.
+ *
+ * @param dev - Dispositivo domotico con campo `state` ed eventuale `unit`.
+ * @returns Etichetta localizzata pronta per il badge della card.
+ */
 function formatStateLabel(dev: SmartHomeDevice): string {
   const s = dev.state.toLowerCase();
   if (s === "on") return "Acceso";
@@ -85,6 +129,13 @@ function formatStateLabel(dev: SmartHomeDevice): string {
   return dev.unit ? `${dev.state} ${dev.unit}` : dev.state;
 }
 
+/**
+ * Formatta un timestamp ISO-8601 nell'orario locale italiano `HH:MM:SS`.
+ * Restituisce stringa vuota se il valore manca o non è una data valida.
+ *
+ * @param iso - Timestamp ISO opzionale dell'ultima sincronizzazione.
+ * @returns Orario formattato oppure `""`.
+ */
 function formatSyncTime(iso?: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -96,6 +147,13 @@ function formatSyncTime(iso?: string | null): string {
   });
 }
 
+/**
+ * Restituisce una descrizione sintetica della frequenza di aggiornamento configurata,
+ * gestendo anche eventuali intervalli personalizzati fuori dai preset standard.
+ *
+ * @param sec - Intervallo in secondi (`<= 0` significa modalità manuale).
+ * @returns Descrizione breve per intestazione e barra stato.
+ */
 function describeRefreshSchedule(sec: number): string {
   if (sec <= 0) return "Solo manuale";
   const preset = SMARTHOME_REFRESH_OPTIONS.find((opt) => opt.value === sec);
@@ -108,16 +166,28 @@ function describeRefreshSchedule(sec: number): string {
 // 2. Componente Modale Domotica (`SMARTHOME`)
 // ============================================================================
 
+/**
+ * Componente React principale del plugin "Domotica".
+ *
+ * Coordina lettura e aggiornamento dello stato Home Assistant/LAN/MQTT, filtra per stanza,
+ * applica i guardrail di conferma esplicita sulle operazioni critiche e gestisce CRUD di
+ * dispositivi locali, scene multi-step, scoperta mDNS e pubblicazione MQTT manuale.
+ *
+ * @param props.isOpen - Mostra la modale e attiva il caricamento iniziale e l'eventuale timer di polling.
+ * @param props.onClose - Callback di chiusura passata a `DraggableModal`.
+ * @returns Modale draggable articolata nei tab Stanze & Controlli, Scene e Dispositivi & Hub.
+ */
 function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [tab, setTab] = useState<"dashboard" | "scenes" | "setup">("dashboard");
   const [state, setState] = useState<SmartHomeState | null>(null);
   const [loading, setLoading] = useState(false);
+  // Chiave dell'operazione attualmente in corso (id dispositivo, id scena o codice sezione form).
   const [busyId, setBusyId] = useState("");
   const [selectedRoom, setSelectedRoom] = useState("Tutte");
   const [feedback, setFeedback] = useState("");
   const [feedbackKind, setFeedbackKind] = useState<"ok" | "err" | "info">("info");
 
-  // Conferma esplicita inline per comandi/scene su dispositivi critici (lock/alarm)
+  // Conferma esplicita inline per comandi/scene su dispositivi critici (lock/alarm o flag is_critical).
   const [pendingConfirm, setPendingConfirm] = useState<{
     type: "device" | "scene";
     id: string;
@@ -126,7 +196,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     value?: unknown;
   } | null>(null);
 
-  // Stato form configurazione hub (Home Assistant + Hue Bridge) e schedulazione
+  // Stato form configurazione hub (Home Assistant + Hue Bridge) e schedulazione polling.
   const [cfgEnabled, setCfgEnabled] = useState(true);
   const [cfgHaUrl, setCfgHaUrl] = useState("");
   const [cfgHaToken, setCfgHaToken] = useState("");
@@ -135,7 +205,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [cfgConfirmCritical, setCfgConfirmCritical] = useState(true);
   const [cfgRefreshSec, setCfgRefreshSec] = useState(15);
 
-  // Stato form nuovo dispositivo LAN / alias HA
+  // Stato form nuovo dispositivo LAN diretto o alias di entità Home Assistant.
   const [devName, setDevName] = useState("");
   const [devKind, setDevKind] = useState("light");
   const [devProtocol, setDevProtocol] = useState("shelly");
@@ -145,7 +215,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [devWebhookOff, setDevWebhookOff] = useState("");
   const [devCritical, setDevCritical] = useState(false);
 
-  // Stato form nuova scena multi-step
+  // Stato form creazione nuova scena multi-step.
   const [sceneName, setSceneName] = useState("");
   const [sceneDesc, setSceneDesc] = useState("");
   const [sceneSteps, setSceneSteps] = useState<SmartHomeSceneStep[]>([]);
@@ -153,7 +223,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [stepCommand, setStepCommand] = useState("turn_on");
   const [stepValue, setStepValue] = useState("");
 
-  // Stato Real-Time WebSocket HA, MQTT & Auto-Discovery mDNS (Fase 18)
+  // Stato Real-Time WebSocket HA, broker MQTT v3.1.1 locale e auto-discovery mDNS LAN.
   const [discoveredLan, setDiscoveredLan] = useState<DiscoveredLanDevice[]>([]);
   const [mqttCfg, setMqttCfg] = useState<MqttConfig | null>(null);
   const [mqttEnabled, setMqttEnabled] = useState(false);
@@ -164,11 +234,21 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [mqttTopic, setMqttTopic] = useState("atlas/home/command");
   const [mqttPayload, setMqttPayload] = useState("ON");
 
+  /**
+   * Aggiorna il banner di feedback inline nella parte superiore della modale.
+   *
+   * @param msg - Testo del messaggio da visualizzare.
+   * @param kind - Severità/stile del banner (`"ok"`, `"err"`, `"info"`).
+   */
   const notify = (msg: string, kind: "ok" | "err" | "info" = "info") => {
     setFeedback(msg);
     setFeedbackKind(kind);
   };
 
+  /**
+   * Allinea i campi del form di configurazione hub con l'ultimo `SmartHomeState` letto
+   * dal backend e preseleziona il primo dispositivo controllabile per il builder scene.
+   */
   const syncFormFromState = useCallback(
     (data: SmartHomeState) => {
       setCfgEnabled(data.config.enabled);
@@ -186,6 +266,11 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     [stepDevId],
   );
 
+  /**
+   * Carica in parallelo stato domotica e configurazione MQTT locale.
+   *
+   * @param silent - Se `true` (polling automatico o refresh post-azione) non mostra spinner né sovrascrive errori.
+   */
   const loadState = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
@@ -211,6 +296,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     [syncFormFromState],
   );
 
+  // Caricamento iniziale sincrono all'apertura della modale.
   useEffect(() => {
     if (!isOpen) return;
     void loadState(false);
@@ -219,7 +305,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const activeRefreshSec =
     typeof state?.config.auto_refresh_sec === "number" ? state.config.auto_refresh_sec : cfgRefreshSec;
 
-  // Schedulazione periodica automatica finché la modale è aperta e l'intervallo è > 0
+  // Schedulazione periodica automatica attiva solo a modale aperta e con intervallo positivo (clamp 5s..3600s).
   useEffect(() => {
     if (!isOpen || activeRefreshSec <= 0) return;
     const ms = Math.max(5, Math.min(3600, activeRefreshSec)) * 1000;
@@ -229,6 +315,12 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     return () => window.clearInterval(id);
   }, [isOpen, activeRefreshSec, loadState]);
 
+  /**
+   * Aggiorna rapidamente la sola frequenza di auto-refresh dalla barra superiore
+   * senza dover passare al tab "Dispositivi & Hub".
+   *
+   * @param sec - Nuovo intervallo in secondi (`0` per solo aggiornamento manuale).
+   */
   const handleQuickRefreshSchedule = async (sec: number) => {
     setCfgRefreshSec(sec);
     setBusyId("schedule");
@@ -248,6 +340,17 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Invia un comando a un singolo dispositivo domotico passando dal guardrail di sicurezza.
+   * Quando `require_confirm_critical` è attivo e il dispositivo/comando è critico
+   * (`lock`, `alarm`, `is_critical`, `unlock`, `disarm`, `arm`), blocca l'esecuzione
+   * diretta salvando la richiesta in `pendingConfirm`.
+   *
+   * @param dev - Dispositivo bersaglio.
+   * @param command - Azione da eseguire (es. `"turn_on"`, `"set_brightness"`, `"unlock"`).
+   * @param value - Eventuale parametro numerico/testuale (es. temperatura o luminosità).
+   * @param bypassConfirm - `true` solo alla conferma esplicita dal banner inline.
+   */
   const executeDeviceCommand = async (
     dev: SmartHomeDevice,
     command: string,
@@ -286,6 +389,13 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Esegue una scena multi-step verificando preventivamente se almeno un passo tocca
+   * un dispositivo o un comando critico (`lock`, `alarm`, `is_critical`, `unlock`, `disarm`).
+   *
+   * @param scene - Scena salvata da avviare.
+   * @param bypassConfirm - `true` solo dopo conferma esplicita dell'utente.
+   */
   const executeScene = async (scene: SmartHomeScene, bypassConfirm = false) => {
     const needsGuard =
       Boolean(state?.config.require_confirm_critical ?? true) &&
@@ -322,6 +432,11 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Persiste configurazione Home Assistant, Philips Hue Bridge, guardrail critico e
+   * intervallo di refresh. Invia token e API key solo se valorizzati (evitando di
+   * sovrascrivere segreti già cifrati nel Vault) e svuota subito i campi password locali.
+   */
   const handleSaveConfig = async (e: FormEvent) => {
     e.preventDefault();
     setBusyId("cfg");
@@ -346,6 +461,10 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Avvia una scansione mDNS sulla LAN locale per rilevare Home Assistant, Hue Bridge
+   * e dispositivi compatibili (Shelly, WLED, Tasmota).
+   */
   const handleDiscoverLan = async () => {
     setBusyId("mdns");
     try {
@@ -359,6 +478,10 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Esegue la sincronizzazione istantanea con Home Assistant tentando il canale WebSocket
+   * real-time (con fallback gestito lato backend) e aggiorna la dashboard se riuscita.
+   */
   const handleHaRealtimeSync = async () => {
     setBusyId("ha_ws");
     try {
@@ -372,6 +495,10 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Salva i parametri del broker MQTT v3.1.1 locale. Ricava automaticamente `topic_prefix`
+   * dai primi due segmenti di `mqttTopic` e invia la password solo se ridefinita.
+   */
   const handleSaveMqtt = async (e: FormEvent) => {
     e.preventDefault();
     setBusyId("mqtt");
@@ -395,6 +522,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Pubblica un messaggio manuale sul broker MQTT configurato usando topic e payload correnti.
+   */
   const handlePublishMqtt = async () => {
     setBusyId("mqtt_pub");
     try {
@@ -407,6 +537,11 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Registra un nuovo dispositivo LAN diretto o alias Home Assistant.
+   * Forza `is_critical = true` per serrature e allarmi indipendentemente dal checkbox,
+   * e imposta `controllable = false` per i sensori di sola lettura.
+   */
   const handleAddDevice = async (e: FormEvent) => {
     e.preventDefault();
     if (!devName.trim()) return;
@@ -442,6 +577,11 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Rimuove un dispositivo LAN locale dall'elenco persistito e ricarica lo stato.
+   *
+   * @param devId - Identificatore del dispositivo locale da eliminare.
+   */
   const handleDeleteDevice = async (devId: string) => {
     setBusyId(devId);
     try {
@@ -455,6 +595,10 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Aggiunge un passaggio alla bozza di scena multi-step, convertendo automaticamente
+   * `stepValue` in numero se rappresenta un valore numerico valido (es. luminosità o gradi).
+   */
   const handleAddSceneStep = () => {
     if (!stepDevId || !stepCommand) return;
     const rawVal = stepValue.trim();
@@ -467,6 +611,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     setStepValue("");
   };
 
+  /**
+   * Salva una nuova scena multi-step verificando che disponga di nome e almeno un passaggio.
+   */
   const handleSaveScene = async (e: FormEvent) => {
     e.preventDefault();
     if (!sceneName.trim() || sceneSteps.length === 0) {
@@ -494,6 +641,11 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Elimina una scena salvata dal backend e ricarica lo stato della dashboard.
+   *
+   * @param sceneId - Identificatore univoco della scena da rimuovere.
+   */
   const handleDeleteScene = async (sceneId: string) => {
     setBusyId(sceneId);
     try {
@@ -507,11 +659,13 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  // Elenco stanze con prefisso "Tutte" e dispositivi filtrati per la selezione corrente.
   const rooms = ["Tutte", ...(state?.rooms || [])];
   const visibleDevices = (state?.devices || []).filter(
     (d) => selectedRoom === "Tutte" || d.room === selectedRoom,
   );
   const lastSyncFormatted = formatSyncTime(state?.last_sync);
+  // Permette di preservare in `<select>` un intervallo custom non presente nei preset standard.
   const hasCustomRefresh =
     !SMARTHOME_REFRESH_OPTIONS.some((opt) => opt.value === activeRefreshSec) && activeRefreshSec > 0;
 
@@ -619,6 +773,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
+        {/* Banner di conferma esplicita per operazioni su dispositivi/scene critici */}
         {pendingConfirm && (
           <div className="smarthome-confirm-bar">
             <div className="smarthome-confirm-text">
@@ -652,6 +807,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
+        {/* --- Tab 1: Dashboard Stanze & Controlli Adattivi per Tipologia --- */}
         {tab === "dashboard" && (
           <div className="smarthome-section">
             {rooms.length > 1 && (
@@ -723,6 +879,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                         </div>
                       )}
 
+                      {/* Controlli adattivi in base alla categoria dispositivo (critici protetti da conferma). */}
                       {dev.controllable && (
                         <div className="smarthome-controls">
                           {dev.kind === "lock" ? (
@@ -859,6 +1016,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
+        {/* --- Tab 2: Elenco e Creazione Scene Multi-Step --- */}
         {tab === "scenes" && (
           <div className="smarthome-section">
             <section className="storage-section">
@@ -990,6 +1148,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
+        {/* --- Tab 3: Configurazione Hub, mDNS, MQTT Locale & Dispositivi LAN --- */}
         {tab === "setup" && (
           <div className="smarthome-section">
             <form className="storage-section" onSubmit={(e) => void handleSaveConfig(e)}>
@@ -1116,6 +1275,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                         type="button"
                         className="small-btn primary-mini"
                         onClick={() => {
+                          // Precompila i campi corretti in base al protocollo scoperto via mDNS (hub vs dispositivo LAN).
                           if (d.protocol === "home_assistant") {
                             setCfgHaUrl(d.endpoint_url);
                             notify(`URL Home Assistant impostato a ${d.endpoint_url}: salva la configurazione.`, "info");
@@ -1349,6 +1509,14 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   );
 }
 
+// ============================================================================
+// 3. Definizione Plugin Esportata (Registrazione in `PluginRegistry`)
+// ============================================================================
+
+/**
+ * Descrittore registrato in `PluginRegistry` per esporre la modale Domotica
+ * (posizione `order: 28`, visibile nel menu Widget di ATLAS).
+ */
 export const smarthomePlugin: AtlasPluginDefinition = {
   id: "smarthome",
   title: "Domotica",

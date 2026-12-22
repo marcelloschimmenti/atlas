@@ -1,9 +1,32 @@
 /**
- * ATLAS HUD Plugin - Modale Google Workspace (`WORKSPACE`)
+ * ATLAS HUD Frontend — Plugin Workspace Dual-Cloud & Standard Aperti (`workspacePlugin.tsx`)
  *
- * Mostra eventi Google Calendar (prossimi 7 giorni), attività Google Tasks e
- * ultime email Gmail dell'account collegato via OAuth 2.0 (flusso Browser PKCE),
- * consentendo creazione rapida di eventi, attività e bozze email (mai invio diretto).
+ * Ruolo del modulo:
+ *   Implementa la modale "Workspace" registrata in `PluginRegistry` (`id: "workspace"`,
+ *   `slot: "modal"`, `order: 25`, visibile nel menu Widget).
+ *   Unifica in un'unica interfaccia produttività personale basata su account OAuth 2.0
+ *   (Google e Microsoft) e sorgenti aperte/self-hosted gratuite (CalDAV/iCal, CardDAV,
+ *   RSS/Atom, IMAP/SMTP).
+ *
+ * Architettura e tab esposti:
+ *   1. `calendar` ("Calendario"): eventi dei prossimi 7 giorni e creazione rapida con
+ *      selezione del provider destinazione quando entrambi gli account sono collegati.
+ *   2. `tasks` ("Attività"): elenco, creazione e completamento/riapertura task su Google
+ *      Tasks e Microsoft To Do.
+ *   3. `gmail` ("Email"): lettura messaggi recenti (Gmail / Outlook) e creazione esclusivamente
+ *      di **bozze** email (mai invio automatico diretto).
+ *   4. `docs` ("Documenti"): ricerca e lettura file su Google Drive / OneDrive, riassunto AI,
+ *      salvataggio estratto negli Appunti e rilancio in chat tramite direttiva `[AZIONE:CLOUD_LEGGI:...]`.
+ *   5. `open` ("Standard Aperti"): gestione e sincronizzazione di feed iCal/CalDAV, rubriche
+ *      CardDAV, feed RSS/Atom e caselle IMAP/SMTP (es. Proton Bridge o server LAN).
+ *
+ * Sicurezza, I/O e fallback:
+ *   - Tutte le chiamate passano per `getTransport()`; eventuali password/token di sorgenti
+ *     aperte vengono inviati una sola volta al backend per la cifratura nel Vault AES-256-GCM.
+ *   - Se nessun account OAuth è collegato, la modale orienta l'utente verso il collegamento
+ *     in Backup oppure permette di operare immediatamente con il tab "Standard Aperti".
+ *   - La creazione email salva sempre una bozza lato server (`kind: "gmail_draft"`) evitando
+ *     invii accidentali senza revisione dell'utente.
  */
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
@@ -23,9 +46,18 @@ import { DraggableModal } from "../components/DraggableModal";
 import { IconCalendar, IconCheck } from "../icons";
 
 // ============================================================================
-// 1. Helper Formattazione Date & Orari Workspace
+// 1. Helper Puri di Formattazione Date & Orari Workspace
 // ============================================================================
 
+/**
+ * Formatta la data/ora di inizio di un evento calendario per la visualizzazione compatta.
+ * Per eventi `allDay` preserva la stringa data originale senza introdurre slittamenti di fuso.
+ * Se la stringa non è parsabile come `Date` valida, restituisce il valore grezzo come fallback.
+ *
+ * @param start - Data o timestamp ISO restituito da Google/Microsoft Calendar.
+ * @param allDay - `true` se l'evento dura l'intera giornata.
+ * @returns Stringa formattata in stile italiano (`DD/MM, HH:MM`), stringa data o `"--"`.
+ */
 function formatEventTime(start: string, allDay: boolean): string {
   if (!start) return "--";
   if (allDay) return start;
@@ -39,6 +71,12 @@ function formatEventTime(start: string, allDay: boolean): string {
   });
 }
 
+/**
+ * Calcola il valore predefinito per `<input type="datetime-local">` impostandolo
+ * all'ora intera successiva rispetto all'orologio corrente.
+ *
+ * @returns Stringa locale nel formato `YYYY-MM-DDTHH:00`.
+ */
 function defaultEventDateTimeLocal(): string {
   const d = new Date(Date.now() + 3_600_000);
   d.setMinutes(0, 0, 0);
@@ -50,10 +88,23 @@ function defaultEventDateTimeLocal(): string {
 // 2. Componente Plugin Workspace
 // ============================================================================
 
+/**
+ * Componente React principale del plugin "Workspace".
+ *
+ * Coordina lo stato dual-cloud Google/Microsoft (`overview`), il caricamento lazy dei
+ * documenti cloud (`docs`), l'invio confermato delle operazioni `PendingAction` e la
+ * gestione delle sorgenti Standard Aperti (`openOverview`).
+ *
+ * @param props.isOpen - Apre la modale e avvia la sincronizzazione di Workspace e Standard Aperti.
+ * @param props.onClose - Callback di chiusura passata a `DraggableModal` o prima dell'approfondimento in chat.
+ * @returns Modale draggable con barra tab e pannelli operativi.
+ */
 function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  // Helper globali per salvare estratti nei fatti/appunti della chat o inviare un prompt ad ATLAS.
   const { addFact, askAtlasPrompt } = useAtlasPluginData();
   const [tab, setTab] = useState<"calendar" | "tasks" | "gmail" | "docs" | "open">("calendar");
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
+  // Stato sorgenti Standard Aperti (CalDAV/iCal, CardDAV, RSS/Atom, IMAP/SMTP).
   const [openOverview, setOpenOverview] = useState<OpenStandardsOverview | null>(null);
   const [openName, setOpenName] = useState("");
   const [openKind, setOpenKind] = useState<"caldav_ics" | "carddav" | "rss_atom" | "imap_smtp">("caldav_ics");
@@ -67,7 +118,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [feedback, setFeedback] = useState("");
   const [feedbackKind, setFeedbackKind] = useState<"ok" | "err" | "info">("info");
 
-  // Ricerca e lettura documenti cloud (Fase 8)
+  // Ricerca, filtro provider e anteprima lettura/riassunto documenti cloud (Drive & OneDrive).
   const [docQuery, setDocQuery] = useState("");
   const [docProviderFilter, setDocProviderFilter] = useState<"all" | "google" | "microsoft">("all");
   const [docs, setDocs] = useState<CloudDocumentItem[]>([]);
@@ -76,21 +127,26 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [openedDoc, setOpenedDoc] = useState<CloudDocumentReadResult | null>(null);
   const [readingDocId, setReadingDocId] = useState("");
 
-  // Form nuovo evento Calendar
+  // Form nuovo evento Calendar e provider destinazione quando Google e Microsoft sono entrambi connessi.
   const [evSummary, setEvSummary] = useState("");
   const [evStart, setEvStart] = useState(() => defaultEventDateTimeLocal());
   const [evLocation, setEvLocation] = useState("");
   const [targetProvider, setTargetProvider] = useState<CloudProviderId>("google");
 
-  // Form nuova attività Tasks
+  // Form nuova attività (Google Tasks / Microsoft To Do).
   const [taskTitle, setTaskTitle] = useState("");
   const [taskDue, setTaskDue] = useState("");
 
-  // Form nuova bozza Email
+  // Form nuova bozza Email (salvata in Bozze, mai inviata automaticamente).
   const [draftTo, setDraftTo] = useState("");
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
 
+  /**
+   * Recupera la panoramica unificata di Google Workspace e Microsoft 365.
+   * Adegua automaticamente `targetProvider` se risulta connesso un solo provider,
+   * così i form creano eventi/task sull'account effettivamente disponibile.
+   */
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
@@ -115,6 +171,10 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  /**
+   * Sincronizza tutte le sorgenti aperte configurate (iCal/CalDAV, CardDAV, RSS, IMAP).
+   * Silenzia eventuali eccezioni se il trasporto non espone ancora il modulo.
+   */
   const loadOpenStandards = useCallback(async () => {
     setOpenBusy(true);
     try {
@@ -126,6 +186,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  // All'apertura pulisce il feedback precedente e avvia il refresh parallelo di cloud e standard aperti.
   useEffect(() => {
     if (isOpen) {
       setFeedback("");
@@ -134,6 +195,14 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, [isOpen, loadOverview, loadOpenStandards]);
 
+  /**
+   * Esegue una ricerca sui documenti cloud (Google Drive e/o OneDrive).
+   * Compone in un'unica stringa eventuali errori parziali così l'utente vede
+   * i file del provider funzionante insieme alla causa dell'errore sull'altro.
+   *
+   * @param q - Termine di ricerca libero.
+   * @param prov - Filtro provider (`"all"`, `"google"` o `"microsoft"`).
+   */
   const loadDocuments = useCallback(
     async (q = docQuery, prov = docProviderFilter) => {
       setDocsLoading(true);
@@ -155,12 +224,19 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     [docQuery, docProviderFilter],
   );
 
+  // Caricamento lazy: popola l'elenco documenti solo la prima volta che l'utente apre il tab "Documenti".
   useEffect(() => {
     if (isOpen && tab === "docs" && docs.length === 0 && !docsLoading) {
       void loadDocuments("", docProviderFilter);
     }
   }, [isOpen, tab, docs.length, docsLoading, loadDocuments, docProviderFilter]);
 
+  /**
+   * Scarica il contenuto testuale di un documento cloud e, se richiesto, ne genera un riassunto AI.
+   *
+   * @param item - Metadati del documento selezionato da Drive o OneDrive.
+   * @param summarize - Se `true` richiede anche la sintesi AI lato backend.
+   */
   const handleOpenCloudDoc = async (item: CloudDocumentItem, summarize: boolean) => {
     if (readingDocId) return;
     setReadingDocId(item.id);
@@ -196,6 +272,14 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Wrapper comune per eseguire un'azione `PendingAction` sul Workspace (creazione evento,
+   * creazione/completamento attività, salvataggio bozza email) con gestione uniforme di
+   * lock concorrente, reset del form e refresh della panoramica.
+   *
+   * @param action - Azione strutturata da inviare al trasporto backend.
+   * @param resetCb - Callback opzionale eseguita solo se l'azione ha avuto esito positivo.
+   */
   const runConfirmedAction = async (action: PendingAction, resetCb?: () => void) => {
     if (busy) return;
     setBusy(true);
@@ -221,6 +305,9 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Invia la richiesta di creazione di un nuovo evento sul calendario selezionato (`targetProvider`).
+   */
   const handleCreateEvent = async (e: FormEvent) => {
     e.preventDefault();
     const summary = evSummary.trim();
@@ -246,6 +333,9 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     );
   };
 
+  /**
+   * Invia la richiesta di creazione di una nuova attività su Google Tasks o Microsoft To Do.
+   */
   const handleCreateTask = async (e: FormEvent) => {
     e.preventDefault();
     const title = taskTitle.trim();
@@ -269,6 +359,11 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     );
   };
 
+  /**
+   * Inverte lo stato completato/aperto di un'attività rispettando il suo provider d'origine.
+   *
+   * @param item - Attività da aggiornare (`list_id` ripiega su `"@default"` per Google Tasks).
+   */
   const handleToggleTask = async (item: GoogleTaskItem) => {
     await runConfirmedAction({
       id: `ui-toggle-${Date.now()}`,
@@ -285,6 +380,11 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     });
   };
 
+  /**
+   * Salva una nuova bozza email senza mai effettuarne l'invio diretto.
+   * Determina il provider mail scegliendo Microsoft se selezionato, se Google non è connesso
+   * o se tutte le email recenti presenti provengono da Outlook.
+   */
   const handleCreateDraft = async (e: FormEvent) => {
     e.preventDefault();
     const to = draftTo.trim();
@@ -317,6 +417,11 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     );
   };
 
+  /**
+   * Registra una nuova sorgente Standard Aperto (CalDAV/iCal, CardDAV, RSS/Atom, IMAP/SMTP)
+   * e avvia immediatamente la sincronizzazione. Le eventuali password vengono cifrate nel Vault
+   * dal backend e ripulite subito dallo stato locale.
+   */
   const handleAddOpenAccount = async (e: FormEvent) => {
     e.preventDefault();
     if (!openName.trim() || !openEndpoint.trim()) return;
@@ -348,6 +453,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  // Indicatori sintetici di connessione usati per abilitare badge provider, selettore destinazione e tab OAuth.
   const isAnyConnected = Boolean(overview?.connected || overview?.microsoft_connected);
   const bothConnected = Boolean(overview?.connected && overview?.microsoft_connected);
 
@@ -484,6 +590,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               </div>
             )}
 
+            {/* --- Tab 1: Calendario Dual-Cloud (prossimi 7 giorni + creazione rapida) --- */}
             {tab === "calendar" && (
               <div className="workspace-tab-pane">
                 {overview?.calendar_error && (
@@ -557,6 +664,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               </div>
             )}
 
+            {/* --- Tab 2: Attività Google Tasks & Microsoft To Do --- */}
             {tab === "tasks" && (
               <div className="workspace-tab-pane">
                 {overview?.tasks_error && (
@@ -618,6 +726,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               </div>
             )}
 
+            {/* --- Tab 3: Email Recenti & Creazione Bozze (mai invio automatico) --- */}
             {tab === "gmail" && (
               <div className="workspace-tab-pane">
                 {overview?.gmail_error && (
@@ -688,6 +797,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               </div>
             )}
 
+            {/* --- Tab 4: Documenti Cloud (Google Drive & OneDrive) --- */}
             {tab === "docs" && (
               <div className="workspace-tab-pane">
                 <form
@@ -803,6 +913,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                           type="button"
                           className="small-btn primary-mini"
                           onClick={() => {
+                            // Inietta la direttiva esplicita `[AZIONE:CLOUD_LEGGI:...]` così l'agente può rileggere l'intero file.
                             askAtlasPrompt(
                               `Analizza e riassumi questo documento (${openedDoc.name}, ID ${openedDoc.provider}|${openedDoc.id}): usa [AZIONE:CLOUD_LEGGI:${openedDoc.provider}|${openedDoc.id}].`,
                             );
@@ -828,6 +939,7 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               </div>
             )}
 
+            {/* --- Tab 5: Sorgenti Standard Aperti (CalDAV/iCal, CardDAV, RSS, IMAP/SMTP) --- */}
             {tab === "open" && (
               <div className="workspace-tab-pane">
                 <form className="workspace-form-grid" onSubmit={(e) => void handleAddOpenAccount(e)}>
@@ -1017,6 +1129,14 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   );
 }
 
+// ============================================================================
+// 3. Definizione Plugin Esportata (Registrazione in `PluginRegistry`)
+// ============================================================================
+
+/**
+ * Descrittore registrato in `PluginRegistry` per esporre la modale Workspace
+ * (posizione `order: 25`, visibile nel menu Widget di ATLAS).
+ */
 export const workspacePlugin: AtlasPluginDefinition = {
   id: "workspace",
   title: "Workspace",

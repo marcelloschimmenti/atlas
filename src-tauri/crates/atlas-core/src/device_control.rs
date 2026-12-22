@@ -1,9 +1,38 @@
 //! ATLAS Core - Controllo Multimediale, Sistema Avanzato, Screenshot & File Locali (Fase 7)
 //!
-//! Fornisce controlli di sistema multipiattaforma (volume, riproduzione media,
-//! luminosità schermo, blocco/sospensione con conferma esplicita), cattura
-//! screenshot PNG in `<data_dir>/screenshots` e gestione sicura dei file
-//! locali limitata alle sole cartelle autorizzate dall'utente.
+//! ## Ruolo del modulo
+//! Espone il servizio `DeviceControlService` e gli helper di sicurezza che consentono
+//! ad ATLAS di interagire con il sistema operativo host in modo controllato e gratuito:
+//! - controllo del volume e della riproduzione multimediale globale;
+//! - lettura e regolazione della luminosità dello schermo (dove supportato dall'hardware);
+//! - blocco della sessione (`lock`) e sospensione (`sleep`), sempre subordinati a conferma esplicita;
+//! - cattura di screenshot PNG salvati in `<data_dir>/screenshots` con rotazione automatica;
+//! - ricerca, lettura testuale, rinomina e spostamento di file locali entro una whitelist.
+//!
+//! ## Compatibilità OS e protocolli/strumenti invocati
+//! - **Windows:** PowerShell nascosto (`CREATE_NO_WINDOW`), WMI (`root/WMI`), Win32 `user32.dll`
+//!   (`keybd_event`, `LockWorkStation`), `powrprof.dll` (`SetSuspendState`), `System.Drawing`
+//!   / `System.Windows.Forms` per la cattura multi-monitor dello schermo virtuale.
+//! - **Linux:** `brightnessctl` per la luminosità, `pactl` (PulseAudio/PipeWire) per il volume,
+//!   `playerctl` (MPRIS) per i controlli traccia, `loginctl`/`systemctl` per blocco e sospensione,
+//!   catena di fallback `grim` → `gnome-screenshot` → `scrot` → `import` (ImageMagick) per screenshot.
+//! - **macOS:** `osascript` (AppleScript) per il volume e `screencapture -x` per screenshot silenziosi;
+//!   luminosità, power e controlli traccia avanzati degradano senza errori fatali quando non esposti.
+//! - **Piattaforme non desktop (mobile/embedded):** espongono solo la gestione file locali sicura,
+//!   mentre i controlli hardware/OS restituiscono esito negativo controllato o `None`.
+//!
+//! ## Modello di sicurezza e guardrail
+//! - **Whitelist canonica anti-traversal:** ogni accesso ai file locali passa da
+//!   `validate_path_in_allowed_dirs`, che risolve symlink e segmenti `..` tramite `fs::canonicalize`
+//!   prima di verificare che la destinazione ricada in una cartella esplicitamente autorizzata.
+//! - **Blacklist credenziali:** file sensibili (`.env*`, `vault.enc`, `atlas.db*`, chiavi SSH,
+//!   keystore, `credentials.json`, ecc.) e cartelle dot critiche (`.ssh`, `.gnupg`, `.aws`, `.kube`)
+//!   sono sempre bloccati sia in ricerca sia in lettura/modifica, anche se stanno nella whitelist.
+//! - **Conferma esplicita utente:** azioni di sistema impattanti (`SISTEMA_BLOCCA`, `SISTEMA_SOSPENDI`)
+//!   e mutazioni su file (`FILE_RINOMINA`, `FILE_SPOSTA`) passano attraverso `PendingAction`
+//!   e vengono eseguite solo dopo approvazione dell'utente (`execute_confirmed_action`).
+//! - **Protezione risorse:** limiti rigorosi su dimensione file testuali (2 MB), anteprima Base64
+//!   screenshot (~2,6 MB), numero massimo screenshot conservati (20) e profondità ricerca (4).
 
 use crate::storage::MemoriaStore;
 use crate::types::{
@@ -28,17 +57,37 @@ use uuid::Uuid;
 // 1. Costanti, Whitelist Cartelle & Sicurezza File Locali
 // ============================================================================
 
+/// Chiave metadati in `MemoriaStore` che memorizza la whitelist JSON delle cartelle autorizzate.
 const META_ALLOWED_FILE_DIRS: &str = "local_files_allowed_dirs_json";
+/// Numero massimo di screenshot PNG conservati su disco (i più vecchi vengono eliminati in automatico).
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 const MAX_SCREENSHOTS_KEPT: usize = 20;
+/// Limite massimo in byte per includere l'anteprima Base64 dello screenshot nella risposta IPC.
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 const MAX_PREVIEW_BYTES: usize = 2_600_000;
+/// Soglia massima in byte (2 MB) per consentire la lettura rapida come testo di un file locale.
 const MAX_TEXT_FILE_BYTES: u64 = 2_000_000;
+/// Numero predefinito di caratteri letti quando il chiamante non specifica un limite esplicito.
 const DEFAULT_READ_MAX_CHARS: usize = 12_000;
 
+/// Flag Win32 (`CREATE_NO_WINDOW`) che impedisce la comparsa di una finestra console al lancio di PowerShell.
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Esegue uno script PowerShell in modo silenzioso e non interattivo su Windows.
+///
+/// Parametri:
+/// - `script`: comando o blocco PowerShell da eseguire con `-Command`.
+///
+/// Valore restituito:
+/// - `Ok(Output)` con `status`, `stdout` e `stderr` del processo terminato.
+/// - `Err(AtlasError::Messaggio)` se il sistema non riesce ad avviare `powershell`.
+///
+/// Scelte tecniche e sicurezza:
+/// - `-NoProfile` evita caricamenti lenti o personalizzazioni utente imprevedibili.
+/// - `-NonInteractive` impedisce blocchi in attesa di prompt su stdin.
+/// - `-ExecutionPolicy Bypass` assicura l'esecuzione dei comandi interni senza alterare la policy di sistema.
+/// - `creation_flags(CREATE_NO_WINDOW)` evita il fastidioso lampeggio della console sulla UI desktop.
 #[cfg(target_os = "windows")]
 fn run_hidden_powershell(script: &str) -> AtlasResult<std::process::Output> {
     use std::os::windows::process::CommandExt;
@@ -56,6 +105,7 @@ fn run_hidden_powershell(script: &str) -> AtlasResult<std::process::Output> {
         .map_err(|e| AtlasError::Messaggio(format!("Errore avvio PowerShell: {e}")))
 }
 
+/// Stub multipiattaforma per sistemi non Windows: restituisce sempre errore controllato.
 #[cfg(not(target_os = "windows"))]
 #[allow(dead_code)]
 fn run_hidden_powershell(_script: &str) -> AtlasResult<std::process::Output> {
@@ -64,11 +114,17 @@ fn run_hidden_powershell(_script: &str) -> AtlasResult<std::process::Output> {
     ))
 }
 
+/// Verifica se il solo nome file rientra nella blacklist di credenziali, chiavi o archivi interni ATLAS.
+///
+/// Logica fail-closed: nomi vuoti o privi di testo utile vengono considerati sensibili e bloccati.
+/// La comparazione è sempre in minuscolo (`to_lowercase`) per evitare aggiramenti su filesystem
+/// case-insensitive (es. Windows/macOS).
 fn is_sensitive_filename(name: &str) -> bool {
     let low = name.trim().to_lowercase();
     if low.is_empty() {
         return true;
     }
+    // Nomi esatti protetti (segreti app, database locale, chiavi SSH, keystore mobile, credenziali CLI/browser).
     matches!(
         low.as_str(),
         ".env"
@@ -96,6 +152,11 @@ fn is_sensitive_filename(name: &str) -> bool {
         || (low.starts_with("service-account") && low.ends_with(".json"))
 }
 
+/// Controlla l'intero percorso (directory intermedie e nome file finale) contro pattern sensibili.
+///
+/// Blocca in anticipo qualsiasi elemento contenuto nelle directory tipiche di chiavi e token
+/// (`.ssh`, `.gnupg`, `.aws`, `.kube`) e applica poi `is_sensitive_filename` al nome del file.
+/// Se il percorso non espone un `file_name` valido adotta comportamento fail-closed (`true`).
 fn is_sensitive_path(path: &Path) -> bool {
     for comp in path.components() {
         let s = comp.as_os_str().to_string_lossy();
@@ -112,6 +173,10 @@ fn is_sensitive_path(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// Stabilisce se un'estensione file (senza punto) è notoriamente testuale e sicura da leggere come UTF-8.
+///
+/// Viene usata sia per valorizzare `readable_text` nei risultati di ricerca sia per decidere se
+/// applicare l'euristica anti-binario (ricerca byte `0x00`) in `read_local_file`.
 fn is_readable_text_extension(ext: &str) -> bool {
     matches!(
         ext.trim().to_lowercase().as_str(),
@@ -154,6 +219,10 @@ fn is_readable_text_extension(ext: &str) -> bool {
     )
 }
 
+/// Indica se una sottocartella va saltata durante la scansione ricorsiva dei file locali.
+///
+/// Esclude tutte le cartelle nascoste (prefisso `.`) e le directory di dipendenze o artefatti di build
+/// (`node_modules`, `target`, `dist`, ecc.) per mantenere la ricerca rapida e priva di rumore.
 fn should_skip_scan_dir(name: &str) -> bool {
     let low = name.trim().to_lowercase();
     low.starts_with('.')
@@ -163,6 +232,9 @@ fn should_skip_scan_dir(name: &str) -> bool {
         )
 }
 
+/// Individua la directory home dell'utente corrente tramite `USERPROFILE` (Windows) o `HOME` (Unix).
+///
+/// Restituisce `None` se nessuna variabile è impostata o non punta a una directory esistente.
 fn default_user_home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -170,7 +242,11 @@ fn default_user_home() -> Option<PathBuf> {
         .filter(|p| p.is_dir())
 }
 
-/** Restituisce le cartelle utente predefinite esistenti sul sistema (`Desktop`, `Documents`, `Downloads`). */
+/// Restituisce le cartelle utente predefinite esistenti sul sistema (`Desktop`, `Documents`, `Downloads`).
+///
+/// Supporta sia le denominazioni inglesi sia quelle localizzate in italiano (`Documenti`, `Scaricati`),
+/// canonicalizza ogni percorso esistente, rimuove eventuali prefissi Windows `\\?\` e deduplica
+/// in modo case-insensitive. Se nessuna sottocartella standard esiste, ripiega sulla home stessa.
 pub fn default_allowed_dirs() -> Vec<String> {
     let Some(home) = default_user_home() else {
         return Vec::new();
@@ -183,12 +259,14 @@ pub fn default_allowed_dirs() -> Vec<String> {
         if p.is_dir() {
             if let Ok(canon) = fs::canonicalize(&p) {
                 let s = strip_win_extended_prefix(&canon.to_string_lossy());
+                // Deduplica case-insensitive per evitare doppioni su filesystem Windows/macOS.
                 if seen.insert(s.to_lowercase()) {
                     out.push(s);
                 }
             }
         }
     }
+    // Fallback di sicurezza: se la home non contiene le sottocartelle standard, autorizza la home canonica.
     if out.is_empty() {
         if let Ok(canon) = fs::canonicalize(&home) {
             out.push(strip_win_extended_prefix(&canon.to_string_lossy()));
@@ -197,6 +275,10 @@ pub fn default_allowed_dirs() -> Vec<String> {
     out
 }
 
+/// Rimuove il prefisso extended-length (`\\?\`) introdotto da `fs::canonicalize` su Windows.
+///
+/// Rende i percorsi leggibili nella UI e compatibili con utility esterne/PowerShell che talvolta
+/// non gestiscono bene i percorsi verbatim. Su sistemi non Windows restituisce la stringa invariata.
 fn strip_win_extended_prefix(raw: &str) -> String {
     if cfg!(target_os = "windows") {
         if let Some(rest) = raw.strip_prefix("\\\\?\\") {
@@ -206,6 +288,10 @@ fn strip_win_extended_prefix(raw: &str) -> String {
     raw.to_string()
 }
 
+/// Normalizza una lista di percorsi cartella mantenendo solo directory esistenti, canoniche e uniche.
+///
+/// Scarta voci vuote, percorsi inesistenti o file regolari, e deduplica in modo case-insensitive
+/// dopo aver rimosso l'eventuale prefisso `\\?\` di Windows.
 fn sanitize_dirs_list(dirs: &[String]) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
@@ -228,21 +314,36 @@ fn sanitize_dirs_list(dirs: &[String]) -> Vec<String> {
     out
 }
 
-/** Verifica tramite `canonicalize` che `target` risieda dentro una delle cartelle autorizzate e non sia sensibile. */
+/// Verifica tramite `canonicalize` che `target` risieda dentro una delle cartelle autorizzate e non sia sensibile.
+///
+/// Parametri:
+/// - `target`: percorso richiesto dall'utente o dall'AI (anche relativo o con `..`).
+/// - `allowed_dirs`: elenco delle radici locali autorizzate.
+///
+/// Valore restituito:
+/// - `Ok(PathBuf)` con il percorso reale canonicalizzato (già risolto da symlink e path traversal).
+/// - `Err(AtlasError::Messaggio)` se la whitelist è vuota, il target non esiste, è sensibile
+///   oppure esce dai confini di tutte le cartelle autorizzate.
+///
+/// Nota di sicurezza: `is_sensitive_path` viene eseguito sul percorso *canonicalizzato*,
+/// impedendo di aggirare la blacklist creando un symlink con nome innocuo verso un file segreto.
 pub fn validate_path_in_allowed_dirs(target: &Path, allowed_dirs: &[String]) -> AtlasResult<PathBuf> {
     if allowed_dirs.is_empty() {
         return Err(AtlasError::Messaggio(
             "Nessuna cartella locale autorizzata configurata.".to_string(),
         ));
     }
+    // Risoluzione reale su filesystem: neutralizza `..`, separatori misti e collegamenti simbolici.
     let canon_target = fs::canonicalize(target).map_err(|_| {
         AtlasError::Messaggio(format!("Percorso non trovato o inaccessibile: {}", target.display()))
     })?;
+    // Controllo prioritario della blacklist sul percorso reale (prima del check whitelist).
     if is_sensitive_path(&canon_target) {
         return Err(AtlasError::Messaggio(
             "Accesso negato: questo file è protetto per sicurezza.".to_string(),
         ));
     }
+    // Confronta componente per componente con ciascuna directory autorizzata anch'essa canonicalizzata.
     for dir_str in allowed_dirs {
         if let Ok(canon_dir) = fs::canonicalize(dir_str) {
             if canon_target.starts_with(&canon_dir) {
@@ -256,6 +357,9 @@ pub fn validate_path_in_allowed_dirs(target: &Path, allowed_dirs: &[String]) -> 
     )))
 }
 
+/// Deriva la directory dati dell'app a partire dal percorso del database di `MemoriaStore`.
+///
+/// Se `file_path()` non possiede una directory padre esplicita, ripiega sulla directory corrente `.`.
 fn data_dir_from_store(store: &MemoriaStore) -> PathBuf {
     store
         .file_path()
@@ -268,15 +372,23 @@ fn data_dir_from_store(store: &MemoriaStore) -> PathBuf {
 // 2. Servizio DeviceControlService
 // ============================================================================
 
+/// Servizio stateless per controlli multimediali, alimentazione, luminosità, screenshot e file locali.
+///
+/// Non mantiene cache interne: lo stato persistente (whitelist cartelle) viene sempre letto e salvato
+/// in `MemoriaStore`, mentre hardware e filesystem sono interrogati su richiesta.
 #[derive(Clone, Default)]
 pub struct DeviceControlService;
 
 impl DeviceControlService {
+    /// Crea una nuova istanza di `DeviceControlService`.
     pub fn new() -> Self {
         Self
     }
 
-    /** Restituisce le capacità hardware/OS disponibili sull'ambiente corrente. */
+    /// Restituisce le capacità hardware/OS disponibili sull'ambiente corrente.
+    ///
+    /// Su desktop (`windows`, `linux`, `macos`) dichiara abilitati media, luminosità, power e
+    /// screenshot; su piattaforme non desktop mantiene attiva solo la gestione file (`files: true`).
     pub fn capabilities(&self) -> DeviceControlCapabilities {
         let is_desktop = cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"));
         DeviceControlCapabilities {
@@ -288,7 +400,13 @@ impl DeviceControlService {
         }
     }
 
-    /** Legge la whitelist di cartelle locali autorizzate, inizializzando i default al primo accesso. */
+    /// Legge la whitelist di cartelle locali autorizzate, inizializzando i default al primo accesso.
+    ///
+    /// Distingue due casi limite importanti:
+    /// - se la lista salvata è volutamente vuota (`[]`), rispetta la revoca esplicita dell'utente e
+    ///   restituisce `Vec::new()`;
+    /// - se nessuna preferenza è ancora salvata (o il JSON è corrotto / punta a cartelle rimosse),
+    ///   ripiega sulle cartelle utente standard (`default_allowed_dirs`).
     pub fn get_allowed_dirs(&self, store: &MemoriaStore) -> Vec<String> {
         if let Some(raw) = store.get_meta_value(META_ALLOWED_FILE_DIRS) {
             if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
@@ -304,7 +422,10 @@ impl DeviceControlService {
         default_allowed_dirs()
     }
 
-    /** Aggiorna e persiste la whitelist delle cartelle locali autorizzate. */
+    /// Aggiorna e persiste la whitelist delle cartelle locali autorizzate in SQLite (`MemoriaStore`).
+    ///
+    /// Sanitizza e canonicalizza i percorsi in ingresso scartando cartelle inesistenti o duplicate.
+    /// Restituisce la lista effettivamente salvata.
     pub fn set_allowed_dirs(&self, store: &MemoriaStore, dirs: &[String]) -> AtlasResult<Vec<String>> {
         let clean = sanitize_dirs_list(dirs);
         let json = serde_json::to_string(&clean)?;
@@ -312,7 +433,10 @@ impl DeviceControlService {
         Ok(clean)
     }
 
-    /** Restituisce stato completo controlli dispositivo (capacità, luminosità, cartelle autorizzate). */
+    /// Restituisce stato completo controlli dispositivo (capacità, luminosità, cartelle autorizzate).
+    ///
+    /// Include anche la directory di output degli screenshot (`<data_dir>/screenshots`) e la stringa
+    /// piattaforma standard (`std::env::consts::OS`).
     pub fn get_state(&self, store: &MemoriaStore) -> DeviceControlState {
         let screenshots_dir = data_dir_from_store(store).join("screenshots");
         DeviceControlState {
@@ -324,7 +448,12 @@ impl DeviceControlService {
         }
     }
 
-    /** Legge il livello attuale di luminosità dello schermo se supportato dal display/OS. */
+    /// Legge il livello attuale di luminosità dello schermo (`0..=100%`) se supportato dal display/OS.
+    ///
+    /// Implementazione OS-specific:
+    /// - Windows: interroga la classe WMI `WmiMonitorBrightness` (tipicamente esposta su laptop/pannelli integrati).
+    /// - Linux: esegue `brightnessctl -m` (formato CSV) ed estrae il campo terminante con `%`.
+    /// - Altrove (incluso macOS): restituisce `None`.
     pub fn get_brightness_percent(&self) -> Option<u8> {
         #[cfg(target_os = "windows")]
         {
@@ -342,6 +471,7 @@ impl DeviceControlService {
             if !out.status.success() {
                 return None;
             }
+            // Output CSV di `brightnessctl -m`: scorre i campi cercando la percentuale (es. `75%`).
             let line = String::from_utf8_lossy(&out.stdout);
             for field in line.split(',') {
                 if let Some(num) = field.trim().strip_suffix('%') {
@@ -358,12 +488,17 @@ impl DeviceControlService {
         }
     }
 
-    /** Imposta la luminosità dello schermo tra 10% e 100%. */
+    /// Imposta la luminosità dello schermo applicando un clamp di sicurezza tra `10%` e `100%`.
+    ///
+    /// Il limite inferiore del 10% impedisce di oscurare completamente il monitor rendendo inutilizzabile
+    /// l'interfaccia. Sui monitor esterni desktop privi di WMI/DDC su Windows restituisce `ok: false`
+    /// con un messaggio esplicativo invece di sollevare un errore bloccante.
     pub fn set_brightness(&self, percent: u8) -> AtlasResult<DeviceControlResult> {
         #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(unused_variables))]
         let level = percent.clamp(10, 100);
         #[cfg(target_os = "windows")]
         {
+            // Exit code 2 segnala assenza esplicita dell'interfaccia WMI sul monitor attivo.
             let script = format!(
                 "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; \
                  if ($null -eq $m) {{ exit 2 }}; \
@@ -414,7 +549,17 @@ impl DeviceControlService {
         }
     }
 
-    /** Esegue un comando multimediale o volume (`volume_up`, `volume_down`, `volume_mute`, `volume_set`, `play_pause`, `next_track`, `prev_track`, `stop`). */
+    /// Esegue un comando multimediale o volume (`volume_up`, `volume_down`, `volume_mute`,
+    /// `volume_set`, `play_pause`, `next_track`, `prev_track`, `stop`).
+    ///
+    /// Parametri:
+    /// - `action`: nome dell'azione (normalizzato in minuscolo).
+    /// - `value`: valore opzionale (`0..=100` per `volume_set` o ampiezza step per `volume_up`/`down`).
+    ///
+    /// Comportamento multipiattaforma:
+    /// - Windows: sintetizza tasti multimediali virtuali (`keybd_event` via C# inline in PowerShell).
+    /// - Linux: usa `pactl` su `@DEFAULT_SINK@` per l'audio e `playerctl` per le tracce MPRIS.
+    /// - macOS: usa `osascript` per il volume; il controllo tracce richiede permessi Accessibilità.
     pub fn execute_media_control(
         &self,
         action: &str,
@@ -423,9 +568,11 @@ impl DeviceControlService {
         let norm = action.trim().to_lowercase();
         #[cfg(target_os = "windows")]
         {
+            // Definisce un helper C# minimale P/Invoke su `user32.dll!keybd_event` per emulare pressione + rilascio (flag 2).
             let vk_header = "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class AtlasMediaKey { [DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); public static void Tap(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); } }'; ";
             let (script, msg) = match norm.as_str() {
                 "volume_up" => {
+                    // Ogni tap hardware di Windows vale ~2%: converte `value` (clamp 1..50) nel numero di tap (>= 1).
                     let steps = value.unwrap_or(4).clamp(1, 50) / 2;
                     let taps = steps.max(1);
                     (
@@ -442,10 +589,12 @@ impl DeviceControlService {
                     )
                 }
                 "volume_mute" => (
+                    // `0xAD` = VK_VOLUME_MUTE
                     format!("{vk_header} [AtlasMediaKey]::Tap(0xAD)"),
                     "Audio silenziato / ripristinato.".to_string(),
                 ),
                 "volume_set" => {
+                    // Stima assoluta senza API COM WASAPI: 52 tap in giù (~104%) azzerano il volume, poi risale al target.
                     let target = value.unwrap_or(40).min(100);
                     let up_taps = target / 2;
                     (
@@ -454,18 +603,22 @@ impl DeviceControlService {
                     )
                 }
                 "play_pause" => (
+                    // `0xB3` = VK_MEDIA_PLAY_PAUSE
                     format!("{vk_header} [AtlasMediaKey]::Tap(0xB3)"),
                     "Comando Play / Pausa inviato.".to_string(),
                 ),
                 "next_track" => (
+                    // `0xB0` = VK_MEDIA_NEXT_TRACK
                     format!("{vk_header} [AtlasMediaKey]::Tap(0xB0)"),
                     "Passato alla traccia successiva.".to_string(),
                 ),
                 "prev_track" => (
+                    // `0xB1` = VK_MEDIA_PREV_TRACK
                     format!("{vk_header} [AtlasMediaKey]::Tap(0xB1)"),
                     "Tornato alla traccia precedente.".to_string(),
                 ),
                 "stop" => (
+                    // `0xB2` = VK_MEDIA_STOP
                     format!("{vk_header} [AtlasMediaKey]::Tap(0xB2)"),
                     "Riproduzione multimediale arrestata.".to_string(),
                 ),
@@ -491,6 +644,7 @@ impl DeviceControlService {
         }
         #[cfg(target_os = "linux")]
         {
+            // Usa `pactl` per modificare il volume del sink audio attivo e `playerctl` per i player MPRIS.
             let (cmd, args, msg): (&str, Vec<String>, String) = match norm.as_str() {
                 "volume_up" => (
                     "pactl",
@@ -556,12 +710,14 @@ impl DeviceControlService {
                 ),
                 "volume_set" => {
                     let target = value.unwrap_or(40).min(100);
+                    // Promuove temporaneamente la stringa dinamica a `&'static str` per uniformare il tipo dei bracci `match`.
                     (
                         &*Box::leak(format!("set volume output volume {target}").into_boxed_str()),
                         format!("Volume impostato al {target}%."),
                     )
                 }
                 _ => {
+                    // Controllo tracce non esposto via AppleScript generico senza autorizzazioni Accessibilità.
                     return Ok(DeviceControlResult {
                         ok: false,
                         action: norm,
@@ -593,7 +749,12 @@ impl DeviceControlService {
         }
     }
 
-    /** Esegue blocco schermo (`lock`) o sospensione (`sleep`): usare sempre dopo conferma esplicita utente. */
+    /// Esegue blocco schermo (`lock`) o sospensione (`sleep`): usare sempre dopo conferma esplicita utente.
+    ///
+    /// Effetti collaterali critici sul sistema operativo:
+    /// - Windows: richiama `rundll32.exe` con `user32.dll,LockWorkStation` o `powrprof.dll,SetSuspendState 0,1,0`.
+    /// - Linux: invoca `loginctl lock-session` o `systemctl suspend`.
+    /// - Altri OS: restituisce `ok: false` informativo.
     pub fn execute_power_action(&self, action: &str) -> AtlasResult<DeviceControlResult> {
         let norm = action.trim().to_lowercase();
         #[cfg(target_os = "windows")]
@@ -659,7 +820,15 @@ impl DeviceControlService {
         }
     }
 
-    /** Cattura uno screenshot dello schermo principale, lo salva in `<data_dir>/screenshots` e restituisce metadati + base64. */
+    /// Cattura uno screenshot dello schermo principale, lo salva in `<data_dir>/screenshots` e restituisce metadati + base64.
+    ///
+    /// Effetti collaterali su disco:
+    /// - crea la cartella `<data_dir>/screenshots` se mancante;
+    /// - salva il PNG con timestamp locale `atlas-shot-YYYYMMDD-HHMMSS.png`;
+    /// - elimina automaticamente i PNG eccedenti `MAX_SCREENSHOTS_KEPT` (conserva i più recenti).
+    ///
+    /// Se il file supera `MAX_PREVIEW_BYTES`, il campo Base64 e `data_url_preview` vengono omessi
+    /// (`None`) per non saturare la memoria IPC/browser, mantenendo comunque il file su disco.
     pub fn capture_screenshot(
         &self,
         store: &MemoriaStore,
@@ -683,7 +852,9 @@ impl DeviceControlService {
 
         #[cfg(target_os = "windows")]
         {
+            // Raddoppia eventuali apostrofi nel percorso per evitare rotture/injection nella stringa PowerShell.
             let escaped = path_str.replace('\'', "''");
+            // Cattura l'intero `VirtualScreen` (multi-monitor) con fallback al monitor primario se dimensioni nulle.
             let script = format!(
                 "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
                  $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \
@@ -704,6 +875,7 @@ impl DeviceControlService {
         }
         #[cfg(target_os = "linux")]
         {
+            // Catena di fallback Wayland/X11: si ferma al primo tool installato che genera effettivamente il file.
             let tools: [(&str, Vec<&str>); 4] = [
                 ("grim", vec![&path_str]),
                 ("gnome-screenshot", vec!["-f", &path_str]),
@@ -727,6 +899,7 @@ impl DeviceControlService {
         }
         #[cfg(target_os = "macos")]
         {
+            // Flag `-x` disabilita il suono di scatto della fotocamera durante la cattura.
             let st = Command::new("screencapture")
                 .args(["-x", &path_str])
                 .status()
@@ -736,7 +909,7 @@ impl DeviceControlService {
             }
         }
 
-        // Mantiene al massimo MAX_SCREENSHOTS_KEPT file recenti
+        // Mantiene al massimo MAX_SCREENSHOTS_KEPT file recenti ordinando per timestamp decrescente nel nome file.
         if let Ok(entries) = fs::read_dir(&shots_dir) {
             let mut pngs: Vec<(String, PathBuf)> = entries
                 .flatten()
@@ -757,6 +930,7 @@ impl DeviceControlService {
         }
 
         let bytes = fs::read(&target_path)?;
+        // Dimensione in KB arrotondata a una cifra decimale per visualizzazione compatta nella UI.
         let size_kb = ((bytes.len() as f64 / 1024.0) * 10.0).round() / 10.0;
         let b64_opt = if bytes.len() <= MAX_PREVIEW_BYTES {
             Some(BASE64_STD.encode(&bytes))
@@ -782,7 +956,11 @@ impl DeviceControlService {
         }
     }
 
-    /** Cerca file nelle sole cartelle locali autorizzate (profondità max 4). */
+    /// Cerca file nelle sole cartelle locali autorizzate (profondità max 4).
+    ///
+    /// Il filtro `query` è case-insensitive sul nome del file (vuoto = elenca i file più recenti).
+    /// `max_results` viene limitato nell'intervallo `[1, 100]`. I file sensibili e le cartelle di
+    /// build/nascoste sono esclusi automaticamente.
     pub fn search_local_files(
         &self,
         store: &MemoriaStore,
@@ -805,6 +983,7 @@ impl DeviceControlService {
             }
         }
 
+        // Ordina per data di ultima modifica decrescente (stringa `YYYY-MM-DD HH:MM`), poi per nome.
         collected.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then_with(|| a.name.cmp(&b.name)));
         collected.truncate(limit);
         let total = collected.len();
@@ -816,7 +995,15 @@ impl DeviceControlService {
         }
     }
 
-    /** Legge in modo sicuro un file di testo contenuto in una cartella autorizzata. */
+    /// Legge in modo sicuro un file di testo contenuto in una cartella autorizzata.
+    ///
+    /// Controlli applicati in sequenza:
+    /// 1. whitelist canonica e blacklist credenziali (`validate_path_in_allowed_dirs`);
+    /// 2. verifica che sia un file regolare (non directory);
+    /// 3. limite di dimensione su disco (`MAX_TEXT_FILE_BYTES`, 2 MB);
+    /// 4. euristica anti-binario: se l'estensione non è testuale nota e i primi 512 byte contengono `0x00`,
+    ///    rifiuta la lettura per evitare output illeggibile nel contesto AI;
+    /// 5. troncamento sicuro su confine di carattere Unicode (`max_chars` clamped in `[500, 40_000]`).
     pub fn read_local_file(
         &self,
         store: &MemoriaStore,
@@ -848,6 +1035,7 @@ impl DeviceControlService {
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         let bytes = fs::read(&canon)?;
+        // Rileva file binari sconosciuti controllando la presenza di byte null nei primi 512 byte.
         if !is_readable_text_extension(&ext) && bytes.iter().take(512).any(|&b| b == 0) {
             return Err(AtlasError::Messaggio(format!(
                 "Formato binario non leggibile direttamente come testo ({name})."
@@ -858,6 +1046,7 @@ impl DeviceControlService {
         let text_full = String::from_utf8_lossy(&bytes);
         let char_count = text_full.chars().count();
         let truncated = char_count > limit;
+        // Usa `chars().take(limit)` per non spezzare mai sequenze UTF-8 multi-byte.
         let content: String = if truncated {
             text_full.chars().take(limit).collect()
         } else {
@@ -879,7 +1068,14 @@ impl DeviceControlService {
         })
     }
 
-    /** Esegue un'azione sensibile locale (`system_*` o `file_*`) solo dopo conferma utente. */
+    /// Esegue un'azione sensibile locale (`system_*` o `file_*`) solo dopo conferma utente.
+    ///
+    /// Azioni gestite:
+    /// - `system_lock` / `system_sleep`: delega a `execute_power_action`.
+    /// - `file_rename`: valida che `new_name` sia un solo nome file senza separatori di percorso,
+    ///   senza `..` e non sensibile; rifiuta la sovrascrittura se la destinazione esiste già.
+    /// - `file_move`: valida sia sorgente sia directory destinazione dentro la whitelist canonica,
+    ///   mantenendo intatto il nome del file e bloccando eventuali collisioni.
     pub fn execute_confirmed_action(
         &self,
         store: &MemoriaStore,
@@ -919,6 +1115,7 @@ impl DeviceControlService {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .trim();
+                // Impedisce di trasformare una rinomina in uno spostamento fuori cartella o in un file protetto.
                 if src_raw.is_empty()
                     || new_name.is_empty()
                     || new_name.contains('/')
@@ -936,6 +1133,7 @@ impl DeviceControlService {
                     AtlasError::Messaggio("Cartella padre non valida.".to_string())
                 })?;
                 let dest = parent.join(new_name);
+                // Evita sovrascritture silenziose di file preesistenti.
                 if dest.exists() {
                     return Err(AtlasError::Messaggio(format!(
                         "Esiste già un file chiamato '{new_name}'."
@@ -969,6 +1167,7 @@ impl DeviceControlService {
                     ));
                 }
                 let allowed = self.get_allowed_dirs(store);
+                // Doppia validazione: sia file sorgente sia cartella di destinazione devono essere nella whitelist.
                 let canon_src = validate_path_in_allowed_dirs(Path::new(src_raw), &allowed)?;
                 let canon_dest_dir =
                     validate_path_in_allowed_dirs(Path::new(dest_dir_raw), &allowed)?;
@@ -1006,6 +1205,17 @@ impl DeviceControlService {
     }
 }
 
+/// Scansione ricorsiva depth-first limitata (max profondità 4) di una cartella autorizzata.
+///
+/// Parametri:
+/// - `dir`: cartella attualmente esaminata.
+/// - `parent_label`: etichetta della radice autorizzata riportata in `LocalFileEntry::parent_dir`.
+/// - `depth`: profondità corrente (si interrompe oltre `4`).
+/// - `q_lower`: filtro testuale già convertito in minuscolo (vuoto = nessuna restrizione).
+/// - `limit`: numero massimo totale di risultati da raccogliere in `out`.
+/// - `out`: accumulatore dei file trovati.
+///
+/// Ignora errori di accesso su singoli elementi o directory non leggibili senza interrompere la ricerca.
 fn collect_files_recursive(
     dir: &Path,
     parent_label: &str,
@@ -1032,6 +1242,7 @@ fn collect_files_recursive(
             }
             continue;
         }
+        // Esclude elementi non file e blocca subito nomi sensibili prima di leggere i metadati.
         if !path.is_file() || is_sensitive_filename(&name) {
             continue;
         }
@@ -1067,7 +1278,13 @@ fn collect_files_recursive(
     }
 }
 
-/** Costruisce una `PendingAction` con conferma utente per blocco/sospensione o rinomina/spostamento file. */
+/// Costruisce una `PendingAction` con conferma utente per blocco/sospensione o rinomina/spostamento file.
+///
+/// Parametri:
+/// - `tipo`: codice azione estratto dal tag AI (es. `SISTEMA_BLOCCA`, `SISTEMA_SOSPENDI`, `FILE_RINOMINA`, `FILE_SPOSTA`).
+/// - `arg`: payload JSON grezzo per le operazioni file (`path` + `new_name` o `destination_dir`).
+///
+/// Restituisce `None` se il tipo non è riconosciuto o se il payload JSON manca dei campi obbligatori.
 pub fn parse_pending_device_action(tipo: &str, arg: &str) -> Option<PendingAction> {
     let norm = tipo.trim().to_uppercase();
     let id = Uuid::new_v4().to_string();

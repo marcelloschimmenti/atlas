@@ -1,11 +1,34 @@
 //! ATLAS Core - Memoria Semantica Trasversale, Riunioni & Messaggistica Istantanea (Fase 13)
 //!
+//! # Ruolo del modulo
 //! Fornisce tre capacità avanzate 100% gratuite e orientate alla privacy locale:
-//! 1) Ricerca semantica trasversale su appunti, chat salvate, trascrizioni riunioni,
-//!    file locali autorizzati ed email Workspace con scoring multi-segnale e sintesi AI;
-//! 2) Gestione verbali riunioni/note vocali con estrazione di decisioni e punti d'azione;
-//! 3) Messaggistica istantanea Telegram (Bot API ufficiale gratuita) e WhatsApp
-//!    (deep-link `wa.me`), protetta da token cifrato nel Vault e conferma esplicita.
+//! 1. **Memoria semantica trasversale**: ricerca multi-sorgente unificata su appunti
+//!    della sessione attiva, cronologia chat salvate, verbali riunioni, file locali
+//!    autorizzati, indice SQLite FTS5 RAG (`rag_docs`/`rag_chunks_fts`) ed email
+//!    Workspace, con ranking multi-segnale (`0..=100`) e prompt di sintesi AI;
+//! 2. **Riunioni & Note vocali**: estrazione deterministica offline di sintesi,
+//!    decisioni e punti d'azione con scadenze intuite (`Oggi`, `Domani`, `Questa settimana`),
+//!    parser JSON per l'analisi AI e tracciamento dell'esportazione verso task o note;
+//! 3. **Messaggistica istantanea**: integrazione Telegram Bot API ufficiale gratuita
+//!    (`getUpdates` / `sendMessage`) e generazione di deep-link WhatsApp `https://wa.me/...`.
+//!
+//! # Dati persistiti
+//! - **SQLite `kv_meta`**:
+//!   - `atlas_meetings_json`: verbali `MeetingRecord` (ultimi `MAX_MEETINGS` = 40).
+//!   - `atlas_messaging_cfg_json`: impostazioni canali (`StoredMessagingConfig`).
+//!   - `atlas_messaging_contacts_json`: rubrica `MessagingContact`.
+//!   - `atlas_messaging_inbox_json`: ultimi messaggi Telegram in ingresso (`MAX_INBOX_ITEMS` = 40).
+//! - **Vault cifrato AES-256-GCM**: `telegram_bot_token` (mai esposto in chiaro verso la UI).
+//!
+//! # Guardrail di sicurezza e privacy
+//! - **Conferma esplicita invio**: quando `require_confirm_send = true` (default),
+//!   `send_quick_message` blocca l'invio e restituisce `requires_confirmation: true`
+//!   finché l'utente non approva destinatario e anteprima.
+//! - **Whitelist file locali**: la ricerca su filesystem passa esclusivamente tramite
+//!   `DeviceControlService::search_local_files` / `read_local_file`.
+//! - **Timeout HTTP**: ogni chiamata alla Telegram Bot API usa `HTTP_TIMEOUT_SECS` (12 s).
+//! - **Nessuna fuga di segreti**: `get_messaging_state` restituisce solo il booleano
+//!   `telegram_token_saved`, mai il token grezzo.
 
 use crate::device_control::DeviceControlService;
 use crate::storage::MemoriaStore;
@@ -25,21 +48,37 @@ use uuid::Uuid;
 // 1. Costanti & Configurazione Persistita
 // ============================================================================
 
+/// Chiave `kv_meta` per l'elenco JSON dei verbali di riunione/note vocali.
 const META_MEETINGS_JSON: &str = "atlas_meetings_json";
+/// Chiave `kv_meta` per la configurazione non segreta dei canali di messaggistica.
 const META_MSG_CFG_JSON: &str = "atlas_messaging_cfg_json";
+/// Chiave `kv_meta` per la rubrica dei contatti Telegram/WhatsApp.
 const META_MSG_CONTACTS_JSON: &str = "atlas_messaging_contacts_json";
+/// Chiave `kv_meta` per i messaggi Telegram ricevuti tramite polling `getUpdates`.
 const META_MSG_INBOX_JSON: &str = "atlas_messaging_inbox_json";
+/// Limite massimo di verbali mantenuti in testa alla cronologia SQLite.
 const MAX_MEETINGS: usize = 40;
+/// Limite massimo di messaggi in ingresso conservati nell'inbox Telegram locale.
 const MAX_INBOX_ITEMS: usize = 40;
+/// Timeout HTTP (in secondi) per le chiamate verso `api.telegram.org`.
 const HTTP_TIMEOUT_SECS: u64 = 12;
 
+/// Configurazione messaggistica serializzata in chiaro in SQLite (senza token segreti).
+///
+/// Il `telegram_bot_token` è volutamente escluso da questa struct perché salvato
+/// separatamente nel Vault cifrato AES-256-GCM.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredMessagingConfig {
+    /// Abilita il canale Telegram Bot API.
     telegram_enabled: bool,
+    /// Chat ID Telegram di ripiego usato se il destinatario non viene specificato.
     telegram_default_chat_id: String,
+    /// Prefisso telefonico internazionale predefinito per i numeri WhatsApp locali (es. `+39`).
     whatsapp_default_country_code: String,
+    /// Guardrail di sicurezza: impone conferma esplicita prima di ogni invio o apertura link.
     require_confirm_send: bool,
+    /// Data/ora leggibile dell'ultima sincronizzazione riuscita con Telegram `getUpdates`.
     last_sync: Option<String>,
 }
 
@@ -59,6 +98,7 @@ impl Default for StoredMessagingConfig {
 // 2. Helper Puri (Tokenizzazione Semantica, Parsing Riunioni, Telefono)
 // ============================================================================
 
+/// Restituisce l'elenco di stop-word italiane e inglesi escluse dal ranking semantico.
 fn stop_words() -> &'static [&'static str] {
     &[
         "il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "di", "a", "da", "in", "con",
@@ -69,7 +109,10 @@ fn stop_words() -> &'static [&'static str] {
     ]
 }
 
-/// Estrae token semantici normalizzati rimuovendo punteggiatura e stop-word comuni.
+/// Estrae token semantici normalizzati rimuovendo punteggiatura, stop-word e duplicati.
+///
+/// Scarta i termini con meno di 3 caratteri per ridurre il rumore nella ricerca
+/// trasversale multi-sorgente.
 pub fn tokenize_semantic(text: &str) -> Vec<String> {
     let stops = stop_words();
     let mut seen = HashSet::new();
@@ -86,7 +129,12 @@ pub fn tokenize_semantic(text: &str) -> Vec<String> {
     out
 }
 
-/// Calcola uno score di rilevanza `0.0..100.0` tra query semantica e documento.
+/// Calcola uno score di rilevanza normalizzato `0.0..=100.0` tra query e documento.
+///
+/// Somma tre segnali e satura a `100.0`:
+/// - `+36.0` se la query completa compare esattamente in titolo o corpo;
+/// - `+18.0` per ogni token presente nel titolo, `+11.0` se presente solo nel corpo;
+/// - fino a `+35.0` proporzionale alla frazione di token della query soddisfatti (`matched / len`).
 pub fn compute_semantic_score(
     query_tokens: &[String],
     raw_query: &str,
@@ -124,6 +172,7 @@ pub fn compute_semantic_score(
     score.min(100.0)
 }
 
+/// Compatta gli spazi multipli di un testo e lo tronca a `max_chars` caratteri Unicode.
 fn make_snippet(text: &str, max_chars: usize) -> String {
     let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let clipped: String = clean.chars().take(max_chars).collect();
@@ -134,7 +183,14 @@ fn make_snippet(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// Estrae sintesi, decisioni e punti d'azione in modo deterministico da una trascrizione riunione.
+/// Estrae sintesi, decisioni e punti d'azione in modo deterministico da una trascrizione.
+///
+/// Usato sia come analisi offline immediata sia come fallback se il modello AI non è
+/// disponibile o produce JSON non valido.
+/// - Suddivide il testo per fine frase (`\n`, `.`, `!`, `?`) ignorando frammenti < 4 caratteri.
+/// - Rileva fino a 8 **decisioni** e fino a 12 **azioni** tramite marcatori lessicali italiani.
+/// - Inferisce una scadenza approssimata (`Domani`, `Oggi`, `Questa settimana`) se citata.
+/// - Usa le prime 3 frasi come sintesi testuale di default.
 pub fn extract_meeting_structure_offline(
     title: &str,
     transcript: &str,
@@ -222,7 +278,11 @@ pub fn extract_meeting_structure_offline(
     (summary, decisions, actions)
 }
 
-/// Normalizza un recapito telefonico per il deep-link gratuito `https://wa.me/<numero>`.
+/// Normalizza un recapito telefonico e costruisce il deep-link gratuito `https://wa.me/<numero>`.
+///
+/// Gestisce numeri già internazionali (`+...` o `00...`) e numeri locali a cui antepone
+/// le cifre di `default_country` (se non già presenti). Rifiuta input con meno di 7 cifre
+/// e applica `urlencoding::encode` al testo del messaggio.
 pub fn build_whatsapp_deeplink(raw_recipient: &str, default_country: &str, text: &str) -> Result<String, String> {
     let cleaned_raw = raw_recipient.trim();
     if cleaned_raw.is_empty() {
@@ -251,12 +311,18 @@ pub fn build_whatsapp_deeplink(raw_recipient: &str, default_country: &str, text:
 // 3. Servizio Unificato KnowledgeCommsService
 // ============================================================================
 
+/// Servizio che raggruppa memoria semantica trasversale, verbali riunioni e messaggistica.
+///
+/// Mantiene un `reqwest::Client` condiviso (con connection pool riutilizzato) per le
+/// chiamate asincrone alla Telegram Bot API.
 #[derive(Debug, Clone)]
 pub struct KnowledgeCommsService {
+    /// Client HTTP condiviso per le richieste verso `api.telegram.org`.
     client: reqwest::Client,
 }
 
 impl KnowledgeCommsService {
+    /// Crea una nuova istanza del servizio riutilizzando il client HTTP fornito.
     pub fn new(client: reqwest::Client) -> Self {
         Self { client }
     }
@@ -265,7 +331,17 @@ impl KnowledgeCommsService {
     // Memoria Semantica Trasversale
     // ------------------------------------------------------------------------
 
-    /** Esegue la scansione trasversale su appunti, chat, riunioni, file locali ed email Workspace. */
+    /// Esegue la scansione trasversale su tutte le fonti personali autorizzate di ATLAS.
+    ///
+    /// Sorgenti interrogate (deduplicate tramite coppia `(source_kind, id)`):
+    /// 1. Appunti della sessione attiva (`mem.fatti`);
+    /// 2. Chat salvate con relativi appunti e messaggi (`mem.chat_salvate`);
+    /// 3. Verbali di riunioni e note vocali (`list_meetings`);
+    /// 4. File locali in whitelist (`DeviceControlService`, anteprima fino a 2200 char);
+    /// 5. Indice RAG SQLite FTS5 (`rag_chunks_fts` con ranking `bm25`, se popolato);
+    /// 6. Email recenti Workspace passate dal chiamante.
+    ///
+    /// Restituisce `(hits_ordinati_per_score, riepilogo_sorgenti_scansionate)`.
     pub fn search_cross_memory(
         &self,
         store: &MemoriaStore,
@@ -387,6 +463,7 @@ impl KnowledgeCommsService {
         }
 
         // 4b) Chunk RAG indicizzati (PDF/DOCX/Markdown/Codice)
+        // Usa ricerca full-text SQLite FTS5 con prefisso (`"termine"*`) per catturare varianti.
         let rag_hits: Vec<(String, String, String, String, f64)> = store
             .with_db(|conn| {
                 let mut rows_out = Vec::new();
@@ -396,6 +473,7 @@ impl KnowledgeCommsService {
                 if doc_count == 0 {
                     return Ok(rows_out);
                 }
+                // Rimuove eventuali virgolette interne per non rompere la sintassi MATCH di FTS5.
                 let fts_tokens: Vec<String> = q
                     .split(|c: char| !c.is_alphanumeric() && c != '_')
                     .map(str::trim)
@@ -480,7 +558,10 @@ impl KnowledgeCommsService {
         (hits, sources_scanned)
     }
 
-    /** Costruisce il prompt AI per sintetizzare una risposta incrociata dalle fonti trovate. */
+    /// Costruisce il prompt AI per sintetizzare una risposta incrociata dalle prime 10 fonti trovate.
+    ///
+    /// Vincola esplicitamente il modello a basarsi SOLO sulle evidenze fornite e a citare
+    /// tipo e titolo della sorgente così da ridurre le allucinazioni.
     pub fn build_semantic_ai_prompt(&self, query: &str, hits: &[SemanticMemoryHit]) -> String {
         let mut lines = Vec::new();
         for (i, h) in hits.iter().take(10).enumerate() {
@@ -506,6 +587,7 @@ impl KnowledgeCommsService {
     // Trascrizione & Sintesi Riunioni / Note Vocali
     // ------------------------------------------------------------------------
 
+    /// Carica l'elenco dei verbali salvati in SQLite (in ordine dal più recente).
     pub fn list_meetings(&self, store: &MemoriaStore) -> Vec<MeetingRecord> {
         if let Some(raw) = store.get_meta_value(META_MEETINGS_JSON) {
             if let Ok(items) = serde_json::from_str::<Vec<MeetingRecord>>(&raw) {
@@ -515,12 +597,16 @@ impl KnowledgeCommsService {
         Vec::new()
     }
 
+    /// Serializza e persiste i verbali di riunione in `kv_meta`.
     fn save_meetings(&self, store: &MemoriaStore, items: &[MeetingRecord]) -> AtlasResult<()> {
         let serialized = serde_json::to_string(items)
             .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione riunioni: {e}")))?;
         store.set_meta_value(META_MEETINGS_JSON, &serialized)
     }
 
+    /// Costruisce il prompt AI per ottenere `summary`, `decisions` e `action_items` in JSON stretto.
+    ///
+    /// Tronca la trascrizione a `12.000` caratteri Unicode per contenere latenza e limiti di contesto.
     pub fn build_meeting_ai_prompt(&self, title: &str, transcript: &str) -> String {
         let clipped: String = transcript.trim().chars().take(12_000).collect();
         format!(
@@ -532,6 +618,11 @@ impl KnowledgeCommsService {
         )
     }
 
+    /// Effettua il parsing tollerante del JSON restituito dall'AI per un verbale riunione.
+    ///
+    /// Rimuove eventuali recinzioni Markdown (` ```json ... ``` `) prima del parsing e
+    /// restituisce `None` se la risposta non è JSON valido o il campo `summary` è vuoto,
+    /// consentendo al chiamante di ripiegare su `extract_meeting_structure_offline`.
     pub fn parse_meeting_ai_json(
         &self,
         raw: &str,
@@ -597,7 +688,7 @@ impl KnowledgeCommsService {
         Some((summary, decisions, actions))
     }
 
-    /** Salva una nuova riunione sintetizzata in SQLite (in testa alla lista). */
+    /// Salva una nuova riunione sintetizzata in testa alla lista SQLite (troncata a `MAX_MEETINGS`).
     #[allow(clippy::too_many_arguments)]
     pub fn save_meeting_record(
         &self,
@@ -631,6 +722,7 @@ impl KnowledgeCommsService {
         Ok(record)
     }
 
+    /// Elimina un verbale riunione tramite ID e restituisce l'elenco aggiornato.
     pub fn delete_meeting(&self, store: &MemoriaStore, id: &str) -> AtlasResult<Vec<MeetingRecord>> {
         let mut items = self.list_meetings(store);
         let before = items.len();
@@ -642,6 +734,7 @@ impl KnowledgeCommsService {
         Ok(items)
     }
 
+    /// Cerca una specifica azione all'interno di un verbale riunione restituendo entrambi i record.
     pub fn find_meeting_action(
         &self,
         store: &MemoriaStore,
@@ -658,6 +751,7 @@ impl KnowledgeCommsService {
         Some((mtg, act))
     }
 
+    /// Segna un'azione di riunione come esportata verso task Workspace o nota locale.
     pub fn mark_action_exported(
         &self,
         store: &MemoriaStore,
@@ -683,6 +777,7 @@ impl KnowledgeCommsService {
     // Messaggistica Istantanea (Telegram Bot API & WhatsApp Deep-Link)
     // ------------------------------------------------------------------------
 
+    /// Carica la configurazione messaggistica non segreta da SQLite.
     fn load_msg_cfg(&self, store: &MemoriaStore) -> StoredMessagingConfig {
         if let Some(raw) = store.get_meta_value(META_MSG_CFG_JSON) {
             if let Ok(c) = serde_json::from_str::<StoredMessagingConfig>(&raw) {
@@ -692,12 +787,14 @@ impl KnowledgeCommsService {
         StoredMessagingConfig::default()
     }
 
+    /// Persiste la configurazione messaggistica non segreta in `kv_meta`.
     fn save_msg_cfg(&self, store: &MemoriaStore, cfg: &StoredMessagingConfig) -> AtlasResult<()> {
         let raw = serde_json::to_string(cfg)
             .map_err(|e| AtlasError::Messaggio(format!("Errore salvataggio config messaggistica: {e}")))?;
         store.set_meta_value(META_MSG_CFG_JSON, &raw)
     }
 
+    /// Carica la rubrica dei contatti salvati per Telegram/WhatsApp.
     fn list_contacts(&self, store: &MemoriaStore) -> Vec<MessagingContact> {
         if let Some(raw) = store.get_meta_value(META_MSG_CONTACTS_JSON) {
             if let Ok(items) = serde_json::from_str::<Vec<MessagingContact>>(&raw) {
@@ -707,12 +804,14 @@ impl KnowledgeCommsService {
         Vec::new()
     }
 
+    /// Persiste la rubrica dei contatti in `kv_meta`.
     fn save_contacts(&self, store: &MemoriaStore, items: &[MessagingContact]) -> AtlasResult<()> {
         let raw = serde_json::to_string(items)
             .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione contatti: {e}")))?;
         store.set_meta_value(META_MSG_CONTACTS_JSON, &raw)
     }
 
+    /// Carica i messaggi Telegram ricevuti in cache locale.
     fn list_inbox(&self, store: &MemoriaStore) -> Vec<IncomingMessageItem> {
         if let Some(raw) = store.get_meta_value(META_MSG_INBOX_JSON) {
             if let Ok(items) = serde_json::from_str::<Vec<IncomingMessageItem>>(&raw) {
@@ -722,13 +821,14 @@ impl KnowledgeCommsService {
         Vec::new()
     }
 
+    /// Persiste la cache locale dei messaggi Telegram in ingresso.
     fn save_inbox(&self, store: &MemoriaStore, items: &[IncomingMessageItem]) -> AtlasResult<()> {
         let raw = serde_json::to_string(items)
             .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione inbox: {e}")))?;
         store.set_meta_value(META_MSG_INBOX_JSON, &raw)
     }
 
-    /** Restituisce lo stato pubblico della messaggistica (senza esporre il token nel Vault). */
+    /// Restituisce lo stato pubblico della messaggistica senza mai esporre il token nel Vault.
     pub fn get_messaging_state(&self, store: &MemoriaStore) -> MessagingState {
         let stored = self.load_msg_cfg(store);
         let vault = store.get_vault_secrets();
@@ -754,7 +854,10 @@ impl KnowledgeCommsService {
         }
     }
 
-    /** Aggiorna preferenze messaggistica salvando l'eventuale Telegram Bot Token nel Vault AES-256-GCM. */
+    /// Aggiorna preferenze messaggistica salvando l'eventuale Telegram Bot Token nel Vault AES-256-GCM.
+    ///
+    /// Se viene inserito un token non vuoto e il patch non specifica `telegram_enabled`,
+    /// abilita automaticamente il canale Telegram per ridurre i passaggi di configurazione.
     pub fn update_messaging_config(
         &self,
         store: &MemoriaStore,
@@ -789,6 +892,7 @@ impl KnowledgeCommsService {
         Ok(self.get_messaging_state(store))
     }
 
+    /// Crea o aggiorna un contatto nella rubrica Telegram/WhatsApp validando nome e recapito.
     pub fn upsert_contact(
         &self,
         store: &MemoriaStore,
@@ -820,6 +924,7 @@ impl KnowledgeCommsService {
         Ok(items)
     }
 
+    /// Elimina un contatto dalla rubrica tramite ID.
     pub fn delete_contact(
         &self,
         store: &MemoriaStore,
@@ -835,7 +940,11 @@ impl KnowledgeCommsService {
         Ok(items)
     }
 
-    /** Sincronizza gli ultimi messaggi in ingresso dal Bot Telegram tramite `getUpdates`. */
+    /// Sincronizza gli ultimi messaggi testuali in ingresso dal Bot Telegram tramite `getUpdates`.
+    ///
+    /// - Deduplica i messaggi usando `tg_<message_id>` per evitare duplicati tra polling successivi.
+    /// - Aggiunge automaticamente alla rubrica i nuovi mittenti rilevati.
+    /// - Tronca la cronologia locale a `MAX_INBOX_ITEMS` e aggiorna `last_sync`.
     pub async fn sync_telegram_inbox(&self, store: &MemoriaStore) -> AtlasResult<MessagingState> {
         let mut stored = self.load_msg_cfg(store);
         let token = store.get_vault_secrets().telegram_bot_token.trim().to_string();
@@ -866,11 +975,13 @@ impl KnowledgeCommsService {
         let mut contacts = self.list_contacts(store);
 
         if let Some(updates) = payload.get("result").and_then(|v| v.as_array()) {
+            // Itera al contrario per inserire in testa i messaggi più recenti.
             for upd in updates.iter().rev() {
                 let msg = match upd.get("message").or_else(|| upd.get("edited_message")) {
                     Some(m) => m,
                     None => continue,
                 };
+                // Ignora aggiornamenti non testuali (sticker, foto senza didascalia, eventi servizio).
                 let text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
                 if text.is_empty() {
                     continue;
@@ -919,6 +1030,7 @@ impl KnowledgeCommsService {
                     },
                 );
 
+                // Auto-arricchimento rubrica: salva il chat_id Telegram se mai visto prima.
                 if !contacts
                     .iter()
                     .any(|c| c.channel == "telegram" && c.handle == chat_id)
@@ -942,7 +1054,13 @@ impl KnowledgeCommsService {
         Ok(self.get_messaging_state(store))
     }
 
-    /** Prepara o invia un messaggio rapido su Telegram o WhatsApp, applicando il guardrail di conferma. */
+    /// Prepara o invia un messaggio rapido su Telegram o WhatsApp applicando il guardrail di conferma.
+    ///
+    /// - Se `recipient` è vuoto e il canale è `telegram`, usa `telegram_default_chat_id`.
+    /// - Se `require_confirm_send` è attivo e `confirmed == false`, non effettua alcun invio né
+    ///   genera link esterni ma restituisce `requires_confirmation: true` con l'anteprima.
+    /// - Per `whatsapp` restituisce un deep-link sicuro `https://wa.me/...` da aprire nel browser/app.
+    /// - Per `telegram` esegue POST a `sendMessage` con il token letto dal Vault cifrato.
     pub async fn send_quick_message(
         &self,
         store: &MemoriaStore,

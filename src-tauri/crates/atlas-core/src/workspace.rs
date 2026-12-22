@@ -1,9 +1,26 @@
 //! ATLAS Core - Integrazione Workspace Multi-Provider (Google & Microsoft Graph)
 //!
-//! Fornisce accesso alle API ufficiali gratuite di Google (Calendar v3, Tasks v1,
-//! Gmail v1 BYO) e Microsoft Graph v1.0 (Calendario Outlook, Microsoft To Do,
-//! Outlook Mail + Bozze) utilizzando i token OAuth 2.0 custoditi nel Vault,
-//! con guardrail di conferma esplicita per tutte le operazioni di scrittura.
+//! ## Ruolo architetturale
+//! Fornisce accesso unificato alle API ufficiali gratuite di:
+//! - **Google Workspace:** Calendar v3, Tasks v1, Gmail v1 (BYO OAuth, sola lettura + bozze),
+//!   Google Drive v3 (ricerca/esportazione documenti in sola lettura);
+//! - **Microsoft Graph v1.0:** Calendario Outlook, Microsoft To Do, Outlook Mail (lettura + bozze)
+//!   e Microsoft OneDrive (ricerca/download documenti in sola lettura).
+//!
+//! ## Sicurezza, guardrail e gestione segreti
+//! - I token OAuth 2.0 sono letti esclusivamente tramite `CloudSyncService` dal Vault cifrato.
+//! - Tutte le operazioni di scrittura (`calendar_create`, `calendar_update`, `task_create`,
+//!   `task_complete`, `gmail_draft`) sono incapsulate in `PendingAction` e non inviano mai
+//!   email automaticamente: creano solo bozze nelle rispettive cartelle Bozze.
+//! - I documenti cloud rispettano limiti rigidi di dimensione (`MAX_CLOUD_DOC_BYTES` = 4,5 MB)
+//!   e lunghezza testuale (`MAX_CLOUD_DOC_CHARS` = 14.000 caratteri).
+//!
+//! ## Estrazione documenti e fallback multipiattaforma
+//! - File `.docx`: estrazione di `word/document.xml` via `System.IO.Compression.FileSystem`
+//!   (PowerShell con `CREATE_NO_WINDOW`) su Windows oppure `unzip -p` su Linux/macOS.
+//! - File `.pdf`: parser testuale leggero `(testo) Tj`; se il testo estratto è insufficiente
+//!   (< 40 caratteri, tipicamente PDF compresso o scansionato) restituisce i byte in Base64 così
+//!   da consentire l'analisi Vision dal modello AI.
 
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -26,32 +43,45 @@ use crate::types::{
 // 1. Costanti API Google Workspace & Microsoft Graph
 // ============================================================================
 
+/// Endpoint REST Google Calendar v3 per gli eventi del calendario primario dell'utente.
 const CALENDAR_EVENTS_URL: &str = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+/// Endpoint REST Google Tasks v1 per la lista attività predefinita (`@default`).
 const TASKS_DEFAULT_LIST_URL: &str = "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks";
+/// Endpoint REST Gmail v1 per elenco e metadati dei messaggi dell'utente autenticato.
 const GMAIL_MESSAGES_URL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+/// Endpoint REST Gmail v1 per la creazione di bozze senza invio automatico.
 const GMAIL_DRAFTS_URL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/drafts";
+/// Endpoint REST Google Drive v3 per ricerca, metadati ed esportazione file.
 const GOOGLE_DRIVE_FILES_URL: &str = "https://www.googleapis.com/drive/v3/files";
+/// Base URL ufficiale di Microsoft Graph v1.0 (Outlook, To Do, OneDrive).
 const MS_GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
+/// Timeout predefinito (in secondi) per le chiamate REST Workspace.
 const HTTP_TIMEOUT_SECS: u64 = 20;
+/// Dimensione massima (4,5 MB) per il download rapido al volo di documenti cloud.
 const MAX_CLOUD_DOC_BYTES: usize = 4_500_000;
+/// Numero massimo di caratteri testuali restituiti dalla lettura di un documento cloud.
 const MAX_CLOUD_DOC_CHARS: usize = 14_000;
 
 // ============================================================================
 // 2. Servizio Workspace Multi-Provider
 // ============================================================================
 
+/// Servizio condiviso per operazioni di lettura/scrittura confermata su Google e Microsoft Graph.
 #[derive(Clone)]
 pub struct WorkspaceService {
     http: reqwest::Client,
 }
 
 impl WorkspaceService {
-    /** Crea una nuova istanza del servizio Workspace riusando il client HTTP condiviso. */
+    /// Crea una nuova istanza del servizio Workspace riusando il client HTTP condiviso.
     pub fn new(http: reqwest::Client) -> Self {
         Self { http }
     }
 
-    /** Verifica la risposta HTTP di Google Workspace traducendo gli errori OAuth/API in messaggi chiari. */
+    /// Verifica la risposta HTTP di Google Workspace traducendo gli errori OAuth/API in messaggi chiari.
+    ///
+    /// Distingue token scaduti/revocati (`401` o `invalid_grant`), scope insufficienti (`403`),
+    /// API non abilitata (`accessNotConfigured`) ed errori applicativi REST generici.
     async fn parse_google_json(&self, resp: reqwest::Response, servizio: &str) -> AtlasResult<Value> {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -90,7 +120,9 @@ impl WorkspaceService {
         Err(AtlasError::Messaggio(format!("Errore {servizio}: {api_msg}")))
     }
 
-    /** Verifica la risposta HTTP di Microsoft Graph v1.0 traducendo gli errori OAuth/API. */
+    /// Verifica la risposta HTTP di Microsoft Graph v1.0 traducendo gli errori OAuth/API.
+    ///
+    /// Restituisce `{}` in caso di body vuoto su status `2xx` (es. risposte `204 No Content`).
     async fn parse_ms_json(&self, resp: reqwest::Response, servizio: &str) -> AtlasResult<Value> {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -125,7 +157,10 @@ impl WorkspaceService {
     // 2.1 Google Calendar v3
     // ========================================================================
 
-    /** Elenca gli eventi dei prossimi `days_ahead` giorni dal calendario principale. */
+    /// Elenca gli eventi dei prossimi `days_ahead` giorni dal calendario principale Google.
+    ///
+    /// Espande gli eventi ricorrenti (`singleEvents=true`) ordinati per inizio; limita
+    /// `days_ahead` e `max_results` a `1..=30`.
     pub async fn list_events(
         &self,
         token: &str,
@@ -157,7 +192,9 @@ impl WorkspaceService {
         Ok(items.iter().map(parse_calendar_event).collect())
     }
 
-    /** Crea un nuovo evento su Google Calendar principale. */
+    /// Crea un nuovo evento su Google Calendar principale (richiede `summary` e `start`).
+    ///
+    /// Se `end` è omesso imposta automaticamente durata +1 ora (o +1 giorno per eventi all-day).
     pub async fn create_event(&self, token: &str, payload: &Value) -> AtlasResult<CalendarEvent> {
         let summary = payload
             .get("summary")
@@ -209,7 +246,7 @@ impl WorkspaceService {
         Ok(parse_calendar_event(&val))
     }
 
-    /** Aggiorna un evento esistente su Google Calendar tramite `PATCH`. */
+    /// Aggiorna parzialmente un evento esistente su Google Calendar tramite `PATCH`.
     pub async fn update_event(&self, token: &str, payload: &Value) -> AtlasResult<CalendarEvent> {
         let event_id = payload
             .get("event_id")
@@ -266,7 +303,7 @@ impl WorkspaceService {
     // 2.2 Google Tasks v1
     // ========================================================================
 
-    /** Elenca le attività dell'elenco predefinito Google Tasks. */
+    /// Elenca fino a 30 attività dalla lista predefinita Google Tasks (`@default`).
     pub async fn list_tasks(
         &self,
         token: &str,
@@ -292,7 +329,7 @@ impl WorkspaceService {
         Ok(items.iter().map(parse_task_item).collect())
     }
 
-    /** Crea una nuova attività su Google Tasks. */
+    /// Crea una nuova attività su Google Tasks (normalizzando opzionalmente la scadenza `due`).
     pub async fn create_task(&self, token: &str, payload: &Value) -> AtlasResult<GoogleTaskItem> {
         let title = payload
             .get("title")
@@ -328,7 +365,9 @@ impl WorkspaceService {
         Ok(parse_task_item(&val))
     }
 
-    /** Imposta come completata (o riapre) un'attività su Google Tasks. */
+    /// Imposta come completata o riapre (`needsAction`) un'attività su Google Tasks.
+    ///
+    /// In fase di riapertura invia esplicitamente `"completed": null` come richiesto dalla API v1.
     pub async fn complete_task(&self, token: &str, payload: &Value) -> AtlasResult<GoogleTaskItem> {
         let task_id = payload
             .get("task_id")
@@ -379,7 +418,11 @@ impl WorkspaceService {
     // 2.3 Gmail v1 (Lettura + Bozze RFC 2822)
     // ========================================================================
 
-    /** Recupera le email recenti corrispondenti alla query Gmail (solo intestazioni + snippet). */
+    /// Recupera le email recenti corrispondenti alla query Gmail (solo intestazioni + snippet).
+    ///
+    /// Esegue prima la lista degli ID (`max_results` in `1..=15`) e poi interroga ciascun
+    /// messaggio con `format=metadata` limitato a `From`, `Subject` e `Date` per contenere
+    /// traffico di rete e consumo di quota.
     pub async fn list_emails(
         &self,
         token: &str,
@@ -432,7 +475,7 @@ impl WorkspaceService {
         Ok(out)
     }
 
-    /** Salva una bozza email in Gmail (`POST /users/me/drafts`) senza inviarla automaticamente. */
+    /// Salva una bozza email in Gmail (`POST /users/me/drafts`) senza inviarla automaticamente.
     pub async fn create_draft(&self, token: &str, payload: &Value) -> AtlasResult<String> {
         let to = payload.get("to").and_then(|v| v.as_str()).unwrap_or("").trim();
         let subject = payload
@@ -468,7 +511,10 @@ impl WorkspaceService {
     // 2.4 Microsoft Graph v1.0 (Calendario, Microsoft To Do, Outlook Mail)
     // ========================================================================
 
-    /** Elenca gli eventi dei prossimi `days_ahead` giorni dal calendario Microsoft/Outlook. */
+    /// Elenca gli eventi dei prossimi `days_ahead` giorni dal calendario Microsoft/Outlook.
+    ///
+    /// Richiede il fuso `UTC` tramite header `Prefer: outlook.timezone="UTC"` per normalizzare
+    /// gli orari in modo coerente con Google Calendar.
     pub async fn ms_list_events(
         &self,
         token: &str,
@@ -501,7 +547,7 @@ impl WorkspaceService {
         Ok(items.iter().map(parse_ms_calendar_event).collect())
     }
 
-    /** Crea un evento su Calendario Microsoft/Outlook. */
+    /// Crea un evento su Calendario Microsoft/Outlook (`POST /me/events`).
     pub async fn ms_create_event(&self, token: &str, payload: &Value) -> AtlasResult<CalendarEvent> {
         let summary = payload
             .get("summary")
@@ -554,7 +600,7 @@ impl WorkspaceService {
         Ok(parse_ms_calendar_event(&val))
     }
 
-    /** Aggiorna un evento esistente su Calendario Microsoft/Outlook. */
+    /// Aggiorna parzialmente un evento esistente su Calendario Microsoft/Outlook (`PATCH`).
     pub async fn ms_update_event(&self, token: &str, payload: &Value) -> AtlasResult<CalendarEvent> {
         let event_id = payload
             .get("event_id")
@@ -608,6 +654,9 @@ impl WorkspaceService {
         Ok(parse_ms_calendar_event(&val))
     }
 
+    /// Risolve l'ID della lista predefinita Microsoft To Do (`wellknownListName == "defaultList"`).
+    ///
+    /// Se nessuna lista dichiara `defaultList`, ripiega sul primo elenco restituito da Graph.
     async fn ms_get_default_todo_list_id(&self, token: &str) -> AtlasResult<String> {
         let resp = self
             .http
@@ -637,7 +686,7 @@ impl WorkspaceService {
         Ok(chosen.to_string())
     }
 
-    /** Elenca le attività aperte dalla lista predefinita Microsoft To Do. */
+    /// Elenca fino a 30 attività dalla lista predefinita Microsoft To Do.
     pub async fn ms_list_tasks(
         &self,
         token: &str,
@@ -670,7 +719,7 @@ impl WorkspaceService {
             .collect())
     }
 
-    /** Crea una nuova attività su Microsoft To Do. */
+    /// Crea una nuova attività su Microsoft To Do nella lista predefinita.
     pub async fn ms_create_task(&self, token: &str, payload: &Value) -> AtlasResult<GoogleTaskItem> {
         let title = payload
             .get("title")
@@ -710,7 +759,7 @@ impl WorkspaceService {
         Ok(parse_ms_task_item(&val, &list_id))
     }
 
-    /** Completa o riapre un'attività su Microsoft To Do. */
+    /// Completa (`completed`) o riapre (`notStarted`) un'attività su Microsoft To Do.
     pub async fn ms_complete_task(&self, token: &str, payload: &Value) -> AtlasResult<GoogleTaskItem> {
         let task_id = payload
             .get("task_id")
@@ -754,7 +803,10 @@ impl WorkspaceService {
         Ok(parse_ms_task_item(&val, &list_id))
     }
 
-    /** Elenca le ultime email della casella Inbox Outlook via Microsoft Graph. */
+    /// Elenca le ultime email della casella Inbox Outlook via Microsoft Graph.
+    ///
+    /// Applica filtro locale case-insensitive su oggetto, mittente, snippet oppure parola chiave
+    /// `unread` (non usa `$search` server-side per evitare limiti OData/permessi extra).
     pub async fn ms_list_emails(
         &self,
         token: &str,
@@ -802,7 +854,7 @@ impl WorkspaceService {
         Ok(out)
     }
 
-    /** Salva una bozza email su Outlook Mail (`POST /me/messages`, nessun invio diretto). */
+    /// Salva una bozza email su Outlook Mail (`POST /me/messages`, nessun invio diretto).
     pub async fn ms_create_draft(&self, token: &str, payload: &Value) -> AtlasResult<String> {
         let to = payload.get("to").and_then(|v| v.as_str()).unwrap_or("").trim();
         let subject = payload
@@ -842,7 +894,11 @@ impl WorkspaceService {
     // 2.5 Panoramica Unificata & Esecuzione Confermata
     // ========================================================================
 
-    /** Carica in parallelo calendario (7gg), attività e ultime email da Google e/o Microsoft. */
+    /// Carica in parallelo calendario (7gg), attività e ultime email da Google e/o Microsoft.
+    ///
+    /// Utilizza `tokio::join!` per interrogare concorrentemente i servizi di ciascun provider
+    /// collegato, raccoglie eventuali errori parziali senza bloccare gli altri pannelli e
+    /// ordina gli eventi unificati in ordine cronologico crescente.
     pub async fn get_overview(
         &self,
         store: &MemoriaStore,
@@ -957,7 +1013,10 @@ impl WorkspaceService {
         }
     }
 
-    /** Esegue un'azione Workspace (Google o Microsoft) solo dopo conferma esplicita dell'utente. */
+    /// Esegue un'azione Workspace (Google o Microsoft) solo dopo conferma esplicita dell'utente.
+    ///
+    /// Risolve automaticamente il provider target dando priorità al campo `payload.provider`;
+    /// per `gmail_draft` preferisce Microsoft se Gmail BYO non è abilitato.
     pub async fn execute_action(
         &self,
         store: &MemoriaStore,
@@ -1152,7 +1211,11 @@ impl WorkspaceService {
         }
     }
 
-    /** Cerca documenti su Google Drive e Microsoft OneDrive in sola lettura. */
+    /// Cerca documenti su Google Drive e Microsoft OneDrive in sola lettura.
+    ///
+    /// Esegue escape degli apici singoli per la sintassi query Google Drive (`\'`) e OData
+    /// OneDrive (`''`), esclude le cartelle, fonde i risultati ordinati per data modifica
+    /// decrescente e segnala eventuali errori per singolo provider senza interrompere l'altro.
     pub async fn search_documents(
         &self,
         store: &MemoriaStore,
@@ -1251,7 +1314,15 @@ impl WorkspaceService {
         }
     }
 
-    /** Scarica ed estrae il testo di un documento da Google Drive o Microsoft OneDrive (ritorna anche base64 PDF se necessario). */
+    /// Scarica ed estrae il testo di un documento da Google Drive o Microsoft OneDrive.
+    ///
+    /// Flusso e fallback:
+    /// - Verifica dimensione <= `MAX_CLOUD_DOC_BYTES` (4,5 MB) sia dai metadati sia dopo il download.
+    /// - Per file nativi Google Workspace esporta automaticamente in `text/plain` o `text/csv`.
+    /// - Per `.docx` estrae `word/document.xml`; per `.pdf` usa `extract_pdf_text_lossy` e, se
+    ///   restituisce meno di 40 caratteri (PDF compresso o immagine), allega anche la tupla
+    ///   `Some((base64, "application/pdf"))` per l'analisi Vision AI.
+    /// - Rifiuta i file binari generici che contengono byte NUL nei primi 512 byte.
     pub async fn read_document(
         &self,
         store: &MemoriaStore,
@@ -1468,6 +1539,7 @@ impl WorkspaceService {
 // 3. Helper Parsing Eventi, Tasks, Gmail RFC 2822 & Azioni Pendenti
 // ============================================================================
 
+/// Converte un nodo JSON evento di Google Calendar v3 nel modello unificato `CalendarEvent`.
 fn parse_calendar_event(val: &Value) -> CalendarEvent {
     let start_node = val.get("start");
     let end_node = val.get("end");
@@ -1510,6 +1582,9 @@ fn parse_calendar_event(val: &Value) -> CalendarEvent {
     }
 }
 
+/// Normalizza le stringhe data/ora di Microsoft Graph eliminando i zeri frazionali superflui.
+///
+/// Per eventi `all_day` conserva solo `YYYY-MM-DD`; altrimenti aggiunge `Z` se privo di offset.
 fn format_ms_graph_utc_iso(raw: &str, all_day: bool) -> String {
     let clean = raw.trim();
     if clean.is_empty() {
@@ -1526,6 +1601,7 @@ fn format_ms_graph_utc_iso(raw: &str, all_day: bool) -> String {
     }
 }
 
+/// Converte un nodo JSON evento di Microsoft Graph v1.0 nel modello unificato `CalendarEvent`.
 fn parse_ms_calendar_event(val: &Value) -> CalendarEvent {
     let all_day = val.get("isAllDay").and_then(|v| v.as_bool()).unwrap_or(false);
     let start_raw = val
@@ -1566,6 +1642,7 @@ fn parse_ms_calendar_event(val: &Value) -> CalendarEvent {
     }
 }
 
+/// Converte un nodo JSON attività di Google Tasks v1 nel modello unificato `GoogleTaskItem`.
 fn parse_task_item(val: &Value) -> GoogleTaskItem {
     let status = val.get("status").and_then(|v| v.as_str()).unwrap_or("");
     GoogleTaskItem {
@@ -1583,6 +1660,7 @@ fn parse_task_item(val: &Value) -> GoogleTaskItem {
     }
 }
 
+/// Converte un nodo JSON attività di Microsoft To Do nel modello unificato `GoogleTaskItem`.
 fn parse_ms_task_item(val: &Value, list_id: &str) -> GoogleTaskItem {
     let status = val.get("status").and_then(|v| v.as_str()).unwrap_or("");
     let due_raw = val
@@ -1610,6 +1688,7 @@ fn parse_ms_task_item(val: &Value, list_id: &str) -> GoogleTaskItem {
     }
 }
 
+/// Estrae intestazioni `From`/`Subject`/`Date`, snippet e flag `UNREAD` da un messaggio Gmail v1.
 fn parse_gmail_summary(val: &Value) -> GmailSummary {
     let headers = val
         .get("payload")
@@ -1654,6 +1733,7 @@ fn parse_gmail_summary(val: &Value) -> GmailSummary {
     }
 }
 
+/// Converte un messaggio Inbox di Microsoft Graph nel modello riepilogativo `GmailSummary`.
 fn parse_ms_email_summary(val: &Value) -> GmailSummary {
     let addr = val.get("from").and_then(|f| f.get("emailAddress"));
     let from_name = addr.and_then(|a| a.get("name")).and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -1701,6 +1781,7 @@ fn parse_ms_email_summary(val: &Value) -> GmailSummary {
     }
 }
 
+/// Parsa una data/ora RFC 3339 oppure locale naive ISO (`YYYY-MM-DD[T ]HH:MM[:SS]`).
 fn normalize_rfc3339_datetime(raw: &str) -> AtlasResult<DateTime<chrono::FixedOffset>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
         return Ok(dt);
@@ -1717,6 +1798,7 @@ fn normalize_rfc3339_datetime(raw: &str) -> AtlasResult<DateTime<chrono::FixedOf
     )))
 }
 
+/// Costruisce gli oggetti JSON `start`/`end` richiesti da Google Calendar (`date` o `dateTime`).
 fn build_calendar_start_end(start_raw: &str, end_raw: &str) -> AtlasResult<(Value, Value)> {
     if start_raw.len() == 10 && !start_raw.contains('T') {
         let d = NaiveDate::parse_from_str(start_raw, "%Y-%m-%d").map_err(|_| {
@@ -1742,6 +1824,7 @@ fn build_calendar_start_end(start_raw: &str, end_raw: &str) -> AtlasResult<(Valu
     ))
 }
 
+/// Costruisce `start`, `end` (in UTC) e il booleano `isAllDay` per Microsoft Graph Calendar.
 fn build_ms_calendar_start_end(start_raw: &str, end_raw: &str) -> AtlasResult<(Value, Value, bool)> {
     if start_raw.len() == 10 && !start_raw.contains('T') {
         let d = NaiveDate::parse_from_str(start_raw, "%Y-%m-%d").map_err(|_| {
@@ -1772,6 +1855,7 @@ fn build_ms_calendar_start_end(start_raw: &str, end_raw: &str) -> AtlasResult<(V
     ))
 }
 
+/// Normalizza una scadenza attività (`YYYY-MM-DD` o RFC 3339) in timestamp UTC ISO 8601.
 fn normalize_task_due(raw: &str) -> Option<String> {
     let clean = raw.trim();
     if clean.is_empty() {
@@ -1786,7 +1870,11 @@ fn normalize_task_due(raw: &str) -> Option<String> {
     None
 }
 
-/** Costruisce il messaggio MIME RFC 2822 UTF-8 codificato Base64 URL-safe per bozze Gmail. */
+/// Costruisce il messaggio MIME RFC 2822 UTF-8 codificato Base64 URL-safe per bozze Gmail.
+///
+/// L'oggetto viene codificato secondo RFC 2047 (`=?UTF-8?B?...?=`) per preservare accenti
+/// italiani e simboli Unicode; l'intero messaggio è poi codificato `URL_SAFE_NO_PAD` come
+/// richiesto dal campo `message.raw` dell'API Gmail.
 pub fn build_gmail_draft_raw(to: &str, subject: &str, body: &str) -> String {
     let encoded_subj = format!(
         "=?UTF-8?B?{}?=",
@@ -1798,7 +1886,11 @@ pub fn build_gmail_draft_raw(to: &str, subject: &str, body: &str) -> String {
     URL_SAFE_NO_PAD.encode(mime.as_bytes())
 }
 
-/** Parsa un tag di scrittura Workspace in un `PendingAction` per richiedere conferma in chat. */
+/// Parsa un tag di scrittura Workspace in un `PendingAction` per richiedere conferma in chat.
+///
+/// Supporta `CALENDARIO_CREA`, `CALENDARIO_MODIFICA`, `ATTIVITA_CREA`, `ATTIVITA_COMPLETA`,
+/// `GMAIL_BOZZA` e `MAIL_BOZZA`. Restituisce `None` se il JSON non è un oggetto o mancano i
+/// campi obbligatori per l'azione richiesta.
 pub fn parse_pending_workspace_action(tipo: &str, arg: &str) -> Option<PendingAction> {
     let payload: Value = serde_json::from_str(arg.trim()).ok()?;
     if !payload.is_object() {
@@ -1909,7 +2001,7 @@ pub fn parse_pending_workspace_action(tipo: &str, arg: &str) -> Option<PendingAc
     }
 }
 
-/** Estrae i metadati dei file dalla risposta JSON di Google Drive v3 (`files`). */
+/// Estrae i metadati dei file dalla risposta JSON di Google Drive v3 (`files`).
 pub fn parse_google_drive_documents(val: &Value) -> Vec<CloudDocumentItem> {
     let mut out = Vec::new();
     let Some(items) = val.get("files").and_then(|v| v.as_array()) else {
@@ -1950,7 +2042,7 @@ pub fn parse_google_drive_documents(val: &Value) -> Vec<CloudDocumentItem> {
     out
 }
 
-/** Estrae i metadati dei file (escluse cartelle) dalla risposta JSON di Microsoft Graph OneDrive. */
+/// Estrae i metadati dei file (escluse cartelle) dalla risposta JSON di Microsoft Graph OneDrive.
 pub fn parse_onedrive_documents(val: &Value) -> Vec<CloudDocumentItem> {
     let mut out = Vec::new();
     let Some(items) = val.get("value").and_then(|v| v.as_array()) else {
@@ -1992,7 +2084,11 @@ pub fn parse_onedrive_documents(val: &Value) -> Vec<CloudDocumentItem> {
     out
 }
 
-/** Estrae testo pulito dal markup `word/document.xml` di un file `.docx`. */
+/// Estrae testo pulito dal markup `word/document.xml` di un archivio OOXML `.docx`.
+///
+/// Sostituisce prima i tag strutturali di paragrafo/interruzione/tabulazione con `\n` e `\t`,
+/// rimuove ogni tag XML con una semplice macchina a stati (`in_tag`), decodifica le cinque
+/// entità XML standard ed elimina le righe vuote residue.
 pub fn extract_text_from_word_xml(xml: &str) -> String {
     let with_breaks = xml
         .replace("</w:p>", "\n")
@@ -2024,6 +2120,12 @@ pub fn extract_text_from_word_xml(xml: &str) -> String {
         .join("\n")
 }
 
+/// Estrae il testo di un file `.docx` in memoria decomprimendo `word/document.xml` con strumenti OS.
+///
+/// - Scrive temporaneamente i byte in `temp_dir()` e rimuove sempre il file prima di uscire.
+/// - Su Windows usa `System.IO.Compression.FileSystem` via PowerShell (`CREATE_NO_WINDOW`)
+///   evitando l'escape di apici singoli (`'` → `''`).
+/// - Su Linux/macOS utilizza `unzip -p` senza dipendenze Cargo aggiuntive.
 pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Option<String> {
     let tmp_path = std::env::temp_dir().join(format!("atlas-docx-{}.docx", Uuid::new_v4()));
     if fs::write(&tmp_path, bytes).is_err() {
@@ -2082,7 +2184,12 @@ pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/** Estrattore testuale leggero per PDF non compressi (`(testo) Tj`); restituisce stringa vuota per PDF binari/compressi. */
+/// Estrattore testuale leggero per PDF non compressi (stringhe letterali `(testo) Tj`).
+///
+/// Gestisce sequenze di escape base (`\n`, `\r`, `\t`, `\\`, `\)`), limita la lunghezza di
+/// ogni frammento a 300 byte e raccoglie fino a 800 frammenti. Restituisce stringa vuota se il
+/// risultato contiene meno di 20 lettere alfabetiche (tipico di PDF compressi FlateDecode o
+/// scansionati), segnalando al chiamante di attivare il fallback Vision AI.
 pub fn extract_pdf_text_lossy(bytes: &[u8]) -> String {
     let raw = String::from_utf8_lossy(bytes);
     let mut chunks: Vec<String> = Vec::new();
@@ -2143,6 +2250,7 @@ pub fn extract_pdf_text_lossy(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    /// Verifica codifica RFC 2047 UTF-8 e Base64 URL-safe senza padding per bozze Gmail.
     #[test]
     fn test_build_gmail_draft_raw_utf8() {
         let b64 = build_gmail_draft_raw(
@@ -2158,6 +2266,7 @@ mod tests {
         assert!(raw.contains("è confermato per domani mattina."));
     }
 
+    /// Verifica il parsing dei tag di scrittura Workspace in `PendingAction` e gli scarti invalidi.
     #[test]
     fn test_parse_pending_workspace_actions() {
         let cal = parse_pending_workspace_action(
@@ -2189,6 +2298,7 @@ mod tests {
         assert!(parse_pending_workspace_action("SCONOSCIUTO", "{}").is_none());
     }
 
+    /// Verifica il mapping JSON di Microsoft Graph per eventi, attività To Do ed email Outlook.
     #[test]
     fn test_parse_microsoft_graph_calendar_task_mail() {
         let ev = parse_ms_calendar_event(&json!({
@@ -2232,6 +2342,7 @@ mod tests {
         assert!(mail.unread);
     }
 
+    /// Verifica il parsing dei metadati documenti Google Drive (incl. app native) e OneDrive.
     #[test]
     fn test_parse_cloud_documents_google_e_onedrive() {
         let g_val = json!({
@@ -2282,6 +2393,7 @@ mod tests {
         assert_eq!(od_docs[0].size_bytes, 14500);
     }
 
+    /// Verifica estrazione XML `.docx` con entità e comportamento lossy/fallback dei PDF.
     #[test]
     fn test_extract_docx_xml_text_and_pdf_fallback() {
         let xml = r#"<w:document><w:body><w:p><w:r><w:t>Titolo &amp; Note</w:t></w:r></w:p><w:p><w:r><w:t>Voce 1</w:t><w:tab/><w:t>Ok &lt;100&gt;</w:t></w:r></w:p></w:body></w:document>"#;

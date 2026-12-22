@@ -1,11 +1,24 @@
 //! ATLAS Core - Client Nativo Model Context Protocol (MCP) & Controllo Permessi (Fase 16)
 //!
-//! Collega tool esterni 100% gratuiti in formato JSON-RPC 2.0 tramite:
-//! - Trasporto HTTP / SSE (`http_sse`, multipiattaforma su Desktop, Mobile e Bridge);
-//! - Trasporto locale Stdio (`stdio` su Desktop Windows/Linux/macOS tramite sottoprocesso).
+//! ## Ruolo architetturale
+//! Collega tool esterni 100% gratuiti conformi a **Model Context Protocol (JSON-RPC 2.0)**
+//! supportando due trasporti intercambiabili:
+//! - **HTTP / SSE (`http_sse`):** multipiattaforma (Desktop, Android/iOS, Bridge) con supporto
+//!   automatico alle risposte `application/json` e `text/event-stream` e sessione `mcp-session-id`;
+//! - **Locale Stdio (`stdio`):** solo Desktop (Windows/Linux/macOS) tramite sottoprocesso
+//!   figlio collegato via pipe `stdin`/`stdout`.
 //!
-//! Include salvataggio configurazioni in SQLite, Bearer Token cifrati nel Vault e guardrail
-//! granulari (`read_only`, `ask_write`, `trusted`) per proteggere le scritture critiche.
+//! ## Sicurezza, permessi e persistenza
+//! - Configurazione dei server e cache dei tool scoperti salvati in SQLite (`kv_meta`, chiave
+//!   `mcp_servers_v1`); eventuali Bearer Token cifrati nel Vault AES-256-GCM (`mcp_token_<id>`).
+//! - Validazione rigorosa di endpoint (`http://` o `https://`, nessun carattere di controllo) e
+//!   di comandi/argomenti `stdio` (nessun carattere di controllo o byte nullo `\0`).
+//! - Tre profili di permesso per server:
+//!   - `read_only`: blocca qualsiasi tool classificato come scrittura;
+//!   - `ask_write`: richiede conferma esplicita dell'utente (`PendingAction`) prima di eseguire
+//!     tool di scrittura;
+//!   - `trusted`: autorizza l'esecuzione diretta senza conferma preventiva.
+//! - L'output dei tool viene sempre troncato a `MAX_TOOL_OUTPUT_CHARS` per proteggere il contesto AI.
 
 use std::time::Duration;
 
@@ -23,14 +36,18 @@ use crate::types::{
 // 1. Costanti di Configurazione
 // ============================================================================
 
+/// Chiave in `kv_meta` SQLite che contiene la lista serializzata dei server MCP configurati.
 const MCP_SERVERS_META_KEY: &str = "mcp_servers_v1";
+/// Prefisso usato nel Vault cifrato per conservare i Bearer Token (`mcp_token_<server_id>`).
 const MCP_TOKEN_VAULT_PREFIX: &str = "mcp_token_";
+/// Limite massimo di caratteri dell'output di un tool MCP restituito alla UI o al modello AI.
 const MAX_TOOL_OUTPUT_CHARS: usize = 8000;
 
 // ============================================================================
 // 2. Helper Puri JSON-RPC 2.0, Permessi & Estrazione Output
 // ============================================================================
 
+/// Normalizza il trasporto richiesto in `"stdio"` oppure `"http_sse"` (default sicuro multipiattaforma).
 fn normalize_transport(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "stdio" | "local" | "cmd" => "stdio".to_string(),
@@ -38,6 +55,7 @@ fn normalize_transport(raw: &str) -> String {
     }
 }
 
+/// Normalizza il profilo permessi del server MCP (`"read_only"`, `"trusted"` o `"ask_write"` di default).
 fn normalize_permission_mode(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "read_only" | "readonly" | "ro" => "read_only".to_string(),
@@ -46,7 +64,10 @@ fn normalize_permission_mode(raw: &str) -> String {
     }
 }
 
-/** Classifica automaticamente se un tool MCP potrebbe alterare dati o stato esterno. */
+/// Classifica euristicamente se un tool MCP può alterare dati locali o stato esterno.
+///
+/// Ispeziona nome e descrizione in minuscolo cercando marcatori tipici di scrittura,
+/// esecuzione comandi o mutazione stato (`write`, `delete`, `exec`, `shell`, `push`, ...).
 pub fn infer_is_write_tool(name: &str, description: &str) -> bool {
     let hay = format!("{} {}", name, description).to_ascii_lowercase();
     let markers = [
@@ -57,7 +78,13 @@ pub fn infer_is_write_tool(name: &str, description: &str) -> bool {
     markers.iter().any(|m| hay.contains(m))
 }
 
-/** Estrae un oggetto JSON-RPC `Value` da una risposta JSON diretta o `text/event-stream`. */
+/// Estrae un oggetto JSON-RPC `Value` da una risposta JSON diretta o `text/event-stream` (SSE).
+///
+/// Strategia:
+/// 1. Prova prima il parsing JSON diretto sull'intero corpo (risposta `application/json`).
+/// 2. Se fallisce, scansiona le righe SSE cercando payload `data: {...}` (ignorando `[DONE]`):
+///    restituisce subito il primo messaggio che contiene `"result"` o `"error"`, altrimenti
+///    ripiega sull'ultimo JSON valido trovato nello stream.
 pub fn parse_mcp_jsonrpc_body(raw: &str) -> AtlasResult<Value> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -94,6 +121,7 @@ pub fn parse_mcp_jsonrpc_body(raw: &str) -> AtlasResult<Value> {
     })
 }
 
+/// Estrae il campo `"result"` da una risposta JSON-RPC 2.0 o traduce `"error"` in `AtlasError`.
 fn extract_mcp_error_or_result(resp: &Value) -> AtlasResult<Value> {
     if let Some(err) = resp.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(-32000);
@@ -106,6 +134,11 @@ fn extract_mcp_error_or_result(resp: &Value) -> AtlasResult<Value> {
     Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
 
+/// Formatta in testo leggibile il campo `result` restituito da `tools/call`.
+///
+/// Unisce gli elementi di `result.content` (preferendo il campo `text` se presente) e
+/// applica il fallback in JSON pretty-printed se `content` è assente; tronca l'output finale
+/// a `MAX_TOOL_OUTPUT_CHARS` caratteri.
 fn format_mcp_call_content(result: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(arr) = result.get("content").and_then(|c| c.as_array()) {
@@ -131,10 +164,15 @@ fn format_mcp_call_content(result: &Value) -> String {
     joined.chars().take(MAX_TOOL_OUTPUT_CHARS).collect()
 }
 
+/// Restituisce la chiave del Vault associata al Bearer Token di `server_id`.
 fn vault_key_for_server(server_id: &str) -> String {
     format!("{MCP_TOKEN_VAULT_PREFIX}{server_id}")
 }
 
+/// Valida un endpoint MCP HTTP/SSE prima della connessione o del salvataggio.
+///
+/// Consente solo schemi `http://` e `https://` (blocca es. `file://`, `ftp://`) e rifiuta
+/// caratteri di controllo (`\r`, `\n`, `\0`, ...) per prevenire HTTP header injection.
 fn validate_mcp_endpoint(endpoint: &str) -> AtlasResult<()> {
     let trimmed = endpoint.trim();
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
@@ -150,6 +188,10 @@ fn validate_mcp_endpoint(endpoint: &str) -> AtlasResult<()> {
     Ok(())
 }
 
+/// Valida il comando e gli argomenti destinati all'esecuzione di un server MCP `stdio`.
+///
+/// Impedisce comandi vuoti, caratteri di controllo nel nome eseguibile (es. `\n`) e byte
+/// nulli `\0` negli argomenti passati al processo figlio.
 fn validate_mcp_stdio_command(command: &str, args: &[String]) -> AtlasResult<()> {
     let cmd = command.trim();
     if cmd.is_empty() {
@@ -166,6 +208,7 @@ fn validate_mcp_stdio_command(command: &str, args: &[String]) -> AtlasResult<()>
     Ok(())
 }
 
+/// Restituisce l'ID esplicito del server oppure genera uno slug univoco dal suo nome.
 fn sanitize_server_id(raw_id: Option<&str>, name: &str) -> String {
     let base = raw_id
         .map(str::trim)
@@ -192,16 +235,22 @@ fn sanitize_server_id(raw_id: Option<&str>, name: &str) -> String {
 // ============================================================================
 
 /// Gestore nativo dei server Model Context Protocol e dei relativi tool.
+///
+/// Riutilizza il client HTTP condiviso di ATLAS per il trasporto `http_sse` e gestisce
+/// il ciclo di vita di configurazione, discovery e chiamata protetta da permessi.
 pub struct McpService {
     client: Client,
 }
 
 impl McpService {
+    /// Crea una nuova istanza del servizio `McpService`.
     pub fn new(client: Client) -> Self {
         Self { client }
     }
 
-    /** Carica la lista di server MCP configurati da SQLite (`kv_meta`) allineando i token Vault. */
+    /// Carica la lista di server MCP configurati da SQLite (`kv_meta`) allineando il flag `has_token`.
+    ///
+    /// Il valore segreto del Bearer Token resta confinato nel Vault e non viene mai restituito.
     pub fn list_servers(&self, store: &MemoriaStore) -> Vec<McpServerConfig> {
         let mut servers: Vec<McpServerConfig> = store
             .get_meta_value(MCP_SERVERS_META_KEY)
@@ -217,12 +266,16 @@ impl McpService {
         servers
     }
 
+    /// Salva la configurazione aggiornata dei server MCP in SQLite (`kv_meta`).
     fn save_servers(&self, store: &MemoriaStore, servers: &[McpServerConfig]) -> AtlasResult<()> {
         let json_str = serde_json::to_string(servers)?;
         store.set_meta_value(MCP_SERVERS_META_KEY, &json_str)
     }
 
-    /** Crea o aggiorna un server MCP, cifrando l'eventuale Bearer Token nel Vault. */
+    /// Crea o aggiorna un server MCP, cifrando l'eventuale Bearer Token nel Vault.
+    ///
+    /// Valida endpoint (`http_sse`) oppure comando/argomenti (`stdio`) prima della persistenza.
+    /// Se `input.bearer_token` è `Some("")`, rimuove il token esistente; se è `None`, lo conserva.
     pub fn upsert_server(
         &self,
         store: &MemoriaStore,
@@ -298,7 +351,7 @@ impl McpService {
         Ok(self.list_servers(store))
     }
 
-    /** Elimina un server MCP e l'eventuale token salvato nel Vault. */
+    /// Elimina un server MCP da SQLite e cancella l'eventuale Bearer Token dal Vault.
     pub fn delete_server(
         &self,
         store: &MemoriaStore,
@@ -311,7 +364,10 @@ impl McpService {
         Ok(self.list_servers(store))
     }
 
-    /** Esegue il discovery `tools/list` su un server MCP configurato e aggiorna la cache locale. */
+    /// Esegue il discovery `tools/list` su un server MCP configurato e aggiorna la cache locale.
+    ///
+    /// Classifica automaticamente ogni tool come lettura o scrittura tramite `infer_is_write_tool`
+    /// e registra `last_sync` (RFC 3339) oppure `last_error` in SQLite.
     pub async fn sync_server_tools(
         &self,
         store: &MemoriaStore,
@@ -394,10 +450,13 @@ impl McpService {
         }
     }
 
-    /**
-     * Valuta permessi ed esegue `tools/call` su un server MCP abilitato.
-     * In modalità `ask_write` restituisce `requires_confirmation = true` per tool di scrittura.
-     */
+    /// Valuta permessi ed esegue `tools/call` su un server MCP abilitato.
+    ///
+    /// Comportamento di sicurezza:
+    /// - se `read_only` e il tool è di scrittura: nega l'esecuzione (`ok = false`);
+    /// - se `ask_write`, il tool è di scrittura e `confirmed == false`: non chiama il server e
+    ///   restituisce `requires_confirmation = true`;
+    /// - accetta sia `id` sia `name` case-insensitive per risolvere il server.
     pub async fn call_tool(
         &self,
         store: &MemoriaStore,
@@ -501,7 +560,7 @@ impl McpService {
         }
     }
 
-    /** Esegue un `PendingAction` confermato dall'utente con `kind == "mcp_call"`. */
+    /// Esegue un `PendingAction` già confermato dall'utente con `kind == "mcp_call"`.
     pub async fn execute_confirmed_action(
         &self,
         store: &MemoriaStore,
@@ -544,7 +603,10 @@ impl McpService {
         })
     }
 
-    /** Verifica se un'invocazione MCP richiede conferma preventiva (`PendingAction`) in base ai permessi. */
+    /// Verifica se un'invocazione MCP richiede conferma preventiva (`PendingAction`) in base ai permessi.
+    ///
+    /// Restituisce `Some(PendingAction)` solo quando il server è abilitato, impostato in
+    /// modalità `ask_write` e il tool risulta classificato come operazione di scrittura.
     pub fn pending_action_if_needed(
         &self,
         store: &MemoriaStore,
@@ -584,7 +646,10 @@ impl McpService {
         None
     }
 
-    /** Costruisce il catalogo sintetico dei tool MCP abilitati da iniettare nel prompt AI. */
+    /// Costruisce il catalogo sintetico dei tool MCP abilitati da iniettare nel prompt di sistema AI.
+    ///
+    /// Limita l'elenco ai primi 18 tool per server e tronca ogni descrizione a 120 caratteri
+    /// per contenere il consumo di token nel contesto conversazionale.
     pub fn build_prompt_context(&self, store: &MemoriaStore) -> String {
         let servers = self.list_servers(store);
         let mut lines = Vec::new();
@@ -612,6 +677,14 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
         )
     }
 
+    /// Esegue uno scambio JSON-RPC 2.0 su trasporto HTTP / Streamable SSE.
+    ///
+    /// Sequenza operativa:
+    /// 1. Valida lo schema e l'assenza di caratteri di controllo nell'endpoint;
+    /// 2. Esegue un handshake `initialize` best-effort (`protocolVersion: "2024-11-05"`) per
+    ///    catturare l'eventuale header `mcp-session-id`;
+    /// 3. Invia la richiesta target (`tools/list` o `tools/call`) con `Bearer` token e sessione;
+    /// 4. Interpreta il body come JSON diretto oppure come stream SSE (`data: {...}`).
     async fn http_exchange(
         &self,
         endpoint: &str,
@@ -689,6 +762,7 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
         extract_mcp_error_or_result(&parsed)
     }
 
+    /// Stub mobile: il trasporto `stdio` (spawn di sottoprocessi locali) è disponibile solo su Desktop.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     async fn stdio_exchange(
         &self,
@@ -703,6 +777,16 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
         ))
     }
 
+    /// Esegue uno scambio JSON-RPC 2.0 con un server MCP locale su Desktop via pipe `stdin`/`stdout`.
+    ///
+    /// Flusso e garanzie di isolamento:
+    /// - avvia il processo figlio dentro `spawn_blocking` con `stderr` scartato (`null`);
+    /// - invia in sequenza `initialize` (`id: 1`), `notifications/initialized` e la chiamata
+    ///   target (`id: 2`) sul canale `stdin`;
+    /// - legge `stdout` su un thread ausiliario collegato tramite `mpsc::channel` così da poter
+    ///   applicare un timeout rigoroso di 10s senza bloccarsi su `read_line`;
+    /// - termina forzatamente (`kill` + `wait`) il processo figlio prima di uscire per evitare
+    ///   processi orfani o zombie.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn stdio_exchange(
         &self,
@@ -766,6 +850,7 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
             writeln!(stdin, "{call_msg}")?;
             stdin.flush()?;
 
+            // Thread lettore dedicato: permette il polling con deadline tramite `recv_timeout`.
             let (tx, rx) = mpsc::channel::<String>();
             std::thread::spawn(move || {
                 let reader = BufReader::new(stdout);
@@ -776,6 +861,7 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
                 }
             });
 
+            // Attende la risposta JSON-RPC con `"id": 2` ignorando la risposta a `initialize` (`id: 1`).
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             let mut final_res: Option<AtlasResult<Value>> = None;
             while std::time::Instant::now() < deadline {
@@ -798,6 +884,7 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
                 }
             }
 
+            // Chiude esplicitamente il sottoprocesso MCP per non lasciare processi orfani in background.
             let _ = child.kill();
             let _ = child.wait();
 
@@ -820,11 +907,13 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
 mod tests {
     use super::*;
 
+    /// Crea uno `MemoriaStore` isolato in una directory temporanea univoca per i unit test.
     fn test_store() -> MemoriaStore {
         let dir = std::env::temp_dir().join(format!("atlas_mcp_test_{}", uuid::Uuid::new_v4()));
         MemoriaStore::new(&dir)
     }
 
+    /// Verifica CRUD server MCP e cifratura/rimozione del Bearer Token nel Vault.
     #[test]
     fn test_mcp_server_crud_e_vault_token() {
         let store = test_store();
@@ -856,6 +945,7 @@ mod tests {
         assert!(store.get_secret(&vault_key_for_server("fs-local")).is_none());
     }
 
+    /// Verifica parsing SSE JSON-RPC, guardrail `ask_write` e validazione sicurezza endpoint/stdio.
     #[tokio::test]
     async fn test_mcp_permessi_e_parser_jsonrpc() {
         let sse_raw = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"read_note\"}]}}\n\n";

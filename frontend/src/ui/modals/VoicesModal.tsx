@@ -1,8 +1,32 @@
 /**
- * ATLAS HUD Modal - Selezione e Prova Voci TTS
+ * ATLAS HUD Modal — Selezione Voci TTS, Wake Word & Voce 100% Offline
  *
- * Elenca le voci disponibili (Gemini TTS / sistema), permette di ascoltarne
- * un'anteprima vocale e salva la voce attiva selezionata dall'utente.
+ * Ruolo del file:
+ *   Centralizza tutte le impostazioni vocali di ATLAS in un'unica modale:
+ *     1. Elenco voci TTS disponibili (Gemini TTS / voci di sistema) con
+ *        ascolto di anteprima, stop e salvataggio della voce attiva;
+ *     2. Configurazione della Wake Word continua ("Hey ATLAS") basata su
+ *        Web Speech API con pausa automatica durante la sintesi vocale;
+ *     3. Configurazione e diagnostica dei motori vocali 100% offline:
+ *        Whisper STT (locale/HTTP), Kokoro HTTP (:8880) e Piper CLI (`.onnx`).
+ *
+ * Architettura e flusso dati:
+ *   - All'apertura carica in parallelo le voci (`getTransport().getVoices()`) e,
+ *     se supportato dal trasporto corrente, lo stato dei motori vocali locali
+ *     (`getLocalVoiceStatus()`), sincronizzando la bozza `lvDraft`.
+ *   - Le preferenze Wake Word vengono salvate immediatamente in `localStorage`
+ *     tramite `saveWakeWordConfig`.
+ *   - La configurazione Whisper/Kokoro/Piper è gestita tramite stato di bozza
+ *     locale (`lvDraft`) e persistita esplicitamente sul backend con
+ *     `saveLocalVoiceConfig`.
+ *   - Quando la prop esterna `isSpeaking` torna `false`, resetta `testingId` per
+ *     ripristinare l'etichetta dei pulsanti "Prova" / "Ferma".
+ *
+ * Vincoli di piattaforma:
+ *   - Su WebView sprovviste di Web Speech API viene mostrato un avviso non
+ *     bloccante per la Wake Word.
+ *   - La verifica e il salvataggio offline sono protetti da controlli opzionali
+ *     sui metodi del trasporto per garantire compatibilità multipiattaforma.
  */
 
 import { useEffect, useState } from "react";
@@ -21,6 +45,17 @@ import { IconMic } from "../icons";
 // 1. Tipi Props VoicesModal
 // ============================================================================
 
+/**
+ * Proprietà accettate dal componente `VoicesModal`.
+ *
+ * @property isOpen - Controlla visibilità della modale e refresh dei dati.
+ * @property onClose - Callback invocata per chiudere la modale.
+ * @property onPreviewVoice - Avvia la riproduzione di prova per la voce `voiceId`.
+ * @property onStopVoice - Interrompe opzionalmente la sintesi vocale in corso.
+ * @property ttsNotice - Eventuale notifica di esito o avviso proveniente dal
+ *   pipeline TTS (es. fallback attivato o errore quota Gemini TTS).
+ * @property isSpeaking - Indica se il sistema sta attualmente riproducendo audio.
+ */
 export interface VoicesModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -34,7 +69,16 @@ export interface VoicesModalProps {
 // 2. Componente VoicesModal
 // ============================================================================
 
-/** Renderizza la modale di scelta e prova della voce di sintesi. */
+/**
+ * Renderizza la modale di gestione voci TTS, attivazione vocale continua
+ * (Wake Word) e motori vocali 100% offline (Whisper STT, Kokoro HTTP, Piper CLI).
+ *
+ * Effetti collaterali:
+ *   - Esegue chiamate IPC verso il trasporto (`getVoices`, `selectVoice`,
+ *     `getLocalVoiceStatus`, `saveLocalVoiceConfig`).
+ *   - Persiste le impostazioni Wake Word tramite `saveWakeWordConfig`.
+ *   - Invoca `onPreviewVoice` / `onStopVoice` per pilotare il player audio padre.
+ */
 export function VoicesModal({
   isOpen,
   onClose,
@@ -43,14 +87,20 @@ export function VoicesModal({
   ttsNotice = null,
   isSpeaking = false,
 }: VoicesModalProps) {
+  // Stati caricamento ed elenco voci TTS cloud/sistema
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [voices, setVoices] = useState<VoiceItem[]>([]);
+  // ID della voce attualmente selezionata come predefinita
   const [current, setCurrent] = useState("");
+  // ID della voce attualmente in riproduzione di prova (null se nessuna)
   const [testingId, setTestingId] = useState<string | null>(null);
+  // Configurazione Wake Word inizializzata in modo lazy da storage locale
   const [wakeCfg, setWakeCfg] = useState<WakeWordConfig>(() => loadWakeWordConfig());
   const wakeSupported = isWakeWordSupported();
+  // Diagnostica ricevuta dal backend sui motori Whisper / Kokoro / Piper
   const [lvStatus, setLvStatus] = useState<LocalVoiceStatus | null>(null);
+  // Bozza modificabile dei parametri offline (salvata esplicitamente dall'utente)
   const [lvDraft, setLvDraft] = useState<LocalVoiceConfig>({
     whisper_enabled: false,
     whisper_endpoint: "",
@@ -60,13 +110,23 @@ export function VoicesModal({
     piper_model_path: "",
     kokoro_endpoint: "http://127.0.0.1:8880",
   });
+  // Stato di busy e feedback testuale per le operazioni verifica/salvataggio offline
   const [lvBusy, setLvBusy] = useState(false);
   const [lvMessage, setLvMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
+  /**
+   * Applica un aggiornamento parziale alla configurazione Wake Word persistendola
+   * subito tramite `saveWakeWordConfig` e sincronizzando lo stato React.
+   */
   const updateWakeCfg = (patch: Partial<WakeWordConfig>) => {
     setWakeCfg((prev) => saveWakeWordConfig({ ...prev, ...patch }));
   };
 
+  /**
+   * Riesegue il probe dei motori vocali locali (Whisper STT, Kokoro HTTP, Piper CLI)
+   * aggiornando le pillole di stato, la bozza con la config effettiva del backend
+   * e un messaggio riepilogativo.
+   */
   const refreshLocalVoiceStatus = async () => {
     const t = getTransport();
     if (!t.getLocalVoiceStatus) return;
@@ -89,6 +149,10 @@ export function VoicesModal({
     }
   };
 
+  /**
+   * Salva sul backend la configurazione `lvDraft` dei motori vocali offline e
+   * aggiorna immediatamente lo stato diagnosticato restituito dal comando IPC.
+   */
   const handleSaveLocalVoice = async () => {
     const t = getTransport();
     if (!t.saveLocalVoiceConfig) return;
@@ -111,12 +175,15 @@ export function VoicesModal({
     }
   };
 
+  // Riallinea il pulsante "Ferma" -> "Prova" al termine della riproduzione audio
   useEffect(() => {
     if (!isSpeaking) {
       setTestingId(null);
     }
   }, [isSpeaking]);
 
+  // All'apertura carica l'elenco voci TTS e interroga in parallelo lo stato
+  // dei motori vocali locali. La guardia `active` evita setState dopo chiusura.
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
@@ -150,11 +217,19 @@ export function VoicesModal({
     };
   }, [isOpen]);
 
+  /**
+   * Avvia la riproduzione di anteprima per la voce indicata e la contrassegna
+   * come voce attualmente in test nella riga corrispondente.
+   */
   const handlePreview = (voiceId: string) => {
     setTestingId(voiceId);
     onPreviewVoice(voiceId);
   };
 
+  /**
+   * Salva la voce selezionata come voce attiva sul backend e riproduce subito
+   * un'anteprima vocale di conferma.
+   */
   const handleSelect = async (voiceId: string) => {
     await getTransport().selectVoice(voiceId);
     setCurrent(voiceId);
@@ -175,6 +250,7 @@ export function VoicesModal({
       }
     >
       <div className="studio-modal-body">
+      {/* Sezione 1: elenco voci TTS (Gemini / OS) con anteprima e selezione */}
       <ul className="voice-list" id="voice-list">
         {loading && <li className="memory-empty">Caricamento voci in corso...</li>}
         {!loading && error && <li className="memory-empty">{error}</li>}
@@ -206,6 +282,7 @@ export function VoicesModal({
           })}
       </ul>
 
+      {/* Notifica opzionale emessa dal motore TTS (es. fallback attivo o avviso quota) */}
       {ttsNotice && (
         <div
           className={`settings-status voices-tts-notice ${ttsNotice.kind === "warn" ? "err" : "ok"}`}
@@ -214,6 +291,7 @@ export function VoicesModal({
         </div>
       )}
 
+      {/* Sezione 2: ascolto continuo Wake Word ("Hey ATLAS") via Web Speech API */}
       <div className="wakeword-settings-box">
         <div className="wakeword-settings-title">ATTIVAZIONE VOCALE CONTINUA (WAKE WORD)</div>
         {!wakeSupported && (
@@ -251,10 +329,12 @@ export function VoicesModal({
         </div>
       </div>
 
+      {/* Sezione 3: diagnostica e parametri Whisper STT / Kokoro HTTP / Piper CLI offline */}
       <div className="wakeword-settings-box" id="local-voice-box">
         <div className="wakeword-settings-title">
           VOCE 100% OFFLINE (WHISPER STT / PIPER &amp; KOKORO TTS)
         </div>
+        {/* Pillole sintetiche dello stato effettivo rilevato sul sistema */}
         <div className="local-voice-pills">
           <span className={`local-voice-pill${lvStatus?.stt_ready ? " ok" : ""}`}>
             Whisper STT: {lvStatus?.stt_ready ? "Pronto" : "Non rilevato"}
@@ -278,6 +358,7 @@ export function VoicesModal({
           <span>Fallback automatico TTS locale se Gemini TTS è offline o senza quota</span>
         </label>
 
+        {/* Griglia parametri offline: priorità motore TTS, endpoint HTTP e path ONNX */}
         <div className="local-voice-grid">
           <label className="settings-field">
             <span>Motore TTS locale</span>

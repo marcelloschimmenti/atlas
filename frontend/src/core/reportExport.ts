@@ -1,9 +1,25 @@
 /**
  * ATLAS HUD Frontend - Esportazione Report PDF Impaginati (Fase 25)
  *
- * Genera documenti HTML A4 pronti per stampa/salvataggio PDF 100% gratuiti
- * e senza librerie esterne per Briefing del Giorno, Timeline Giornaliera e
- * Verbali Riunioni, eseguendo sempre escaping HTML anti-XSS.
+ * Ruolo del modulo:
+ * Genera documenti HTML impaginati in formato A4 pronti per la stampa nativa o il
+ * salvataggio PDF dal browser/WebView, 100% gratuiti e senza dipendenze PDF esterne.
+ * Supporta tre formati ufficiali:
+ * - Briefing del Giorno (`exportBriefingPdfReport`);
+ * - Timeline Giornaliera (`exportTimelinePdfReport`);
+ * - Verbale Riunione (`exportMeetingPdfReport`).
+ *
+ * Flusso dati:
+ * Dati di dominio -> sanitizzazione anti-XSS con `escapeHtml()` -> template HTML A4
+ * -> apertura finestra popup dedicata con `window.print()`, oppure fallback `iframe`
+ * nascosto nelle WebView dove i popup vengono bloccati.
+ *
+ * Dipendenze: tipi di dominio da `./types`.
+ * Vincoli & sicurezza:
+ * - **Anti-XSS obbligatorio:** ogni stringa proveniente da dati utente, email, meteo,
+ *   trascrizioni o alert deve passare da `escapeHtml()` prima di essere interpolata
+ *   nell'HTML scritto con `document.write(...)`.
+ * - Il documento generato non include script eseguibili né risorse esterne di rete.
  */
 
 import type { MeetingRecord, MorningBriefingSnapshot, ProactiveAlert, WeatherData } from "./types";
@@ -12,6 +28,13 @@ import type { MeetingRecord, MorningBriefingSnapshot, ProactiveAlert, WeatherDat
 // 1. Tipi & Helper Escaping HTML
 // ============================================================================
 
+/**
+ * Singola riga cronologica visualizzata nel report PDF della Timeline Giornaliera.
+ * @property time - Orario formattato della voce (es. `"09:30"`).
+ * @property category - Categoria logica (es. `"Agenda"`, `"Focus"`, `"Email"`).
+ * @property title - Titolo sintetico dell'evento.
+ * @property detail - Descrizione estesa o note associate.
+ */
 export interface TimelinePdfEntry {
   time: string;
   category: string;
@@ -19,6 +42,15 @@ export interface TimelinePdfEntry {
   detail: string;
 }
 
+/**
+ * Esegue l'escaping dei 5 caratteri HTML critici per prevenire injection e XSS.
+ *
+ * Ordine di sostituzione rilevante: `&` deve essere convertito per primo per non
+ * ri-escapare le entità generate successivamente (`&lt;`, `&gt;`, `&quot;`, `&#39;`).
+ *
+ * @param raw - Valore testuale non fidato (forzato a stringa con fallback `""`).
+ * @returns Stringa sicura per l'inserimento in testo HTML o attributi quotati.
+ */
 function escapeHtml(raw: string): string {
   return String(raw || "")
     .replace(/&/g, "&amp;")
@@ -28,9 +60,24 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
-/** Apre una finestra di stampa/PDF formattata in A4 con fallback `iframe` nascosto. */
+/**
+ * Compone un documento HTML A4 completo e avvia la finestra di stampa/salvataggio PDF.
+ *
+ * Effetti collaterali:
+ * - Tenta di aprire una popup con `window.open(...)`, scrive l'HTML e chiama `win.print()`
+ *   dopo un breve ritardo (180 ms) per consentire il layout iniziale del browser.
+ * - Se `window.open` è bloccato (frequente in WebView Tauri/Android/Safari), crea un
+ *   `<iframe>` nascosto a dimensione zero nel DOM, stampa il suo contenuto e lo rimuove
+ *   dopo 1 secondo per non lasciare nodi residui.
+ *
+ * @param docTitle - Titolo del documento PDF (escapato prima dell'inserimento in `<title>`).
+ * @param bodyHtml - Frammento HTML del corpo del report (deve essere già escapato dal chiamante).
+ * @returns `true` se il flusso di stampa è stato avviato, `false` se neppure il fallback iframe è disponibile.
+ */
 export function openPrintableReport(docTitle: string, bodyHtml: string): boolean {
   const nowStr = new Date().toLocaleString("it-IT");
+  // CSS inline con `@page { size: A4; margin: 16mm; }` e `page-break-inside: avoid` sulle card
+  // per evitare che un singolo blocco alert/sintesi venga spezzato tra due pagine PDF.
   const fullHtml = `<!DOCTYPE html>
 <html lang="it">
 <head>
@@ -101,19 +148,21 @@ export function openPrintableReport(docTitle: string, bodyHtml: string): boolean
 </body>
 </html>`;
 
+  // Tentativo primario: popup dedicata che preserva una migliore anteprima stampa su browser desktop.
   const win = window.open("", "_blank", "width=860,height=720");
   if (win) {
     win.document.open();
     win.document.write(fullHtml);
     win.document.close();
     win.focus();
+    // Breve attesa per assicurare il completamento del parsing CSS prima della finestra di stampa.
     window.setTimeout(() => {
       win.print();
     }, 180);
     return true;
   }
 
-  // Fallback iframe per WebView dove `window.open` può essere bloccato
+  // Fallback iframe per WebView dove `window.open` può essere bloccato dal blocker popup.
   const iframe = document.createElement("iframe");
   iframe.style.position = "fixed";
   iframe.style.right = "0";
@@ -130,6 +179,7 @@ export function openPrintableReport(docTitle: string, bodyHtml: string): boolean
   idoc.open();
   idoc.write(fullHtml);
   idoc.close();
+  // Avvia la stampa dall'iframe e ripulisce il nodo DOM dopo 1 secondo.
   window.setTimeout(() => {
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
@@ -142,7 +192,15 @@ export function openPrintableReport(docTitle: string, bodyHtml: string): boolean
 // 2. Generatori Report Specifici (Briefing, Timeline, Riunioni)
 // ============================================================================
 
-/** Esporta in PDF il Briefing del Giorno con meteo, alert proattivi ed email urgenti. */
+/**
+ * Esporta in PDF il Briefing del Giorno con meteo, contatori, alert proattivi ed email urgenti.
+ * Ogni campo dinamico viene sanitizzato tramite `escapeHtml` contro injection HTML/XSS.
+ *
+ * @param briefing - Snapshot giornaliero generato dal motore proattivo.
+ * @param alerts - Elenco degli alert proattivi attivi.
+ * @param weather - Dati meteo correnti opzionali (fallback su `briefing.weather_summary`).
+ * @returns `true` se la stampa PDF è stata avviata correttamente.
+ */
 export function exportBriefingPdfReport(
   briefing: MorningBriefingSnapshot,
   alerts: ProactiveAlert[],
@@ -163,6 +221,7 @@ export function exportBriefingPdfReport(
         )
         .join("")
     : `<p class="meta">Nessun alert proattivo urgente in sospeso.</p>`;
+  // Mostra la sezione email prioritarie solo se il briefing contiene almeno un elemento urgente.
   const urgentHtml = (briefing.urgent_emails?.length ?? 0) > 0
     ? `<h2>Email prioritarie</h2><ul>${briefing.urgent_emails
         ?.map((em) => `<li><strong>${escapeHtml(em.from)}</strong> — ${escapeHtml(em.subject)} (${escapeHtml(em.reason)})</li>`)
@@ -187,7 +246,14 @@ export function exportBriefingPdfReport(
   );
 }
 
-/** Esporta in PDF la Timeline giornaliera unificata. */
+/**
+ * Esporta in PDF la Timeline Giornaliera unificata sotto forma di tabella A4.
+ * Tutti i testi provenienti dalle voci sono sanificati tramite `escapeHtml`.
+ *
+ * @param items - Array ordinato delle voci giornaliere da tabellare.
+ * @param dateLabel - Etichetta della data visualizzata in titolo e nome documento.
+ * @returns `true` se la stampa PDF è stata avviata correttamente.
+ */
 export function exportTimelinePdfReport(items: TimelinePdfEntry[], dateLabel: string): boolean {
   const rows = items.length
     ? items
@@ -208,8 +274,15 @@ export function exportTimelinePdfReport(items: TimelinePdfEntry[], dateLabel: st
   );
 }
 
-/** Esporta in PDF il verbale di una riunione con decisioni e punti d'azione. */
+/**
+ * Esporta in PDF il verbale di una riunione con sintesi, decisioni e punti d'azione.
+ * Tutti i campi testuali (titolo, data, sintesi, decisioni, action item) sono escapati anti-XSS.
+ *
+ * @param meeting - Record strutturato del verbale riunione salvato localmente.
+ * @returns `true` se la stampa PDF è stata avviata correttamente.
+ */
 export function exportMeetingPdfReport(meeting: MeetingRecord): boolean {
+  // Omette le sezioni vuote per mantenere il verbale compatto ed editoriale.
   const decisions = meeting.decisions.length
     ? `<h2>Decisioni</h2><ul>${meeting.decisions.map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>`
     : "";

@@ -1,11 +1,34 @@
 /**
- * ATLAS HUD Frontend - Plugin Centro Ops: Manutenzione PC, Rete/VPN, Dev/Git & Browser (Fase 14)
+ * ATLAS HUD Frontend — Plugin Centro Ops (`opsPlugin.tsx`)
  *
- * Raggruppa 4 strumenti operativi 100% gratuiti e locali:
- * 1) Manutenzione PC: analisi duplicati SHA-256 e file pesanti nelle cartelle autorizzate con pulizia protetta;
- * 2) Rete & VPN: rilevamento tunnel VPN, traffico interfacce e top processi CPU/RAM;
- * 3) Git & Script: stato repository (`git status`/`log`) e verifica/esecuzione script locali;
- * 4) Browser & Moduli: controllo modifiche pagine web pubbliche e Bookmarklet di autocompilazione moduli.
+ * Ruolo del modulo:
+ *   Implementa la modale operativa "Centro Ops" registrata in `PluginRegistry`
+ *   (`id: "ops"`, `slot: "modal"`, `order: 29`, visibile nel menu Widget).
+ *   Centralizza strumenti locali e gratuiti per diagnostica, manutenzione e automazione.
+ *
+ * Architettura e tab esposti:
+ *   1. `maintenance` ("Manutenzione PC"): scansione di file duplicati (hash SHA-256) e file
+ *      pesanti oltre soglia MB nelle sole cartelle autorizzate, con eliminazione protetta
+ *      a doppio passaggio (anteprima + conferma esplicita).
+ *   2. `network` ("Rete & VPN"): rilevamento tunnel VPN attivi, traffico RX/TX per interfaccia,
+ *      top processi per CPU/RAM e configurazione soglie di allerta.
+ *   3. `dev` ("Git & Script"): monitoraggio di repository Git (`status`/branch/ultimo commit)
+ *      e verifica o esecuzione manuale di script locali censiti.
+ *   4. `browser` ("Browser & Moduli"): monitoraggio di variazioni su pagine web pubbliche
+ *      tramite hash/estratto e generazione di Bookmarklet `javascript:` per autocompilare
+ *      moduli web ripetitivi senza estensioni di terze parti.
+ *   5. `mcp` ("Tool MCP"): client per server Model Context Protocol esterni via HTTP/SSE
+ *      (multipiattaforma) o Stdio locale (solo Desktop), con discovery dinamica dei tool,
+ *      modalità permessi (`read_only`, `ask_write`, `trusted`) e test JSON controllato.
+ *
+ * Sicurezza, I/O e fallback:
+ *   - Tutte le chiamate passano per `getTransport()` (IPC Tauri o HTTP bridge).
+ *   - Le cancellazioni file e le invocazioni di tool MCP potenzialmente distruttivi in
+ *     modalità `ask_write` richiedono sempre conferma esplicita prima dell'esecuzione.
+ *   - Gli eventuali Bearer token MCP vengono inviati al backend per la cifratura nel Vault
+ *     AES-256-GCM e azzerati subito dallo stato del form React.
+ *   - La copia dei Bookmarklet usa `navigator.clipboard` in contesto sicuro con fallback
+ *     legacy via `<textarea>` fuori schermo e `document.execCommand("copy")`.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -26,11 +49,25 @@ import { DraggableModal } from "../components/DraggableModal";
 import { IconCheck, IconCopy, IconRefresh, IconShield, IconSparkles } from "../icons";
 
 // ============================================================================
-// 1. Tipi Interni & Helper Bookmarklet
+// 1. Tipi Interni & Helper Puri (Bookmarklet, Parser Campi, Clipboard)
 // ============================================================================
 
+/**
+ * Identificatore dei cinque pannelli selezionabili nella modale Centro Ops.
+ */
 type OpsTab = "maintenance" | "network" | "dev" | "browser" | "mcp";
 
+/**
+ * Genera una URL Bookmarklet (`javascript:...`) autonoma per autocompilare i moduli web.
+ *
+ * Il codice generato scansiona `input`, `textarea` e `select` della pagina ospite e
+ * confronta `name`, `id` e `placeholder` (minuscoli) con la chiave di ciascun campo del
+ * profilo. Dopo aver assegnato `el.value`, emette sia `input` sia `change` con `bubbles: true`
+ * così anche i form controllati da framework reattivi (React, Vue, Angular) rilevano il valore.
+ *
+ * @param profile - Profilo modulo contenente la lista di coppie chiave/valore da iniettare.
+ * @returns Stringa Bookmarklet pronta da copiare e salvare nei preferiti del browser.
+ */
 function buildAutofillBookmarklet(profile: FormAutofillProfile): string {
   const jsonFields = JSON.stringify(profile.fields);
   return (
@@ -44,6 +81,15 @@ function buildAutofillBookmarklet(profile: FormAutofillProfile): string {
   );
 }
 
+/**
+ * Converte il testo multilinea `chiave=valore` inserito dall'utente in una lista di
+ * voci `FormFieldEntry`. Usa `indexOf("=")` (non `split("=")`) così i valori possono
+ * contenere legittimamente il carattere `=` (es. token o query URL). Le righe vuote o
+ * senza chiave valida vengono scartate silenziosamente.
+ *
+ * @param raw - Testo grezzo provenienti dalla `<textarea>` del profilo modulo.
+ * @returns Array di coppie `{ key, value }` normalizzate e prive di spazi ai bordi.
+ */
 function parseFormFieldsLines(raw: string): FormFieldEntry[] {
   return raw
     .split("\n")
@@ -57,6 +103,15 @@ function parseFormFieldsLines(raw: string): FormFieldEntry[] {
     .filter((x): x is FormFieldEntry => x !== null && x.key.length > 0);
 }
 
+/**
+ * Copia testo semplice negli appunti gestendo contesti sicuri e WebView restrittive.
+ * Tenta prima l'API moderna `navigator.clipboard.writeText` (disponibile solo su HTTPS o
+ * localhost); in caso di errore o assenza di contesto sicuro ripiega su una `<textarea>`
+ * temporanea invisibile con `document.execCommand("copy")`.
+ *
+ * @param text - Stringa da copiare negli appunti di sistema.
+ * @returns `true` se almeno uno dei due metodi ha avuto successo, `false` altrimenti.
+ */
 async function copyPlainText(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -85,30 +140,41 @@ async function copyPlainText(text: string): Promise<boolean> {
 // 2. Componente Modale Centro Ops
 // ============================================================================
 
+/**
+ * Componente React principale del plugin "Centro Ops".
+ *
+ * Coordina lo stato e le chiamate di trasporto per tutti e cinque i pannelli operativi
+ * (manutenzione file locali, sicurezza rete/VPN, target Git/script, watch web/bookmarklet
+ * e client tool MCP), mantenendo un unico stato di busy e un banner di esito condiviso.
+ *
+ * @param props.isOpen - Mostra la modale e avvia il caricamento iniziale di rete, automazioni e server MCP.
+ * @param props.onClose - Callback di chiusura passata a `DraggableModal`.
+ * @returns Modale draggable con barra tab e pannelli operativi.
+ */
 function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [activeTab, setActiveTab] = useState<OpsTab>("maintenance");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
 
-  // --- Tab 1: Manutenzione PC ---
+  // --- Tab 1: Manutenzione PC (soglia file pesanti, report duplicati, conferma cancellazione) ---
   const [minSizeMb, setMinSizeMb] = useState(50);
   const [maintReport, setMaintReport] = useState<PcMaintenanceReport | null>(null);
   const [pendingDel, setPendingDel] = useState<MaintenanceDeleteResult | null>(null);
 
-  // --- Tab 2: Rete & VPN ---
+  // --- Tab 2: Rete & VPN (snapshot interfacce/processi e soglie di allerta salvate) ---
   const [netSnap, setNetSnap] = useState<NetworkSecuritySnapshot | null>(null);
   const [vpnWatch, setVpnWatch] = useState(true);
   const [cpuThresh, setCpuThresh] = useState(65);
   const [ramThresh, setRamThresh] = useState(1536);
 
-  // --- Tab 3: Git & Script ---
+  // --- Tab 3: Git & Script (target locali configurati e output dell'ultima verifica) ---
   const [autoOverview, setAutoOverview] = useState<AutomationOverview | null>(null);
   const [devName, setDevName] = useState("");
   const [devKind, setDevKind] = useState<"git_repo" | "script">("git_repo");
   const [devPath, setDevPath] = useState("");
   const [devCheckOut, setDevCheckOut] = useState<DevWatchCheckResult | null>(null);
 
-  // --- Tab 4: Browser & Moduli ---
+  // --- Tab 4: Browser & Moduli (watch URL con hash e profili Bookmarklet autocompilazione) ---
   const [webName, setWebName] = useState("");
   const [webUrl, setWebUrl] = useState("");
   const [profName, setProfName] = useState("");
@@ -116,7 +182,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [profFieldsRaw, setProfFieldsRaw] = useState("nome=Mario Rossi\nemail=mario@example.com");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // --- Tab 5: Client Tool MCP Esterni ---
+  // --- Tab 5: Client Tool MCP Esterni (config server HTTP/SSE o Stdio e test esecuzione) ---
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
   const [mcpName, setMcpName] = useState("");
   const [mcpTransport, setMcpTransport] = useState<"http_sse" | "stdio">("http_sse");
@@ -128,6 +194,10 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [mcpTestArgsRaw, setMcpTestArgsRaw] = useState("{}");
   const [mcpCallResult, setMcpCallResult] = useState<McpToolCallResult | null>(null);
 
+  /**
+   * Recupera lo snapshot corrente di rete, interfacce VPN e processi top CPU/RAM,
+   * sincronizzando anche i campi locali delle soglie di allerta con la configurazione attiva.
+   */
   const loadNetwork = useCallback(async () => {
     try {
       const snap = await getTransport().getNetworkSecuritySnapshot();
@@ -140,6 +210,9 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  /**
+   * Carica la panoramica unificata di target dev (Git/script), watch web e profili modulo.
+   */
   const loadAutomation = useCallback(async () => {
     try {
       setAutoOverview(await getTransport().getAutomationOverview());
@@ -148,6 +221,9 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  /**
+   * Recupera la lista dei server MCP configurati con i relativi tool già scoperti.
+   */
   const loadMcpServers = useCallback(async () => {
     try {
       setMcpServers(await getTransport().listMcpServers());
@@ -156,6 +232,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   }, []);
 
+  // All'apertura della modale aggiorna simultaneamente rete, automazioni e server MCP.
   useEffect(() => {
     if (!isOpen) return;
     void loadNetwork();
@@ -163,7 +240,11 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     void loadMcpServers();
   }, [isOpen, loadNetwork, loadAutomation, loadMcpServers]);
 
-  // --- Azioni Manutenzione ---
+  // --- Azioni Manutenzione PC ---
+  /**
+   * Esegue la scansione di duplicati SHA-256 e file pesanti oltre `minSizeMb` nelle sole
+   * cartelle autorizzate. Resetta eventuali richieste di eliminazione ancora pendenti.
+   */
   const handleScanMaintenance = async () => {
     setBusy(true);
     setPendingDel(null);
@@ -183,6 +264,15 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Avvia l'eliminazione protetta di un file rilevato dalla scansione.
+   * Il primo tentativo (`confirmed = false`) riceve di norma `requires_confirmation: true`
+   * e mostra il banner di conferma esplicita; solo il secondo (`confirmed = true`) rimuove
+   * definitivamente il file e rilancia automaticamente la scansione per aggiornare il report.
+   *
+   * @param path - Percorso assoluto del file candidato alla rimozione.
+   * @param confirmed - Stato di conferma esplicita dell'utente.
+   */
   const handleRequestDeleteFile = async (path: string, confirmed: boolean) => {
     setBusy(true);
     try {
@@ -202,7 +292,11 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
-  // --- Azioni Rete/VPN ---
+  // --- Azioni Rete & VPN ---
+  /**
+   * Salva sul backend la preferenza di monitoraggio VPN e le soglie di allerta CPU/RAM,
+   * quindi ricarica subito lo snapshot per riflettere gli eventuali nuovi avvisi calcolati.
+   */
   const handleSaveNetCfg = async () => {
     setBusy(true);
     try {
@@ -220,7 +314,10 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
-  // --- Azioni Git/Script ---
+  // --- Azioni Git & Script Locali ---
+  /**
+   * Registra un nuovo repository Git o script locale da monitorare nella lista automazioni.
+   */
   const handleAddDevTarget = async () => {
     if (!devName.trim() || !devPath.trim()) return;
     setBusy(true);
@@ -242,6 +339,12 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Verifica uno stato repository/script o esegue attivamente uno script registrato.
+   *
+   * @param id - Identificatore univoco del target dev.
+   * @param runScript - Se `true` lancia lo script locale; se `false` esegue solo controlli in lettura.
+   */
   const handleCheckDevTarget = async (id: string, runScript: boolean) => {
     setBusy(true);
     setStatusMsg(runScript ? "Esecuzione script locale..." : "Controllo repository/file...");
@@ -257,7 +360,10 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
-  // --- Azioni Browser & Moduli ---
+  // --- Azioni Browser & Moduli (Web Watch + Bookmarklet) ---
+  /**
+   * Aggiunge un URL pubblico al monitoraggio variazioni (confronto hash tra controlli successivi).
+   */
   const handleAddWebWatch = async () => {
     if (!webName.trim() || !webUrl.trim()) return;
     setBusy(true);
@@ -280,6 +386,12 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Forza il controllo immediato di una pagina web monitorata e segnala eventuali errori
+   * di rete oppure modifiche rilevate rispetto all'hash salvato precedentemente.
+   *
+   * @param id - Identificatore del watch web da controllare.
+   */
   const handleCheckWebWatch = async (id: string) => {
     setBusy(true);
     try {
@@ -299,6 +411,10 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Crea un profilo di autocompilazione browser convertendo le righe `chiave=valore`
+   * in campi strutturati utilizzabili dal generatore Bookmarklet.
+   */
   const handleAddFormProfile = async () => {
     if (!profName.trim()) return;
     setBusy(true);
@@ -321,7 +437,12 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
-  // --- Azioni Client MCP ---
+  // --- Azioni Client MCP (Model Context Protocol) ---
+  /**
+   * Registra un nuovo server MCP HTTP/SSE o Stdio locale.
+   * Divide gli argomenti `stdio` sugli spazi, invia solo i campi pertinenti al trasporto
+   * scelto e azzera subito il campo `mcpToken` dopo la persistenza nel Vault lato backend.
+   */
   const handleAddMcpServer = async () => {
     if (!mcpName.trim()) return;
     setBusy(true);
@@ -352,6 +473,12 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Interroga il server MCP indicato per aggiornare l'elenco dei tool esposti
+   * (`discovered_tools`) e i relativi indicatori di lettura/scrittura.
+   *
+   * @param serverId - Identificatore del server MCP da sincronizzare.
+   */
   const handleSyncMcp = async (serverId: string) => {
     setBusy(true);
     setStatusMsg("Discovery tool MCP in corso...");
@@ -366,6 +493,15 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Invoca un tool MCP di prova con il payload JSON specificato nell'editor `mcpTestArgsRaw`.
+   * Valida localmente la sintassi JSON prima di chiamare il trasporto; in modalità `ask_write`
+   * se il tool richiede conferma espone il pulsante "Conferma ed Esegui" (`confirmed = true`).
+   *
+   * @param serverId - Identificatore del server MCP proprietario del tool.
+   * @param toolName - Nome esatto del tool MCP da eseguire.
+   * @param confirmed - `true` solo dopo conferma esplicita dell'utente per azioni di scrittura.
+   */
   const handleTestMcpTool = async (serverId: string, toolName: string, confirmed: boolean) => {
     setBusy(true);
     try {
@@ -457,6 +593,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       <div className="studio-modal-body">
         {statusMsg && <div className="studio-status-line">{statusMsg}</div>}
 
+      {/* --- Tab 1: Manutenzione PC (duplicati SHA-256 e file pesanti) --- */}
       {activeTab === "maintenance" && (
         <div className="studio-pane">
           <div className="studio-inline-row">
@@ -566,6 +703,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* --- Tab 2: Rete, VPN e Top Processi CPU/RAM --- */}
       {activeTab === "network" && (
         <div className="studio-pane">
           <div className="studio-editor-card">
@@ -670,6 +808,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* --- Tab 3: Monitoraggio Repository Git & Script Locali --- */}
       {activeTab === "dev" && (
         <div className="studio-pane">
           <div className="studio-editor-card">
@@ -720,6 +859,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   <div className="routine-card-meta">{t.path}</div>
                 </div>
                 <div className="routine-card-actions">
+                  {/* Verifica in sola lettura per repo/script; il pulsante Esegui compare solo per gli script. */}
                   <button
                     type="button"
                     className="small-btn primary"
@@ -769,6 +909,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* --- Tab 4: Watch Pagine Web & Profili Bookmarklet Moduli --- */}
       {activeTab === "browser" && (
         <div className="studio-pane">
           <div className="studio-editor-card">
@@ -814,6 +955,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   {w.last_excerpt && <div className="routine-card-desc">{w.last_excerpt}</div>}
                 </div>
                 <div className="routine-card-actions">
+                  {/* Forza il controllo dell'hash remoto o apre la pagina nel browser esterno. */}
                   <button
                     type="button"
                     className="small-btn primary"
@@ -893,6 +1035,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                     </div>
                   </div>
                   <div className="routine-card-actions">
+                    {/* Copia la Bookmarklet e mostra conferma visiva temporanea per 1,4 secondi. */}
                     <button
                       type="button"
                       className="small-btn primary"
@@ -924,6 +1067,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
 
+      {/* --- Tab 5: Client Server MCP Esterni (HTTP/SSE e Stdio) --- */}
       {activeTab === "mcp" && (
         <div className="studio-pane">
           <div className="studio-editor-card">
@@ -1113,9 +1257,13 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 }
 
 // ============================================================================
-// 3. Definizione Plugin Esportata
+// 3. Definizione Plugin Esportata (Registrazione in `PluginRegistry`)
 // ============================================================================
 
+/**
+ * Descrittore registrato in `PluginRegistry` per esporre il Centro Ops come
+ * modale draggable accessibile dal menu Widget di ATLAS (posizione `order: 29`).
+ */
 export const opsPlugin: AtlasPluginDefinition = {
   id: "ops",
   title: "Centro Ops",

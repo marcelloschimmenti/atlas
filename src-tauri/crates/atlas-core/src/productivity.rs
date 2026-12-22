@@ -1,9 +1,28 @@
 //! ATLAS Core - Servizio Produttività, Visione Contestuale, Clipboard & Snippet (Fase 11)
 //!
-//! Gestisce i prompt specializzati per visione webcam/schermo (OCR, debug errori,
-//! estrazione tabelle), la lettura nativa multipiattaforma degli appunti di sistema,
-//! le azioni rapide sulla clipboard e il catalogo persistente di template/snippet
-//! in SQLite (`kv_meta`).
+//! # Ruolo del modulo
+//! Raccoglie le utility quotidiane di produttività del pannello Studio di ATLAS:
+//! 1. **Catalogo Snippet & Template**: CRUD persistente in SQLite con segnaposto
+//!    compilabili deterministicamente (`{{note}}`, `{{data}}`, `{{ora}}`, `{{oggetto}}`)
+//!    e prompt di rifinitura AI;
+//! 2. **Visione Contestuale**: prompt specializzati per OCR, debug di errori/stack trace
+//!    ed estrazione di tabelle da screenshot o webcam, più normalizzazione Data URL base64;
+//! 3. **Clipboard Multipiattaforma**: lettura sicura in sola lettura degli appunti di
+//!    sistema su Windows, macOS e Linux e prompt per azioni rapide (riassunto, traduzione,
+//!    correzione grammaticale, estrazione azioni, spiegazione codice).
+//!
+//! # Dati persistiti in SQLite (`kv_meta`)
+//! - `atlas_snippets_json`: elenco JSON dei template `SnippetTemplate` (con seed iniziale
+//!   di 5 modelli builtin se mancante o svuotato).
+//!
+//! # Guardrail di sicurezza e piattaforma
+//! - L'input degli appunti è troncato in sicurezza a `MAX_CLIPBOARD_INPUT_CHARS` caratteri
+//!   Unicode (`chars().take(...)`) evitando tagli a metà sequenza UTF-8 e prompt eccessivi.
+//! - Su Windows PowerShell viene avviato con flag `CREATE_NO_WINDOW` per evitare flash
+//!   di console e con codifica UTF-8 forzata per preservare caratteri accentati.
+//! - Su Linux prova in cascata `wl-paste` (Wayland), `xclip` e `xsel` (X11); su mobile
+//!   restituisce esplicitamente `supported: false` invitando a incollare manualmente.
+//! - Nessuna operazione modifica automaticamente la clipboard di sistema.
 
 use crate::storage::MemoriaStore;
 use crate::types::{AtlasError, AtlasResult, ClipboardTextResult, SnippetTemplate};
@@ -16,13 +35,17 @@ use uuid::Uuid;
 // 1. Costanti & Template Predefiniti
 // ============================================================================
 
+/// Chiave `kv_meta` in SQLite contenente il catalogo serializzato degli snippet.
 const META_SNIPPETS_JSON: &str = "atlas_snippets_json";
+/// Limite massimo di caratteri inviati ai prompt clipboard per evitare payload sproporzionati.
 const MAX_CLIPBOARD_INPUT_CHARS: usize = 24_000;
 
+/// Flag Win32 (`CREATE_NO_WINDOW`) per eseguire PowerShell senza aprire una finestra terminale.
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Restituisce i 5 template iniziali creati al primo avvio del modulo Studio.
+/// Restituisce i 5 template iniziali creati al primo avvio del modulo Studio
+/// (o rigenerati se l'utente elimina l'ultimo snippet rimasto).
 fn default_snippets() -> Vec<SnippetTemplate> {
     let now = Local::now().to_rfc3339();
     vec![
@@ -78,11 +101,20 @@ fn default_snippets() -> Vec<SnippetTemplate> {
 // 2. Helper Puri di Normalizzazione & Prompting
 // ============================================================================
 
-/// Normalizza un payload base64 rimuovendo l'eventuale prefisso Data URL (`data:image/...;base64,`).
+/// Normalizza un payload immagine base64 rimuovendo l'eventuale prefisso Data URL
+/// (`data:<mime>;base64,...`).
+///
+/// # Parametri
+/// - `raw`: stringa base64 pura oppure Data URL completa proveniente da browser/webcam.
+/// - `fallback_mime`: MIME type usato se l'intestazione manca (ripiega su `"image/jpeg"` se vuoto).
+///
+/// # Valore restituito
+/// Tupla `(base64_pulito, mime_type)`.
 pub fn sanitize_image_base64(raw: &str, fallback_mime: &str) -> (String, String) {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("data:") {
         if let Some((header, data)) = rest.split_once(',') {
+            // Estrae il MIME type ignorando eventuali parametri successivi (es. `;base64`).
             let mime = header
                 .split(';')
                 .next()
@@ -101,7 +133,7 @@ pub fn sanitize_image_base64(raw: &str, fallback_mime: &str) -> (String, String)
     (trimmed.to_string(), mime)
 }
 
-/// Tronca in sicurezza un testo utente sul confine di carattere.
+/// Tronca in sicurezza un testo utente sul confine di carattere Unicode (mai a metà byte UTF-8).
 pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
@@ -110,15 +142,21 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
 // 3. Servizio ProductivityService
 // ============================================================================
 
+/// Servizio stateless che fornisce CRUD snippet, prompt di visione/clipboard e lettura
+/// nativa degli appunti di sistema. La persistenza avviene interamente in `MemoriaStore`.
 #[derive(Debug, Default, Clone)]
 pub struct ProductivityService;
 
 impl ProductivityService {
+    /// Crea una nuova istanza di `ProductivityService`.
     pub fn new() -> Self {
         Self
     }
 
-    /** Carica gli snippet da SQLite, inizializzando i template predefiniti al primo accesso. */
+    /// Carica gli snippet da SQLite, inizializzando i 5 template predefiniti al primo accesso.
+    ///
+    /// Restituisce l'elenco ordinato con i template builtin in testa e, a parità,
+    /// in ordine alfabetico case-insensitive per titolo.
     pub fn list_snippets(&self, store: &MemoriaStore) -> Vec<SnippetTemplate> {
         if let Some(raw) = store.get_meta_value(META_SNIPPETS_JSON) {
             if let Ok(mut items) = serde_json::from_str::<Vec<SnippetTemplate>>(&raw) {
@@ -139,13 +177,18 @@ impl ProductivityService {
         defaults
     }
 
+    /// Serializza e persiste il catalogo snippet in `kv_meta`.
     fn save_snippets(&self, store: &MemoriaStore, items: &[SnippetTemplate]) -> AtlasResult<()> {
         let serialized = serde_json::to_string(items)
             .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione snippet: {e}")))?;
         store.set_meta_value(META_SNIPPETS_JSON, &serialized)
     }
 
-    /** Crea o aggiorna uno snippet personalizzato/predefinito e restituisce la lista aggiornata. */
+    /// Crea o aggiorna uno snippet personalizzato/predefinito e restituisce la lista aggiornata.
+    ///
+    /// Valida che titolo e corpo non siano vuoti, normalizza la categoria (default `"Personale"`)
+    /// e rimuove eventuali slash iniziali dal `trigger` salvandolo in minuscolo (es. `"/bug"` → `"bug"`).
+    /// Se `id` non è fornito genera un identificativo `snip_<10 hex>`.
     pub fn upsert_snippet(
         &self,
         store: &MemoriaStore,
@@ -215,7 +258,7 @@ impl ProductivityService {
         Ok(self.list_snippets(store))
     }
 
-    /** Elimina uno snippet tramite ID (mantenendo almeno i template di sistema se richiesto o ricreandoli se svuotato). */
+    /// Elimina uno snippet tramite ID; se la lista resta vuota rigenera i template di sistema.
     pub fn delete_snippet(
         &self,
         store: &MemoriaStore,
@@ -235,7 +278,10 @@ impl ProductivityService {
         Ok(self.list_snippets(store))
     }
 
-    /** Trova uno snippet per ID esatto oppure per keyword/trigger. */
+    /// Trova uno snippet con ricerca progressiva su 3 livelli:
+    /// 1. corrispondenza esatta per `id`;
+    /// 2. corrispondenza esatta per `trigger` (ignorando eventuale `/` iniziale);
+    /// 3. corrispondenza parziale nel `title` (case-insensitive).
     pub fn find_snippet(&self, store: &MemoriaStore, id_or_trigger: &str) -> Option<SnippetTemplate> {
         let needle = id_or_trigger.trim().trim_start_matches('/').to_lowercase();
         if needle.is_empty() {
@@ -260,7 +306,10 @@ impl ProductivityService {
             })
     }
 
-    /** Compila deterministicamente i segnaposto `{{note}}`, `{{data}}`, `{{ora}}`, `{{oggetto}}`. */
+    /// Compila deterministicamente i segnaposto `{{note}}`, `{{data}}`, `{{ora}}`, `{{oggetto}}`.
+    ///
+    /// Funziona completamente offline (usato anche come fallback se l'AI non risponde).
+    /// Se `notes` o `subject` sono vuoti usa valori leggibili di ripiego.
     pub fn render_template_deterministic(
         &self,
         tpl: &SnippetTemplate,
@@ -288,7 +337,10 @@ impl ProductivityService {
             .replace("{{oggetto}}", &obj_val)
     }
 
-    /** Costruisce il prompt AI per rifinire uno snippet mantenendone tono e struttura. */
+    /// Costruisce il prompt AI per rifinire uno snippet mantenendone tono e struttura originale.
+    ///
+    /// Passa al modello metadati del template, appunti grezzi dell'utente e la bozza
+    /// già compilata deterministicamente, chiedendo in risposta soltanto il testo finale.
     pub fn build_snippet_ai_prompt(
         &self,
         tpl: &SnippetTemplate,
@@ -319,7 +371,10 @@ impl ProductivityService {
         )
     }
 
-    /** Restituisce il prompt specializzato di visione AI per la modalità selezionata. */
+    /// Restituisce il prompt specializzato di visione AI per la modalità selezionata.
+    ///
+    /// Modalità supportate: `ocr`, `error_debug`, `table_extract`, `custom` (usa
+    /// direttamente `custom_prompt` se non vuoto) e un prompt descrittivo generico di fallback.
     pub fn vision_prompt_for_mode(&self, mode: &str, custom_prompt: Option<&str>) -> String {
         let extra = custom_prompt
             .map(str::trim)
@@ -348,7 +403,11 @@ impl ProductivityService {
         }
     }
 
-    /** Costruisce il prompt AI per l'azione rapida richiesta sugli appunti. */
+    /// Costruisce il prompt AI per l'azione rapida richiesta sul testo degli appunti.
+    ///
+    /// Tronca prima il testo a `MAX_CLIPBOARD_INPUT_CHARS` caratteri. Supporta
+    /// `summarize`, `translate_it`, `translate_en`, `fix_grammar`, `extract_actions`,
+    /// `explain_code`, `custom` e un prompt di analisi generica come fallback.
     pub fn build_clipboard_prompt(
         &self,
         text: &str,
@@ -392,11 +451,21 @@ impl ProductivityService {
         }
     }
 
-    /** Legge in modo sicuro e non invasivo il contenuto testuale corrente della clipboard di sistema. */
+    /// Legge in modo sicuro e non invasivo il contenuto testuale corrente della clipboard OS.
+    ///
+    /// Strategie per piattaforma:
+    /// - **Windows**: PowerShell `-NoProfile -NonInteractive` con output UTF-8 e `CREATE_NO_WINDOW`.
+    /// - **macOS**: utility di sistema `pbpaste`.
+    /// - **Linux desktop**: tentativo in cascata `wl-paste -n` (Wayland), `xclip`, `xsel` (X11).
+    /// - **Android / iOS**: restituisce `supported = false` con messaggio guida per l'utente.
+    ///
+    /// Il testo restituito è sempre troncato a `MAX_CLIPBOARD_INPUT_CHARS` caratteri, mentre
+    /// `chars` riporta la lunghezza originale rilevata prima del troncamento.
     pub fn read_system_clipboard(&self) -> ClipboardTextResult {
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
+            // Forza UTF-8 su stdout per evitare mojibake su lettere accentate o simboli.
             let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw";
             match Command::new("powershell")
                 .args([
@@ -411,6 +480,7 @@ impl ProductivityService {
                 .output()
             {
                 Ok(out) if out.status.success() => {
+                    // Rimuove solo il newline finale aggiunto da PowerShell preservando il resto.
                     let raw = String::from_utf8_lossy(&out.stdout)
                         .trim_end_matches(&['\r', '\n'][..])
                         .to_string();
@@ -487,6 +557,7 @@ impl ProductivityService {
             not(target_os = "ios")
         ))]
         {
+            // Su Linux prova prima Wayland (`wl-paste`), poi i due tool X11 più diffusi.
             for (cmd, args) in [
                 ("wl-paste", vec!["-n"]),
                 ("xclip", vec!["-selection", "clipboard", "-o"]),

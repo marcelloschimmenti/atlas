@@ -1,9 +1,29 @@
 /**
  * ATLAS HUD Frontend - Implementazione Trasporto Nativo Tauri 2 (IPC Rust)
  *
- * Connette direttamente l'interfaccia React 19 al crate Rust `atlas-core`
- * tramite comandi `invoke` ed eventi asincroni `atlas://chat-stream/<id>`,
- * su Desktop, Android/Fire TV e iOS senza limiti CORS.
+ * Ruolo del modulo:
+ *   Connette direttamente l'interfaccia React 19 al backend Rust (`atlas-core`)
+ *   esposto dalla shell Tauri 2 tramite `invoke` (chiamate RPC asincrone) e
+ *   `listen` (eventi push emessi da Rust verso la WebView).
+ *
+ * Architettura e flusso dati:
+ *   - Operazioni request/response → `invoke("<comando_snake_case>", { ...camelCase })`.
+ *     Tauri 2 converte automaticamente i nomi degli argomenti da `camelCase` (JS)
+ *     a `snake_case` (parametri delle funzioni Rust `#[tauri::command]`), mentre
+ *     i payload di ritorno restano in `snake_case` (serializzazione `serde`).
+ *   - Chat streaming → ogni richiesta genera uno `streamId` univoco, apre un listener
+ *     temporaneo sul canale `atlas://chat-stream/<streamId>`, invoca `stream_chat`
+ *     e rilascia sempre il listener nel blocco `finally` per evitare leak di memoria.
+ *   - Eventi globali Desktop → `listenQuickOverlay` e `listenCacheReset` espongono
+ *     i trigger nativi di scorciatoia globale e menu tray.
+ *
+ * Vincoli di piattaforma e sicurezza:
+ *   - Attivo su Desktop (Windows/macOS/Linux), Android/Fire TV e iOS senza limiti CORS.
+ *   - `openExternalUrl` usa prima l'eventuale bridge Kotlin `window.AtlasAndroid`
+ *     su mobile Android, poi il comando IPC Rust `open_external_url`, e infine il
+ *     fallback `window.open(..., "_blank", "noopener,noreferrer")`.
+ *   - I segreti restano gestiti nel Vault AES-256-GCM e in SQLite sul lato Rust;
+ *     il frontend non accede direttamente al filesystem.
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -117,7 +137,11 @@ import type {
 // 1. Rilevamento Runtime Tauri 2
 // ============================================================================
 
-/** Verifica se l'app è in esecuzione dentro una WebView nativa Tauri 2. */
+/**
+ * Verifica se l'app è in esecuzione dentro una WebView nativa Tauri 2.
+ * Controlla in sicurezza la presenza dell'oggetto iniettato `__TAURI_INTERNALS__`
+ * (compatibile con SSR/contesti senza `window`).
+ */
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -126,7 +150,17 @@ export function isTauriRuntime(): boolean {
 // 2. Implementazione TauriTransport
 // ============================================================================
 
+/**
+ * Implementazione nativa di `AtlasTransport` basata su IPC Tauri 2.
+ * Ogni metodo delega direttamente al corrispondente comando `#[tauri::command]`
+ * del backend Rust, convertendo gli argomenti opzionali `undefined` in `null`
+ * ove richiesto da `Option<T>` in Serde.
+ */
 export class TauriTransport implements AtlasTransport {
+  /**
+   * Restituisce `true` solo su build Tauri Desktop (Windows/macOS/Linux),
+   * escludendo WebView mobili Android/iOS tramite euristica su User-Agent.
+   */
   isDesktopNative(): boolean {
     if (!isTauriRuntime()) return false;
     const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
@@ -145,11 +179,22 @@ export class TauriTransport implements AtlasTransport {
     return invoke<CatalogoModelliAi>("sync_models", { forceRefresh });
   }
 
+  /**
+   * Avvia uno stream chat su canale IPC dedicato `atlas://chat-stream/<streamId>`.
+   *
+   * Ciclo di vita:
+   *   1. Genera un ID univoco (`crypto.randomUUID()` con fallback timestamp+random).
+   *   2. Registra il listener Tauri PRIMA di invocare `stream_chat` per non perdere
+   *      gli eventi iniziali (`meta` / `status`).
+   *   3. Inoltra ogni payload `StreamEvent` al chiamante via `onEvent`.
+   *   4. Rimuove sempre la sottoscrizione in `finally`, anche in caso di errore.
+   */
   async streamChat(
     message: string,
     weatherContext: WeatherData | null,
     onEvent: (evt: StreamEvent) => void,
   ): Promise<void> {
+    // ID univoco per isolare stream concorrenti sullo stesso bus eventi Tauri.
     const streamId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
@@ -157,6 +202,7 @@ export class TauriTransport implements AtlasTransport {
 
     let unlisten: UnlistenFn | null = null;
     try {
+      // Il listener viene attivato prima di `invoke` per evitare race condition sui primi chunk.
       unlisten = await listen<StreamEvent>(`atlas://chat-stream/${streamId}`, (event) => {
         if (event.payload) {
           onEvent(event.payload);
@@ -164,6 +210,7 @@ export class TauriTransport implements AtlasTransport {
       });
       await invoke("stream_chat", { streamId, message, weatherContext });
     } finally {
+      // Garantisce il rilascio del listener lato WebView e Rust a fine stream o eccezione.
       if (unlisten) {
         unlisten();
       }
@@ -308,6 +355,11 @@ export class TauriTransport implements AtlasTransport {
     return invoke("get_continuity_state");
   }
 
+  /**
+   * Configura le opzioni di sincronizzazione automatica cloud.
+   * Esegue il mapping esplicito da `snake_case` (contratto `AtlasTransport`)
+   * a `camelCase` (argomenti del comando Tauri `configure_auto_sync`).
+   */
   async configureAutoSync(
     enabled: boolean,
     provider: string | null = null,
@@ -318,6 +370,7 @@ export class TauriTransport implements AtlasTransport {
       daily_backup_hour?: number | null;
     } = {},
   ): Promise<ContinuityState> {
+    // Serde/Tauri mappa `camelCase` → parametri `snake_case` lato Rust.
     return invoke("configure_auto_sync", {
       enabled,
       provider,
@@ -378,8 +431,15 @@ export class TauriTransport implements AtlasTransport {
     });
   }
 
+  /**
+   * Apre un URL esterno con catena di fallback multipiattaforma:
+   *   1. Bridge nativo Android (`window.AtlasAndroid.openExternalUrl`) per Intent di sistema.
+   *   2. Comando IPC Rust `open_external_url` (Desktop/iOS).
+   *   3. Fallback browser `window.open` con flag di sicurezza `noopener,noreferrer`.
+   */
   async openExternalUrl(url: string): Promise<void> {
     if (typeof window !== "undefined") {
+      // Su Android/Fire TV si preferisce il bridge Java/Kotlin per aprire app o browser di sistema.
       const androidBridge = (window as unknown as {
         AtlasAndroid?: { openExternalUrl?: (target: string) => boolean };
       }).AtlasAndroid;
@@ -392,11 +452,13 @@ export class TauriTransport implements AtlasTransport {
       }
     }
     try {
+      // Chiamata al comando nativo Rust (es. shell opener).
       const opened = await invoke<boolean>("open_external_url", { url });
       if (!opened && typeof window !== "undefined") {
         window.open(url, "_blank", "noopener,noreferrer");
       }
     } catch {
+      // Fallback di ultima istanza se il comando IPC fallisce o non è disponibile.
       if (typeof window !== "undefined") {
         window.open(url, "_blank", "noopener,noreferrer");
       }
@@ -467,6 +529,10 @@ export class TauriTransport implements AtlasTransport {
     return invoke("select_voice", { voiceId });
   }
 
+  /**
+   * Sintetizza il testo via backend Rust e converte il vettore di byte grezzi
+   * (`number[]` serializzato da Tauri IPC) in un `Blob` `audio/wav` riproducibile.
+   */
   async synthesizeTts(text: string, voiceId: string | null = null): Promise<Blob> {
     const bytes = await invoke<number[]>("synthesize_tts", { text, voiceId });
     return new Blob([new Uint8Array(bytes)], { type: "audio/wav" });
@@ -827,10 +893,12 @@ export class TauriTransport implements AtlasTransport {
     return invoke("set_window_theme", { light, bgHex: bgHex ?? null });
   }
 
+  /** Riavvia l'intera applicazione nativa desktop tramite comando Rust `restart_app`. */
   async restartServer(): Promise<void> {
     await invoke("restart_app");
   }
 
+  /** Chiude in modo pulito il processo nativo ATLAS tramite comando Rust `shutdown_app`. */
   async shutdownServer(): Promise<void> {
     await invoke("shutdown_app");
   }
@@ -870,6 +938,10 @@ export class TauriTransport implements AtlasTransport {
     return invoke("regenerate_web_bridge_token");
   }
 
+  /**
+   * Sottoscrive l'evento nativo `atlas://quick-overlay` (emesso da hotkey globale o tray).
+   * Restituisce la funzione `unlisten` per rimuovere l'hook alla smontatura del componente React.
+   */
   async listenQuickOverlay(cb: (source: string) => void): Promise<() => void> {
     const unlisten = await listen<{ source?: string }>("atlas://quick-overlay", (evt) => {
       cb(String(evt.payload?.source || "hotkey"));
@@ -877,6 +949,10 @@ export class TauriTransport implements AtlasTransport {
     return unlisten;
   }
 
+  /**
+   * Sottoscrive l'evento nativo `atlas://cache-reset` (emesso dalla voce reset nella tray).
+   * Restituisce la funzione `unlisten` per cleanup React.
+   */
   async listenCacheReset(cb: (source: string) => void): Promise<() => void> {
     const unlisten = await listen<{ source?: string }>("atlas://cache-reset", (evt) => {
       cb(String(evt.payload?.source || "tray"));
@@ -884,7 +960,9 @@ export class TauriTransport implements AtlasTransport {
     return unlisten;
   }
 
-  // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
+  // ============================================================================
+  // 3. AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+  // ============================================================================
 
   async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
     return invoke("probe_local_ai", { url: url ?? null });
@@ -934,7 +1012,9 @@ export class TauriTransport implements AtlasTransport {
     return invoke("clear_rag_index");
   }
 
-  // --- Client MCP Esterni & Tool Discovery (Fase 16) ---
+  // ============================================================================
+  // 4. Client MCP Esterni & Tool Discovery (Fase 16)
+  // ============================================================================
 
   async listMcpServers(): Promise<McpServerConfig[]> {
     return invoke("list_mcp_servers");
@@ -952,6 +1032,11 @@ export class TauriTransport implements AtlasTransport {
     return invoke("sync_mcp_server_tools", { serverId });
   }
 
+  /**
+   * Invoca un tool MCP esterno via comando Rust `call_mcp_tool`.
+   * Nota di mapping: il parametro TypeScript `argumentsJson` viene inoltrato con chiave
+   * `arguments` per rispecchiare esattamente la firma attesa dal comando Tauri.
+   */
   async callMcpTool(
     serverId: string,
     toolName: string,
@@ -966,7 +1051,9 @@ export class TauriTransport implements AtlasTransport {
     });
   }
 
-  // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+  // ============================================================================
+  // 5. Standard Aperti & Domotica Real-Time (Fase 18)
+  // ============================================================================
 
   async listOpenAccounts(): Promise<OpenAccountConfig[]> {
     return invoke("list_open_accounts");
@@ -1014,7 +1101,9 @@ export class TauriTransport implements AtlasTransport {
     return invoke("sync_home_assistant_realtime");
   }
 
-  // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+  // ============================================================================
+  // 6. ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+  // ============================================================================
 
   async getMeshInfo(): Promise<MeshPairingInfo> {
     return invoke("get_mesh_info");

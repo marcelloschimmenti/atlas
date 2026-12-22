@@ -1,9 +1,28 @@
 /**
  * ATLAS HUD Frontend - Implementazione Trasporto HTTP/SSE (Bridge Rust / Web Companion)
  *
- * Connette il frontend React 19 al backend condiviso `atlas-core` esposto via
- * `axum` su `127.0.0.1:47821` (sviluppo `localhost:5173` / proxy Vite) oppure
- * da dispositivi della rete locale LAN protetti da PIN/Token.
+ * Ruolo del modulo:
+ *   Connette il frontend React 19 al backend condiviso `atlas-core` esposto tramite
+ *   `axum` (`WebBridgeManager`) su loopback `127.0.0.1:47821` (o tramite proxy Vite
+ *   durante `npm run dev`) oppure da altri dispositivi sulla rete locale LAN.
+ *
+ * Architettura e flusso dati:
+ *   - Rilevamento → `probeHttpBridge()` interroga `GET /api/health` con timeout breve
+ *     (1400 ms) per evitare ritardi all'avvio se il server non è attivo.
+ *   - Autenticazione LAN → il token/PIN può arrivare in query string (`?token=...`),
+ *     viene subito spostato in `localStorage` (`atlas_web_bridge_token`) e rimosso
+ *     dall'URL tramite `history.replaceState` per non lasciarlo nella cronologia.
+ *     Ogni richiesta invia l'header `X-Atlas-Token`; su HTTP `401` viene emesso
+ *     l'evento DOM globale `atlas-web-auth-required`.
+ *   - RPC generiche → `POST /api/rpc/<metodo>` con payload JSON (`camelCase`).
+ *   - Streaming chat → `POST /api/chat/stream` con `Accept: text/event-stream` e parser
+ *     SSE manuale su `ReadableStream` (supporta sia `\r\n\r\n` sia `\n\n` e righe `data:` multiple).
+ *   - Sintesi vocale → `POST /api/tts` restituisce direttamente il flusso binario `Blob`.
+ *
+ * Vincoli di sicurezza:
+ *   - `shutdownServer()` è intenzionalmente disabilitato (no-op) per impedire che un client
+ *     browser remoto spenga accidentalmente l'host desktop principale.
+ *   - `isDesktopNative()` restituisce sempre `false` perché il client gira in un browser.
  */
 
 import type { AtlasTransport, AutoSyncConfigOptions } from "./transport";
@@ -115,25 +134,46 @@ import type {
 // 1. Costanti, Gestione Token LAN & Probe Health
 // ============================================================================
 
+/** Chiave `localStorage` usata per persistere il PIN/Token del Bridge HTTP LAN. */
 const WEB_TOKEN_STORAGE_KEY = "atlas_web_bridge_token";
+/** Evento DOM globale emesso quando il Bridge risponde `401 Unauthorized` per aprire la schermata PIN. */
 export const WEB_AUTH_REQUIRED_EVENT = "atlas-web-auth-required";
 
+/**
+ * Payload restituito dall'endpoint di diagnostica `GET /api/health` del Web Bridge Rust.
+ */
 export interface HttpBridgeHealth {
+  /** `true` quando il server HTTP `axum` è operativo. */
   ok: boolean;
+  /** Identificativo fisso dell'applicazione (`"ATLAS"`) per evitare falsi positivi su altri server. */
   app: string;
+  /** Versione SemVer del backend in esecuzione. */
   version: string;
+  /** `true` se l'esposizione sulla rete locale LAN è abilitata dall'host. */
   lan_enabled: boolean;
+  /** `true` se la richiesta corrente proviene dall'interfaccia di loopback locale. */
   is_loopback: boolean;
+  /** `true` se le chiamate RPC/SSE richiedono un header `X-Atlas-Token` valido. */
   auth_required: boolean;
 }
 
-/** Legge l'eventuale PIN/Token salvato in `localStorage` o passato nell'URL (`?token=`). */
+/**
+ * Legge l'eventuale PIN/Token salvato in `localStorage` o passato nell'URL (`?token=`).
+ *
+ * Comportamento di sicurezza:
+ *   Se il token è presente nella query string (es. scansione QR dal dispositivo mobile),
+ *   viene immediatamente memorizzato in `localStorage` e ripulito dalla barra degli
+ *   indirizzi via `history.replaceState` così da non esporlo in screenshot, referer o cronologia.
+ *
+ * @returns Token ripulito da spazi iniziali/finali, oppure stringa vuota se assente o inaccessibile.
+ */
 export function getStoredWebToken(): string {
   if (typeof window === "undefined") return "";
   try {
     const url = new URL(window.location.href);
     const fromQuery = (url.searchParams.get("token") || "").trim();
     if (fromQuery) {
+      // Sposta il segreto dalla URL allo storage locale per evitare leak via Referer/cronologia.
       window.localStorage.setItem(WEB_TOKEN_STORAGE_KEY, fromQuery);
       url.searchParams.delete("token");
       window.history.replaceState({}, "", url.toString());
@@ -145,7 +185,10 @@ export function getStoredWebToken(): string {
   }
 }
 
-/** Salva o rimuove il PIN/Token per le richieste HTTP verso il bridge LAN. */
+/**
+ * Salva o rimuove il PIN/Token LAN per le successive richieste HTTP verso il bridge.
+ * Passando una stringa vuota o composta solo da spazi, il token viene cancellato.
+ */
 export function setStoredWebToken(token: string): void {
   if (typeof window === "undefined") return;
   try {
@@ -156,14 +199,26 @@ export function setStoredWebToken(token: string): void {
       window.localStorage.removeItem(WEB_TOKEN_STORAGE_KEY);
     }
   } catch {
-    // Storage non scrivibile
+    // Storage non scrivibile (es. navigazione privata restrittiva o quota esaurita).
   }
 }
 
-/** Verifica se il Bridge HTTP/SSE Rust di ATLAS è raggiungibile sull'origine corrente. */
+/**
+ * Esegue una verifica rapida (`GET /api/health`) per stabilire se il Bridge HTTP/SSE
+ * di ATLAS è raggiungibile sull'origine specificata.
+ *
+ * Dettagli tecnici:
+ *   - Timeout rigido di 1400 ms tramite `AbortController` per non rallentare il boot in modalità preview.
+ *   - `cache: "no-store"` garantisce che il risultato rifletta sempre lo stato reale del server.
+ *   - Verifica `data.app === "ATLAS" && data.ok === true` per ignorare eventuali altri servizi locali.
+ *
+ * @param baseUrl Origine opzionale del server (vuota per usare la stessa origine del frontend).
+ * @returns Oggetto `HttpBridgeHealth` normalizzato, oppure `null` se irraggiungibile/non valido.
+ */
 export async function probeHttpBridge(baseUrl = ""): Promise<HttpBridgeHealth | null> {
   if (typeof fetch === "undefined") return null;
   const ctrl = new AbortController();
+  // Timeout breve: se nessun server ATLAS risponde, il frontend ricade subito su BrowserPreviewTransport.
   const timer = window.setTimeout(() => ctrl.abort(), 1400);
   try {
     const res = await fetch(`${baseUrl}/api/health`, {
@@ -185,13 +240,22 @@ export async function probeHttpBridge(baseUrl = ""): Promise<HttpBridgeHealth | 
     }
     return null;
   } catch {
+    // Errori di rete, CORS o timeout scaduto portano al fallback preview senza bloccare la UI.
     return null;
   } finally {
     window.clearTimeout(timer);
   }
 }
 
-/** Verifica la validità di un PIN/Token sul bridge HTTP di ATLAS. */
+/**
+ * Verifica la validità di un PIN/Token sul bridge HTTP tramite `POST /api/auth/verify`.
+ * Se la verifica va a buon fine e il token non è vuoto, lo persiste automaticamente
+ * in `localStorage` per tutte le chiamate RPC e SSE successive.
+ *
+ * @param token PIN o token inserito dall'utente.
+ * @param baseUrl Origine opzionale del bridge (default stessa origine).
+ * @returns Esito booleano e, in caso negativo, messaggio d'errore leggibile per la UI.
+ */
 export async function verifyHttpBridgeToken(
   token: string,
   baseUrl = "",
@@ -202,6 +266,7 @@ export async function verifyHttpBridgeToken(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        // Invia il token sia nell'header standard sia nel body per massima compatibilità handler.
         ...(clean ? { "X-Atlas-Token": clean } : {}),
       },
       body: JSON.stringify({ token: clean }),
@@ -221,14 +286,23 @@ export async function verifyHttpBridgeToken(
 // 2. Implementazione HttpTransport
 // ============================================================================
 
-/** Trasporto reale via HTTP/SSE verso `WebBridgeManager` (`axum` su `atlas-core`). */
+/**
+ * Trasporto reale via HTTP/SSE verso `WebBridgeManager` (`axum` su `atlas-core`).
+ * Replica integralmente il contratto di `TauriTransport` usando endpoint REST/SSE.
+ */
 export class HttpTransport implements AtlasTransport {
+  /** URL base normalizzato privo di slash finali (es. `""` per same-origin o `"http://host:47821"`). */
   private readonly baseUrl: string;
 
+  /** @param baseUrl Eventuale origine esplicita del bridge HTTP ATLAS. */
   constructor(baseUrl = "") {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
+  /**
+   * Costruisce gli header HTTP comuni allegando automaticamente `X-Atlas-Token`
+   * se un token LAN è presente in `localStorage` o nella query iniziale.
+   */
   private buildHeaders(extra?: Record<string, string>): Record<string, string> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -241,6 +315,14 @@ export class HttpTransport implements AtlasTransport {
     return headers;
   }
 
+  /**
+   * Esegue una chiamata RPC tipizzata verso `POST /api/rpc/<method>`.
+   *
+   * Gestione errori:
+   *   - HTTP `401`: emette `WEB_AUTH_REQUIRED_EVENT` per consentire alla UI di richiedere
+   *     nuovamente il PIN LAN e lancia un'eccezione descrittiva.
+   *   - Altri codici non-2xx: estrae l'eventuale campo JSON `error` restituito da Rust.
+   */
   private async rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     const res = await fetch(`${this.baseUrl}/api/rpc/${encodeURIComponent(method)}`, {
       method: "POST",
@@ -249,6 +331,7 @@ export class HttpTransport implements AtlasTransport {
     });
 
     if (res.status === 401) {
+      // Notifica i componenti globali di mostrare il prompt di autenticazione LAN.
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent(WEB_AUTH_REQUIRED_EVENT));
       }
@@ -263,6 +346,7 @@ export class HttpTransport implements AtlasTransport {
     return (await res.json()) as T;
   }
 
+  /** Il trasporto HTTP è sempre eseguito da un client browser, mai come finestra desktop nativa. */
   isDesktopNative(): boolean {
     return false;
   }
@@ -279,6 +363,21 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("sync_models", { forceRefresh });
   }
 
+  /**
+   * Avvia una chat in streaming via Server-Sent Events (`POST /api/chat/stream`).
+   *
+   * Nota sul perché si usa `fetch` + `ReadableStream` invece di `EventSource`:
+   *   `EventSource` supporta solo richieste `GET` e non permette header personalizzati
+   *   come `X-Atlas-Token` né body JSON con messaggio e contesto meteo.
+   *
+   * Parsing SSE incrementale:
+   *   - I chunk binari UTF-8 vengono decodificati con `{ stream: true }` per non spezzare
+   *     caratteri multibyte (accenti italiani, emoji) tra pacchetti TCP.
+   *   - I frame sono separati da doppia newline (`\r\n\r\n` o `\n\n`).
+   *   - Ogni frame raccoglie le righe che iniziano con `data:`, le unisce con `\n`,
+   *     effettua il parsing JSON in `StreamEvent` e invoca `onEvent`.
+   *   - Keepalive vuoti o commenti SSE non JSON vengono ignorati silenziosamente.
+   */
   async streamChat(
     message: string,
     weatherContext: WeatherData | null,
@@ -291,6 +390,7 @@ export class HttpTransport implements AtlasTransport {
     });
 
     if (res.status === 401) {
+      // Anche sullo stream SSE un 401 attiva la richiesta globale di nuovo PIN/Token.
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent(WEB_AUTH_REQUIRED_EVENT));
       }
@@ -305,10 +405,12 @@ export class HttpTransport implements AtlasTransport {
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
 
+    // Estrae e decodifica tutte le righe `data:` contenute in un singolo frame SSE completo.
     const dispatchChunk = (frame: string) => {
       const dataLines: string[] = [];
       for (const rawLine of frame.split(/\r?\n/)) {
         if (rawLine.startsWith("data:")) {
+          // Rimozione dello spazio opzionale dopo `data:` prevista dalla specifica SSE.
           dataLines.push(rawLine.slice(5).trimStart());
         }
       }
@@ -323,10 +425,13 @@ export class HttpTransport implements AtlasTransport {
       }
     };
 
+    // Ciclo di lettura finché il server chiude lo stream (`done === true`).
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      // `{ stream: true }` preserva eventuali sequenze UTF-8 incomplete fino al chunk successivo.
       buffer += decoder.decode(value, { stream: true });
+      // Consuma tutti i frame completi delimitati da riga vuota (`\r\n\r\n` o `\n\n`).
       let sepIdx = buffer.search(/\r?\n\r?\n/);
       while (sepIdx !== -1) {
         const frame = buffer.slice(0, sepIdx);
@@ -336,6 +441,7 @@ export class HttpTransport implements AtlasTransport {
         sepIdx = buffer.search(/\r?\n\r?\n/);
       }
     }
+    // Eventuale ultimo frame rimasto nel buffer senza riga vuota conclusiva.
     if (buffer.trim()) {
       dispatchChunk(buffer);
     }
@@ -474,6 +580,10 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("get_continuity_state");
   }
 
+  /**
+   * Configura l'auto-sync cloud convertendo i campi opzionali da `snake_case`
+   * a `camelCase` per coerenza con la firma del handler Rust sul Web Bridge.
+   */
   async configureAutoSync(
     enabled: boolean,
     provider?: string | null,
@@ -537,6 +647,10 @@ export class HttpTransport implements AtlasTransport {
     });
   }
 
+  /**
+   * Apre un link esterno in una nuova scheda isolata (`noopener,noreferrer`)
+   * per prevenire l'accesso a `window.opener` da pagine di terze parti.
+   */
   async openExternalUrl(url: string): Promise<void> {
     if (url && typeof window !== "undefined") {
       window.open(url, "_blank", "noopener,noreferrer");
@@ -607,6 +721,10 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("select_voice", { voiceId });
   }
 
+  /**
+   * Sintetizza il testo tramite l'endpoint binario dedicato `POST /api/tts`.
+   * A differenza delle RPC JSON, restituisce direttamente lo stream audio come `Blob`.
+   */
   async synthesizeTts(text: string, voiceId?: string | null): Promise<Blob> {
     const res = await fetch(`${this.baseUrl}/api/tts`, {
       method: "POST",
@@ -959,15 +1077,19 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("get_web_bridge_status");
   }
 
+  /** Richiede il riavvio dell'host backend attraverso l'endpoint RPC `restart_app`. */
   async restartServer(): Promise<void> {
     await this.rpc("restart_app");
   }
 
+  /** No-op intenzionale per sicurezza: impedisce spegnimenti remoti dell'host desktop via browser LAN. */
   async shutdownServer(): Promise<void> {
     // Disabilitato dal client browser per evitare chiusure accidentali dell'host desktop.
   }
 
-  // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
+  // ============================================================================
+  // 3. AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+  // ============================================================================
 
   async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
     return this.rpc("probe_local_ai", { url: url ?? null });
@@ -1017,7 +1139,9 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("clear_rag_index");
   }
 
-  // --- Client MCP Esterni & Tool Discovery (Fase 16) ---
+  // ============================================================================
+  // 4. Client MCP Esterni & Tool Discovery (Fase 16)
+  // ============================================================================
 
   async listMcpServers(): Promise<McpServerConfig[]> {
     return this.rpc("list_mcp_servers");
@@ -1035,6 +1159,10 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("sync_mcp_server_tools", { serverId });
   }
 
+  /**
+   * Invoca un tool MCP esterno sull'host desktop.
+   * Mappa `argumentsJson` sulla chiave `arguments` attesa dallo schema RPC backend.
+   */
   async callMcpTool(
     serverId: string,
     toolName: string,
@@ -1049,7 +1177,9 @@ export class HttpTransport implements AtlasTransport {
     });
   }
 
-  // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+  // ============================================================================
+  // 5. Standard Aperti & Domotica Real-Time (Fase 18)
+  // ============================================================================
 
   async listOpenAccounts(): Promise<OpenAccountConfig[]> {
     return this.rpc("list_open_accounts");
@@ -1097,7 +1227,9 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("sync_home_assistant_realtime");
   }
 
-  // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+  // ============================================================================
+  // 6. ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+  // ============================================================================
 
   async getMeshInfo(): Promise<MeshPairingInfo> {
     return this.rpc("get_mesh_info");

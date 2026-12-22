@@ -1,9 +1,47 @@
-//! ATLAS Core - OAuth 2.0 Multi-Provider (Google + Microsoft) & Sync Cloud E2EE
+//! ATLAS Core — OAuth 2.0 Multi-Provider (Google + Microsoft) & Sync Cloud E2EE
 //!
-//! Gestisce configurazione OAuth (Client ID predefiniti da variabili di build/ambiente
-//! oppure override BYO nel Vault cifrato), flussi `pkce` (loopback desktop/browser) e
-//! `device` (TV / dispositivi a input limitato), nonché la sincronizzazione cifrata
-//! `.atlasbak` su Google Drive (`appDataFolder`) e Microsoft OneDrive (`AppFolder`).
+//! ## Ruolo del modulo
+//! Gestisce l'intero ciclo di autenticazione OAuth 2.0 (Google e Microsoft Entra ID)
+//! e la sincronizzazione cifrata end-to-end (`.atlasbak`) tra dispositivi su
+//! **Google Drive (`appDataFolder`)** e **Microsoft OneDrive (`AppFolder`)**,
+//! includendo continuità di sessione (handoff cross-device), scheduler automatico
+//! sensibile a batteria/contesto e registro storico degli ultimi sync.
+//!
+//! ## Architettura e flussi supportati
+//! 1. **Risoluzione credenziali OAuth**:
+//!    - Priorità alle credenziali BYO (Bring Your Own) salvate nel Vault cifrato.
+//!    - Fallback alle credenziali built-in risolte in ordine: variabile ambiente
+//!      runtime → `option_env!` iniettato a build-time (CI) → `.env` locale (non nei test).
+//!    - Modalità Google **Strada A** (built-in senza CASA audit: Drive AppData/File,
+//!      Calendar, Tasks, Email) vs modalità **BYO** (aggiunge Gmail readonly/compose e
+//!      Drive readonly).
+//! 2. **Flussi OAuth 2.0**:
+//!    - **PKCE loopback (`pkce`)**: RFC 7636 con `S256`, parametro `state` anti-CSRF,
+//!      listener TCP effimero su `127.0.0.1:0` (timeout 180 s) e pagina HTML di cortesia.
+//!    - **Device Flow (`device`)**: pensato per Smart TV / Fire TV / dispositivi senza
+//!      browser comodo; mostra `verification_url` + `user_code` e esegue polling
+//!      rispettando `authorization_pending`, `slow_down` e cancellazione cooperativa.
+//! 3. **Sincronizzazione E2EE (`.atlasbak`)**:
+//!    - Scarica lo snapshot remoto (se `sync`/`pull`), esegue merge con tombstones
+//!      e valuta se la sessione attiva remota è un candidato handoff di un altro device.
+//!    - **Anti-clobbering**: prima dell'upload verifica se la sessione remota appartiene
+//!      a un altro dispositivo ed è più recente di quella locale, preservandola per non
+//!      sovrascrivere il lavoro altrui.
+//!    - Rotazione trasparente del `refresh_token` Microsoft quando restituito dal server.
+//! 4. **Scheduler auto-sync**:
+//!    - Guardia atomica `sync_in_flight` con RAII `SyncInFlightGuard` contro sync paralleli.
+//!    - Pausa opzionale con batteria scarica (<= 20%), intervallo configurabile e
+//!      backup giornaliero completo (`sync`) una volta al giorno dopo l'ora impostata.
+//!
+//! ## Dipendenze rilevanti
+//! - `reqwest` (client HTTP asincrono condiviso, timeout 30 s per chiamata).
+//! - `sha2` + `base64` + `rand` (generazione verifier/challenge PKCE e boundary multipart).
+//! - `crate::storage::MemoriaStore` (persistenza metadata `kv_meta`, vault e merge backup).
+//!
+//! ## Vincoli di sicurezza
+//! - I `refresh_token` e la `cloud_sync_passphrase` restano esclusivamente in `vault.enc`.
+//! - L'inclusione delle chiavi API negli snapshot cloud richiede una passphrase >= 8 caratteri.
+//! - Il parametro `state` casuale da 16 byte previene attacchi CSRF sul callback loopback.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Local;
@@ -29,11 +67,17 @@ use crate::vault::VaultSecrets;
 // 1. Costanti Endpoint OAuth / Drive / OneDrive & Risoluzione Built-in
 // ============================================================================
 
+/// Endpoint Google OAuth 2.0 per autorizzazione interattiva browser (PKCE).
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+/// Endpoint Google OAuth 2.0 per avviare il Device Authorization Grant (TV/input limitato).
 const GOOGLE_DEVICE_CODE_URL: &str = "https://oauth2.googleapis.com/device/code";
+/// Endpoint Google OAuth 2.0 per scambio `authorization_code`, polling device e refresh token.
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+/// Endpoint Google UserInfo per recuperare l'email dell'account collegato.
 const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
+/// Endpoint Google Drive v3 per ricerca e download file in `appDataFolder`.
 const GOOGLE_DRIVE_FILES_URL: &str = "https://www.googleapis.com/drive/v3/files";
+/// Endpoint Google Drive v3 upload `multipart/related` (POST nuovo / PATCH aggiornamento).
 const GOOGLE_DRIVE_UPLOAD_URL: &str = "https://www.googleapis.com/upload/drive/v3/files";
 
 /// Scope Google Strada A (gratuiti senza CASA audit): Drive AppData, Drive File, Email, Calendar, Tasks.
@@ -42,20 +86,29 @@ const GOOGLE_SCOPES_PKCE_STANDARD: &str =
 /// Scope Google completi per Client ID BYO personale (include Gmail readonly/compose e Drive readonly).
 const GOOGLE_SCOPES_PKCE_BYO: &str =
     "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose";
+/// Scope ridotti usati nel Google Device Flow (consentiti sui client TV/limited input).
 const GOOGLE_SCOPES_DEVICE: &str =
     "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
 
+/// Endpoint Microsoft Entra ID multi-tenant (`/common`) per autorizzazione PKCE.
 const MS_AUTH_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
+/// Endpoint Microsoft Entra ID per l'avvio del Device Flow.
 const MS_DEVICE_CODE_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode";
+/// Endpoint Microsoft Entra ID per scambio e rinnovo token (con eventuale rotazione refresh token).
 const MS_TOKEN_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+/// Endpoint Microsoft Graph per leggere email/UPN del profilo utente collegato.
 const MS_ME_URL: &str = "https://graph.microsoft.com/v1.0/me";
+/// Percorso univoco dello snapshot `.atlasbak` nello spazio riservato `AppFolder` di OneDrive.
 const MS_ONEDRIVE_SYNC_URL: &str =
     "https://graph.microsoft.com/v1.0/me/drive/special/approot:/atlas-sync-v1.atlasbak:/content";
+/// Scope Microsoft Graph richiesti per sync OneDrive, profilo, calendario, attività e posta.
 const MS_SCOPES: &str =
     "openid profile email offline_access User.Read Files.Read Files.ReadWrite.AppFolder Calendars.ReadWrite Tasks.ReadWrite Mail.Read Mail.ReadWrite";
 
+/// Nome fisso del file snapshot sincronizzato dentro `appDataFolder` di Google Drive.
 const DRIVE_SYNC_FILENAME: &str = "atlas-sync-v1.atlasbak";
 
+// Chiavi `kv_meta` usate per persistere stato sync, preferenze scheduler e cronologia su SQLite
 const META_LAST_SYNC_AT: &str = "cloud_last_sync_at";
 const META_LAST_SYNC_SUMMARY: &str = "cloud_last_sync_summary";
 const META_ACTIVE_PROVIDER: &str = "cloud_active_provider";
@@ -72,55 +125,86 @@ const META_SYNC_HISTORY: &str = "cloud_sync_history_json";
 const META_LAST_AUTO_SYNC_AT: &str = "cloud_last_auto_sync_at";
 const META_LAST_AUTO_SYNC_ERROR: &str = "cloud_last_auto_sync_error";
 
+/// Intervallo predefinito (in minuti) tra controlli automatici di auto-sync.
 const DEFAULT_AUTO_SYNC_INTERVAL_MIN: u32 = 5;
+/// Numero massimo di voci mantenute nella cronologia locale degli ultimi eventi sync.
 const MAX_SYNC_HISTORY_ENTRIES: usize = 10;
 
+/// Tempo massimo (in secondi) di attesa sul socket loopback per il redirect OAuth PKCE.
 const OAUTH_LOOPBACK_TIMEOUT_SECS: u64 = 180;
+/// Timeout (in secondi) per ogni singola richiesta HTTP verso OAuth, Drive o Graph.
 const HTTP_TIMEOUT_SECS: u64 = 30;
 
 // ============================================================================
 // 2. Tipi Interni & Servizio CloudSync
 // ============================================================================
 
+/// Stato condiviso dell'eventuale flusso OAuth in esecuzione (consultato in polling dalla UI).
 #[derive(Debug, Default, Clone)]
 struct AuthProgress {
+    /// `true` mentre è attivo il listener loopback PKCE o il polling Device Flow.
     in_progress: bool,
+    /// Provider corrente (`"google"` o `"microsoft"`).
     provider: String,
+    /// Tipologia di flusso attivo (`"pkce"` o `"device"`).
     flow: String,
+    /// URL di autorizzazione/verifica da aprire nel browser o mostrare sul dispositivo.
     verification_url: String,
+    /// Codice breve mostrato all'utente nel Device Flow (vuoto nel flusso PKCE).
     user_code: String,
+    /// Ultimo messaggio di errore OAuth visualizzato in UI.
     error: String,
+    /// Flag atomico cooperativo usato da `cancel_auth()` per interrompere il task asincrono.
     cancel_flag: Option<Arc<AtomicBool>>,
 }
 
+/// Risposta JSON standard degli endpoint `/token` OAuth 2.0 (Google e Microsoft).
 #[derive(Debug, Deserialize)]
 struct OAuthTokenResponse {
+    /// Token Bearer di breve durata per chiamare Drive / Graph / UserInfo.
     access_token: Option<String>,
+    /// Token persistente da cifrare nel Vault (Microsoft può ruotarlo a ogni refresh).
     refresh_token: Option<String>,
+    /// Codice errore OAuth (es. `"authorization_pending"`, `"slow_down"`, `"invalid_grant"`).
     error: Option<String>,
+    /// Descrizione testuale estesa fornita dal provider OAuth.
     error_description: Option<String>,
 }
 
+/// Risposta JSON degli endpoint Device Authorization Grant (Google / Microsoft).
+///
+/// L'attributo `alias = "verification_uri"` gestisce la differenza di naming tra Google
+/// (`verification_url`) e Microsoft/RFC 8628 (`verification_uri`).
 #[derive(Debug, Deserialize)]
 struct DeviceCodeResponse {
+    /// Codice segreto usato dal backend durante il polling dell'endpoint token.
     device_code: String,
+    /// Codice breve leggibile dall'utente da digitare nella pagina di verifica.
     user_code: String,
+    /// URL della pagina di verifica su cui autorizzare il dispositivo.
     #[serde(alias = "verification_uri")]
     verification_url: String,
+    /// Validità del `device_code` in secondi (default 600 s se omesso).
     expires_in: Option<u64>,
+    /// Intervallo minimo consigliato tra tentativi di polling in secondi (minimo forzato 3 s).
     interval: Option<u64>,
+    /// Eventuale errore di rifiuto in fase di avvio del Device Flow.
     error: Option<String>,
+    /// Descrizione dettagliata dell'errore restituita dal provider.
     error_description: Option<String>,
 }
 
+/// Envelope della risposta `files.list` di Google Drive v3.
 #[derive(Debug, Deserialize)]
 struct GoogleDriveFileList {
     files: Option<Vec<GoogleDriveFileItem>>,
 }
 
+/// Singolo file restituito dalla ricerca in `appDataFolder` su Google Drive.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GoogleDriveFileItem {
+    /// Identificativo univoco Google Drive usato per download (`alt=media`) e `PATCH`.
     id: String,
     #[allow(dead_code)]
     name: Option<String>,
@@ -128,14 +212,21 @@ struct GoogleDriveFileItem {
     modified_time: Option<String>,
 }
 
-/// Servizio asincrono per autenticazione OAuth 2.0 (Google / Microsoft) e sync cifrata.
+/// Servizio asincrono thread-safe per autenticazione OAuth 2.0 (Google / Microsoft) e sync E2EE.
+///
+/// Può essere clonato liberamente perché condivide `reqwest::Client`, `auth_state` e
+/// il semaforo atomico `sync_in_flight` tramite `Arc`.
 #[derive(Clone)]
 pub struct CloudSyncService {
+    /// Client HTTP condiviso con connection pooling gestito da `reqwest`.
     http: reqwest::Client,
+    /// Stato dell'autenticazione OAuth corrente, protetto da `Mutex`.
     auth_state: Arc<Mutex<AuthProgress>>,
+    /// Guardia atomica che impedisce l'esecuzione contemporanea di più cicli di auto-sync.
     sync_in_flight: Arc<AtomicBool>,
 }
 
+/// Guardia RAII che rilascia automaticamente `sync_in_flight` a fine scope (anche in caso di errore/panic).
 struct SyncInFlightGuard<'a>(&'a AtomicBool);
 
 impl Drop for SyncInFlightGuard<'_> {
@@ -148,6 +239,10 @@ impl Drop for SyncInFlightGuard<'_> {
 // 3. Helper Puri PKCE, Credenziali Built-in, URL OAuth & Costruzione Multipart
 // ============================================================================
 
+/// Esegue il parsing minimalista di un file `.env` ignorando commenti, righe vuote e malformate.
+///
+/// Supporta prefisso opzionale `export ` e valori racchiusi tra apici singoli o doppi.
+/// Non sovrascrive chiavi già inserite (`entry().or_insert_with(...)`).
 fn parse_dotenv_content(raw: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for line in raw.lines() {
@@ -178,6 +273,10 @@ fn parse_dotenv_content(raw: &str) -> HashMap<String, String> {
     map
 }
 
+/// Carica e memorizza in cache (`OnceLock`) eventuali credenziali OAuth da `.env` locali in sviluppo.
+///
+/// Nei test unitari (`#[cfg(test)]`) restituisce sempre una mappa vuota per garantire determinismo
+/// ed evitare che un `.env` presente sulla macchina di sviluppo alteri le asserzioni.
 fn local_dotenv_map() -> &'static HashMap<String, String> {
     static DOTENV_CACHE: OnceLock<HashMap<String, String>> = OnceLock::new();
     DOTENV_CACHE.get_or_init(|| {
@@ -218,6 +317,7 @@ fn local_dotenv_map() -> &'static HashMap<String, String> {
     })
 }
 
+/// Risolve una variabile OAuth con priorità: env runtime → valore `option_env!` build-time → `.env` locale.
 fn resolve_env_or_compile(key: &str, compile_val: Option<&'static str>) -> String {
     if let Ok(v) = std::env::var(key) {
         let trimmed = v.trim();
@@ -237,7 +337,7 @@ fn resolve_env_or_compile(key: &str, compile_val: Option<&'static str>) -> Strin
         .to_string()
 }
 
-/** Credenziali Google Desktop predefinite (runtime env, compile-time CI o `.env` locale). */
+/// Restituisce le credenziali Google Desktop predefinite `(client_id, client_secret)`.
 pub fn builtin_google_desktop_creds() -> (String, String) {
     (
         resolve_env_or_compile("ATLAS_GOOGLE_CLIENT_ID", option_env!("ATLAS_GOOGLE_CLIENT_ID")),
@@ -248,7 +348,7 @@ pub fn builtin_google_desktop_creds() -> (String, String) {
     )
 }
 
-/** Credenziali opzionali Google TV / Limited Input predefinite per Smart TV / Fire TV. */
+/// Restituisce le credenziali opzionali Google TV / Limited Input usate dal Device Flow su Smart TV / Fire TV.
 pub fn builtin_google_tv_creds() -> (String, String) {
     (
         resolve_env_or_compile(
@@ -262,7 +362,7 @@ pub fn builtin_google_tv_creds() -> (String, String) {
     )
 }
 
-/** Application (client) ID Microsoft Entra predefinito (PKCE public client, senza secret). */
+/// Restituisce l'Application (client) ID Microsoft Entra predefinito (public client PKCE senza secret).
 pub fn builtin_microsoft_client_id() -> String {
     resolve_env_or_compile(
         "ATLAS_MICROSOFT_CLIENT_ID",
@@ -270,7 +370,9 @@ pub fn builtin_microsoft_client_id() -> String {
     )
 }
 
-/** Risolve Client ID/Secret Google attivi (`BYO` nel Vault oppure built-in per flow). */
+/// Risolve la coppia `(client_id, client_secret, is_custom_byo)` attiva per Google OAuth.
+///
+/// Ordine di precedenza: credenziali BYO nel Vault → credenziali TV (solo per `flow == "device"`) → built-in Desktop.
 pub fn resolve_google_creds(secrets: &VaultSecrets, flow: &str) -> (String, String, bool) {
     let custom_id = secrets.google_client_id.trim();
     if !custom_id.is_empty() {
@@ -290,7 +392,7 @@ pub fn resolve_google_creds(secrets: &VaultSecrets, flow: &str) -> (String, Stri
     (desk_id, desk_sec, false)
 }
 
-/** Risolve Client ID Microsoft attivo (`BYO` nel Vault oppure built-in). */
+/// Risolve `(client_id, is_custom_byo)` attivo per Microsoft Entra ID (BYO nel Vault oppure built-in).
 pub fn resolve_microsoft_client_id(secrets: &VaultSecrets) -> (String, bool) {
     let custom_id = secrets.microsoft_client_id.trim();
     if !custom_id.is_empty() {
@@ -299,7 +401,7 @@ pub fn resolve_microsoft_client_id(secrets: &VaultSecrets) -> (String, bool) {
     (builtin_microsoft_client_id(), false)
 }
 
-/** Restituisce gli scope Google PKCE in base a modalità Strada A (built-in) o BYO. */
+/// Restituisce la stringa degli scope Google PKCE adeguata al tipo di client (Strada A built-in vs BYO).
 pub fn google_pkce_scopes(is_custom_client: bool) -> &'static str {
     if is_custom_client {
         GOOGLE_SCOPES_PKCE_BYO
@@ -308,6 +410,7 @@ pub fn google_pkce_scopes(is_custom_client: bool) -> &'static str {
     }
 }
 
+/// Normalizza gli alias dei provider cloud supportati nei soli valori canonici `"google"` o `"microsoft"`.
 fn normalize_cloud_provider(provider: &str) -> AtlasResult<&'static str> {
     match provider.trim().to_lowercase().as_str() {
         "google" | "google_drive" | "gdrive" | "" => Ok("google"),
@@ -318,6 +421,7 @@ fn normalize_cloud_provider(provider: &str) -> AtlasResult<&'static str> {
     }
 }
 
+/// Normalizza la preferenza di destinazione auto-sync in `"auto"`, `"google"`, `"microsoft"` o `"both"`.
 fn normalize_auto_sync_provider(raw: &str) -> AtlasResult<&'static str> {
     match raw.trim().to_lowercase().as_str() {
         "" | "auto" => Ok("auto"),
@@ -330,6 +434,7 @@ fn normalize_auto_sync_provider(raw: &str) -> AtlasResult<&'static str> {
     }
 }
 
+/// Legge da `kv_meta` lo stato di attivazione (default `true`) e la preferenza provider dell'auto-sync.
 fn read_auto_sync_prefs(store: &MemoriaStore) -> (bool, &'static str) {
     let enabled = !matches!(
         store
@@ -345,6 +450,9 @@ fn read_auto_sync_prefs(store: &MemoriaStore) -> (bool, &'static str) {
     (enabled, pref)
 }
 
+/// Calcola l'elenco ordinato dei provider effettivi da sincronizzare in base a preferenza e stato connessione.
+///
+/// In modalità `"auto"` antepone `active_provider` seguito dall'eventuale secondo provider connesso.
 fn resolve_auto_sync_targets(
     pref: &str,
     active_provider: &str,
@@ -398,7 +506,9 @@ fn resolve_auto_sync_targets(
     }
 }
 
-/** Genera coppia `(code_verifier, code_challenge)` conforme a RFC 7636 (S256). */
+/// Genera una coppia `(code_verifier, code_challenge)` conforme a RFC 7636 con metodo `S256`.
+///
+/// Il verifier deriva da 32 byte casuali codificati in Base64URL senza padding (43 caratteri).
 pub fn generate_pkce_pair() -> (String, String) {
     let mut raw = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut raw);
@@ -407,18 +517,20 @@ pub fn generate_pkce_pair() -> (String, String) {
     (verifier, challenge)
 }
 
-/** Calcola `BASE64URL-ENCODE(SHA256(ASCII(verifier)))` senza padding. */
+/// Calcola `BASE64URL-ENCODE(SHA256(ASCII(verifier)))` senza padding (RFC 7636 S256).
 pub fn pkce_challenge_s256(verifier: &str) -> String {
     let digest = Sha256::digest(verifier.as_bytes());
     URL_SAFE_NO_PAD.encode(digest)
 }
 
+/// Genera un token casuale codificato in Base64URL senza padding (usato per `state` OAuth e boundary multipart).
 fn generate_random_token(byte_len: usize) -> String {
     let mut buf = vec![0u8; byte_len];
     rand::thread_rng().fill_bytes(&mut buf);
     URL_SAFE_NO_PAD.encode(buf)
 }
 
+/// Offusca un Client ID per l'anteprima in UI conservando solo testa e coda (`"12345678...1234567890"`).
 fn mask_client_id(client_id: &str) -> String {
     let clean = client_id.trim();
     if clean.is_empty() {
@@ -433,6 +545,7 @@ fn mask_client_id(client_id: &str) -> String {
     format!("{head}...{tail}")
 }
 
+/// Codifica coppie chiave-valore nel formato `application/x-www-form-urlencoded`.
 fn encode_form(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
@@ -441,7 +554,9 @@ fn encode_form(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/** Costruisce l'URL di autorizzazione Google OAuth 2.0 con scope specifici (Strada A o BYO). */
+/// Costruisce l'URL di autorizzazione Google OAuth 2.0 con PKCE `S256` e scope personalizzati.
+///
+/// Forza `access_type=offline` e `prompt=consent` per assicurare il rilascio del `refresh_token`.
 pub fn build_google_pkce_auth_url_with_scopes(
     client_id: &str,
     redirect_uri: &str,
@@ -463,7 +578,7 @@ pub fn build_google_pkce_auth_url_with_scopes(
     format!("{GOOGLE_AUTH_URL}?{qs}")
 }
 
-/** Costruisce l'URL di autorizzazione Google OAuth 2.0 con PKCE e scope Strada A predefiniti. */
+/// Costruisce l'URL di autorizzazione Google OAuth 2.0 con PKCE e scope Strada A predefiniti.
 pub fn build_pkce_auth_url(
     client_id: &str,
     redirect_uri: &str,
@@ -479,7 +594,9 @@ pub fn build_pkce_auth_url(
     )
 }
 
-/** Costruisce l'URL di autorizzazione Microsoft Entra ID (Graph + OneDrive) con PKCE. */
+/// Costruisce l'URL di autorizzazione Microsoft Entra ID (Graph + OneDrive) con PKCE `S256`.
+///
+/// Usa `prompt=select_account` per consentire la scelta dell'account Microsoft desiderato.
 pub fn build_microsoft_pkce_auth_url(
     client_id: &str,
     redirect_uri: &str,
@@ -500,6 +617,9 @@ pub fn build_microsoft_pkce_auth_url(
     format!("{MS_AUTH_URL}?{qs}")
 }
 
+/// Estrae e decodifica percent-encoding di un parametro `target_key` da una query string URL.
+///
+/// Normalizza anche `+` in spazio secondo la convenzione form-urlencoded.
 fn extract_query_param(query: &str, target_key: &str) -> Option<String> {
     for pair in query.split('&') {
         let (k, v) = match pair.split_once('=') {
@@ -516,7 +636,7 @@ fn extract_query_param(query: &str, target_key: &str) -> Option<String> {
     None
 }
 
-/** Assembla un payload `multipart/related` per upload/update su Google Drive v3. */
+/// Assembla un payload `multipart/related` conforme alle API Google Drive v3 (metadata JSON + contenuto `.atlasbak`).
 pub fn build_drive_multipart_body(boundary: &str, metadata_json: &str, content: &str) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(
@@ -535,6 +655,9 @@ pub fn build_drive_multipart_body(boundary: &str, metadata_json: &str, content: 
     out
 }
 
+/// Genera la pagina HTML restituita dal listener loopback locale al termine del redirect OAuth.
+///
+/// Su Android mostra un pulsante con `intent://` per riportare automaticamente in primo piano ATLAS.
 fn callback_html_page(ok: bool, provider_label: &str, message: &str) -> String {
     let color = if ok { "#00e5ff" } else { "#ff5252" };
     let title = if ok {
@@ -560,6 +683,7 @@ fn callback_html_page(ok: bool, provider_label: &str, message: &str) -> String {
     )
 }
 
+/// Invia una risposta HTTP/1.1 minimale con chiusura connessione sul socket loopback OAuth.
 fn send_http_response(stream: &mut std::net::TcpStream, status: &str, body: &str) {
     let payload = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -574,7 +698,7 @@ fn send_http_response(stream: &mut std::net::TcpStream, status: &str, body: &str
 // ============================================================================
 
 impl CloudSyncService {
-    /** Crea una nuova istanza del servizio cloud riutilizzando il client HTTP condiviso. */
+    /// Crea una nuova istanza del servizio cloud riutilizzando il client HTTP condiviso.
     pub fn new(http: reqwest::Client) -> Self {
         Self {
             http,
@@ -583,7 +707,11 @@ impl CloudSyncService {
         }
     }
 
-    /** Restituisce lo stato attuale della configurazione e sincronizzazione multi-provider. */
+    /// Restituisce lo stato aggregato di configurazione OAuth, connessione e auto-sync multi-provider.
+    ///
+    /// Determina `active_provider` dando precedenza al valore salvato se ancora connesso,
+    /// altrimenti ripiegando sull'unico provider disponibile. Espone solo anteprime mascherate
+    /// dei Client ID, mai segreti o refresh token.
     pub fn get_status(&self, store: &MemoriaStore) -> CloudSyncStatus {
         let secrets = store.get_vault_secrets();
         let last_sync_at = store.get_meta_value(META_LAST_SYNC_AT).unwrap_or_default();
@@ -675,6 +803,7 @@ impl CloudSyncService {
         }
     }
 
+/// Legge da `kv_meta` la cronologia degli ultimi eventi di sincronizzazione cloud.
 fn load_sync_history(store: &MemoriaStore) -> Vec<SyncHistoryEntry> {
     store
         .get_meta_value(META_SYNC_HISTORY)
@@ -682,6 +811,9 @@ fn load_sync_history(store: &MemoriaStore) -> Vec<SyncHistoryEntry> {
         .unwrap_or_default()
 }
 
+/// Inserisce in testa alla cronologia un nuovo evento sync (troncando a `MAX_SYNC_HISTORY_ENTRIES` voci).
+///
+/// Il riepilogo viene limitato a 160 caratteri per contenere la dimensione del record JSON in `kv_meta`.
 fn append_sync_history(
     store: &MemoriaStore,
     provider: &str,
@@ -708,6 +840,7 @@ fn append_sync_history(
     }
 }
 
+/// Legge l'intervallo di polling auto-sync in minuti (`0` = disabilitato; valori positivi limitati a `1..=1440`).
 fn read_auto_sync_interval_min(store: &MemoriaStore) -> u32 {
     match store.get_meta_value(META_AUTO_SYNC_INTERVAL_MIN) {
         Some(raw) => match raw.trim().parse::<u32>() {
@@ -719,6 +852,7 @@ fn read_auto_sync_interval_min(store: &MemoriaStore) -> u32 {
     }
 }
 
+/// Legge un flag booleano da `kv_meta` assumendo `true` quando la chiave non è impostata o è sconosciuta.
 fn read_meta_bool_default_true(store: &MemoriaStore, key: &str) -> bool {
     let raw = store
         .get_meta_value(key)
@@ -728,6 +862,7 @@ fn read_meta_bool_default_true(store: &MemoriaStore, key: &str) -> bool {
     !matches!(raw.as_str(), "0" | "false" | "off" | "no")
 }
 
+/// Legge l'eventuale ora giornaliera (`0..=23`) programmata per il backup completo automatico.
 fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
     store
         .get_meta_value(META_AUTO_SYNC_DAILY_HOUR)
@@ -736,7 +871,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         .map(|h| h as u8)
 }
 
-    /** Restituisce lo stato completo di continuità cross-device e l'eventuale handoff pendente. */
+    /// Restituisce lo stato completo di continuità cross-device, preferenze scheduler e handoff pendente.
     pub fn get_continuity_state(
         &self,
         store: &MemoriaStore,
@@ -778,7 +913,11 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         }
     }
 
-    /** Configura preferenze e scheduler di auto-sync E2EE (`auto`, `google`, `microsoft`, `both`). */
+    /// Configura preferenze e scheduler di auto-sync E2EE (`auto`, `google`, `microsoft`, `both`).
+    ///
+    /// - `interval_minutes`: `0` disattiva il polling periodico; valori positivi vengono vincolati a `1..=1440`.
+    /// - `daily_backup_hour`: `0..=23` attiva il backup completo giornaliero; qualsiasi altro valore lo azzera.
+    /// - Azzera `last_auto_sync_error` così che l'UI rifletta subito la nuova configurazione.
     #[allow(clippy::too_many_arguments)]
     pub fn configure_auto_sync(
         &self,
@@ -818,7 +957,9 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(self.get_continuity_state(store, device_kind, device_label))
     }
 
-    /** Salva o dimentica nel Vault cifrato locale la passphrase E2EE per la sync cloud. */
+    /// Salva o dimentica (se vuota) nel Vault cifrato locale la passphrase E2EE per l'auto-sync cloud.
+    ///
+    /// La passphrase non viene mai inclusa nei pacchetti `.atlasbak` caricati sul cloud.
     pub fn save_sync_passphrase(
         &self,
         store: &MemoriaStore,
@@ -848,13 +989,15 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(self.get_status(store))
     }
 
-    /** Restituisce un access token Google valido rinnovando il refresh token dal Vault. */
+    /// Restituisce un access token Google valido rinnovando il refresh token custodito nel Vault.
     pub async fn get_access_token(&self, store: &MemoriaStore) -> AtlasResult<String> {
         let secrets = store.get_vault_secrets();
         self.exchange_refresh_token(&secrets).await
     }
 
-    /** Restituisce un access token Microsoft Graph valido rinnovando il refresh token. */
+    /// Restituisce un access token Microsoft Graph valido rinnovando il refresh token dal Vault.
+    ///
+    /// Se Entra ID ruota e restituisce un nuovo `refresh_token`, aggiorna automaticamente `vault.enc`.
     pub async fn get_microsoft_access_token(&self, store: &MemoriaStore) -> AtlasResult<String> {
         let secrets = store.get_vault_secrets();
         let (access_token, rotated_refresh) = self.exchange_microsoft_refresh_token(&secrets).await?;
@@ -866,7 +1009,10 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(access_token)
     }
 
-    /** Configura (o ripristina se vuoto) le credenziali OAuth BYO per Google o Microsoft. */
+    /// Configura (o ripristina ai built-in se `client_id` è vuoto) le credenziali OAuth BYO per Google o Microsoft.
+    ///
+    /// Se il `client_id` cambia, revoca i token ed email precedentemente salvati per quel provider
+    /// così da evitare di inviare un `refresh_token` legato a un'altra app OAuth.
     pub fn configure_provider_oauth(
         &self,
         store: &MemoriaStore,
@@ -928,7 +1074,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(self.get_status(store))
     }
 
-    /** Compatibilità legacy: salva nel Vault cifrato Client ID/Secret Google BYO. */
+    /// Compatibilità legacy: salva nel Vault cifrato Client ID/Secret Google BYO.
     pub fn configure_oauth(
         &self,
         store: &MemoriaStore,
@@ -943,7 +1089,9 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         self.configure_provider_oauth(store, "google", client_id, client_secret)
     }
 
-    /** Annulla l'eventuale flusso OAuth in corso. */
+    /// Annulla cooperativamente l'eventuale flusso OAuth PKCE o Device in corso tramite `cancel_flag`.
+    ///
+    /// Restituisce `true` se esisteva un'autenticazione attiva al momento della richiesta.
     pub fn cancel_auth(&self) -> bool {
         let mut guard = match self.auth_state.lock() {
             Ok(g) => g,
@@ -964,7 +1112,10 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         was_active
     }
 
-    /** Disconnette Google o Microsoft rimuovendo refresh token ed email dal Vault. */
+    /// Disconnette Google o Microsoft rimuovendo refresh token ed email dal Vault.
+    ///
+    /// Se il provider rimosso era `active_provider`, promuove automaticamente l'altro provider
+    /// qualora risulti ancora connesso.
     pub fn disconnect_provider(
         &self,
         store: &MemoriaStore,
@@ -1004,12 +1155,15 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(self.get_status(store))
     }
 
-    /** Compatibilità legacy: disconnette l'account Google. */
+    /// Compatibilità legacy: disconnette l'account Google.
     pub fn disconnect(&self, store: &MemoriaStore) -> AtlasResult<CloudSyncStatus> {
         self.disconnect_provider(store, "google")
     }
 
-    /** Avvia il login OAuth per `provider` (`"google"` | `"microsoft"`) con `flow` (`"pkce"` | `"device"`). */
+    /// Avvia il login OAuth per `provider` (`"google"` | `"microsoft"`) con `flow` (`"pkce"` | `"device"`).
+    ///
+    /// Annulla prima qualsiasi flusso OAuth pendente e istanzia un nuovo `cancel_flag` condiviso
+    /// con il task asincrono in background.
     pub async fn start_provider_auth(
         &self,
         store: Arc<MemoriaStore>,
@@ -1065,7 +1219,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         )
     }
 
-    /** Compatibilità legacy: avvia il login Google OAuth (`"pkce"` o `"device"`). */
+    /// Compatibilità legacy: avvia il login Google OAuth (`"pkce"` o `"device"`).
     pub async fn start_auth(
         &self,
         store: Arc<MemoriaStore>,
@@ -1074,6 +1228,10 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         self.start_provider_auth(store, "google", flow).await
     }
 
+    /// Avvia il flusso Google OAuth 2.0 PKCE su porta loopback effimera `127.0.0.1:0`.
+    ///
+    /// Prepara verifier/challenge `S256` e token `state` anti-CSRF, pubblica lo stato in `auth_state`,
+    /// e avvia un task `tokio::spawn` che attende il callback del browser e scambia il codice per i token.
     fn start_pkce_flow(
         &self,
         store: Arc<MemoriaStore>,
@@ -1162,6 +1320,10 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         })
     }
 
+    /// Attende il codice di autorizzazione Google sul listener loopback e lo scambia con `access_token` e `refresh_token`.
+    ///
+    /// Verifica `state` dentro `wait_for_oauth_callback`, include `code_verifier` (PKCE) e `client_secret`
+    /// se presente, recupera l'email utente e salva tutto nel Vault cifrato.
     #[allow(clippy::too_many_arguments)]
     async fn complete_pkce_flow(
         &self,
@@ -1245,6 +1407,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(())
     }
 
+    /// Avvia il flusso Microsoft Entra ID PKCE su loopback `http://localhost:{port}` (public client senza secret).
     fn start_microsoft_pkce_flow(
         &self,
         store: Arc<MemoriaStore>,
@@ -1325,6 +1488,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         })
     }
 
+    /// Attende il callback Microsoft loopback, scambia il codice PKCE con i token e salva email + `refresh_token` nel Vault.
     #[allow(clippy::too_many_arguments)]
     async fn complete_microsoft_pkce_flow(
         &self,
@@ -1407,6 +1571,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(())
     }
 
+    /// Avvia il Device Authorization Grant Google (pensato per Smart TV / Fire TV / input limitato).
     async fn start_device_flow(
         &self,
         store: Arc<MemoriaStore>,
@@ -1449,6 +1614,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         )
     }
 
+    /// Avvia il Device Authorization Grant Microsoft Entra ID per dispositivi a input limitato.
     async fn start_microsoft_device_flow(
         &self,
         store: Arc<MemoriaStore>,
@@ -1490,6 +1656,9 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         )
     }
 
+    /// Aggiorna `auth_state` con `verification_url` / `user_code` e lancia il polling del token in background.
+    ///
+    /// Impone un intervallo minimo di 3 secondi tra tentativi anche qualora il server restituisca un valore inferiore.
     #[allow(clippy::too_many_arguments)]
     fn spawn_device_flow_polling(
         &self,
@@ -1566,6 +1735,10 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         })
     }
 
+    /// Esegue il polling RFC 8628 dell'endpoint token fino a concessione, rifiuto, scadenza o annullamento.
+    ///
+    /// - Divide l'attesa in step da 250 ms per reagire prontamente a `cancel_flag`.
+    /// - Su `"authorization_pending"` continua senza errori; su `"slow_down"` incrementa l'intervallo di +5 s (max 30 s).
     #[allow(clippy::too_many_arguments)]
     async fn poll_device_token(
         &self,
@@ -1594,6 +1767,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
                 ));
             }
 
+            // Attesa spezzata in tick da 250 ms per rendere reattivo l'annullamento utente.
             let wait = Duration::from_secs(interval_secs);
             let step = Duration::from_millis(250);
             let mut elapsed = Duration::ZERO;
@@ -1674,6 +1848,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
                 }
                 Some("authorization_pending") => continue,
                 Some("slow_down") => {
+                    // Backoff richiesto da RFC 8628: +5 secondi con tetto massimo a 30 s.
                     interval_secs = (interval_secs + 5).min(30);
                     continue;
                 }
@@ -1701,6 +1876,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         )))
     }
 
+    /// Recupera l'indirizzo email dell'account Google tramite endpoint UserInfo v2.
     async fn fetch_google_email(&self, access_token: &str) -> AtlasResult<String> {
         let res = self
             .http
@@ -1718,6 +1894,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
             .to_string())
     }
 
+    /// Recupera email (`mail`) o UPN (`userPrincipalName`) del profilo Microsoft Graph `/me`.
     async fn fetch_microsoft_email(&self, access_token: &str) -> AtlasResult<String> {
         let res = self
             .http
@@ -1742,6 +1919,9 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(mail.to_string())
     }
 
+    /// Scambia il `refresh_token` Google del Vault con un nuovo `access_token` a breve durata.
+    ///
+    /// Traduce `invalid_grant` in un messaggio azionabile per l'utente (sessione revocata o scaduta).
     async fn exchange_refresh_token(&self, secrets: &VaultSecrets) -> AtlasResult<String> {
         let (client_id, client_secret, _) = resolve_google_creds(secrets, &secrets.google_token_flow);
         let refresh_token = secrets.google_refresh_token.trim();
@@ -1788,6 +1968,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
             .ok_or_else(|| AtlasError::Messaggio("Token di accesso Google mancante.".to_string()))
     }
 
+    /// Scambia il `refresh_token` Microsoft con un nuovo `access_token` e l'eventuale `refresh_token` ruotato.
     async fn exchange_microsoft_refresh_token(
         &self,
         secrets: &VaultSecrets,
@@ -1840,6 +2021,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok((access, rotated))
     }
 
+    /// Converte gli errori HTTP di Google Drive v3 (401/403/API message) in diagnostica italiana chiara per l'UI.
     fn format_google_drive_error(
         &self,
         status: reqwest::StatusCode,
@@ -1868,6 +2050,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         format!("Errore Google Drive ({operazione}, HTTP {}).", status.as_u16())
     }
 
+    /// Cerca il file snapshot `atlas-sync-v1.atlasbak` nello spazio riservato `appDataFolder` di Google Drive.
     async fn find_drive_backup_file(&self, access_token: &str) -> AtlasResult<Option<String>> {
         let q = format!("name='{DRIVE_SYNC_FILENAME}' and trashed=false");
         let url = format!(
@@ -1899,6 +2082,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
             .map(|f| f.id))
     }
 
+    /// Scarica il contenuto testuale (`.atlasbak`) di un file Google Drive tramite `alt=media`.
     async fn download_drive_file(&self, access_token: &str, file_id: &str) -> AtlasResult<String> {
         let url = format!("{GOOGLE_DRIVE_FILES_URL}/{file_id}?alt=media");
         let res = self
@@ -1919,6 +2103,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(res.text().await?)
     }
 
+    /// Crea (`POST`) o aggiorna (`PATCH`) lo snapshot `atlas-sync-v1.atlasbak` in `appDataFolder` via `multipart/related`.
     async fn upload_drive_file(
         &self,
         access_token: &str,
@@ -1965,6 +2150,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(())
     }
 
+    /// Scarica `atlas-sync-v1.atlasbak` da OneDrive `AppFolder`; restituisce `Ok(None)` in caso di HTTP 404.
     async fn download_onedrive_file(&self, access_token: &str) -> AtlasResult<Option<String>> {
         let res = self
             .http
@@ -1987,6 +2173,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(Some(res.text().await?))
     }
 
+    /// Carica o sovrascrive (`PUT`) lo snapshot `.atlasbak` nello spazio riservato `AppFolder` di OneDrive.
     async fn upload_onedrive_file(&self, access_token: &str, content: &str) -> AtlasResult<()> {
         let res = self
             .http
@@ -2008,7 +2195,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(())
     }
 
-    /** Esegue `sync`, `push` o `pull` sul provider scelto (`"google"` o `"microsoft"`). */
+    /// Esegue `sync`, `push` o `pull` sul provider scelto (`"google"` o `"microsoft"`) con contesto desktop predefinito.
     pub async fn sync_provider(
         &self,
         store: &MemoriaStore,
@@ -2031,7 +2218,16 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         Ok(res)
     }
 
-    /** Esegue `sync`, `push` o `pull` includendo il profilo dispositivo per l'handoff cross-device. */
+    /// Esegue `sync`, `push` o `pull` includendo il profilo dispositivo per continuità e handoff cross-device.
+    ///
+    /// - **Risoluzione passphrase**: usa il parametro esplicito se fornito, altrimenti la
+    ///   `cloud_sync_passphrase` salvata nel Vault locale. Se `include_keys == true`, esige >= 8 caratteri.
+    /// - **Merge & Handoff**: per `"pull"` e `"sync"`, importa lo snapshot remoto in modalità `merge`
+    ///   (con tombstones) e valuta se la sua `active_session` va proposta come banner handoff.
+    /// - **Anti-clobbering**: prima dell'upload (`"sync"` o `"push"`), se la sessione attiva remota
+    ///   appartiene a un altro dispositivo ed è più recente (o quella locale è vuota), conserva la
+    ///   `active_session` remota nel pacchetto caricato anziché sovrascriverla.
+    /// - **Ritorno**: `(CloudSyncActionResponse, handoff_detected)`.
     #[allow(clippy::too_many_arguments)]
     pub async fn sync_provider_with_context(
         &self,
@@ -2140,6 +2336,8 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
                 }
             }
             _ => {
+                // Guardia anti-clobbering: preserva `active_session` remota se proviene da un altro
+                // dispositivo ed è più recente della sessione locale (o se quella locale è vuota).
                 let local_session = store.build_local_active_session(device_kind, device_label);
                 let local_dev = store.get_or_create_device_id();
                 let preserve_remote = match (&remote_session, &local_session) {
@@ -2226,7 +2424,14 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         ))
     }
 
-    /** Esegue un ciclo sicuro di auto-sync E2EE (`startup`, `check`, `push` o `shutdown`) rispettando scheduler e batteria. */
+    /// Esegue un ciclo sicuro di auto-sync E2EE (`startup`, `check`, `push` o `shutdown`).
+    ///
+    /// - **Guardie preliminari**: salta in sicurezza (restituendo `skipped: true`) se la batteria
+    ///   è scarica (<= 20%, tranne `startup`/`push`), se c'è un login OAuth in corso, se l'auto-sync
+    ///   è disattivato, se manca la passphrase E2EE nel Vault, se nessun provider è connesso o se
+    ///   un'altra sincronizzazione detiene già il lock atomico `sync_in_flight`.
+    /// - **Backup giornaliero**: se è configurata `daily_backup_hour`, l'ora corrente l'ha raggiunta
+    ///   e non risulta già eseguito oggi (`META_AUTO_SYNC_DAILY_LAST_DATE`), promuove `"pull"` a `"sync"`.
     pub async fn run_auto_sync(
         &self,
         store: &MemoriaStore,
@@ -2317,6 +2522,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
             };
         }
 
+        // Semaforo atomico anti-sovrapposizione: rilascio garantito all'uscita via `SyncInFlightGuard`.
         if self
             .sync_in_flight
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -2336,6 +2542,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         }
         let _guard = SyncInFlightGuard(&self.sync_in_flight);
 
+        // Calcola se il backup giornaliero completo (bidirezionale `"sync"`) è scaduto per la data odierna.
         let daily_hour = Self::read_daily_backup_hour(store);
         let today_iso = Local::now().format("%Y-%m-%d").to_string();
         let current_hour = Local::now().format("%H").to_string().parse::<u8>().unwrap_or(0);
@@ -2433,7 +2640,7 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         }
     }
 
-    /** Compatibilità legacy: esegue `sync`, `push` o `pull` su Google Drive (`appDataFolder`). */
+    /// Compatibilità legacy: esegue `sync`, `push` o `pull` su Google Drive (`appDataFolder`).
     pub async fn sync_drive(
         &self,
         store: &MemoriaStore,
@@ -2446,6 +2653,12 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
     }
 }
 
+/// Attende in modo non bloccante la richiesta HTTP di redirect OAuth sul listener loopback locale.
+///
+/// - Ignora richieste accessorie a `/favicon.ico` rispondendo `404`.
+/// - Verifica rigorosamente che `state` nella query corrisponda a `expected_state` (protezione CSRF).
+/// - Controlla `cancel_flag` e la scadenza `timeout` facendo polling ogni 120 ms su `WouldBlock`.
+/// - Restituisce il parametro `code` da scambiare con i token OAuth.
 async fn wait_for_oauth_callback(
     listener: TcpListener,
     provider_label: &str,
@@ -2543,10 +2756,12 @@ mod tests {
     use std::path::PathBuf;
     use uuid::Uuid;
 
+    /// Crea una directory temporanea univoca per isolare ogni test `CloudSyncService`.
     fn temp_cloud_dir() -> PathBuf {
         std::env::temp_dir().join(format!("atlas_cloud_test_{}", Uuid::new_v4()))
     }
 
+    /// Verifica la conformità di `pkce_challenge_s256` al vettore ufficiale RFC 7636 Appendice B.
     #[test]
     fn test_pkce_s256_rfc7636_vector() {
         // Vettore ufficiale RFC 7636 Appendice B
@@ -2559,6 +2774,7 @@ mod tests {
         assert_eq!(pkce_challenge_s256(&gen_v), gen_c);
     }
 
+    /// Verifica costruzione URL PKCE Google (Strada A) e payload `multipart/related` per Drive v3.
     #[test]
     fn test_build_google_auth_url_e_multipart_drive() {
         let url = build_pkce_auth_url(
@@ -2588,6 +2804,7 @@ mod tests {
         assert!(body.ends_with("--b123--\r\n"));
     }
 
+    /// Verifica la differenza tra scope Google Strada A vs BYO e l'URL PKCE di Microsoft Entra ID.
     #[test]
     fn test_google_strada_a_vs_byo_scopes_e_microsoft_pkce_url() {
         let std_scopes = google_pkce_scopes(false);
@@ -2618,6 +2835,7 @@ mod tests {
         assert!(ms_url.contains("state=MS_STATE"));
     }
 
+    /// Verifica configurazione BYO, stato connesso multi-provider e disconnessione selettiva Google/Microsoft.
     #[test]
     fn test_configure_e_disconnect_google_status() {
         let dir = temp_cloud_dir();
@@ -2676,6 +2894,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Verifica validazione lunghezza minima, salvataggio cifrato e rimozione della passphrase cloud E2EE.
     #[test]
     fn test_save_e_forget_cloud_passphrase() {
         let dir = temp_cloud_dir();
@@ -2705,6 +2924,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Verifica il parser `.env` con commenti, prefisso `export `, apici e valori contenenti `=`.
     #[test]
     fn test_parse_dotenv_content() {
         let raw = "\
@@ -2730,6 +2950,7 @@ MALFORMED_LINE_WITHOUT_EQUALS
         assert!(!map.contains_key("MALFORMED_LINE_WITHOUT_EQUALS"));
     }
 
+    /// Verifica configurazione auto-sync, calcolo di `auto_sync_ready` e priorità target in modalità `"auto"`.
     #[test]
     fn test_auto_sync_config_e_ready_state() {
         let dir = temp_cloud_dir();
@@ -2784,6 +3005,7 @@ MALFORMED_LINE_WITHOUT_EQUALS
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Verifica impostazioni avanzate scheduler (intervallo, batteria, ora giornaliera) e ordine LIFO della sync history.
     #[test]
     fn test_scheduler_config_e_sync_history() {
         let dir = temp_cloud_dir();

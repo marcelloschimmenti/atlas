@@ -1,9 +1,32 @@
 /**
- * ATLAS HUD Modal - Configurazione Chiavi API Provider
+ * ATLAS HUD Modal — Configurazione Chiavi API Cloud & AI Locale (Ollama / SLM)
  *
- * Gestisce inserimento, mostra/nascondi e validazione in tempo reale
- * delle chiavi API (Google Gemini con AIza/AQ, Groq, OpenAI, Anthropic) con
- * feedback visivo a casella (vuota / spunta / croce) e sync modelli al salvataggio.
+ * Ruolo del file:
+ *   Fornisce il pannello unificato di configurazione dei motori AI supportati
+ *   da ATLAS: provider cloud tramite chiavi API (Google Gemini `AIza`/`AQ`,
+ *   Groq, OpenAI, Anthropic) e runtime AI locale 100% offline (Ollama,
+ *   LM Studio, nodi Ollama in LAN via ATLAS Mesh/mDNS e modelli SLM on-device).
+ *
+ * Architettura e flusso dati:
+ *   - All'apertura carica le impostazioni correnti con `getTransport().getSettings(false)`
+ *     (che restituisce i segreti decifrati solo per questa vista locale) e
+ *     avvia in parallelo la diagnosi `getLocalAiGuide()` + `detectNativeOsSlmStatus()`.
+ *   - Valida in tempo reale il formato di ogni chiave API tramite `API_KEY_VALIDATORS`
+ *     e `validateApiKeyValue`, aggiornando la casella di stato (`empty`/`valid`/`invalid`).
+ *   - Permette la verifica puntuale dell'endpoint locale (`probeLocalAi`), la
+ *     scansione mDNS dei nodi Ollama/Mesh in Wi-Fi e azioni desktop guidate
+ *     (installa/avvia Ollama, pull modello chat ed embedding, download/rimozione SLM).
+ *   - Al salvataggio invia chiavi e impostazioni locali tramite `saveSettings`,
+ *     notifica `onSaved(imp)` per sincronizzare il selettore modelli dell'HUD e
+ *     chiude la modale dopo un breve feedback visivo di conferma.
+ *
+ * Vincoli di sicurezza:
+ *   - Gli input delle chiavi usano `type="password"` con toggle esplicito e
+ *     `autoComplete="new-password"` per evitare il salvataggio involontario nei
+ *     password manager o il suggerimento di credenziali non pertinenti.
+ *   - Le chiavi API vengono persistite esclusivamente nel Vault cifrato locale
+ *     (AES-256-GCM) gestito dal backend, mai in file `.env` o `localStorage`.
+ *   - La scansione LAN/Mesh è confinata alla rete locale e protetta con PIN lato Rust.
  */
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
@@ -25,6 +48,16 @@ import { IconKey } from "../icons";
 // 1. Tipi Props & Icone Validazione
 // ============================================================================
 
+/**
+ * Proprietà accettate dal componente `ApiKeysModal`.
+ *
+ * @property isOpen - Controlla apertura/chiusura e ricaricamento dello stato.
+ * @property initialMessage - Eventuale avviso iniziale (es. errore mancata chiave
+ *   proveniente da una chiamata AI) mostrato subito in evidenza rossa.
+ * @property onClose - Callback invocata per chiudere la modale.
+ * @property onSaved - Callback eseguita dopo il salvataggio riuscito per
+ *   ricaricare impostazioni e catalogo modelli nell'HUD principale.
+ */
 export interface ApiKeysModalProps {
   isOpen: boolean;
   initialMessage?: string;
@@ -32,6 +65,13 @@ export interface ApiKeysModalProps {
   onSaved: (imp: ImpostazioniComplete) => Promise<void> | void;
 }
 
+/**
+ * Icona SVG a casella che riflette visivamente lo stato di validazione di un
+ * campo chiave API o dell'endpoint AI locale.
+ *
+ * @param state - Stato corrente: `"empty"` (casella vuota), `"valid"` (spunta)
+ *   oppure `"invalid"` (croce di errore).
+ */
 function KeyStatusBox({ state }: { state: KeyValidationState }) {
   if (state === "valid") {
     return (
@@ -61,40 +101,65 @@ function KeyStatusBox({ state }: { state: KeyValidationState }) {
 // 2. Componente ApiKeysModal
 // ============================================================================
 
-/** Renderizza la modale di gestione e validazione delle chiavi API. */
+/**
+ * Renderizza la modale di gestione e validazione delle chiavi API cloud e dei
+ * motori AI locali (Ollama, LM Studio, Mesh LAN mDNS e SLM on-device).
+ *
+ * Effetti collaterali:
+ *   - Legge le impostazioni salvate e lo stato del runtime locale all'apertura.
+ *   - Può avviare probe di rete locali, scansioni mDNS, installazione/avvio di
+ *     Ollama e download/rimozione di modelli GGUF/embedding tramite IPC.
+ *   - Scrive le nuove chiavi/impostazioni tramite `saveSettings`.
+ */
 export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: ApiKeysModalProps) {
+  // Valori attualmente digitati nei campi chiave API cloud
   const [values, setValues] = useState<Record<ApiKeyFieldId, string>>({
     gemini_api_key: "",
     groq_api_key: "",
     openai_api_key: "",
     anthropic_api_key: "",
   });
+  // Snapshot dell'ultimo stato persistito, usato per distinguere chiave già
+  // salvata da chiave appena digitata ma non ancora confermata
   const [savedValues, setSavedValues] = useState<Record<ApiKeyFieldId, string>>({
     gemini_api_key: "",
     groq_api_key: "",
     openai_api_key: "",
     anthropic_api_key: "",
   });
+  // Visibilità in chiaro (toggle occhio) per ciascun campo chiave
   const [visible, setVisible] = useState<Record<ApiKeyFieldId, boolean>>({
     gemini_api_key: false,
     groq_api_key: false,
     openai_api_key: false,
     anthropic_api_key: false,
   });
+  // Configurazione provider AI locale (Ollama / LM Studio)
   const [localEnabled, setLocalEnabled] = useState(false);
   const [localUrl, setLocalUrl] = useState("http://localhost:11434");
+  // Esito dell'ultimo probe HTTP verso l'endpoint locale / scansione mDNS
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeResult, setProbeResult] = useState<LocalAiProbeResult | null>(null);
+  // Guida multipiattaforma RAM-aware (modello consigliato, stato Ollama, Mesh, SLM)
   const [aiGuide, setAiGuide] = useState<LocalAiGuide | null>(null);
+  // Stato nativo di eventuali SLM integrati nell'OS (es. mobile / Apple / Android)
   const [nativeSlmInfo, setNativeSlmInfo] = useState<NativeSlmDeviceInfo | null>(null);
+  // Chiave identificativa dell'operazione Ollama/SLM in corso (es. "install", "pull")
   const [localOpBusy, setLocalOpBusy] = useState<string | null>(null);
   const [localOpFeedback, setLocalOpFeedback] = useState("");
   const [localOpError, setLocalOpError] = useState(false);
+  // Candidati Ollama/Mesh scoperti sulla rete Wi-Fi tramite mDNS
   const [lanOllamaCandidates, setLanOllamaCandidates] = useState<MeshLanDiscoveryCandidate[]>([]);
+  // Banner di stato globale del form (salvataggio/errori)
   const [statusMsg, setStatusMsg] = useState("");
   const [statusKind, setStatusKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [saving, setSaving] = useState(false);
 
+  /**
+   * Aggiorna in parallelo la diagnosi del runtime AI locale (backend) e lo
+   * stato di eventuale SLM nativo del sistema operativo. Fallimenti non bloccanti
+   * vengono assorbiti per non impedire la configurazione delle chiavi cloud.
+   */
   const refreshLocalGuide = useCallback(async () => {
     try {
       const [guide, nativeSlm] = await Promise.all([
@@ -106,6 +171,9 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     } catch { }
   }, []);
 
+  // All'apertura ripristina lo stato di visibilità (tutti i segreti mascherati),
+  // pulisce i feedback transitori, aggiorna la guida AI locale e carica le
+  // impostazioni dal backend. Il flag `active` previene setState su modale chiusa.
   useEffect(() => {
     if (!isOpen) return;
     setVisible({
@@ -154,16 +222,23 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     };
   }, [isOpen, initialMessage, refreshLocalGuide]);
 
+  // Calcolo derivato della validazione sintattica di tutte le chiavi cloud
   const states = API_KEY_VALIDATORS.map((meta) => ({
     meta,
     state: validateApiKeyValue(meta, values[meta.key] || ""),
   }));
   const hasAnyFilled = states.some((s) => s.state !== "empty");
   const hasAnyInvalid = states.some((s) => s.state === "invalid");
+  // Accetta esclusivamente endpoint HTTP/HTTPS validi per evitare schemi impropri
   const localUrlValid = /^https?:\/\/.+/.test(localUrl.trim());
+  // Permette di salvare anche senza chiavi/URL locale se esiste almeno un nodo Mesh attivo
   const hasMeshModels = Boolean(aiGuide?.mesh_nodes.some((n) => n.ok && n.models.length > 0));
   const canSave = (hasAnyFilled || (localEnabled && localUrlValid) || hasMeshModels) && !hasAnyInvalid && !saving;
 
+  /**
+   * Esegue un test di raggiungibilità dell'endpoint AI locale (Ollama o
+   * LM Studio), elencando i modelli chat ed embedding RAG rilevati.
+   */
   const handleProbeLocalAi = async () => {
     setProbeBusy(true);
     try {
@@ -184,6 +259,13 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     }
   };
 
+  /**
+   * Wrapper uniforme per eseguire azioni asincrone su Ollama o modelli SLM
+   * (installazione, avvio server, pull modelli chat/embedding, rimozione).
+   *
+   * @param opKey - Identificativo univoco dell'operazione (es. `"install"`, `"start"`, `"pull"`).
+   * @param fn - Azione IPC asincrona che restituisce `{ ok, message }`.
+   */
   const runLocalAction = async (
     opKey: string,
     fn: () => Promise<{ ok: boolean; message: string }>,
@@ -195,6 +277,8 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
       const res = await fn();
       setLocalOpFeedback(res.message);
       setLocalOpError(!res.ok);
+      // Dopo un avvio o pull riuscito abilita automaticamente il flag AI locale
+      // così che l'utente non debba ricordare di spuntarlo manualmente.
       if (res.ok && (opKey === "start" || opKey === "pull")) {
         setLocalEnabled(true);
       }
@@ -207,6 +291,11 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     }
   };
 
+  /**
+   * Gestisce il salvataggio atomico di chiavi API cloud e impostazioni locali.
+   * Normalizza gli spazi accidentali (`trim`), applica l'URL di default Ollama
+   * se vuoto e richiama `onSaved` per aggiornare subito il catalogo modelli.
+   */
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canSave) return;
@@ -230,6 +319,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
       await onSaved(imp);
       setStatusMsg("✓ Provider e modelli aggiornati");
       setStatusKind("ok");
+      // Breve ritardo per consentire la lettura della conferma prima di chiudere
       setTimeout(() => onClose(), 550);
     } catch {
       setStatusMsg("Errore durante il salvataggio della configurazione AI.");
@@ -252,10 +342,13 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
       }
     >
       <form className="settings-form" id="settings-form" autoComplete="off" onSubmit={handleSubmit}>
+        {/* Elenco dinamico dei campi chiavi API cloud con validazione live */}
         {states.map(({ meta, state }) => {
           const val = values[meta.key] || "";
           const trimmed = val.trim();
           const isVis = visible[meta.key];
+          // Distingue il testo guida tra formato errato, chiave già salvata su
+          // disco/Vault e nuova chiave sintatticamente valida in bozza.
           let hintText = meta.defaultHint;
           if (state === "invalid") {
             hintText = meta.invalidHint;
@@ -304,6 +397,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
           );
         })}
 
+        {/* Card dedicata al provider AI locale (Ollama / LM Studio / Mesh mDNS / SLM) */}
         <div className="settings-field local-ai-card">
           <label htmlFor="input-local-ai-url">
             <span className="key-label-main">
@@ -347,6 +441,8 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
               className="small-btn key-toggle-btn"
               disabled={probeBusy}
               onClick={async () => {
+                // Scansione mDNS sulla Wi-Fi locale: filtra solo nodi compatibili
+                // Ollama LAN o peer ATLAS Mesh che espongono modelli AI.
                 setProbeBusy(true);
                 setLocalOpError(false);
                 try {
@@ -369,6 +465,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
               Cerca Wi-Fi (mDNS)
             </button>
           </div>
+          {/* Lista candidati scoperti in LAN: un clic popola l'URL e attiva il locale */}
           {lanOllamaCandidates.length > 0 && (
             <div className="mesh-mdns-list">
               {lanOllamaCandidates.map((cand) => (
@@ -411,6 +508,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
             </div>
           )}
 
+          {/* Guida intelligente RAM-aware per Ollama desktop, nodi Mesh e SLM on-device */}
           {aiGuide && (
             <div className="local-ai-guide-box">
               <div className="local-ai-guide-head">
@@ -426,6 +524,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
                 <code>{aiGuide.recommended_embed_model}</code>). {aiGuide.recommendation_notes}
               </div>
 
+              {/* Controlli diretti disponibili solo su desktop (installazione, avvio e pull modelli) */}
               {aiGuide.is_desktop && (
                 <div className="local-ai-actions-row">
                   {!aiGuide.ollama_binary_installed && (
@@ -497,6 +596,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
                 </div>
               )}
 
+              {/* Sezione SLM 100% on-device: privilegia il backend nativo OS se supportato */}
               <div className="local-ai-subblock">
                 <div className="local-ai-subblock-title">
                   SLM 100% On-Device Offline ({nativeSlmInfo?.supported ? nativeSlmInfo.backend : aiGuide.slm_status.backend})

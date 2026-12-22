@@ -1,9 +1,29 @@
 /**
  * ATLAS HUD Frontend - Implementazione Trasporto Nativo Amazon Vega OS (Kepler)
  *
- * Collega la UI React 19 al bridge nativo esposto dal TurboModule C++
- * (`AtlasVegaTurboModule` -> `libatlas_ffi.a`), attivo automaticamente
- * quando `window.__ATLAS_VEGA_BRIDGE__` e' iniettato dal runtime Amazon Vega.
+ * Ruolo del modulo:
+ *   Collega l'interfaccia React 19 al bridge nativo esposto dal TurboModule C++
+ *   (`AtlasVegaTurboModule` -> `libatlas_ffi.a`), attivo quando il runtime Amazon
+ *   Vega OS inietta `window.__ATLAS_VEGA_BRIDGE__` oppure quando lo User-Agent
+ *   identifica l'ambiente `Kepler`/`VegaOS`.
+ *
+ * Architettura e flusso dati (FFI JSON):
+ *   - Tutte le chiamate attraversano il confine JS ↔ C++ ↔ Rust come stringhe JSON
+ *     sincrone o `Promise<string>`, poi validate e deserializzate da `resolveBridgeJson<T>()`.
+ *   - Se un payload JSON contiene `{ ok: false, error: "..." }`, l'helper converte
+ *     l'esito in eccezione JS standard così che la UI possa gestirla uniformemente.
+ *   - La chat (`streamChat`) preferisce il metodo opzionale completo `chatJson`,
+ *     altrimenti ripiega su `quickAskJson`, simulando la sequenza di eventi
+ *     `meta` → `delta` → `done` attesa dallo store frontend.
+ *   - L'audio TTS viaggia codificato in Base64 (`synthesizeTtsB64Json`) e viene
+ *     riconvertito in `Blob` binario da `decodeBase64ToBytes()`.
+ *
+ * Vincoli di piattaforma e fallback:
+ *   - Molte capacità desktop/mobile (Cloud OAuth, Workspace, Screenshot, File locali,
+ *     MQTT, mDNS, SLM GGUF on-device, MCP stdio) non sono esposte sul runtime TV:
+ *     i relativi metodi restituiscono stub neutri sicuri o sollevano errori espliciti.
+ *   - I metodi opzionali (`?`) di `AtlasVegaBridge` permettono retrocompatibilità con
+ *     versioni precedenti del wrapper nativo C++.
  */
 
 import type { AtlasTransport } from "./transport";
@@ -110,52 +130,97 @@ import type {
 // 1. Contratto Bridge C++ / TurboModule Vega OS & Helper
 // ============================================================================
 
+/**
+ * Contratto FFI esposto dal TurboModule C++ di Amazon Vega OS su `window.__ATLAS_VEGA_BRIDGE__`.
+ * I metodi accettano e restituiscono stringhe JSON (sincrone o Promise) serializzate da `libatlas_ffi.a`.
+ * I metodi marcati `?` sono estensioni introdotte progressivamente e gestite con fallback lato TypeScript.
+ */
 export interface AtlasVegaBridge {
+  /** Legge le impostazioni complete; se `forceRefresh` è `true` invalida la cache nativa. */
   getSettingsJson(forceRefresh: boolean): string | Promise<string>;
+  /** Salva una patch JSON parziale nelle impostazioni persistenti. */
   saveSettingsJson(patchJson: string): string | Promise<string>;
+  /** Aggiorna il catalogo dei modelli AI disponibili sul nodo Vega/Cloud. */
   syncModelsJson(forceRefresh: boolean): string | Promise<string>;
+  /** Esegue una domanda rapida legacy priva di contesto meteo e step agentici. */
   quickAskJson(prompt: string): string | Promise<string>;
+  /** Recupera meteo corrente e previsioni dato il parametro città/coordinate. */
   getWeatherJson(params: string): string | Promise<string>;
+  /** Restituisce l'intero payload memoria (fatti, conversazione, chat salvate). */
   getMemoryJson(): string | Promise<string>;
+  /** Inserisce un nuovo appunto testuale nella memoria locale. */
   addMemoryJson(testo: string): string | Promise<string>;
+  /** Elimina un appunto identificato dal suo ID numerico. */
   deleteMemoryJson(fattoId: number): string | Promise<string>;
+  /** Restituisce la telemetria hardware semplificata del dispositivo TV. */
   getStatsJson(): string | Promise<string>;
+  /** Restituisce gli avvisi/notifiche registrati dal core nativo. */
   getNotificationsJson(): string | Promise<string>;
+  /** Sintetizza il testo restituendo audio codificato in Base64 nel JSON. */
   synthesizeTtsB64Json(text: string, voiceOpt?: string): string | Promise<string>;
+  /** (Opzionale) Elenca le conversazioni archiviate. */
   getSavedChatsJson?(): string | Promise<string>;
+  /** (Opzionale) Archivia la conversazione corrente e ne crea una nuova. */
   newChatJson?(): string | Promise<string>;
+  /** (Opzionale) Apre una chat salvata per ID. */
   openSavedChatJson?(chatId: string): string | Promise<string>;
+  /** (Opzionale) Elimina una chat salvata per ID. */
   deleteSavedChatJson?(chatId: string): string | Promise<string>;
+  /** (Opzionale) Svuota la cronologia della chat attiva. */
   clearChat?(): void | Promise<void>;
+  /** (Opzionale) Tronca la chat mantenendo `keepCount` messaggi. */
   truncateChat?(keepCount: number): void | Promise<void>;
+  /** (Opzionale) Crea un fork dei primi `keepCount` messaggi. */
   forkChat?(keepCount: number): void | Promise<void>;
+  /** (Opzionale) Suggerisce località geografiche per il meteo. */
   suggestCitiesJson?(query: string): string | Promise<string>;
+  /** (Opzionale) Elenca le voci TTS supportate dal core FFI. */
   getVoicesJson?(): string | Promise<string>;
+  /** (Opzionale) Seleziona la voce TTS attiva. */
   selectVoiceJson?(voiceId: string): string | Promise<string>;
+  /** (Opzionale) Svuota le notifiche memorizzate. */
   clearNotificationsJson?(): string | Promise<string>;
+  /** (Opzionale) Pipeline chat completa con contesto meteo, fonti, pending action e step agentici. */
   chatJson?(message: string, weatherJson?: string): string | Promise<string>;
+  /** (Opzionale) Verifica raggiungibilità di un nodo Ollama remoto in LAN. */
   probeLocalAiJson?(url?: string): string | Promise<string>;
+  /** (Opzionale) Restituisce la guida hardware/AI locale generata dal core Rust. */
   getLocalAiGuideJson?(): string | Promise<string>;
+  /** (Opzionale) Restituisce informazioni di pairing ATLAS Mesh P2P LAN. */
   getMeshInfoJson?(primaryUrl?: string): string | Promise<string>;
+  /** (Opzionale) Rigenera il PIN di pairing Mesh LAN. */
   regenerateMeshPinJson?(): string | Promise<string>;
+  /** (Opzionale) Scansiona la LAN per candidati ATLAS Mesh o Ollama. */
   discoverMeshLanJson?(): string | Promise<string>;
+  /** (Opzionale) Salva o aggiorna un peer Mesh P2P. */
   upsertMeshPeerJson?(inputJson: string): string | Promise<string>;
+  /** (Opzionale) Rimuove un peer Mesh per ID. */
   deleteMeshPeerJson?(peerId: string): string | Promise<string>;
+  /** (Opzionale) Sincronizza fatti e chat con il peer Mesh specificato. */
   syncMeshPeerJson?(peerId: string): string | Promise<string>;
+  /** (Opzionale) Carica lo stato corrente del motore proattivo. */
   getProactiveStateJson?(): string | Promise<string>;
+  /** (Opzionale) Salva le preferenze del motore proattivo. */
   saveProactivePrefsJson?(prefsJson: string): string | Promise<string>;
+  /** (Opzionale) Esegue valutazione trigger proattivi / briefing mattutino. */
   evaluateProactiveJson?(weatherJson?: string, forceBriefing?: boolean): string | Promise<string>;
+  /** (Opzionale) Archivia un avviso proattivo. */
   dismissProactiveAlertJson?(alertId: string): string | Promise<string>;
+  /** (Opzionale) Azzera le statistiche abitudini proattive. */
   resetProactiveHabitsJson?(): string | Promise<string>;
 }
 
 declare global {
   interface Window {
+    /** Riferimento al bridge nativo C++ iniettato da Amazon Vega OS. */
     __ATLAS_VEGA_BRIDGE__?: AtlasVegaBridge;
   }
 }
 
-/** Verifica se l'app e' in esecuzione all'interno del runtime Amazon Vega OS (Kepler). */
+/**
+ * Verifica se l'app è in esecuzione all'interno del runtime Amazon Vega OS (Kepler).
+ * Controlla prima l'oggetto iniettato `__ATLAS_VEGA_BRIDGE__` e in fallback lo User-Agent.
+ */
 export function isVegaRuntime(): boolean {
   if (typeof window !== "undefined" && window.__ATLAS_VEGA_BRIDGE__) {
     return true;
@@ -166,6 +231,11 @@ export function isVegaRuntime(): boolean {
   return false;
 }
 
+/**
+ * Attende e deserializza una risposta JSON proveniente dal bridge C++ Vega OS.
+ * Se l'oggetto JSON contiene esplicitamente `ok === false` e una stringa `error`,
+ * solleva un `Error` JavaScript per uniformare la gestione errori agli altri trasporti.
+ */
 async function resolveBridgeJson<T>(res: string | Promise<string>): Promise<T> {
   const raw = await res;
   const parsed = JSON.parse(raw) as T & { ok?: boolean; error?: string };
@@ -175,6 +245,11 @@ async function resolveBridgeJson<T>(res: string | Promise<string>): Promise<T> {
   return parsed;
 }
 
+/**
+ * Decodifica una stringa audio Base64 in un array di byte `Uint8Array<ArrayBuffer>`
+ * utilizzabile direttamente dal costruttore `new Blob([bytes], { type })`.
+ * Alloca un `ArrayBuffer` esplicito per compatibilità con TypeScript strict / WebView TV.
+ */
 function decodeBase64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
   const buffer = new ArrayBuffer(bin.length);
@@ -189,7 +264,13 @@ function decodeBase64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
 // 2. Implementazione VegaTransport
 // ============================================================================
 
+/**
+ * Implementazione di `AtlasTransport` dedicata ad Amazon Vega OS / Fire TV.
+ * Traduce ogni operazione del contratto frontend in chiamate FFI JSON verso
+ * `AtlasVegaBridge`, fornendo risposte degradate sicure per le funzionalità non TV.
+ */
 export class VegaTransport implements AtlasTransport {
+  /** Getter difensivo: fallisce in modo chiaro se il bridge nativo non è ancora stato iniettato. */
   private get bridge(): AtlasVegaBridge {
     const b = typeof window !== "undefined" ? window.__ATLAS_VEGA_BRIDGE__ : undefined;
     if (!b) {
@@ -198,6 +279,7 @@ export class VegaTransport implements AtlasTransport {
     return b;
   }
 
+  /** Un dispositivo Vega OS / Fire TV non è mai un ambiente Desktop nativo. */
   isDesktopNative(): boolean {
     return false;
   }
@@ -216,11 +298,22 @@ export class VegaTransport implements AtlasTransport {
     return resolveBridgeJson<CatalogoModelliAi>(this.bridge.syncModelsJson(forceRefresh));
   }
 
+  /**
+   * Esegue una richiesta di chat tramite il bridge FFI Vega OS.
+   *
+   * Strategia di compatibilità:
+   *   - Se il TurboModule espone `chatJson`, inoltra anche il contesto meteo JSON
+   *     e propaga fonti web, `pending_action`, `agent_steps`, tier AI e prompt SLM.
+   *   - Altrimenti ricade sul metodo base `quickAskJson`.
+   *   - Poiché il bridge FFI corrente è sincrono/one-shot (non SSE), la sequenza di eventi
+   *     `meta` → `delta` → `done` viene sintetizzata al completamento della chiamata.
+   */
   async streamChat(
     message: string,
     weatherContext: WeatherData | null,
     onEvent: (evt: StreamEvent) => void,
   ): Promise<void> {
+    // Percorso completo con contesto meteo e metadati agentici/tier AI.
     if (this.bridge.chatJson) {
       const weatherPayload = weatherContext ? JSON.stringify(weatherContext) : undefined;
       const res = await resolveBridgeJson<{
@@ -259,6 +352,7 @@ export class VegaTransport implements AtlasTransport {
       return;
     }
 
+    // Fallback legacy: usa `quickAskJson` se il wrapper nativo non implementa ancora `chatJson`.
     const res = await resolveBridgeJson<{
       ok: boolean;
       risposta: string;
@@ -338,6 +432,10 @@ export class VegaTransport implements AtlasTransport {
     await resolveBridgeJson(this.bridge.deleteMemoryJson(fattoId));
   }
 
+  /**
+   * Ricostruisce lo stato dello storage locale a partire dai contatori di `getMemory()`
+   * poiché il bridge Vega attuale non espone ancora un endpoint FTS5/diagnostica dedicato.
+   */
   async getStorageStatus(): Promise<StorageStatus> {
     const mem = await this.getMemory();
     return {
@@ -353,6 +451,10 @@ export class VegaTransport implements AtlasTransport {
     };
   }
 
+  /**
+   * Fallback di ricerca locale sulle annotazioni: filtra client-side in memoria
+   * in modo case-insensitive rispettando il limite massimo `limit`.
+   */
   async searchMemory(query: string, limit = 20): Promise<MemorySearchResult> {
     const q = query.trim().toLowerCase();
     if (!q) return { query, hits: [] };
@@ -651,6 +753,10 @@ export class VegaTransport implements AtlasTransport {
     return resolveBridgeJson(this.bridge.selectVoiceJson(voiceId));
   }
 
+  /**
+   * Richiede la sintesi audio in Base64 via FFI (`synthesizeTtsB64Json`) e la
+   * riconverte in un `Blob` binario riproducibile dall'elemento HTML `<audio>`.
+   */
   async synthesizeTts(text: string, voiceId: string | null = null): Promise<Blob> {
     const res = await resolveBridgeJson<{ ok: boolean; mimetype?: string; audio_b64: string }>(
       this.bridge.synthesizeTtsB64Json(text, voiceId || ""),
@@ -1177,15 +1283,19 @@ export class VegaTransport implements AtlasTransport {
     return [];
   }
 
+  /** Su Vega OS ricarica il bundle WebView corrente come equivalente di riavvio UI. */
   async restartServer(): Promise<void> {
     window.location.reload();
   }
 
+  /** Richiede la chiusura della finestra del runtime TV. */
   async shutdownServer(): Promise<void> {
     window.close();
   }
 
-  // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
+  // ============================================================================
+  // 3. AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+  // ============================================================================
 
   async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
     if (this.bridge.probeLocalAiJson) {
@@ -1329,7 +1439,9 @@ export class VegaTransport implements AtlasTransport {
     return this.getRagStatus();
   }
 
-  // --- Client MCP Esterni & Tool Discovery (Fase 16) ---
+  // ============================================================================
+  // 4. Client MCP Esterni & Tool Discovery (Fase 16)
+  // ============================================================================
 
   async listMcpServers(): Promise<McpServerConfig[]> {
     return [];
@@ -1370,7 +1482,9 @@ export class VegaTransport implements AtlasTransport {
     };
   }
 
-  // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+  // ============================================================================
+  // 5. Standard Aperti & Domotica Real-Time (Fase 18)
+  // ============================================================================
 
   async listOpenAccounts(): Promise<OpenAccountConfig[]> {
     return [];
@@ -1435,7 +1549,9 @@ export class VegaTransport implements AtlasTransport {
     return { ok: false, transport_used: "none", devices_count: 0, message: "Non attivo su TV." };
   }
 
-  // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+  // ============================================================================
+  // 6. ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+  // ============================================================================
 
   async getMeshInfo(): Promise<MeshPairingInfo> {
     if (this.bridge.getMeshInfoJson) {

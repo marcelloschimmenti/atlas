@@ -1,14 +1,34 @@
-// ============================================================================
-// ATLAS Android - Activity Principale Tauri 2 & Bridge Sensori / Dispositivo
-//
-// Estende `TauriActivity` per abilitare nella WebView Android:
-// - Gestione sicura delle barre di sistema (edge-to-edge, notch e tastiera IME)
-// - Rilevamento hardware/OS, tipo dispositivo (Smartphone/Tablet/TV) & app installate
-// - Avvio nativo di applicazioni di sistema o installate (`launchApp`)
-// - Riconoscimento vocale nativo con richiesta permesso runtime `RECORD_AUDIO`
-// - Fallback GPS nativo tramite `LocationManager` se WebView non risolve
-// - Telemetria batteria reale tramite `Intent.ACTION_BATTERY_CHANGED`
-// ============================================================================
+/**
+ * ATLAS Android - Activity Principale Tauri 2 & Bridge Sensori / Dispositivo
+ *
+ * Ruolo del file:
+ *   Estende `TauriActivity` per integrare la WebView React di ATLAS con le API
+ *   native Android e Amazon Fire TV, esponendo l'interfaccia JavaScript
+ *   `window.AtlasAndroid`.
+ *
+ * Architettura e flusso dati:
+ *   1. `onCreate()` configura sfondo HUD, contrasto delle barre di sistema e
+ *      padding dinamico tramite `WindowInsetsCompat` (system bar, display cutout
+ *      e tastiera software IME), crea il canale notifiche e gestisce eventuali
+ *      `Intent` di avvio da Assistente digitale o Quick Settings Tile.
+ *   2. `onWebViewCreate()` abilita la geolocalizzazione WebView e registra
+ *      `AtlasAndroidBridge` sotto il nome globale `AtlasAndroid`.
+ *   3. Le chiamate JS verso `window.AtlasAndroid.*` eseguono operazioni native
+ *      (GPS, batteria, profilo hardware, app installate, avvio app, tema barre,
+ *      dettatura vocale `it-IT`, notifiche OS, apertura URL esterni e inferenza
+ *      SLM on-device tramite ML Kit GenAI / MediaPipe).
+ *   4. I risultati asincroni (dettatura vocale, permesso notifiche, trigger OS)
+ *      vengono notificati alla WebView sul thread UI tramite `evaluateJavascript`
+ *      usando `JSONObject.quote` per evitare injection JS.
+ *
+ * Vincoli di sicurezza e piattaforma:
+ *   - Permessi runtime verificati esplicitamente (`ACCESS_FINE_LOCATION` /
+ *     `ACCESS_COARSE_LOCATION`, `RECORD_AUDIO`, `POST_NOTIFICATIONS` API 33+).
+ *   - `openExternalUrl()` accetta esclusivamente schemi `http://` e `https://`.
+ *   - `ML Kit GenAI` e `MediaPipe LlmInference` vengono risolti via reflection
+ *     opzionale per mantenere compilazione e avvio leggeri quando gli SDK
+ *     non sono inclusi nel bundle APK.
+ */
 
 package com.atlas.assistant
 
@@ -55,11 +75,24 @@ import java.io.File
 // 1. MainActivity & Configurazione WebView Android
 // ============================================================================
 
-/** Activity Android di ATLAS con gestione WindowInsets e bridge JavaScript `window.AtlasAndroid`. */
+/**
+ * Activity Android principale di ATLAS con gestione edge-to-edge (`WindowInsetsCompat`)
+ * e registrazione del bridge JavaScript `window.AtlasAndroid`.
+ */
 class MainActivity : TauriActivity() {
+    /** Riferimento alla WebView creata da Tauri per inoltrare callback asincroni JS. */
     private var attachedWebView: WebView? = null
+
+    /** Trigger di sistema ricevuto prima che la WebView sia pronta (`assist`, `quick_tile`, ecc.). */
     private var pendingSystemTrigger: String? = null
 
+    /**
+     * Inizializza aspetto delle barre di sistema, inset dinamici, canale notifiche
+     * ed eventuale trigger di avvio presente nell'`Intent` iniziale.
+     *
+     * Effetti collaterali: applica listener globali su `android.R.id.content`,
+     * registra il canale `atlas_proactive` (API 26+) e aggiorna `pendingSystemTrigger`.
+     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -70,7 +103,8 @@ class MainActivity : TauriActivity() {
             isAppearanceLightNavigationBars = false
         }
 
-        // Applica il padding nativo per evitare sovrapposizioni tra controlli HUD/input e barre di sistema
+        // Applica il padding nativo per evitare sovrapposizioni tra controlli HUD/input e barre di sistema.
+        // In basso usa il massimo tra barra di navigazione e tastiera IME per evitare doppio padding.
         val rootView = findViewById<View>(android.R.id.content)
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
             val systemBars = insets.getInsets(
@@ -90,15 +124,28 @@ class MainActivity : TauriActivity() {
         handleLaunchIntent(intent)
     }
 
+    /**
+     * Intercetta nuovi `Intent` quando l'Activity viene riutilizzata (`SINGLE_TOP`).
+     * Aggiorna l'intent corrente e inoltra eventuali trigger OS alla WebView.
+     */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleLaunchIntent(intent)
     }
 
+    /**
+     * Estrae un trigger di sistema dall'`Intent` (Assistente vocale o extra `atlas_trigger`)
+     * e lo memorizza/notifica alla WebView.
+     *
+     * @param launchIntent Intent ricevuto in `onCreate` o `onNewIntent`.
+     *
+     * Sicurezza: serializza la stringa con `JSONObject.quote` prima di passarla a `evaluateJavascript`.
+     */
     private fun handleLaunchIntent(launchIntent: Intent?) {
         if (launchIntent == null) return
         val action = launchIntent.action.orEmpty()
+        // Mappa le azioni standard Android di assistente/voce al trigger interno `"assist"`.
         val trigger = when {
             action == Intent.ACTION_ASSIST || action == Intent.ACTION_VOICE_COMMAND -> "assist"
             else -> launchIntent.getStringExtra("atlas_trigger")?.trim().orEmpty()
@@ -107,6 +154,7 @@ class MainActivity : TauriActivity() {
 
         pendingSystemTrigger = trigger
         val quoted = JSONObject.quote(trigger)
+        // Se la WebView non e' ancora agganciata, il valore resta salvato in pendingSystemTrigger.
         attachedWebView?.let { web ->
             runOnUiThread {
                 web.evaluateJavascript(
@@ -117,6 +165,10 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    /**
+     * Crea (in modo idempotente) il canale notifiche `"atlas_proactive"` su Android 8.0+ (API 26+).
+     * Effetti collaterali: registra il canale nel `NotificationManager` di sistema.
+     */
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -131,6 +183,11 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    /**
+     * Verifica se l'app possiede il permesso di inviare notifiche (`POST_NOTIFICATIONS` su API 33+).
+     *
+     * @return `true` sempre sotto Android 13; stato effettivo del permesso da Android 13 in poi.
+     */
     private fun hasPostNotificationPermission(): Boolean {
         if (Build.VERSION.SDK_INT < 33) return true
         return ContextCompat.checkSelfPermission(
@@ -139,6 +196,12 @@ class MainActivity : TauriActivity() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    /**
+     * Configura la WebView Tauri appena creata abilitando geolocalizzazione e bridge JS.
+     *
+     * Effetti collaterali: salva il riferimento in [attachedWebView] e inietta
+     * l'oggetto nativo `window.AtlasAndroid`.
+     */
     @SuppressLint("SetJavaScriptEnabled")
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
@@ -151,6 +214,10 @@ class MainActivity : TauriActivity() {
     // 2. Helper Riconoscimento Vocale & Eventi JS
     // ========================================================================
 
+    /**
+     * Inoltra alla WebView sul thread UI il testo riconosciuto dal microfono nativo.
+     * Usa `JSONObject.quote` per garantire escaping sicuro di apici e caratteri speciali.
+     */
     private fun notifyVoiceResult(text: String) {
         val quoted = JSONObject.quote(text)
         runOnUiThread {
@@ -161,6 +228,9 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    /**
+     * Inoltra alla WebView sul thread UI un errore o annullamento del riconoscimento vocale.
+     */
     private fun notifyVoiceError(message: String) {
         val quoted = JSONObject.quote(message)
         runOnUiThread {
@@ -171,6 +241,12 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    /**
+     * Avvia l'Activity di riconoscimento vocale di sistema configurata in italiano (`it-IT`).
+     *
+     * Gestisce assenza di servizio vocale (`ActivityNotFoundException`), annullamento
+     * dell'utente e trascrizione vuota inoltrando sempre un esito controllato al frontend.
+     */
     private fun launchNativeSpeechRecognizer() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -182,6 +258,7 @@ class MainActivity : TauriActivity() {
             launchActivityForResult(intent) { result ->
                 if (result?.resultCode == Activity.RESULT_OK) {
                     val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    // Seleziona la prima ipotesi di trascrizione (la piu' probabile per il motore Android).
                     val text = matches?.firstOrNull()?.trim().orEmpty()
                     if (text.isNotEmpty()) {
                         notifyVoiceResult(text)
@@ -203,9 +280,17 @@ class MainActivity : TauriActivity() {
     // 3. Bridge JavaScript Nativo (`window.AtlasAndroid`)
     // ========================================================================
 
-    /** Espone alla WebView Tauri le API native per GPS, batteria e microfono. */
+    /**
+     * Espone alla WebView Tauri le API native Android per sensori, telemetria,
+     * gestione app, tema barre, voce, notifiche, link esterni e SLM on-device.
+     */
     inner class AtlasAndroidBridge {
-        /** Restituisce l'ultima posizione GPS/Network disponibile se il permesso è concesso. */
+        /**
+         * Restituisce l'ultima posizione GPS/Network/Passive disponibile se il permesso e' concesso.
+         *
+         * @return JSON `{"lat":...,"lon":...}` oppure `"{}"` se permessi mancanti o nessun fix cached.
+         * @note Sceglie la rilevazione piu' recente (`loc.time > best.time`) tra i provider attivi.
+         */
         @JavascriptInterface
         fun getLocation(): String {
             val obj = JSONObject()
@@ -224,6 +309,7 @@ class MainActivity : TauriActivity() {
                 }
                 val lm = appCtx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return "{}"
                 var best: Location? = null
+                // Ordina dal provider piu' preciso al passivo confrontando poi il timestamp.
                 val providers = arrayOf(
                     LocationManager.GPS_PROVIDER,
                     LocationManager.NETWORK_PROVIDER,
@@ -248,7 +334,12 @@ class MainActivity : TauriActivity() {
             return obj.toString()
         }
 
-        /** Legge livello e stato ricarica della batteria Android. */
+        /**
+         * Legge livello percentuale e stato di carica/collegamento della batteria Android.
+         *
+         * Usa lo sticky broadcast `Intent.ACTION_BATTERY_CHANGED` (nessun receiver persistente registrato).
+         * @return JSON con `battery_percent` (0-100) e `battery_plugged` (bool), oppure `{}` se non leggibile.
+         */
         @JavascriptInterface
         fun getDeviceStats(): String {
             val obj = JSONObject()
@@ -273,7 +364,14 @@ class MainActivity : TauriActivity() {
             return obj.toString()
         }
 
-        /** Restituisce profilo hardware, sistema operativo e tipo dispositivo Android / Fire TV. */
+        /**
+         * Restituisce il profilo hardware, sistema operativo e categoria del dispositivo
+         * (`fire_tv`, `smart_tv`, `tablet`, `smartphone`).
+         *
+         * @return JSON contenente `device_kind`, `device_label`, `os_name`, `os_version`,
+         *         `arch`, `host_name`, `manufacturer`, `cpu_brand`, `cpu_cores`,
+         *         RAM/disco espressi in GB (arrotondati a 1 decimale) e `runtime`.
+         */
         @JavascriptInterface
         fun getDeviceInfo(): String {
             val obj = JSONObject()
@@ -281,12 +379,15 @@ class MainActivity : TauriActivity() {
                 val appCtx = applicationContext
                 val pm = appCtx.packageManager
                 val uiMode = appCtx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+                // Riconosce TV sia tramite modalita' UI sia tramite feature hardware Leanback.
                 val isTv = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
                     pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
                 val manufacturer = Build.MANUFACTURER.orEmpty().trim()
                 val model = Build.MODEL.orEmpty().trim()
+                // I dispositivi Fire TV riportano produttore Amazon o prefisso modello "AFT".
                 val isAmazon = manufacturer.equals("Amazon", ignoreCase = true) ||
                     model.startsWith("AFT", ignoreCase = true)
+                // Soglia standard Android per distinguere tablet (>= 600dp lato minore) da smartphone.
                 val isTablet = (resources.configuration.smallestScreenWidthDp >= 600)
 
                 val deviceKind = when {
@@ -302,6 +403,7 @@ class MainActivity : TauriActivity() {
                     else -> "$manufacturer $model".trim().ifEmpty { "Smartphone Android" }
                 }
 
+                // Conversione da byte a gibibyte (1024^3) con arrotondamento a 0.1 GB.
                 val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                 val memInfo = ActivityManager.MemoryInfo()
                 am?.getMemoryInfo(memInfo)
@@ -313,6 +415,7 @@ class MainActivity : TauriActivity() {
                 val diskTotalGb = Math.round((statFs.totalBytes / gb) * 10.0) / 10.0
                 val diskFreeGb = Math.round((statFs.availableBytes / gb) * 10.0) / 10.0
 
+                // `Build.SOC_MODEL` e' disponibile da Android 12 (API 31); ripiega su HARDWARE/BOARD.
                 val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Build.SOC_MODEL.orEmpty().takeIf { it.isNotBlank() && it != Build.UNKNOWN }
                 } else {
@@ -339,7 +442,14 @@ class MainActivity : TauriActivity() {
             return obj.toString()
         }
 
-        /** Restituisce l'elenco JSON delle app di sistema e installate con icona launcher. */
+        /**
+         * Restituisce l'elenco JSON delle app di sistema e installate con icona launcher.
+         *
+         * Esclude ATLAS stessa e deduplica per package name. Limita il risultato a
+         * 250 voci ordinate alfabeticamente per evitare payload eccessivi verso la WebView.
+         *
+         * @return Array JSON di oggetti `{ id, name, target, category }`.
+         */
         @JavascriptInterface
         fun getInstalledApps(): String {
             val arr = JSONArray()
@@ -376,7 +486,15 @@ class MainActivity : TauriActivity() {
             return arr.toString()
         }
 
-        /** Avvia un'app Android per package o nome visualizzato. */
+        /**
+         * Avvia un'app Android risolvendo `query` tramite ricerca a 3 livelli:
+         * 1. corrispondenza esatta su package o nome launcher (case-insensitive);
+         * 2. prefisso sul nome visualizzato;
+         * 3. sottostringa su nome o package.
+         *
+         * @param query Nome app o package Android richiesto dall'utente/agente.
+         * @return JSON `{ ok, app_name, target?, message }`.
+         */
         @JavascriptInterface
         fun launchApp(query: String): String {
             val res = JSONObject()
@@ -443,6 +561,7 @@ class MainActivity : TauriActivity() {
                         .put("message", "Impossibile avviare $matchedName.")
                         .toString()
 
+                // `FLAG_ACTIVITY_NEW_TASK` garantisce l'apertura corretta in un task separato.
                 launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(launchIntent)
                 return res
@@ -460,7 +579,13 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        /** Aggiorna il tema chiaro/scuro e il colore di sfondo delle barre di sistema Android. */
+        /**
+         * Aggiorna il tema chiaro/scuro delle icone di stato/navigazione e il colore
+         * di sfondo della finestra dietro alle barre di sistema.
+         *
+         * @param isLight Se `true`, usa icone scure su barra chiara.
+         * @param bgHex Colore esadecimale CSS; se vuoto o invalido ripiega su `#eef4fb`/`#04090f`.
+         */
         @JavascriptInterface
         fun setSystemBarsTheme(isLight: Boolean, bgHex: String) {
             runOnUiThread {
@@ -478,7 +603,10 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        /** Richiede il permesso `RECORD_AUDIO` se necessario e avvia la dettatura vocale nativa. */
+        /**
+         * Verifica o richiede il permesso runtime `RECORD_AUDIO` e avvia la dettatura vocale nativa.
+         * L'esito testuale o l'errore tornano via callback JS `__atlasAndroidVoiceResult`/`Error`.
+         */
         @JavascriptInterface
         fun startVoiceRecognition(): Boolean {
             runOnUiThread {
@@ -501,13 +629,18 @@ class MainActivity : TauriActivity() {
             return true
         }
 
-        /** Restituisce lo stato attuale del permesso `POST_NOTIFICATIONS` su Android. */
+        /**
+         * Restituisce lo stato attuale del permesso `POST_NOTIFICATIONS` (`"granted"` o `"prompt"`).
+         */
         @JavascriptInterface
         fun getNotificationPermission(): String {
             return if (hasPostNotificationPermission()) "granted" else "prompt"
         }
 
-        /** Richiede all'utente il permesso nativo per le notifiche su Android 13+. */
+        /**
+         * Richiede all'utente il permesso nativo `POST_NOTIFICATIONS` su Android 13+ (API 33+).
+         * Notifica l'esito (`"granted"` / `"denied"`) a `window.__atlasAndroidNotifPermission`.
+         */
         @JavascriptInterface
         fun requestNotificationPermission(): Boolean {
             if (hasPostNotificationPermission()) return true
@@ -526,7 +659,14 @@ class MainActivity : TauriActivity() {
             return true
         }
 
-        /** Mostra una notifica OS nativa Android per briefing o alert proattivi ATLAS. */
+        /**
+         * Mostra una notifica OS nativa Android sul canale `atlas_proactive` per briefing o alert.
+         *
+         * @param title Titolo della notifica (default `"ATLAS"` se vuoto).
+         * @param body Testo esteso mostrato anche in modalita' `BigTextStyle`.
+         * @param tag Chiave di deduplicazione per aggiornare/sostituire notifiche dello stesso tipo.
+         * @return `true` se la notifica e' stata consegnata al `NotificationManager`, `false` altrimenti.
+         */
         @JavascriptInterface
         fun showNotification(title: String, body: String, tag: String): Boolean {
             if (!hasPostNotificationPermission()) return false
@@ -539,6 +679,7 @@ class MainActivity : TauriActivity() {
                 val launchIntent = Intent(appCtx, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
+                // `FLAG_IMMUTABLE` obbligatorio su Android 12+ per sicurezza dei PendingIntent.
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
                 val pendingIntent = PendingIntent.getActivity(appCtx, 404, launchIntent, flags)
@@ -569,6 +710,7 @@ class MainActivity : TauriActivity() {
 
                 val notif = notifBuilder.build()
 
+                // Converte il tag testuale in un ID intero positivo stabile per la sostituzione.
                 val safeTag = tag.trim().ifEmpty { "atlas-proactive" }
                 val notifId = (safeTag.hashCode() and 0x7fffffff).coerceAtLeast(1)
                 nm.notify(safeTag, notifId, notif)
@@ -578,7 +720,10 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        /** Restituisce e azzera l'eventuale trigger di avvio da Assistente Android o Quick Tile. */
+        /**
+         * Restituisce e azzera (consuma) l'eventuale trigger OS salvato all'avvio.
+         * @return Stringa trigger (es. `"assist"`, `"quick_tile"`) oppure `""` se assente.
+         */
         @JavascriptInterface
         fun consumePendingTrigger(): String {
             val trig = pendingSystemTrigger.orEmpty()
@@ -586,7 +731,10 @@ class MainActivity : TauriActivity() {
             return trig
         }
 
-        /** Apre le impostazioni di sistema Android per impostare ATLAS come assistente digitale predefinito. */
+        /**
+         * Apre la schermata di sistema Android per selezionare ATLAS come assistente digitale.
+         * Scorre una lista di Intent candidati per gestire personalizzazioni OEM diverse.
+         */
         @JavascriptInterface
         fun openAssistantSettings(): Boolean {
             val candidates = arrayOf(
@@ -607,7 +755,9 @@ class MainActivity : TauriActivity() {
             return false
         }
 
-        /** Restituisce i metadati di integrazione OS Android (Assistente + Quick Settings Tile). */
+        /**
+         * Restituisce le capacita' di integrazione OS Android supportate dalla build corrente.
+         */
         @JavascriptInterface
         fun getSystemIntegrationInfo(): String {
             return JSONObject()
@@ -617,7 +767,12 @@ class MainActivity : TauriActivity() {
                 .toString()
         }
 
-        /** Apre un URL esterno HTTP/HTTPS nel browser predefinito di sistema invece che nella WebView. */
+        /**
+         * Apre un URL esterno nel browser predefinito di sistema invece che nella WebView.
+         *
+         * Sicurezza: ammette esclusivamente gli schemi `https://` e `http://` per
+         * bloccare tentativi di lancio di schemi `file://`, `javascript:` o `intent://`.
+         */
         @JavascriptInterface
         fun openExternalUrl(url: String): Boolean {
             val clean = url.trim()
@@ -640,13 +795,20 @@ class MainActivity : TauriActivity() {
         // 3. Bridge Livello 3: SLM On-Device Offline (AICore / MediaPipe / GGUF)
         // ====================================================================
 
-        /** Rileva RAM fisica reale, presenza Google AICore (Gemini Nano) ed eventuali modelli SLM locali. */
+        /**
+         * Rileva RAM fisica reale, presenza Google AICore (Gemini Nano), classpaths
+         * ML Kit GenAI / MediaPipe ed eventuali file modello SLM locali in `filesDir/atlas_slm`.
+         *
+         * @return JSON con `supported`, `backend`, `ram_total_gb`, `eligible_for_slm`
+         *         (soglia >= 5.5 GB), flag SDK e `local_model_path`.
+         */
         @JavascriptInterface
         fun getOnDeviceLlmStatus(): String {
             val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val memInfo = ActivityManager.MemoryInfo()
             am?.getMemoryInfo(memInfo)
             val totalRamGb = memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+            // Soglia prudenziale per eseguire modelli quantizzati senza OOM killer Android.
             val eligible = totalRamGb >= 5.5
 
             val hasAiCore = try {
@@ -656,6 +818,7 @@ class MainActivity : TauriActivity() {
                 false
             }
 
+            // Ignora file segnaposto/download incompleti inferiori a 1 MiB.
             val slmDir = File(filesDir, "atlas_slm")
             val localTaskModel = slmDir.listFiles()?.firstOrNull { f ->
                 f.isFile && (f.name.endsWith(".task") || f.name.endsWith(".bin") || f.name.endsWith(".gguf")) && f.length() > 1_048_576
@@ -675,6 +838,7 @@ class MainActivity : TauriActivity() {
                 false
             }
 
+            // Ordine di priorita': ML Kit GenAI + AICore -> MediaPipe locale -> solo AICore -> file GGUF.
             val backend = when {
                 hasMlKitGenAi && hasAiCore -> "android_mlkit_genai_gemini_nano"
                 hasMediaPipe && localTaskModel != null -> "android_mediapipe_llm"
@@ -695,7 +859,17 @@ class MainActivity : TauriActivity() {
                 .toString()
         }
 
-        /** Tenta l'inferenza 100% on-device tramite ML Kit GenAI (Gemini Nano) o MediaPipe LlmInference. */
+        /**
+         * Esegue inferenza testuale 100% on-device provando prima ML Kit GenAI (Gemini Nano)
+         * e ripiegando poi su MediaPipe `LlmInference` con modello locale `.task` / `.bin`.
+         *
+         * Entrambi i runtime sono invocati via reflection per evitare dipendenze obbligatorie
+         * in fase di build quando le librerie GenAI opzionali non sono presenti nel progetto.
+         *
+         * @param prompt Richiesta dell'utente.
+         * @param systemPrompt Istruzioni di sistema anteposte al prompt se non vuote.
+         * @return JSON `{ ok, text, backend }` oppure `{ ok: false, reason }`.
+         */
         @JavascriptInterface
         fun generateOnDeviceLlm(prompt: String, systemPrompt: String): String {
             val fullPrompt = if (systemPrompt.isBlank()) prompt else "$systemPrompt\n\nUtente: $prompt\nATLAS:"
@@ -724,7 +898,7 @@ class MainActivity : TauriActivity() {
             } catch (_: Exception) {
             }
 
-            // 2. Fallback su MediaPipe LlmInference con file `.task` / `.bin` locale
+            // 2. Fallback su MediaPipe LlmInference con file `.task` / `.bin` locale (> 1 MiB)
             val slmDir = File(filesDir, "atlas_slm")
             val localTaskModel = slmDir.listFiles()?.firstOrNull { f ->
                 f.isFile && (f.name.endsWith(".task") || f.name.endsWith(".bin")) && f.length() > 1_048_576
@@ -744,6 +918,7 @@ class MainActivity : TauriActivity() {
                 val opts = builder.javaClass.getMethod("build").invoke(builder)
                 val instance = llmCls.getMethod("createFromOptions", Context::class.java, optsCls).invoke(null, applicationContext, opts)
                 val result = llmCls.getMethod("generateResponse", String::class.java).invoke(instance, fullPrompt) as? String
+                // Chiude sempre la sessione MediaPipe nativa per liberare RAM e contesto GPU/NPU.
                 try {
                     llmCls.getMethod("close").invoke(instance)
                 } catch (_: Exception) {

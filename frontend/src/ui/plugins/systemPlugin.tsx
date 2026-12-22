@@ -1,9 +1,32 @@
 /**
- * ATLAS HUD Plugin - Modale Diagnostica & Profilo Dispositivo (`INFO`)
+ * ATLAS HUD Frontend — Plugin Diagnostica & Profilo Dispositivo (`systemPlugin.tsx`)
  *
- * Visualizza tipo dispositivo (PC, Smartphone, Tablet, Smart/Fire TV, Auto),
- * indicatori a lancetta (tachimetri SVG) per CPU, RAM, Disco e Batteria,
- * controlli sistema, file autorizzati e catalogo applicazioni.
+ * Ruolo del modulo:
+ *   Implementa la modale "INFO" registrata in `PluginRegistry` (`id: "system"`,
+ *   `slot: "modal"`, `order: 20`, `showInWidgetsMenu: false` perché aperta dal pulsante
+ *   Info dell'HUD principale).
+ *
+ * Componenti e funzionalità principali:
+ *   1. Tachimetri SVG semicircolari (`TelemetryGauge`) per CPU, RAM, Disco e Batteria,
+ *      con scala cromatica normale o invertita (batteria) e animazione lancetta.
+ *   2. Profilo hardware/OS e controlli di integrazione nativa (richiamo rapido Ctrl+K,
+ *      avvio automatico Desktop, scorciatoia globale, assistente digitale Android / Quick Tile).
+ *   3. Controlli multimediali, luminosità schermo, cattura/analisi screenshot e azioni
+ *      alimentazione (`lock`, `sleep`) protette da conferma esplicita inline.
+ *   4. Web Companion HTTP/LAN con generazione/rigenerazione PIN di accesso e link rapidi.
+ *   5. ATLAS Mesh — sincronizzazione P2P LAN cifrata AES-256-GCM con pairing PIN,
+ *      proxy Ollama LAN protetto e auto-discovery mDNS dei peer Wi-Fi.
+ *   6. Plugin Utente Esterni JSON (`<data_dir>/plugins/*.json`): creazione/rimozione
+ *      dichiarativa con notifica globale `atlas:user-plugins-updated`.
+ *   7. File Locali Autorizzati (gestione whitelist cartelle, ricerca debounced, anteprima
+ *      testuale e riassunto in chat) e catalogo applicazioni installate con lancio rapido.
+ *
+ * Sicurezza, I/O e fallback:
+ *   - Tutte le interazioni di sistema passano per `getTransport()`, nascondendo automaticamente
+ *     le sezioni non supportate dal runtime corrente (es. Web/PWA senza Web Bridge o media).
+ *   - Le azioni alimentazione (`lock`/`sleep`) richiedono conferma esplicita a due stadi.
+ *   - I comandi file locali operano esclusivamente dentro le cartelle autorizzate dall'utente.
+ *   - La copia negli appunti gestisce il fallback testuale esplicito se `navigator.clipboard` fallisce.
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -27,21 +50,40 @@ import { IconInfo } from "../icons";
 // 1. Componente Tachimetro SVG Telemetria (CPU, RAM, Disco, Batteria)
 // ============================================================================
 
+/**
+ * Proprietà accettate dal componente `TelemetryGauge`.
+ */
 interface TelemetryGaugeProps {
+  /** Attributo DOM `id` opzionale utile per test e stili mirati. */
   id?: string;
+  /** Titolo compatto del quadrante (es. `"CPU"`, `"RAM"`, `"DISCO"`, `"BATTERIA"`). */
   label: string;
+  /** Valore percentuale `0..100`, oppure `null` se la metrica non è ancora disponibile. */
   percent: number | null;
+  /** Valore testuale principale centrato sotto la lancetta (es. `"42%"`, `"AC"`). */
   valueText: string;
+  /** Dettaglio secondario opzionale (es. core CPU, GB usati/totali, stato batteria). */
   subText?: string;
+  /** Se `true`, inverte i colori semaforici (valori bassi = critico, ideale per batteria). */
   invertedScale?: boolean;
+  /** Se `true`, evidenzia lo stato di carica elettrica con colore ciano e badge fulmine. */
   charging?: boolean;
 }
 
+// Geometria fissa dell'arco semicircolare SVG (centro, raggio e lunghezza arco PI*R).
 const GAUGE_CX = 60;
 const GAUGE_CY = 60;
 const GAUGE_R = 44;
 const GAUGE_ARC_LEN = Math.PI * GAUGE_R;
 
+/**
+ * Calcola il colore semantico della lancetta e del mozzo in base alla percentuale.
+ *
+ * @param pct - Percentuale limitata in `[0, 100]`.
+ * @param invertedScale - Se `true` usa logica batteria (basso=rosso, medio=ambra, alto=verde).
+ * @param charging - Se `true` forza il colore ciano indipendentemente dalla soglia.
+ * @returns Colore esadecimale CSS.
+ */
 function gaugeToneColor(pct: number, invertedScale: boolean, charging: boolean): string {
   if (charging) return "#00e5ff";
   if (invertedScale) {
@@ -54,7 +96,17 @@ function gaugeToneColor(pct: number, invertedScale: boolean, charging: boolean):
   return "#00e5ff";
 }
 
-/** Quadrante a lancetta SVG semicircolare uniforme per CPU, RAM, Disco e Batteria. */
+/**
+ * Quadrante a lancetta SVG semicircolare uniforme per CPU, RAM, Disco e Batteria.
+ *
+ * Calcola un `id` univoco per il `<linearGradient>` rimuovendo i `:` generati da `useId()`
+ * così i riferimenti `url(#g-...)` restano sempre validi anche con più tachimetri montati.
+ * La lancetta ruota da `-90°` (0%) a `+90°` (100%) e l'arco attivo usa `strokeDashoffset`
+ * proporzionale alla lunghezza `GAUGE_ARC_LEN`.
+ *
+ * @param props - Metriche ed etichette del quadrante.
+ * @returns Card SVG accessibile con attributi `role="img"` e `aria-label`.
+ */
 function TelemetryGauge({
   id,
   label,
@@ -67,7 +119,9 @@ function TelemetryGauge({
   const uid = useId().replace(/:/g, "");
   const hasVal = typeof percent === "number" && Number.isFinite(percent);
   const clamped = hasVal ? Math.max(0, Math.min(100, percent)) : 0;
+  // Mappatura lineare: 0% -> -90°, 50% -> 0° (verticale), 100% -> +90°.
   const angleDeg = -90 + (clamped / 100) * 180;
+  // Porzione nascosta dell'arco tramite tratteggio lungo esattamente l'intera semicirconferenza.
   const dashOffset = GAUGE_ARC_LEN * (1 - clamped / 100);
   const tone = hasVal ? gaugeToneColor(clamped, invertedScale, charging) : "#64748b";
 
@@ -139,10 +193,22 @@ function TelemetryGauge({
 }
 
 // ============================================================================
-// 2. Componente Plugin Sistema
+// 2. Componente Plugin Sistema (`INFO`)
 // ============================================================================
 
+/**
+ * Componente React principale del plugin "Info".
+ *
+ * Aggrega telemetria live, profilo hardware, integrazioni OS (Desktop/Android),
+ * controlli multimediali/schermo/alimentazione, Web Companion LAN, ATLAS Mesh P2P,
+ * plugin utente JSON dichiarativi, file locali autorizzati e catalogo applicazioni.
+ *
+ * @param props.isOpen - Apre la modale e forza il refresh di statistiche, profilo, controlli e servizi LAN.
+ * @param props.onClose - Callback di chiusura invocata da `DraggableModal` o prima di aprire overlay/chat.
+ * @returns Modale draggable con scroll verticale interno.
+ */
 function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  // Dati e azioni condivisi dal contesto globale ATLAS (statistiche, profilo OS, scorciatoie native).
   const {
     stats,
     refreshStats,
@@ -161,6 +227,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [appQuery, setAppQuery] = useState("");
   const [launchFeedback, setLaunchFeedback] = useState("");
   const [integrationFeedback, setIntegrationFeedback] = useState("");
+  // Stato controlli OS (media, luminosità, screenshot, alimentazione) e whitelist file locali.
   const [controlState, setControlState] = useState<DeviceControlState | null>(null);
   const [controlFeedback, setControlFeedback] = useState("");
   const [brightnessDraft, setBrightnessDraft] = useState<number>(70);
@@ -173,11 +240,12 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [fileBusy, setFileBusy] = useState(false);
   const [filePreview, setFilePreview] = useState<LocalFileReadResult | null>(null);
   const [fileFeedback, setFileFeedback] = useState("");
+  // Stato Web Companion HTTP/LAN con protezione PIN.
   const [bridgeStatus, setBridgeStatus] = useState<WebBridgeStatus | null>(null);
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [showBridgePin, setShowBridgePin] = useState(false);
   const [bridgeFeedback, setBridgeFeedback] = useState("");
-  // Stato ATLAS Mesh (Sync P2P LAN) & Plugin Utente Esterni (Fase 19)
+  // Stato ATLAS Mesh (Sync P2P LAN AES-256-GCM + mDNS) & Plugin Utente Esterni JSON.
   const [meshInfo, setMeshInfo] = useState<MeshPairingInfo | null>(null);
   const [meshPeerName, setMeshPeerName] = useState("");
   const [meshPeerUrl, setMeshPeerUrl] = useState("");
@@ -192,6 +260,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [upPromptTpl, setUpPromptTpl] = useState("Analizza in breve: {{argomento}}");
   const [upFeedback, setUpFeedback] = useState("");
 
+  // Rilevamento bridge nativo Android WebView per impostare ATLAS come assistente digitale OS.
   const androidBridge =
     typeof window !== "undefined"
       ? (window as unknown as {
@@ -203,8 +272,15 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       : undefined;
   const isAndroidNative = Boolean(androidBridge?.openAssistantSettings);
 
+  // Timer debounce della ricerca file locali per evitare chiamate IPC ad ogni singolo tasto.
   const fileSearchDebounceRef = useRef<number | null>(null);
 
+  /**
+   * Carica stato dei controlli dispositivo, elenco iniziale file locali, stato opzionale
+   * del Web Bridge HTTP, informazioni ATLAS Mesh e plugin JSON esterni salvati dall'utente.
+   *
+   * @param q - Filtro testuale iniziale per la ricerca nei file locali.
+   */
   const loadControlsAndFiles = useCallback(async (q = "") => {
     try {
       const st = await getTransport().getDeviceControlState();
@@ -228,6 +304,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     } catch { }
   }, []);
 
+  // All'apertura aggiorna telemetria e resetta i feedback transitori; in cleanup cancella debounce pendenti.
   useEffect(() => {
     if (!isOpen) return;
     refreshStats();
@@ -246,6 +323,12 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     };
   }, [isOpen, refreshStats, refreshDeviceProfile, loadControlsAndFiles]);
 
+  /**
+   * Invia un comando multimediale OS (play/pausa, traccia precedente/successiva, volume, muto).
+   *
+   * @param action - Identificatore dell'azione multimediale supportata dal backend.
+   * @param value - Valore numerico opzionale (es. delta o livello volume).
+   */
   const handleMedia = async (action: string, value?: number) => {
     setControlFeedback("");
     try {
@@ -256,6 +339,11 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Applica la luminosità dello schermo al backend (usato al rilascio slider o click su Applica).
+   *
+   * @param val - Percentuale luminosità desiderata.
+   */
   const handleBrightnessApply = async (val: number) => {
     setBrightnessDraft(val);
     setControlFeedback("");
@@ -267,6 +355,9 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Esegue l'azione di alimentazione confermata (`"lock"` o `"sleep"`) e chiude il banner di conferma.
+   */
   const handlePowerConfirm = async () => {
     if (!powerConfirm) return;
     const action = powerConfirm;
@@ -280,6 +371,11 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Acquisisce uno screenshot dello schermo e opzionalmente richiede l'analisi visiva AI.
+   *
+   * @param analyze - Se `true` inoltra l'immagine al modello vision configurato.
+   */
   const handleScreenshot = async (analyze: boolean) => {
     if (shotBusy) return;
     setShotBusy(true);
@@ -295,6 +391,12 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Aggiorna la query di ricerca nei file locali applicando un debounce di 180 ms
+   * per evitare scansioni filesystem ripetute durante la digitazione rapida.
+   *
+   * @param q - Sottostringa cercata nei nomi file delle cartelle autorizzate.
+   */
   const handleSearchFiles = async (q: string) => {
     setFileQuery(q);
     if (fileSearchDebounceRef.current !== null) {
@@ -315,6 +417,9 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }, 180);
   };
 
+  /**
+   * Aggiunge una cartella alla whitelist autorizzata e rilancia la ricerca file aggiornata.
+   */
   const handleAddAllowedDir = async () => {
     const clean = newDirInput.trim();
     if (!clean) return;
@@ -330,6 +435,11 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Rimuove una cartella dalla whitelist autorizzata e aggiorna immediatamente l'elenco file visibile.
+   *
+   * @param dirToRemove - Percorso esatto da rimuovere dalla whitelist.
+   */
   const handleRemoveAllowedDir = async (dirToRemove: string) => {
     const next = (controlState?.allowed_dirs || []).filter((d) => d !== dirToRemove);
     try {
@@ -341,6 +451,11 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Legge fino a 8000 caratteri di un file testuale autorizzato per mostrarne l'anteprima inline.
+   *
+   * @param entry - Voce file selezionata dalla lista.
+   */
   const handlePreviewFile = async (entry: LocalFileEntry) => {
     setFileFeedback("");
     try {
@@ -351,6 +466,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  // --- Derivazione metriche formattate per i quattro tachimetri SVG ---
   const cpuLabel =
     stats?.cpu_mode === "freq" ? "CPU (Freq)" : stats?.cpu_mode === "app" ? "CPU (App)" : "CPU";
   const cpuPct = stats ? stats.cpu : null;
@@ -367,6 +483,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const diskVal = diskPct !== null ? `${Math.round(diskPct)}%` : "--%";
   const diskSub = stats ? `${stats.disk_used_gb}/${stats.disk_total_gb} GB` : "";
   const battHasPct = stats !== null && stats.battery_percent !== null;
+  // Su dispositivi desktop senza batteria visualizza arco pieno "AC" (alimentazione da rete).
   const battPct = battHasPct ? stats.battery_percent : stats ? 100 : null;
   const battVal = stats
     ? (battHasPct ? `${stats.battery_percent}%` : "AC")
@@ -375,6 +492,13 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     ? (battHasPct ? (stats.battery_plugged ? "In carica" : "Batteria") : "Alimentazione rete")
     : "";
 
+  /**
+   * Copia negli appunti un URL o URI di pairing mostrando un fallback leggibile
+   * qualora l'API Clipboard non sia autorizzata dal runtime.
+   *
+   * @param text - Testo da copiare.
+   * @param label - Nome amichevole della risorsa mostrato nel feedback.
+   */
   const handleCopyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -384,6 +508,12 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Attiva/disattiva il server HTTP locale del Web Companion e la sua esposizione LAN con PIN.
+   *
+   * @param enabled - Stato globale del bridge HTTP.
+   * @param lanEnabled - Se `true` espone il servizio sulla rete Wi-Fi locale protetto da PIN.
+   */
   const handleToggleWebBridge = async (enabled: boolean, lanEnabled: boolean) => {
     const fn = getTransport().configureWebBridge;
     if (!fn || !bridgeStatus || bridgeBusy) return;
@@ -408,6 +538,10 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Rigenera il PIN del Web Companion invalidando immediatamente i vecchi link LAN
+   * e lo rende visibile per consentire all'utente di ricondividere il nuovo codice.
+   */
   const handleRegenerateBridgePin = async () => {
     const fn = getTransport().regenerateWebBridgeToken;
     if (!fn || bridgeBusy) return;
@@ -425,6 +559,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  // Filtraggio memorizzato del catalogo app installate limitato a 60 righe per fluidità di rendering.
   const filteredApps = useMemo(() => {
     const all = deviceProfile?.installed_apps || [];
     const q = appQuery.trim().toLowerCase();
@@ -434,6 +569,11 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       .slice(0, 60);
   }, [deviceProfile, appQuery]);
 
+  /**
+   * Richiede il lancio di un'applicazione OS tramite il nome visualizzato e mostra il riscontro.
+   *
+   * @param targetName - Nome dell'app selezionata dal catalogo.
+   */
   const handleOpenApp = async (targetName: string) => {
     setLaunchFeedback(`Avvio di ${targetName}...`);
     try {
@@ -484,6 +624,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
+        {/* Sezione 1: Tachimetri SVG di telemetria live (CPU, RAM, Disco, Batteria) */}
         <div className="telemetry-gauges-grid">
           <TelemetryGauge
             id="gauge-cpu"
@@ -517,6 +658,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           />
         </div>
 
+        {/* Sezione 2: Integrazione nativa OS (Desktop autostart/hotkey e Android Assistant/Tile) */}
         <div className="device-profile-card sys-integration-card">
           <div className="device-profile-head">
             <span className="storage-section-title">INTEGRAZIONE SISTEMA OS</span>
@@ -709,6 +851,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
+        {/* Sezione 3: Web Companion HTTP/LAN con link rapidi e PIN di accesso */}
         {bridgeStatus?.supported && (
           <div className="device-profile-card web-companion-card">
             <div className="device-profile-head">
@@ -807,6 +950,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
+        {/* Sezione 4: ATLAS Mesh P2P cifrata AES-256-GCM e auto-discovery mDNS LAN */}
         <div className="device-profile-card">
           <div className="device-profile-head">
             <span className="storage-section-title">ATLAS MESH — SYNC P2P LAN CIFRATA</span>
@@ -849,6 +993,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   setMeshBusy(true);
                   setMeshFeedback("Scansione mDNS Wi-Fi in corso...");
                   try {
+                    // Interroga la LAN via mDNS per scoprire istanze ATLAS Companion / Ollama Mesh attive.
                     const found = await getTransport().discoverMeshLanCandidates();
                     setMeshCandidates(found);
                     setMeshFeedback(
@@ -989,6 +1134,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           )}
         </div>
 
+        {/* Sezione 5: Plugin Utente Esterni JSON (registrazione dinamica senza ricompilazione) */}
         <div className="device-profile-card">
           <div className="device-profile-head">
             <span className="storage-section-title">
@@ -1037,6 +1183,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               disabled={!upTitle.trim() || !upPromptTpl.trim()}
               onClick={async () => {
                 try {
+                  // Persiste il manifest JSON in `<data_dir>/plugins/` e notifica il registry UI tramite evento custom.
                   const list = await getTransport().saveUserPlugin({
                     id: "",
                     title: upTitle.trim(),
@@ -1086,6 +1233,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           ))}
         </div>
 
+        {/* Sezione 6: Whitelist file locali autorizzati, ricerca debounced e anteprima */}
         <div className="device-profile-card sys-files-card">
           <div className="device-profile-head">
             <span className="storage-section-title">
@@ -1195,6 +1343,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           )}
         </div>
 
+        {/* Sezione 7: Catalogo applicazioni installate con filtro rapido e lancio OS */}
         <div className="device-apps-section">
           <div className="device-apps-header">
             <span className="storage-section-title">
@@ -1268,9 +1417,13 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 }
 
 // ============================================================================
-// 3. Definizione Plugin
+// 3. Definizione Plugin Esportata (Registrazione in `PluginRegistry`)
 // ============================================================================
 
+/**
+ * Descrittore registrato in `PluginRegistry` per la modale Info/Diagnostica (`order: 20`).
+ * Imposta `showInWidgetsMenu: false` perché la modale è richiamabile direttamente dalla barra HUD.
+ */
 export const systemPlugin: AtlasPluginDefinition = {
   id: "system",
   title: "Info",

@@ -1,9 +1,26 @@
 /**
  * ATLAS HUD Frontend - Bootstrap React 19, Auto-Rilevamento Bridge & Service Worker
  *
- * Monta l'applicazione React sul nodo `#root`, inizializza il trasporto reale
- * (`TauriTransport` / `HttpTransport` / `VegaTransport` / `BrowserPreviewTransport`),
- * gestisce lo sblocco PIN per client LAN e registra il Service Worker PWA.
+ * Ruolo del modulo:
+ * Entry point principale dell'applicazione frontend condivisa da tutte le piattaforme
+ * (Tauri 2 Desktop, Android/Fire TV, iOS, Amazon Vega OS e Web Companion PWA).
+ *
+ * Architettura & flusso di avvio:
+ * 1. Carica i fogli di stile globali (`static/style.css` e `ui/tv.css`).
+ * 2. Monta `<AtlasBootstrap>` dentro `#root` avvolto in `<StrictMode>`.
+ * 3. `initTransport()` rileva automaticamente il trasporto disponibile:
+ *    `TauriTransport`, `HttpTransport` (Web Bridge LAN), `VegaTransport` oppure
+ *    `BrowserPreviewTransport` (fallback isolato usato anche da Playwright E2E).
+ * 4. Se il Web Bridge richiede autenticazione LAN (`authRequired`), mostra la schermata
+ *    PIN prima di montare `<App />`; reagisce anche a `WEB_AUTH_REQUIRED_EVENT` se la
+ *    sessione scade o il PIN viene rigenerato mentre l'app è già aperta.
+ * 5. Registra il Service Worker PWA `/sw.js` solo fuori da `localhost`/`127.0.0.1`/`::1`
+ *    per evitare problemi di caching stantio durante lo sviluppo locale e i test E2E.
+ *
+ * Dipendenze: `react`, `react-dom/client`, `./core/httpTransport`, `./core/transport`, `./ui/App`.
+ * Vincoli di sicurezza:
+ * - Nessun token LAN viene mai hardcoded nel client: il PIN viene verificato tramite
+ *   `verifyHttpBridgeToken()` contro il backend Desktop.
  */
 
 import { type FormEvent, StrictMode, useEffect, useState } from "react";
@@ -18,6 +35,14 @@ import "./ui/tv.css";
 // 1. Bootstrap & Gate PIN Web Companion LAN
 // ============================================================================
 
+/**
+ * Componente radice di inizializzazione dell'HUD ATLAS.
+ *
+ * Gestisce tre stati mutually exclusive:
+ * - `!ready`: schermata di attesa durante il probing asincrono del trasporto;
+ * - `authRequired`: form modale di inserimento PIN per sbloccare il Web Companion LAN;
+ * - pronto e autenticato: monta il componente principale `<App />`.
+ */
 function AtlasBootstrap() {
   const [ready, setReady] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
@@ -26,6 +51,7 @@ function AtlasBootstrap() {
   const [checking, setChecking] = useState(false);
 
   useEffect(() => {
+    // Guardia anti-update su componente smontato (rilevante con React 19 StrictMode).
     let active = true;
     void initTransport().then((res) => {
       if (!active) return;
@@ -33,6 +59,7 @@ function AtlasBootstrap() {
       setReady(true);
     });
 
+    // Rimette l'utente al gate PIN se il backend risponde 401 durante l'uso (es. rotazione PIN).
     const onAuthRequired = () => {
       setAuthRequired(true);
       setPinError("Sessione LAN scaduta o PIN rigenerato.");
@@ -44,6 +71,10 @@ function AtlasBootstrap() {
     };
   }, []);
 
+  /**
+   * Verifica il PIN inserito dal client LAN contro il Web Bridge desktop.
+   * Previene invii multipli tramite il flag `checking`.
+   */
   const handleUnlock = async (e: FormEvent) => {
     e.preventDefault();
     const clean = pinInput.trim();
@@ -100,6 +131,7 @@ function AtlasBootstrap() {
   return <App />;
 }
 
+// Montaggio sicuro: evita errori se lo script viene valutato senza il contenitore `#root`.
 const rootEl = document.getElementById("root");
 if (rootEl) {
   createRoot(rootEl).render(
@@ -113,6 +145,9 @@ if (rootEl) {
 // 2. Service Worker PWA (disabilitato su localhost per sviluppo pulito)
 // ============================================================================
 
+// Registra il Service Worker solo in contesti HTTP(S) non locali.
+// Su `localhost` / `127.0.0.1` / `::1` deregistra eventuali SW residui affinché
+// hot-reload di Vite e suite E2E Playwright servano sempre il bundle più recente.
 if ("serviceWorker" in navigator && (location.protocol === "http:" || location.protocol === "https:")) {
   const isLocal = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
   if (isLocal) {

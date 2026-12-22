@@ -1,9 +1,25 @@
 /**
  * ATLAS HUD Frontend - Trasporto Mock di Anteprima Browser (`localStorage`)
  *
- * Implementa integralmente `AtlasTransport` esclusivamente lato browser per consentire
- * il test di CSS, layout mobile, chiavi demo, selettore modelli, chat e modali in
- * Chrome DevTools (`localhost:5173`) quando il runtime nativo Tauri 2 o Vega OS non è attivo.
+ * Ruolo del modulo:
+ *   Implementa integralmente l'interfaccia `AtlasTransport` interamente lato browser,
+ *   senza alcuna dipendenza dal backend Rust (`atlas-core`), da Tauri 2 o da Vega OS.
+ *   Consente di testare CSS, temi, layout responsive/mobile, selettore modelli, chat
+ *   in streaming, domotica, routine, plugin e modali in Chrome DevTools (`localhost:5173`).
+ *
+ * Architettura e strategia di persistenza:
+ *   - Stato principale serializzato in JSON sotto la chiave `localStorage` `atlas_browser_preview_v1`.
+ *   - Se `localStorage` non è scrivibile o lancia eccezioni (modalità privata restrittiva,
+ *     quota piena), `memoryFallbackState` garantisce comunque continuità per la sessione corrente.
+ *   - Ogni lettura (`loadState`) esegue un deep-merge selettivo con `createDefaultState()`
+ *     così da tollerare serenamente aggiunte di nuovi campi tra versioni successive dell'app.
+ *   - Dati ausiliari demo (voce locale e plugin utente) usano chiavi `localStorage` dedicate.
+ *
+ * Vincoli di sicurezza:
+ *   - NON utilizzare mai chiavi API reali in questa modalità: `localStorage` NON è cifrato
+ *     (il Vault AES-256-GCM è disponibile solo sui trasporti nativi Tauri/HTTP Bridge).
+ *   - Operazioni potenzialmente distruttive lato OS (eliminazione file, spegnimento, shell)
+ *     sono intenzionalmente disabilitate o simulate.
  */
 
 import type { AtlasTransport, AutoSyncConfigOptions } from "./transport";
@@ -118,8 +134,13 @@ import type {
 // 1. Costanti di Configurazione & Catalogo Demo
 // ============================================================================
 
+/** Chiave principale di persistenza dello stato demo in `window.localStorage`. */
 const STORAGE_KEY = "atlas_browser_preview_v1";
 
+/**
+ * Catalogo statico di modelli dimostrativi raggruppati per provider.
+ * Esposti nella UI solo quando l'utente inserisce una chiave demo (o abilita l'AI locale).
+ */
 const DEMO_PROVIDER_MODELS: Record<
   "gemini" | "groq" | "openai" | "anthropic" | "local",
   Array<{ id: string; label: string }>
@@ -146,6 +167,7 @@ const DEMO_PROVIDER_MODELS: Record<
   ],
 };
 
+/** Etichette leggibili dei provider AI mostrate nel selettore modelli e nella telemetria chat. */
 const PROVIDER_LABELS: Record<string, string> = {
   gemini: "Google Gemini",
   groq: "Groq",
@@ -154,6 +176,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   local: "AI Locale (Ollama / LM Studio)",
 };
 
+/** Catalogo ridotto di voci italiane dimostrativo per il pannello audio/voce. */
 const DEMO_VOICES = [
   { id: "it-IT-IsabellaNeural", label: "Isabella (Italiano - Naturale)" },
   { id: "it-IT-DiegoNeural", label: "Diego (Italiano - Naturale)" },
@@ -164,6 +187,10 @@ const DEMO_VOICES = [
 // 2. Interfacce di Stato Locale
 // ============================================================================
 
+/**
+ * Struttura completa dello stato mock persistito in `localStorage`.
+ * Raccoglie impostazioni, memoria, domotica, routine, focus, messaggistica e configurazioni dev.
+ */
 interface PreviewStoreState {
   settings: ImpostazioniComplete;
   facts: FattoMemoria[];
@@ -201,29 +228,33 @@ interface PreviewStoreState {
 // 3. Cache in Memoria
 // ============================================================================
 
+// Cache volatile usata come fallback se `window.localStorage` non è accessibile o è pieno.
 let memoryFallbackState: PreviewStoreState | null = null;
 
 // ============================================================================
 // 4. Funzioni Helper Pure & Gestione Stato
 // ============================================================================
 
-/** Formatta l'ora corrente come HH:MM. */
+/** Formatta l'ora locale corrente come stringa `HH:MM` (24 ore). */
 function nowHHMM(): string {
   const d = new Date();
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-/** Formatta la data odierna come YYYY-MM-DD. */
+/** Formatta la data odierna UTC come stringa ISO `YYYY-MM-DD`. */
 function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** Attende il numero di millisecondi indicato. */
+/** Attende in modo asincrono `ms` millisecondi (usato per simulare lo streaming chat). */
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Crea lo stato iniziale predefinito per l'anteprima browser. */
+/**
+ * Costruisce uno stato iniziale coerente e ricco di dati fittizi per consentire
+ * la verifica immediata di ogni vista HUD (chat, domotica, routine, dev watch, meteo).
+ */
 function createDefaultState(): PreviewStoreState {
   const today = todayISO();
   return {
@@ -482,7 +513,14 @@ function createDefaultState(): PreviewStoreState {
   };
 }
 
-/** Carica lo stato dell'anteprima browser da `localStorage` con fallback in memoria. */
+/**
+ * Carica lo stato dell'anteprima browser da `localStorage` con fallback in memoria.
+ *
+ * Strategia di migrazione/resilienza:
+ *   Esegue il merge di ogni sotto-oggetto principale (`settings`, `meteo`, `proactivePrefs`,
+ *   `smartHomeConfig`, `focusSession`, `notifFilter`, `networkConfig`, `messaging`) sopra
+ *   `createDefaultState()`, evitando campi `undefined` dopo aggiornamenti dello schema.
+ */
 function loadState(): PreviewStoreState {
   const defaults = createDefaultState();
   try {
@@ -492,6 +530,7 @@ function loadState(): PreviewStoreState {
       return defaults;
     }
     const parsed = JSON.parse(raw) as Partial<PreviewStoreState>;
+    // Merge profondo mirato sulle sezioni annidate più frequentemente estese.
     const merged: PreviewStoreState = {
       ...defaults,
       ...parsed,
@@ -520,12 +559,16 @@ function loadState(): PreviewStoreState {
     memoryFallbackState = merged;
     return merged;
   } catch {
+    // Fallback trasparente su JSON corrotto o storage bloccato dal browser.
     if (!memoryFallbackState) memoryFallbackState = defaults;
     return memoryFallbackState;
   }
 }
 
-/** Salva lo stato dell'anteprima browser in `localStorage` e in cache memoria. */
+/**
+ * Aggiorna `lastSavedAt` e persiste lo stato sia nella cache RAM (`memoryFallbackState`)
+ * sia in `window.localStorage` sotto `STORAGE_KEY`.
+ */
 function persistState(state: PreviewStoreState): void {
   state.lastSavedAt = new Date().toISOString();
   memoryFallbackState = state;
@@ -536,7 +579,10 @@ function persistState(state: PreviewStoreState): void {
   }
 }
 
-/** Costruisce il catalogo modelli demo basato sulle chiavi configurate. */
+/**
+ * Costruisce il catalogo modelli demo abilitando solo i provider che possiedono
+ * una chiave API non vuota (oppure `local_ai_enabled` + `local_ai_url` per Ollama).
+ */
 function buildCatalog(settings: ImpostazioniComplete): {
   catalog: CatalogoModelliAi;
   providers: { gemini: boolean; groq: boolean; openai: boolean; anthropic: boolean; local: boolean };
@@ -587,7 +633,11 @@ function buildCatalog(settings: ImpostazioniComplete): {
   };
 }
 
-/** Arricchisce le impostazioni con il blocco `resolved` coerente con i modelli attivi. */
+/**
+ * Arricchisce le impostazioni grezze con il blocco calcolato `resolved`, replicando
+ * la stessa forma restituita dal backend Rust (`ai_uid`, `has_api_key`, `models_catalog`).
+ * Se il modello selezionato non è più disponibile, ripiega sul primo modello configurato.
+ */
 function resolveSettings(state: PreviewStoreState): ImpostazioniComplete {
   const s = { ...state.settings };
   const { catalog, providers } = buildCatalog(s);
@@ -619,7 +669,10 @@ function resolveSettings(state: PreviewStoreState): ImpostazioniComplete {
   };
 }
 
-/** Calcola lo stato aggiornato della sessione Focus in base al timer corrente. */
+/**
+ * Ricalcola i secondi residui della sessione Focus in base al timestamp `ends_at`.
+ * Disattiva automaticamente il flag `active` quando il countdown raggiunge 0.
+ */
 function refreshFocusSession(state: PreviewStoreState): FocusSessionState {
   const f = { ...state.focusSession };
   if (f.active && f.ends_at) {
@@ -689,6 +742,11 @@ export class BrowserPreviewTransport implements AtlasTransport {
     return buildCatalog(state.settings).catalog;
   }
 
+  /**
+   * Simula una risposta AI in streaming token-per-token (gruppi di 4 parole ogni 35 ms).
+   * Determina il tier visualizzato (`localhost`, `cloud` oppure `offline_deterministic`)
+   * in base alle impostazioni salvate localmente, salvando sia prompt sia risposta in `localStorage`.
+   */
   async streamChat(
     message: string,
     _weatherContext: WeatherData | null,
@@ -699,6 +757,7 @@ export class BrowserPreviewTransport implements AtlasTransport {
     const activeLabel = resolved.resolved?.ai_uid || `${resolved.ai_provider}::${resolved.ai_model}`;
     const modeLabel = resolved.ragionamento_rapido ? "Rapido" : "Profondo";
 
+    // Registra subito il messaggio utente per mantenere sincronizzata la cronologia su reload.
     state.conversation.push({ role: "user", text: message, time: nowHHMM() });
     persistState(state);
 
@@ -710,6 +769,7 @@ export class BrowserPreviewTransport implements AtlasTransport {
       `Ho ricevuto: "${message}". Questa risposta simulata ti consente di verificare stile chat, ` +
       `streaming, selettore modelli e layout mobile in Chrome DevTools.`;
 
+    // Emette chunk di 4 parole con lieve latenza per verificare UI di streaming e autoscroll.
     const words = reply.split(" ");
     let built = "";
     for (let i = 0; i < words.length; i += 4) {
@@ -719,6 +779,7 @@ export class BrowserPreviewTransport implements AtlasTransport {
       onEvent({ type: "delta", text: chunk });
     }
 
+    // Calcola il badge di tier AI mostrato sotto la bolla del modello.
     const provs = resolved.resolved?.providers;
     const previewStage: AiExecutionStage = state.settings.local_ai_enabled
       ? "localhost"
@@ -1410,6 +1471,7 @@ export class BrowserPreviewTransport implements AtlasTransport {
     );
   }
 
+  /** Legge la configurazione demo della voce locale da chiave `localStorage` dedicata. */
   async getLocalVoiceStatus(): Promise<LocalVoiceStatus> {
     const raw = localStorage.getItem("atlas_demo_local_voice_v1");
     const parsed: Partial<LocalVoiceConfig> = raw ? (JSON.parse(raw) as Partial<LocalVoiceConfig>) : {};
@@ -2155,7 +2217,9 @@ export class BrowserPreviewTransport implements AtlasTransport {
     return false;
   }
 
-  // --- AI Locale Offline-First & RAG Documenti Locali (Fase 15) ---
+  // ============================================================================
+  // 6. AI Locale Offline-First & RAG Documenti Locali (Fase 15)
+  // ============================================================================
 
   async probeLocalAi(url?: string | null): Promise<LocalAiProbeResult> {
     const state = loadState();
@@ -2357,7 +2421,9 @@ export class BrowserPreviewTransport implements AtlasTransport {
     };
   }
 
-  // --- Client MCP Esterni & Tool Discovery (Fase 16) ---
+  // ============================================================================
+  // 7. Client MCP Esterni & Tool Discovery (Fase 16)
+  // ============================================================================
 
   async listMcpServers(): Promise<McpServerConfig[]> {
     return [
@@ -2452,7 +2518,9 @@ export class BrowserPreviewTransport implements AtlasTransport {
     };
   }
 
-  // --- Standard Aperti & Domotica Real-Time (Fase 18) ---
+  // ============================================================================
+  // 8. Standard Aperti & Domotica Real-Time (Fase 18)
+  // ============================================================================
 
   async listOpenAccounts(): Promise<OpenAccountConfig[]> {
     return [
@@ -2613,7 +2681,9 @@ export class BrowserPreviewTransport implements AtlasTransport {
     };
   }
 
-  // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
+  // ============================================================================
+  // 9. ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
+  // ============================================================================
 
   async getMeshInfo(): Promise<MeshPairingInfo> {
     return {
@@ -2673,6 +2743,7 @@ export class BrowserPreviewTransport implements AtlasTransport {
     };
   }
 
+  /** Carica i manifest JSON dei plugin utente demo dalla chiave dedicata in `localStorage`. */
   async listUserPlugins(): Promise<UserPluginManifest[]> {
     try {
       const raw = window.localStorage.getItem("atlas_preview_user_plugins_v1");
@@ -2681,6 +2752,7 @@ export class BrowserPreviewTransport implements AtlasTransport {
     return [];
   }
 
+  /** Normalizza lo slug ID e salva/aggiorna un plugin utente demo in `localStorage`. */
   async saveUserPlugin(manifest: UserPluginManifest): Promise<UserPluginManifest[]> {
     const cur = await this.listUserPlugins();
     const id = (manifest.id || manifest.title).toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || `plug-${Date.now()}`;
@@ -2691,6 +2763,7 @@ export class BrowserPreviewTransport implements AtlasTransport {
     return next;
   }
 
+  /** Rimuove il plugin utente demo identificato da `id` e aggiorna `localStorage`. */
   async deleteUserPlugin(id: string): Promise<UserPluginManifest[]> {
     const next = (await this.listUserPlugins()).filter((p) => p.id !== id);
     try {

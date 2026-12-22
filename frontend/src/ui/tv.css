@@ -1,17 +1,64 @@
 /* ========================================================================== */
-/* ATLAS HUD - Stili Modalita' TV (10-foot UI & Navigazione D-pad)            */
-/* Ottimizza leggibilita' a distanza e feedback di focus su Fire TV / TV Box  */
+/* ATLAS HUD — Stili Modalita' TV (10-foot UI & Navigazione D-pad)            */
+/* -------------------------------------------------------------------------- */
+/* Ruolo del file:                                                            */
+/*   Applica gli adattamenti tipografici, di spaziatura e di accessibilita'   */
+/*   del focus per dispositivi televisivi e set-top box (Amazon Fire TV,      */
+/*   Android TV, Amazon Vega OS) fruiti a circa 3 metri di distanza           */
+/*   ("10-foot UI") tramite telecomando direzionale (D-pad).                  */
+/*                                                                            */
+/* Architettura e flusso:                                                     */
+/*   - Tutte le regole sono confinate sotto il selettore `body.mode-tv`,      */
+/*     attivato dinamicamente dal runtime quando viene rilevato un ambiente   */
+/*     TV o quando l'utente forza manualmente la modalita' Cinema/TV.         */
+/*   - Lavora in sovrapposizione ai design token di `static/style.css`        */
+/*     (in particolare `--amber` per l'evidenziazione del focus).             */
+/*   - Non altera il layout desktop/mobile standard quando `mode-tv` non      */
+/*     e' presente su `<body>`.                                               */
+/*                                                                            */
+/* Dipendenze:                                                                */
+/*   - Variabile CSS `--amber` definita in `static/style.css` (tema attivo).  */
+/*   - Classi strutturali `.hud-grid`, `.small-btn`, `.ctrl-btn`,             */
+/*     `.icon-btn`, `.top-menu-item`.                                         */
+/*                                                                            */
+/* Vincoli di piattaforma:                                                    */
+/*   - Nessuna animazione complessa o blur pesante aggiuntivo, per mantenere  */
+/*     60 fps stabili anche su hardware Fire TV / Vega OS entry-level.        */
 /* ========================================================================== */
 
+/* ========================================================================== */
+/* 1. Scala Tipografica 10-foot & Spaziature Safe-Area Overscan               */
+/* ========================================================================== */
+
+/* Porta la dimensione base del testo a 18px (rispetto ai ~16px desktop/mobile)
+ * per garantire leggibilita' immediata dal divano sui pannelli 1080p/4K. */
 body.mode-tv {
   font-size: 18px;
 }
 
+/* Aumenta padding esterno e gap tra le celle della griglia principale:
+ * - il padding generoso compensa il possibile overscan dei televisori;
+ * - il gap ampio evita che i controlli vicini risultino affollati e facilita
+ *   la percezione spaziale durante gli spostamenti con le frecce D-pad. */
 body.mode-tv .hud-grid {
   padding: 22px 28px;
   gap: 22px;
 }
 
+/* ========================================================================== */
+/* 2. Anelli di Focus High-Contrast per Navigazione D-pad / Telecomando       */
+/* ========================================================================== */
+
+/* Su TV non esiste il cursore del mouse: `:focus-visible` e' il segnale
+ * primario che indica all'utente quale elemento verra' attivato con OK/Enter.
+ * Scelte visive:
+ * - `outline: 3px solid var(--amber)` crea un bordo ambra ad alto contrasto
+ *   rispetto alla palette prevalente ciano/scura dell'HUD;
+ * - `outline-offset: 3px` stacca l'anello dal bordo del bottone per non
+ *   impastarsi con eventuali bordi interni;
+ * - `box-shadow` diffuso ambra rafforza la visibilita' periferica anche da
+ *   grande distanza o in ambienti poco illuminati.
+ * Include `[tabindex]` per coprire anche card o container custom focalizzabili. */
 body.mode-tv button:focus-visible,
 body.mode-tv input:focus-visible,
 body.mode-tv textarea:focus-visible,
@@ -22,6 +69,14 @@ body.mode-tv [tabindex]:focus-visible {
   box-shadow: 0 0 18px rgba(245, 158, 11, 0.55);
 }
 
+/* ========================================================================== */
+/* 3. Dimensione Minima Target Interattivi su Schermo TV                      */
+/* ========================================================================== */
+
+/* Impone un'altezza minima di 40px ai controlli compatti, principali, a icona
+ * e alle voci di menu: mantiene coerenza visiva con il testo scalato a 18px,
+ * migliora il contrasto dell'anello di focus attorno al controllo e assicura
+ * bersagli comodi anche su telecomandi con puntatore o touch remoti. */
 body.mode-tv .small-btn,
 body.mode-tv .ctrl-btn,
 body.mode-tv .icon-btn,

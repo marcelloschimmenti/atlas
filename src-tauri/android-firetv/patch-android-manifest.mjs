@@ -1,13 +1,38 @@
 /**
- * ATLAS Mobile & TV - Configurazione Post-Init Android, Amazon Fire TV & Android Auto
+ * ATLAS Mobile & TV — Configurazione Post-Init Android, Amazon Fire TV & Android Auto
  *
- * Integra automaticamente in `src-tauri/gen/android` il supporto opzionale
- * Leanback per telecomando Fire TV / Android TV, i descrittori e le classi
- * `CarAppService` per Android Auto senza toccare manualmente i file generati.
+ * Ruolo del file:
+ *   Applica automaticamente e in modo idempotente tutte le personalizzazioni
+ *   native sopra il progetto Android generato da Tauri 2 in
+ *   `src-tauri/gen/android`, evitando modifiche manuali sui file rigenerabili:
+ *   1. `AndroidManifest.xml`: permessi (posizione, microfono, notifiche,
+ *      elenco app installate), feature hardware opzionali, blocco `<queries>`
+ *      per Android 11+, categoria Leanback per Fire TV / Android TV, intent
+ *      filter assistente di sistema (`ASSIST` / `VOICE_COMMAND`), servizio
+ *      Android Auto (`AtlasCarAppService`) e Quick Settings Tile
+ *      (`AtlasQuickTileService`).
+ *   2. Risorse icona adattiva ATLAS (`mipmap-*`, `mipmap-anydpi-v26`,
+ *      `values/ic_launcher_background.xml`) con rimozione dei file default
+ *      di Tauri che andrebbero in conflitto di risorsa.
+ *   3. Sorgenti Kotlin: `MainActivity.kt` (bridge sensori, `WindowInsets`,
+ *      launcher app, notifiche, assistente) e `AtlasQuickTileService.kt`,
+ *      piu' i sorgenti e il descrittore XML del modulo Android Auto.
+ *   4. `app/build.gradle.kts`: iniezione della dipendenza Jetpack Car App
+ *      (`androidx.car.app:app:1.4.0`).
  *
  * Uso:
  *   node src-tauri/android-firetv/patch-android-manifest.mjs         # Applica patch reale
  *   node src-tauri/android-firetv/patch-android-manifest.mjs --check # Verifica dry-run CI
+ *
+ * Dipendenze:
+ *   - Moduli standard Node.js (`node:fs`, `node:path`, `node:url`).
+ *   - Sorgenti versionati in `src-tauri/android-firetv/` e
+ *     `integrations/android-auto/`.
+ *
+ * Vincoli di piattaforma:
+ *   - Mantenere line ending `LF` (`\n`) come richiesto da `AGENTS.md`.
+ *   - Tutte le funzioni di patch (`patchManifestXml`, `patchAppGradle`) sono
+ *     pure e rigorosamente idempotenti: applicarle due volte produce identico output.
  */
 
 import fs from "node:fs";
@@ -18,8 +43,11 @@ import { fileURLToPath } from "node:url";
 // 1. Percorsi & Costanti XML / Gradle
 // ============================================================================
 
+/** Percorso assoluto del file corrente e directory padre (`src-tauri/android-firetv`). */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+/** Radice del repository e directory sorgente/destinazione usate dal patcher. */
 const ROOT_DIR = path.resolve(__dirname, "../..");
 const ANDROID_GEN_DIR = path.join(ROOT_DIR, "src-tauri", "gen", "android");
 const AUTO_SRC_DIR = path.join(ROOT_DIR, "integrations", "android-auto");
@@ -27,6 +55,13 @@ const MAIN_ACTIVITY_SRC = path.join(__dirname, "MainActivity.kt");
 const QUICK_TILE_SRC = path.join(__dirname, "AtlasQuickTileService.kt");
 const ANDROID_RES_SRC_DIR = path.join(__dirname, "res");
 
+/**
+ * Permessi Android dichiarati nel manifest:
+ * - `ACCESS_COARSE_LOCATION` / `ACCESS_FINE_LOCATION`: meteo e contesto locale.
+ * - `RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`: STT vocale, live voice e audio routing.
+ * - `QUERY_ALL_PACKAGES`: launcher e ricerca app installate sul dispositivo.
+ * - `POST_NOTIFICATIONS`: notifiche runtime su Android 13+ (API 33+).
+ */
 const ANDROID_PERMISSIONS = [
   `<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />`,
   `<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />`,
@@ -36,6 +71,11 @@ const ANDROID_PERMISSIONS = [
   `<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />`,
 ];
 
+/**
+ * Feature marcate `android:required="false"` affinche' un unico APK sia
+ * installabile sia su smartphone/tablet che su TV box Fire TV / Android TV
+ * privi di touchscreen, GPS o microfono integrato.
+ */
 const OPTIONAL_FEATURES = [
   `<uses-feature android:name="android.software.leanback" android:required="false" />`,
   `<uses-feature android:name="android.hardware.touchscreen" android:required="false" />`,
@@ -43,11 +83,17 @@ const OPTIONAL_FEATURES = [
   `<uses-feature android:name="android.hardware.microphone" android:required="false" />`,
 ];
 
+/**
+ * Azioni di sistema dichiarate in `<queries>` per rispettare la package
+ * visibility introdotta da Android 11 (API 30+): sintesi vocale (TTS) e
+ * riconoscimento vocale (STT).
+ */
 const ANDROID_QUERY_ACTIONS = [
   "android.intent.action.TTS_SERVICE",
   "android.speech.RecognitionService",
 ];
 
+/** Densita' bitmap standard generate per l'icona adattiva Android. */
 const ICON_DENSITIES = [
   "mipmap-mdpi",
   "mipmap-hdpi",
@@ -56,31 +102,45 @@ const ICON_DENSITIES = [
   "mipmap-xxxhdpi",
 ];
 
+/** File PNG copiati in ogni cartella di densita' (`mipmap-*`). */
 const ICON_FILES_PER_DENSITY = [
   "ic_launcher.png",
   "ic_launcher_round.png",
   "ic_launcher_foreground.png",
 ];
 
+/** XML statici che definiscono sfondo e livelli dell'icona adattiva (API 26+). */
 const STATIC_ICON_FILES = [
   "values/ic_launcher_background.xml",
   "mipmap-anydpi-v26/ic_launcher.xml",
   "mipmap-anydpi-v26/ic_launcher_round.xml",
 ];
 
+/**
+ * Risorse legacy generate di default da `tauri android init` che vanno
+ * rimosse per evitare shadowing o conflitti di compilazione AAPT con
+ * l'icona adattiva personalizzata di ATLAS.
+ */
 const STALE_TAURI_ICON_FILES = [
   "drawable/ic_launcher_background.xml",
   "drawable-v24/ic_launcher_foreground.xml",
   "drawable/ic_launcher_foreground.xml",
 ];
 
+/** Categoria intent che rende l'app visibile nella Home di Fire TV / Android TV. */
 const LEANBACK_CATEGORY = `<category android:name="android.intent.category.LEANBACK_LAUNCHER" />`;
 
+/** Meta-data richiesti dal runtime Android Auto per individuare il descrittore e la API minima. */
 const CAR_APP_META_DATA =
   `<meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />`;
 const CAR_APP_MIN_API_META_DATA =
   `<meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1" />`;
 
+/**
+ * Dichiarazione XML del servizio Android Auto (`AtlasCarAppService`).
+ * Espone la categoria `androidx.car.app.category.IOT` ed e' esportato (`exported="true"`)
+ * per consentire all'host Android Auto di effettuare il bind del servizio.
+ */
 const CAR_APP_SERVICE_XML = [
   `        <service`,
   `            android:name="com.atlas.assistant.auto.AtlasCarAppService"`,
@@ -94,8 +154,13 @@ const CAR_APP_SERVICE_XML = [
   `        </service>`,
 ].join("\n");
 
+/** Dipendenza Gradle ufficiale della libreria Jetpack Car App per Android Auto. */
 const CAR_APP_GRADLE_DEP = `    implementation("androidx.car.app:app:1.4.0")`;
 
+/**
+ * Intent filter su `MainActivity` per consentire la selezione di ATLAS come
+ * assistente digitale predefinito del dispositivo o via comando vocale/pulsante Home.
+ */
 const ASSIST_INTENT_FILTER_XML = [
   `            <intent-filter>`,
   `                <action android:name="android.intent.action.ASSIST" />`,
@@ -107,6 +172,10 @@ const ASSIST_INTENT_FILTER_XML = [
   `            </intent-filter>`,
 ].join("\n");
 
+/**
+ * Dichiarazione XML della Quick Settings Tile di ATLAS nel pannello rapido di
+ * Android. Protetta dal permesso di sistema `BIND_QUICK_SETTINGS_TILE`.
+ */
 const QUICK_TILE_SERVICE_XML = [
   `        <service`,
   `            android:name="com.atlas.assistant.AtlasQuickTileService"`,
@@ -124,10 +193,26 @@ const QUICK_TILE_SERVICE_XML = [
 // 2. Funzioni Pure di Patching Manifest & Gradle
 // ============================================================================
 
-/** Inserisce permessi sensori, feature opzionali, queries, Leanback e Android Auto nel manifest XML. */
+/**
+ * Patcha in modo puro e idempotente il contenuto di `AndroidManifest.xml`.
+ *
+ * Operazioni effettuate (solo se mancanti):
+ *   1. Inserisce i permessi runtime in `ANDROID_PERMISSIONS` prima di `<application>`.
+ *   2. Inserisce le feature opzionali in `OPTIONAL_FEATURES` prima di `<application>`.
+ *   3. Aggiorna o crea il blocco `<queries>` con TTS, STT, launcher app e browser HTTPS.
+ *   4. Aggiunge la categoria `LEANBACK_LAUNCHER` vicino a `LAUNCHER` per TV/Fire TV.
+ *   5. Aggiunge meta-data e `<service>` di Android Auto (`AtlasCarAppService`).
+ *   6. Aggiunge `minCarApiLevel` richiesto da `androidx.car.app`.
+ *   7. Registra gli intent `ASSIST` e `VOICE_COMMAND` sull'activity principale.
+ *   8. Registra il servizio `AtlasQuickTileService` per i Quick Settings di sistema.
+ *
+ * @param {string} xmlInput Contenuto originale di `AndroidManifest.xml`.
+ * @returns {string} Contenuto patchato (uguale a `xmlInput` se gia' allineato).
+ */
 export function patchManifestXml(xmlInput) {
   let xml = xmlInput;
 
+  // Passo 1: iniezione permessi prima del tag <application>
   for (const perm of ANDROID_PERMISSIONS) {
     const permName = perm.match(/android:name="([^"]+)"/)?.[1];
     if (permName && !xml.includes(permName)) {
@@ -135,6 +220,7 @@ export function patchManifestXml(xmlInput) {
     }
   }
 
+  // Passo 2: iniezione feature hardware/software opzionali (Leanback, touch, GPS, mic)
   for (const feat of OPTIONAL_FEATURES) {
     const featName = feat.match(/android:name="([^"]+)"/)?.[1];
     if (featName && !xml.includes(featName)) {
@@ -142,6 +228,8 @@ export function patchManifestXml(xmlInput) {
     }
   }
 
+  // Passo 3: gestione blocco <queries> (sia in append a blocco esistente sia ex-novo)
+  // per Android 11+ (package visibility su TTS, STT, app installate e browser HTTPS).
   const queriesSection = xml.match(/<queries>[\s\S]*?<\/queries>/)?.[0] || "";
   const missingActions = ANDROID_QUERY_ACTIONS.filter((act) => !queriesSection.includes(act));
   const launcherQueryBlock = `        <intent>\n            <action android:name="android.intent.action.MAIN" />\n            <category android:name="android.intent.category.LAUNCHER" />\n        </intent>`;
@@ -170,6 +258,7 @@ export function patchManifestXml(xmlInput) {
     }
   }
 
+  // Passo 4: categoria Leanback per esporre ATLAS nella dashboard Fire TV / Android TV
   if (!xml.includes("android.intent.category.LEANBACK_LAUNCHER")) {
     xml = xml.replace(
       /(<category\s+android:name="android\.intent\.category\.LAUNCHER"\s*\/>)/,
@@ -177,6 +266,7 @@ export function patchManifestXml(xmlInput) {
     );
   }
 
+  // Passo 5: descrittore XML e service Android Auto prima della chiusura </application>
   if (!xml.includes("com.google.android.gms.car.application")) {
     xml = xml.replace(
       /<\/application>/,
@@ -184,6 +274,7 @@ export function patchManifestXml(xmlInput) {
     );
   }
 
+  // Passo 6: livello minimo API richiesto da Jetpack Car App
   if (!xml.includes("androidx.car.app.minCarApiLevel")) {
     xml = xml.replace(
       /<\/application>/,
@@ -191,6 +282,7 @@ export function patchManifestXml(xmlInput) {
     );
   }
 
+  // Passo 7: registrazione come assistente digitale/vocale su MainActivity
   if (!xml.includes("android.intent.action.ASSIST")) {
     xml = xml.replace(
       /<\/activity>/,
@@ -198,6 +290,7 @@ export function patchManifestXml(xmlInput) {
     );
   }
 
+  // Passo 8: registrazione Quick Settings Tile nel pannello rapido di Android
   if (!xml.includes("com.atlas.assistant.AtlasQuickTileService")) {
     xml = xml.replace(
       /<\/application>/,
@@ -208,7 +301,13 @@ export function patchManifestXml(xmlInput) {
   return xml;
 }
 
-/** Aggiunge la dipendenza `androidx.car.app:app` in `build.gradle.kts` se mancante. */
+/**
+ * Aggiunge in modo idempotente la dipendenza `androidx.car.app:app:1.4.0`
+ * al blocco `dependencies { ... }` di `app/build.gradle.kts`, se assente.
+ *
+ * @param {string} gradleInput Contenuto originale di `app/build.gradle.kts`.
+ * @returns {string} Contenuto Gradle aggiornato.
+ */
 export function patchAppGradle(gradleInput) {
   if (gradleInput.includes("androidx.car.app:app")) {
     return gradleInput;
@@ -220,6 +319,21 @@ export function patchAppGradle(gradleInput) {
 // 3. Esecuzione Dry-Run (--check) o Patch Reale su `src-tauri/gen/android`
 // ============================================================================
 
+/**
+ * Esegue la suite di auto-verifica dry-run (`--check`) pensata per la CI:
+ *   - controlla l'idempotenza di `patchManifestXml` sia su manifest vuoto sia
+ *     su manifest con blocco `<queries>` preesistente;
+ *   - verifica la presenza di tutti i permessi, feature, query, intent e
+ *     servizi richiesti (inclusi Leanback, Android Auto e Quick Tile);
+ *   - controlla applicazione e idempotenza di `patchAppGradle`;
+ *   - verifica esistenza e simboli chiave in `MainActivity.kt` (incluso
+ *     `setOnApplyWindowInsetsListener` per `WindowInsets` edge-to-edge),
+ *     `AtlasQuickTileService.kt`, tutte le icone adattive per densita' e tutti
+ *     i file di integrazione Android Auto.
+ *
+ * Lancia un `Error` esplicativo alla prima anomalia; altrimenti stampa
+ * `PATCH_ANDROID_MANIFEST_CHECK_OK`.
+ */
 function runSelfCheck() {
   const sampleManifest = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -234,12 +348,14 @@ function runSelfCheck() {
     </application>
 </manifest>`;
 
+  // Verifica idempotenza su manifest base (senza <queries>)
   const patched = patchManifestXml(sampleManifest);
   const patchedTwice = patchManifestXml(patched);
   if (patched !== patchedTwice) {
     throw new Error("patchManifestXml non e' idempotente.");
   }
 
+  // Verifica idempotenza su manifest con <queries> gia' presente (caso tipico Tauri)
   const manifestWithQueries = sampleManifest.replace(
     "<application",
     `<queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW" />\n        </intent>\n    </queries>\n    <application`,
@@ -249,6 +365,7 @@ function runSelfCheck() {
     throw new Error("patchManifestXml con <queries> preesistente non e' idempotente.");
   }
 
+  // Controlla che ogni token critico compaia in entrambi gli scenari patchati
   for (const needle of [
     "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.ACCESS_FINE_LOCATION",
@@ -278,6 +395,7 @@ function runSelfCheck() {
     }
   }
 
+  // Verifica applicazione e idempotenza della patch Gradle Car App
   const sampleGradle = `dependencies {\n    implementation("androidx.appcompat:appcompat:1.7.0")\n}`;
   const patchedGradle = patchAppGradle(sampleGradle);
   if (!patchedGradle.includes("androidx.car.app:app:1.4.0")) {
@@ -287,6 +405,8 @@ function runSelfCheck() {
     throw new Error("patchAppGradle non e' idempotente.");
   }
 
+  // Verifica contrattuale di MainActivity.kt: gestione WindowInsets, bridge sensori,
+  // elenco/avvio app, notifiche, impostazioni assistente, trigger pendenti e URL esterni.
   if (!fs.existsSync(MAIN_ACTIVITY_SRC)) {
     throw new Error(`MainActivity.kt mancante: ${MAIN_ACTIVITY_SRC}`);
   }
@@ -308,6 +428,7 @@ function runSelfCheck() {
     }
   }
 
+  // Verifica contrattuale della Quick Settings Tile nativa Android
   if (!fs.existsSync(QUICK_TILE_SRC)) {
     throw new Error(`AtlasQuickTileService.kt mancante: ${QUICK_TILE_SRC}`);
   }
@@ -318,6 +439,7 @@ function runSelfCheck() {
     }
   }
 
+  // Verifica completezza degli XML e di tutti i PNG dell'icona adattiva per densita'
   for (const rel of STATIC_ICON_FILES) {
     const full = path.join(ANDROID_RES_SRC_DIR, rel);
     if (!fs.existsSync(full)) {
@@ -333,6 +455,7 @@ function runSelfCheck() {
     }
   }
 
+  // Verifica presenza di descrittore XML e sorgenti Kotlin Android Auto
   for (const rel of [
     "res/xml/automotive_app_desc.xml",
     "kotlin/com/atlas/assistant/auto/AtlasCoreBridge.kt",
@@ -348,6 +471,12 @@ function runSelfCheck() {
   console.log("PATCH_ANDROID_MANIFEST_CHECK_OK");
 }
 
+/**
+ * Copia le risorse dell'icona adattiva ATLAS nella directory `res/` del
+ * progetto Android generato e rimuove eventuali residui XML di default Tauri.
+ *
+ * @param {string} resDestDir Percorso assoluto a `app/src/main/res`.
+ */
 function copyAdaptiveIcons(resDestDir) {
   for (const rel of STATIC_ICON_FILES) {
     const src = path.join(ANDROID_RES_SRC_DIR, rel);
@@ -374,6 +503,12 @@ function copyAdaptiveIcons(resDestDir) {
   }
 }
 
+/**
+ * Applica tutte le patch reali alla directory generata `src-tauri/gen/android`:
+ * manifest XML, icone adattive, descrittore Android Auto, `MainActivity.kt`,
+ * `AtlasQuickTileService.kt`, classi Kotlin Android Auto e `build.gradle.kts`.
+ * Effettua la scrittura su file solo quando il contenuto cambia realmente.
+ */
 function applyToGeneratedAndroid() {
   if (!fs.existsSync(ANDROID_GEN_DIR)) {
     throw new Error(
@@ -432,6 +567,7 @@ function applyToGeneratedAndroid() {
   console.log("AndroidManifest, icone ATLAS, sensori MainActivity, Fire TV e Android Auto integrati.");
 }
 
+// Punto di ingresso CLI: `--check` esegue solo il self-check dry-run, altrimenti patch reale.
 const isCheck = process.argv.includes("--check");
 if (isCheck) {
   runSelfCheck();

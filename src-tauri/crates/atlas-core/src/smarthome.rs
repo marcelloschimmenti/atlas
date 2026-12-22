@@ -1,10 +1,32 @@
 //! ATLAS Core - Servizio Domotica & Smart Home (Fase 9)
 //!
-//! Gestisce dispositivi e scene domestiche tramite Home Assistant REST API
-//! e connettori LAN diretti gratuiti (Shelly Gen1/Gen2, Philips Hue Bridge,
-//! WLED, Tasmota e Webhook HTTP locali), senza nuove dipendenze esterne.
-//! Include guardrail di conferma esplicita per dispositivi critici (`lock`,
-//! `alarm` e comandi `unlock` / `disarm`) e injection compatta nel prompt AI.
+//! ## Ruolo del modulo
+//! Gestisce dispositivi e scene domestiche in modo locale e 100% gratuito, unificando
+//! in un modello normalizzato (`SmartHomeDevice`) sia le entità provenienti da Home Assistant
+//! sia i dispositivi LAN diretti configurati manualmente dall'utente. Include inoltre la
+//! generazione di un blocco compatto di stato casa da iniettare nel system prompt dell'AI.
+//!
+//! ## Protocolli supportati
+//! - **Home Assistant REST API:** `GET /api/states` e `POST /api/services/<domain>/<service>`
+//!   con autenticazione Bearer Long-Lived Access Token.
+//! - **Shelly (Gen2 + Gen1):** tenta prima RPC Gen2 (`POST /rpc/Switch.Set`) con fallback
+//!   automatico all'endpoint HTTP legacy Gen1 (`GET /relay/0?turn=on|off`).
+//! - **Philips Hue Bridge (API v1 locale):** lettura luci (`GET /api/<key>/lights`) e comando
+//!   (`PUT /api/<key>/lights/<id>/state`) con scala luminosità `1..=254`.
+//! - **WLED:** controllo JSON locale (`POST /json/state`) con scala luminosità `0..=255`.
+//! - **Tasmota:** comandi HTTP query-string (`GET /cm?cmnd=Power%20...` o `Dimmer%20N`).
+//! - **Webhook HTTP generici:** `POST` con payload JSON descrittivo verso URL on/off o unico.
+//!
+//! ## Modello di sicurezza e guardrail critici
+//! - **Segreti nel Vault:** il token Home Assistant e la API key Philips Hue sono salvati
+//!   esclusivamente nel Vault cifrato AES-256-GCM; `get_config` espone solo flag booleani
+//!   (`ha_token_saved`, `hue_key_saved`), mai i valori in chiaro.
+//! - **Conferma esplicita per dispositivi critici:** serrature (`lock`), allarmi (`alarm`) e
+//!   comandi sensibili (`unlock`, `disarm`, `arm`) sono bloccati se `require_confirm_critical`
+//!   è attivo e `confirmed == false`. Lato prompt AI, `parse_pending_smarthome_action` li
+//!   intercetta convertendoli in `PendingAction` soggette ad approvazione utente in chat.
+//! - **Resilienza offline:** un errore di rete o un Hue Bridge momentaneamente spento non
+//!   impedisce la visualizzazione e il controllo degli altri dispositivi locali.
 
 use crate::storage::MemoriaStore;
 use crate::types::{
@@ -23,23 +45,36 @@ use std::time::Duration;
 // 1. Costanti di Configurazione & Storage
 // ============================================================================
 
+/// Chiave metadati in `MemoriaStore` per la configurazione domotica non sensibile.
 const META_SMARTHOME_CONFIG: &str = "smarthome_config_v1";
+/// Chiave metadati per la lista dei dispositivi domotici personalizzati o alias locali.
 const META_SMARTHOME_DEVICES: &str = "smarthome_custom_devices_v1";
+/// Chiave metadati per l'elenco delle scene/routine multi-step definite dall'utente.
 const META_SMARTHOME_SCENES: &str = "smarthome_scenes_v1";
+/// Numero massimo di dispositivi inclusi nel blocco system prompt AI per contenere i token.
 const MAX_PROMPT_DEVICES: usize = 24;
+/// Timeout HTTP in secondi per le richieste verso Home Assistant e dispositivi LAN locali.
 const HTTP_TIMEOUT_SECS: u64 = 6;
 
 // ============================================================================
 // 2. Strutture Interne Persistenti
 // ============================================================================
 
+/// Configurazione domotica serializzata in chiaro nei metadati di `MemoriaStore`.
+///
+/// Non contiene segreti: token Home Assistant e API key Hue risiedono nel Vault cifrato.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct SmartHomeStoredConfig {
+    /// Abilita la sincronizzazione verso Home Assistant e Philips Hue Bridge.
     enabled: bool,
+    /// URL base di Home Assistant normalizzato senza `/` finale (es. `http://homeassistant.local:8123`).
     ha_url: String,
+    /// Indirizzo base del Philips Hue Bridge normalizzato con schema `http://` o `https://`.
     hue_bridge_ip: String,
+    /// Se `true`, richiede conferma esplicita utente per serrature, allarmi e comandi critici.
     require_confirm_critical: bool,
+    /// Intervallo di aggiornamento automatico in secondi (`0` = solo manuale, altrimenti `5..=3600`).
     auto_refresh_sec: u32,
 }
 
@@ -59,18 +94,22 @@ impl Default for SmartHomeStoredConfig {
 // 3. Servizio Principale SmartHomeService
 // ============================================================================
 
+/// Orchestratore stateless per configurazione, stato aggregato, comandi e scene Smart Home.
 #[derive(Clone)]
 pub struct SmartHomeService {
+    /// Client HTTP riutilizzabile condiviso da `AtlasCore` (connection pooling e TLS).
     client: Client,
 }
 
 impl SmartHomeService {
-    /** Inizializza il servizio domotica riusando il client HTTP condiviso di `AtlasCore`. */
+    /// Inizializza il servizio domotica riusando il client HTTP condiviso di `AtlasCore`.
     pub fn new(client: Client) -> Self {
         Self { client }
     }
 
-    /** Restituisce la configurazione pubblica (con soli flag booleani per i segreti nel Vault). */
+    /// Restituisce la configurazione pubblica (con soli flag booleani per i segreti nel Vault).
+    ///
+    /// I valori effettivi di `home_assistant_token` e `hue_api_key` non lasciano mai il backend.
     pub fn get_config(&self, store: &MemoriaStore) -> SmartHomeConfig {
         let stored = load_stored_config(store);
         let vault = store.get_vault_secrets();
@@ -85,7 +124,10 @@ impl SmartHomeService {
         }
     }
 
-    /** Aggiorna preferenze domotica e salva eventuali token cifrati nel Vault. */
+    /// Aggiorna preferenze domotica (semantica patch) e salva eventuali token cifrati nel Vault.
+    ///
+    /// Solo i campi `Some(...)` presenti in `patch` vengono sovrascritti; i token vengono scritti
+    /// nel Vault cifrato solo se forniti esplicitamente, evitando riscritture inutili su disco.
     pub fn update_config(
         &self,
         store: &MemoriaStore,
@@ -108,6 +150,7 @@ impl SmartHomeService {
             stored.auto_refresh_sec = normalize_refresh_sec(sec);
         }
 
+        // Isola i segreti nel Vault cifrato, aggiornandolo solo quando almeno una chiave è nel patch.
         let ha_token_patch = patch.ha_token.as_ref().map(|s| s.trim().to_string());
         let hue_key_patch = patch.hue_api_key.as_ref().map(|s| s.trim().to_string());
         if ha_token_patch.is_some() || hue_key_patch.is_some() {
@@ -125,12 +168,15 @@ impl SmartHomeService {
         Ok(self.get_config(store))
     }
 
-    /** Carica tutti i dispositivi locali personalizzati salvati dall'utente. */
+    /// Carica tutti i dispositivi locali personalizzati salvati dall'utente in `MemoriaStore`.
     pub fn list_custom_devices(&self, store: &MemoriaStore) -> Vec<SmartHomeDevice> {
         load_custom_devices(store)
     }
 
-    /** Crea o aggiorna un dispositivo domotico locale (Shelly, Hue, WLED, Tasmota, Webhook o alias HA). */
+    /// Crea o aggiorna un dispositivo domotico locale (Shelly, Hue, WLED, Tasmota, Webhook o alias HA).
+    ///
+    /// Normalizza `kind`, `protocol`, `room`, `state`, rimuove stringhe opzionali vuote portandole
+    /// a `None`, impone `is_critical = true` per serrature e allarmi e calcola un ID stabile se mancante.
     pub fn upsert_device(
         &self,
         store: &MemoriaStore,
@@ -153,6 +199,7 @@ impl SmartHomeService {
         if device.state.trim().is_empty() {
             device.state = "off".to_string();
         }
+        // Guardrail monotono: un dispositivo `lock` o `alarm` resta sempre critico anche se il client invia `false`.
         device.is_critical = device.is_critical || is_critical_kind(&device.kind);
         device.controllable = device.kind != "sensor";
         device.online = true;
@@ -163,6 +210,7 @@ impl SmartHomeService {
             device.id = device.id.trim().to_string();
         }
 
+        // Converte stringhe vuote o solo spazi in `None` per semplificare i fallback dei connettori.
         if let Some(ref url) = device.endpoint_url {
             let trimmed = url.trim().to_string();
             device.endpoint_url = if trimmed.is_empty() { None } else { Some(trimmed) };
@@ -190,7 +238,9 @@ impl SmartHomeService {
         Ok(device)
     }
 
-    /** Elimina un dispositivo domotico locale dall'archivio di ATLAS. */
+    /// Elimina un dispositivo domotico locale dall'archivio di ATLAS.
+    ///
+    /// Restituisce `Ok(true)` se un dispositivo è stato effettivamente rimosso, `Ok(false)` altrimenti.
     pub fn remove_device(&self, store: &MemoriaStore, device_id: &str) -> AtlasResult<bool> {
         let target = device_id.trim();
         if target.is_empty() {
@@ -206,7 +256,10 @@ impl SmartHomeService {
         Ok(false)
     }
 
-    /** Crea o aggiorna una scena/routine domotica multi-step. */
+    /// Crea o aggiorna una scena/routine domotica multi-step.
+    ///
+    /// Scarta automaticamente eventuali step incompleti (senza `device_id` o `command`) e assegna
+    /// un ID `scene:<slug>` quando non specificato esplicitamente.
     pub fn upsert_scene(
         &self,
         store: &MemoriaStore,
@@ -238,7 +291,9 @@ impl SmartHomeService {
         Ok(scene)
     }
 
-    /** Elimina una scena/routine salvata. */
+    /// Elimina una scena/routine salvata.
+    ///
+    /// Restituisce `Ok(true)` se la scena esisteva ed è stata rimossa, `Ok(false)` altrimenti.
     pub fn remove_scene(&self, store: &MemoriaStore, scene_id: &str) -> AtlasResult<bool> {
         let target = scene_id.trim();
         if target.is_empty() {
@@ -254,7 +309,15 @@ impl SmartHomeService {
         Ok(false)
     }
 
-    /** Recupera lo stato aggregato della casa (Home Assistant + dispositivi LAN locali + scene). */
+    /// Recupera lo stato aggregato della casa (Home Assistant + dispositivi LAN locali + scene).
+    ///
+    /// Flusso:
+    /// 1. parte dai dispositivi personalizzati locali;
+    /// 2. se abilitato e configurato Home Assistant, interroga `/api/states` e fonde le entità
+    ///    preservando eventuali nomi/stanze personalizzati in locale;
+    /// 3. se configurato un Hue Bridge, tenta in modalità best-effort l'aggiornamento delle luci
+    ///    (eventuali errori Hue sono ignorati per non oscurare il resto della casa);
+    /// 4. ordina per `(room, name)` e raccoglie la lista univoca ordinata delle stanze.
     pub async fn get_state(&self, store: &MemoriaStore) -> SmartHomeState {
         let config = self.get_config(store);
         let vault = store.get_vault_secrets();
@@ -280,7 +343,7 @@ impl SmartHomeService {
             }
         }
 
-        // Se configurato un Hue Bridge e nessun errore bloccante, aggiorna eventuali luci Hue registrate
+        // Refresh best-effort del Philips Hue Bridge: non blocca mai la UI in caso di bridge spento o irraggiungibile.
         if config.enabled && !config.hue_bridge_ip.trim().is_empty() && !vault.hue_api_key.trim().is_empty() {
             let _ = self
                 .refresh_hue_devices(&config.hue_bridge_ip, &vault.hue_api_key, &mut devices)
@@ -301,7 +364,12 @@ impl SmartHomeService {
         }
     }
 
-    /** Esegue un comando su un dispositivo singolo (Home Assistant o connettore LAN diretto). */
+    /// Esegue un comando su un dispositivo singolo (Home Assistant o connettore LAN diretto).
+    ///
+    /// Guardrail critico: se `require_confirm_critical` è attivo e il dispositivo/comando è
+    /// classificato come critico (`is_critical_command`), rifiuta l'esecuzione finché `confirmed`
+    /// non è esplicitamente `true`. In caso di successo aggiorna lo stato ottimistico locale se il
+    /// dispositivo è presente nell'elenco personalizzato.
     pub async fn run_command(
         &self,
         store: &MemoriaStore,
@@ -317,6 +385,7 @@ impl SmartHomeService {
 
         let norm_cmd = normalize_command(command);
         let critical_action = is_critical_command(&device, &norm_cmd);
+        // Blocco obbligatorio pre-dispatch per azioni sensibili (serrature, allarmi, unlock/disarm/arm).
         if state.config.require_confirm_critical && critical_action && !confirmed {
             return Err(AtlasError::Messaggio(format!(
                 "Azione critica su '{}' ('{}'): richiede conferma esplicita.",
@@ -358,7 +427,7 @@ impl SmartHomeService {
             }
         };
 
-        // Se è un dispositivo salvato localmente, aggiorna stato locale in memoria
+        // Se è un dispositivo salvato localmente, persiste subito il nuovo stato ottimistico su disco.
         let mut custom = load_custom_devices(store);
         if let Some(entry) = custom.iter_mut().find(|d| d.id == updated.id) {
             *entry = updated.clone();
@@ -376,7 +445,11 @@ impl SmartHomeService {
         })
     }
 
-    /** Esegue in sequenza tutti i passi di una scena domotica salvata. */
+    /// Esegue in sequenza tutti i passi di una scena domotica salvata (cercata per ID o nome case-insensitive).
+    ///
+    /// Tolleranza ai guasti parziali: se un singolo dispositivo fallisce o è offline, la scena
+    /// prosegue con gli step successivi e riporta gli errori come avvisi nel messaggio finale.
+    /// Restituisce `Err` solo se nessuno step è andato a buon fine.
     pub async fn run_scene(
         &self,
         store: &MemoriaStore,
@@ -431,7 +504,7 @@ impl SmartHomeService {
         })
     }
 
-    /** Esegue un'azione domotica confermata dall'utente nella chat. */
+    /// Esegue un'azione domotica precedentemente confermata dall'utente nella chat (`confirmed = true`).
     pub async fn execute_confirmed_action(
         &self,
         store: &MemoriaStore,
@@ -460,7 +533,9 @@ impl SmartHomeService {
         })
     }
 
-    /** Costruisce il blocco testuale sintetico per iniettare casa/dispositivi/scene nel system prompt AI. */
+    /// Costruisce il blocco testuale sintetico per iniettare casa/dispositivi/scene nel system prompt AI.
+    ///
+    /// Restituisce stringa vuota se la domotica è disabilitata e non ci sono dispositivi né scene.
     pub fn build_prompt_block(&self, state: &SmartHomeState) -> String {
         if !state.config.enabled && state.devices.is_empty() && state.scenes.is_empty() {
             return String::new();
@@ -472,6 +547,7 @@ impl SmartHomeService {
     // Connettori specifici per protocollo
     // ------------------------------------------------------------------------
 
+    /// Scarica l'elenco completo delle entità da Home Assistant (`GET /api/states`).
     async fn fetch_home_assistant_devices(
         &self,
         ha_url: &str,
@@ -495,6 +571,7 @@ impl SmartHomeService {
         Ok(parse_home_assistant_states(&body))
     }
 
+    /// Traduce un comando normalizzato in chiamata `POST /api/services/<domain>/<service>` su Home Assistant.
     async fn dispatch_ha_command(
         &self,
         ha_url: &str,
@@ -538,6 +615,7 @@ impl SmartHomeService {
         Ok(apply_optimistic_state(device, command, value))
     }
 
+    /// Comanda uno Shelly in LAN supportando trasparentemente firmware Gen2 (RPC) e Gen1 (HTTP GET).
     async fn dispatch_shelly_command(
         &self,
         device: &SmartHomeDevice,
@@ -561,7 +639,7 @@ impl SmartHomeService {
             _ => true,
         };
 
-        // Prova prima API Shelly Gen2 RPC (`/rpc/Switch.Set`), con fallback automatico a Gen1 (`/relay/0?turn=...`)
+        // Prova prima API Shelly Gen2 RPC (`/rpc/Switch.Set`); se fallisce o risponde non-2xx, ripiega su Gen1 (`/relay/0`).
         let rpc_url = format!("{base}/rpc/Switch.Set");
         let rpc_res = self
             .client
@@ -596,6 +674,10 @@ impl SmartHomeService {
         Ok(apply_optimistic_state(device, effective_cmd, value))
     }
 
+    /// Invia comandi accensione/spegnimento o dimmering a una lampada tramite Philips Hue Bridge API v1.
+    ///
+    /// L'URL del bridge specifico del dispositivo ha precedenza rispetto all'IP globale configurato.
+    /// La luminosità percentuale (`0..=100`) viene convertita nella scala nativa Hue (`1..=254`).
     async fn dispatch_hue_command(
         &self,
         hue_ip: &str,
@@ -634,6 +716,7 @@ impl SmartHomeService {
                 if pct <= 0.0 {
                     payload["on"] = json!(false);
                 } else {
+                    // API Hue v1: luminosità massima `254` (minimo `1` quando la luce è accesa).
                     let bri = ((pct / 100.0) * 254.0).round() as u8;
                     payload["on"] = json!(true);
                     payload["bri"] = json!(bri.max(1));
@@ -658,6 +741,9 @@ impl SmartHomeService {
         Ok(apply_optimistic_state(device, command, value))
     }
 
+    /// Controlla una striscia/controller LED WLED tramite API locale `POST /json/state`.
+    ///
+    /// Converte la luminosità percentuale (`0..=100`) nella scala WLED (`0..=255`).
     async fn dispatch_wled_command(
         &self,
         device: &SmartHomeDevice,
@@ -679,6 +765,7 @@ impl SmartHomeService {
             "toggle" => body["on"] = json!(device.state != "on"),
             "set_brightness" => {
                 let pct = extract_numeric_value(&value).unwrap_or(80.0).clamp(0.0, 100.0);
+                // API WLED: scala luminosità a 8 bit (`0..=255`).
                 let bri = ((pct / 100.0) * 255.0).round() as u8;
                 body["on"] = json!(pct > 0.0);
                 body["bri"] = json!(bri);
@@ -702,6 +789,7 @@ impl SmartHomeService {
         Ok(apply_optimistic_state(device, command, value))
     }
 
+    /// Invia un comando HTTP a un dispositivo Tasmota tramite endpoint `/cm?cmnd=...`.
     async fn dispatch_tasmota_command(
         &self,
         device: &SmartHomeDevice,
@@ -740,6 +828,9 @@ impl SmartHomeService {
         Ok(apply_optimistic_state(device, command, value))
     }
 
+    /// Invoca un webhook HTTP generico (`POST` JSON) scegliendo `webhook_on_url` o `webhook_off_url`.
+    ///
+    /// Se non è configurato un URL specifico per la direzione del comando, ripiega su `endpoint_url`.
     async fn dispatch_webhook_command(
         &self,
         device: &SmartHomeDevice,
@@ -784,6 +875,10 @@ impl SmartHomeService {
         Ok(apply_optimistic_state(device, command, value))
     }
 
+    /// Interroga `GET /api/<key>/lights` sul Hue Bridge per aggiornare stato/luminosità o scoprire nuove luci.
+    ///
+    /// Timeout ridotto a 4s per evitare rallentamenti sensibili in `get_state`. Le luci già censite
+    /// localmente mantengono nome/stanza utente e aggiornano solo telemetria (`state`, `online`, `brightness`).
     async fn refresh_hue_devices(
         &self,
         hue_ip: &str,
@@ -819,6 +914,7 @@ impl SmartHomeService {
                 .and_then(|s| s.get("on"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            // Converte `bri` Hue (0..254) in percentuale UI (0..100%).
             let bri = entry
                 .get("state")
                 .and_then(|s| s.get("bri"))
@@ -867,7 +963,12 @@ impl SmartHomeService {
 // 4. Parser Stati Home Assistant, Prompt AI & Guardrail Conferma
 // ============================================================================
 
-/** Converte l'array JSON restituito da `GET /api/states` di Home Assistant in dispositivi normalizzati. */
+/// Converte l'array JSON restituito da `GET /api/states` di Home Assistant in dispositivi normalizzati.
+///
+/// Filtra automaticamente domini non pertinenti (es. `automation`, `sun`, `zone`) e mappa i domini
+/// supportati (`light`, `switch`, `climate`, `cover`, `fan`, `lock`, `alarm_control_panel`, `sensor`,
+/// `binary_sensor`, `media_player`, `scene`, `script`). Marca come critiche anche eventuali entità con
+/// `device_class` sensibile (`lock`, `garage_door`, `door`).
 pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
     let Some(items) = raw.as_array() else {
         return Vec::new();
@@ -921,10 +1022,12 @@ pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
             .unwrap_or("Home Assistant")
             .to_string();
 
+        // Converte la luminosità Home Assistant (`0..=255`) in percentuale (`0..=100%`).
         let brightness = attrs
             .get("brightness")
             .and_then(|v| v.as_f64())
             .map(|b| ((b / 255.0) * 100.0).round().clamp(0.0, 100.0) as u8);
+        // Per i termostati legge `current_temperature`; per i sensori di temperatura parsa lo stato numerico.
         let temperature = attrs
             .get("current_temperature")
             .and_then(|v| v.as_f64())
@@ -946,6 +1049,7 @@ pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
+        // Considera critici oltre a `lock`/`alarm` anche varchi/porte/garage segnalati via `device_class`.
         let is_critical = is_critical_kind(kind)
             || matches!(
                 attrs.get("device_class").and_then(|v| v.as_str()),
@@ -981,7 +1085,10 @@ pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
     out
 }
 
-/** Formatta una sintesi compatta della casa da iniettare nel system prompt AI. */
+/// Formatta una sintesi compatta della casa da iniettare nel system prompt AI.
+///
+/// Limita l'elenco a `MAX_PROMPT_DEVICES` (24) dispositivi e 12 scene per evitare di saturare la
+/// finestra di contesto del modello LLM, segnalando esplicitamente i dispositivi marcati `critico`.
 pub fn format_smarthome_prompt_block(state: &SmartHomeState) -> String {
     let mut lines = Vec::new();
     lines.push("DOMOTICA & CASA SMART (stato attuale):".to_string());
@@ -1026,7 +1133,12 @@ pub fn format_smarthome_prompt_block(state: &SmartHomeState) -> String {
     lines.join("\n")
 }
 
-/** Verifica se un tag `[AZIONE:DOMOTICA:{...}]` richiede conferma esplicita (`lock`/`alarm`/`unlock`/`disarm`). */
+/// Verifica se un tag `[AZIONE:DOMOTICA:{...}]` richiede conferma esplicita (`lock`/`alarm`/`unlock`/`disarm`).
+///
+/// Accetta alias tolleranti nei campi JSON (`device_id`/`id`/`name` e `command`/`action`).
+/// Se il dispositivo non è ancora salvato localmente (es. entità dinamica Home Assistant), applica
+/// comunque un'euristica di sicurezza sul nome/ID (`lock.`, `alarm`, `serratura`, `allarme`) e sul comando
+/// (`unlock`, `disarm`, `arm`) per prevenire esecuzioni non confermate.
 pub fn parse_pending_smarthome_action(
     store: &MemoriaStore,
     payload_raw: &str,
@@ -1057,6 +1169,7 @@ pub fn parse_pending_smarthome_action(
 
     let custom = load_custom_devices(store);
     let matched_custom = find_device(&custom, device_ref);
+    // Euristica difensiva per entità non censite localmente (es. provenienza live da Home Assistant).
     let ref_lower = device_ref.to_lowercase();
     let is_crit_by_name = ref_lower.contains("lock.")
         || ref_lower.contains("alarm")
@@ -1099,6 +1212,7 @@ pub fn parse_pending_smarthome_action(
 // 5. Funzioni Helper Pure e Persistenza
 // ============================================================================
 
+/// Carica la configurazione domotica da SQLite (`MemoriaStore`), ripiegando sui default se assente o corrotta.
 fn load_stored_config(store: &MemoriaStore) -> SmartHomeStoredConfig {
     store
         .get_meta_value(META_SMARTHOME_CONFIG)
@@ -1106,11 +1220,13 @@ fn load_stored_config(store: &MemoriaStore) -> SmartHomeStoredConfig {
         .unwrap_or_default()
 }
 
+/// Persiste la configurazione domotica serializzata in JSON nei metadati di `MemoriaStore`.
 fn save_stored_config(store: &MemoriaStore, cfg: &SmartHomeStoredConfig) -> AtlasResult<()> {
     let raw = serde_json::to_string(cfg)?;
     store.set_meta_value(META_SMARTHOME_CONFIG, &raw)
 }
 
+/// Carica l'elenco dei dispositivi locali personalizzati (lista vuota se assente o JSON non valido).
 fn load_custom_devices(store: &MemoriaStore) -> Vec<SmartHomeDevice> {
     store
         .get_meta_value(META_SMARTHOME_DEVICES)
@@ -1118,11 +1234,13 @@ fn load_custom_devices(store: &MemoriaStore) -> Vec<SmartHomeDevice> {
         .unwrap_or_default()
 }
 
+/// Salva l'elenco dei dispositivi locali personalizzati nei metadati di `MemoriaStore`.
 fn save_custom_devices(store: &MemoriaStore, list: &[SmartHomeDevice]) -> AtlasResult<()> {
     let raw = serde_json::to_string(list)?;
     store.set_meta_value(META_SMARTHOME_DEVICES, &raw)
 }
 
+/// Carica tutte le scene/routine domotiche salvate.
 fn load_scenes(store: &MemoriaStore) -> Vec<SmartHomeScene> {
     store
         .get_meta_value(META_SMARTHOME_SCENES)
@@ -1130,15 +1248,18 @@ fn load_scenes(store: &MemoriaStore) -> Vec<SmartHomeScene> {
         .unwrap_or_default()
 }
 
+/// Persiste l'elenco delle scene/routine domotiche nei metadati di `MemoriaStore`.
 fn save_scenes(store: &MemoriaStore, list: &[SmartHomeScene]) -> AtlasResult<()> {
     let raw = serde_json::to_string(list)?;
     store.set_meta_value(META_SMARTHOME_SCENES, &raw)
 }
 
+/// Restituisce il timestamp UTC corrente in formato ISO 8601 / RFC 3339.
 fn now_iso() -> String {
     Utc::now().to_rfc3339()
 }
 
+/// Normalizza l'intervallo di auto-refresh: `0` indica solo manuale, altrimenti clamp in `[5, 3600]` secondi.
 fn normalize_refresh_sec(sec: u32) -> u32 {
     if sec == 0 {
         0
@@ -1147,10 +1268,12 @@ fn normalize_refresh_sec(sec: u32) -> u32 {
     }
 }
 
+/// Rimuove spazi superflui e eventuali slash `/` finali da un URL base.
 fn normalize_base_url(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_string()
 }
 
+/// Normalizza un IP/hostname o URL aggiungendo `http://` se lo schema non è specificato.
 fn normalize_host_or_url(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -1163,6 +1286,7 @@ fn normalize_host_or_url(raw: &str) -> String {
     }
 }
 
+/// Normalizza la categoria del dispositivo supportando alias in italiano e inglese (default: `"switch"`).
 fn normalize_device_kind(raw: &str) -> String {
     match raw.trim().to_lowercase().as_str() {
         "light" | "luce" => "light",
@@ -1181,6 +1305,7 @@ fn normalize_device_kind(raw: &str) -> String {
     .to_string()
 }
 
+/// Normalizza l'identificativo del protocollo supportato (default fallback: `"webhook"`).
 fn normalize_protocol(raw: &str) -> String {
     match raw.trim().to_lowercase().as_str() {
         "home_assistant" | "ha" => "home_assistant",
@@ -1194,6 +1319,7 @@ fn normalize_protocol(raw: &str) -> String {
     .to_string()
 }
 
+/// Mappa sinonimi italiani/inglesi di comandi domotici verso verbi canonici interni.
 fn normalize_command(raw: &str) -> String {
     match raw.trim().to_lowercase().as_str() {
         "on" | "accendi" | "turn_on" => "turn_on",
@@ -1212,16 +1338,19 @@ fn normalize_command(raw: &str) -> String {
     .to_string()
 }
 
+/// Restituisce `true` per i tipi di dispositivo di sicurezza intrinsecamente critici (`lock`, `alarm`).
 fn is_critical_kind(kind: &str) -> bool {
     matches!(kind, "lock" | "alarm")
 }
 
+/// Valuta se la coppia `(dispositivo, comando)` richiede conferma esplicita dell'utente.
 fn is_critical_command(device: &SmartHomeDevice, command: &str) -> bool {
     device.is_critical
         || is_critical_kind(&device.kind)
         || matches!(command, "unlock" | "disarm" | "arm")
 }
 
+/// Converte una stringa libera in uno slug ASCII minuscolo separato da underscore `_`.
 fn slugify(input: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
@@ -1237,6 +1366,7 @@ fn slugify(input: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
+/// Genera un ID deterministico per dispositivo: `ha:<entity_id>` oppure `<protocol>:<slug(name)>`.
 fn make_device_id(protocol: &str, name: &str, entity_id: Option<&str>) -> String {
     if protocol == "home_assistant" {
         if let Some(ent) = entity_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1246,6 +1376,7 @@ fn make_device_id(protocol: &str, name: &str, entity_id: Option<&str>) -> String
     format!("{protocol}:{}", slugify(name))
 }
 
+/// Cerca un dispositivo per ID/entity_id/nome esatto (case-insensitive) con fallback a sottostringa del nome.
 fn find_device(devices: &[SmartHomeDevice], query: &str) -> Option<SmartHomeDevice> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -1263,6 +1394,7 @@ fn find_device(devices: &[SmartHomeDevice], query: &str) -> Option<SmartHomeDevi
         })
         .cloned()
         .or_else(|| {
+            // Fallback flessibile per riferimenti parziali provenienti dal linguaggio naturale dell'AI.
             devices
                 .iter()
                 .find(|d| d.name.to_lowercase().contains(&q))
@@ -1270,10 +1402,11 @@ fn find_device(devices: &[SmartHomeDevice], query: &str) -> Option<SmartHomeDevi
         })
 }
 
+/// Fonde gli stati live di Home Assistant nella lista dispositivi preservando nome e stanza locali.
 fn merge_ha_devices(target: &mut Vec<SmartHomeDevice>, ha_devices: Vec<SmartHomeDevice>) {
     for ha in ha_devices {
         if let Some(existing) = target.iter_mut().find(|d| d.id == ha.id) {
-            // Mantiene eventuale nome/stanza personalizzati localmente dall'utente se presenti
+            // Aggiorna solo telemetria/stato dinamico, preservando eventuali alias e stanze scelti dall'utente.
             existing.state = ha.state;
             existing.online = ha.online;
             existing.brightness = ha.brightness;
@@ -1287,6 +1420,7 @@ fn merge_ha_devices(target: &mut Vec<SmartHomeDevice>, ha_devices: Vec<SmartHome
     }
 }
 
+/// Restituisce la lista ordinata e deduplicata delle stanze non vuote tramite `BTreeSet`.
 fn collect_sorted_rooms(devices: &[SmartHomeDevice]) -> Vec<String> {
     let mut set = BTreeSet::new();
     for d in devices {
@@ -1297,6 +1431,7 @@ fn collect_sorted_rooms(devices: &[SmartHomeDevice]) -> Vec<String> {
     set.into_iter().collect()
 }
 
+/// Estrae un valore numerico `f64` da un `serde_json::Value` numerico o stringa numerica.
 fn extract_numeric_value(value: &Option<Value>) -> Option<f64> {
     match value {
         Some(Value::Number(n)) => n.as_f64(),
@@ -1305,6 +1440,10 @@ fn extract_numeric_value(value: &Option<Value>) -> Option<f64> {
     }
 }
 
+/// Costruisce la tupla `(service_domain, service_name, body)` per le chiamate REST di Home Assistant.
+///
+/// Applica clamp difensivi per luminosità (`0..=100%`, con `0` mappato a `light.turn_off`)
+/// e temperatura target dei termostati (`10..=32°C`).
 fn build_ha_service_call(
     entity_id: &str,
     domain: &str,
@@ -1338,6 +1477,7 @@ fn build_ha_service_call(
             ("climate", "set_temperature", body)
         }
         _ => {
+            // Fallback sicuro: per una serratura preferisce sempre il blocco invece del toggle.
             if domain == "lock" || kind == "lock" {
                 ("lock", "lock", body)
             } else {
@@ -1347,6 +1487,9 @@ fn build_ha_service_call(
     }
 }
 
+/// Restituisce una copia del dispositivo con stato aggiornato in modo ottimistico dopo l'invio riuscito del comando.
+///
+/// Consente alla UI di riflettere immediatamente la variazione senza attendere il ciclo di polling successivo.
 fn apply_optimistic_state(
     device: &SmartHomeDevice,
     command: &str,

@@ -1,14 +1,34 @@
 /**
- * ATLAS HUD Frontend - Controlli HUD Superiori & Notifica Pop-up Attività
+ * ATLAS HUD Frontend — Controlli HUD Superiori, Sottomenu Flyout & Toast Briefing
  *
- * Gestisce i controlli superiori agli angoli e il banner temporaneo:
- * - Menu Widget (sottomenu "Chat", widget Meteo/Attività/Workspace/Domotica +
- *   sottomenu "Sistema"), Centro Notifiche & "Attività & Briefing", e sotto di
- *   essi in pila il pulsante vocale Live ("Hey ATLAS") e l'eventuale pill Focus
- *   in alto a sinistra
- * - Selettore modelli linguistici, toggle ragionamento, controlli finestra
- *   Desktop e indicatore Meteo cliccabile sotto di essi in alto a destra
- * - Notifica pop-up temporanea Briefing/Attività al centro in alto dell'HUD
+ * @module ui/components/HudControls
+ *
+ * @description
+ * Raggruppa la plancia di comando perimetrale nella parte superiore dell'HUD:
+ * - **Striscia di trascinamento finestra Desktop** (`data-tauri-drag-region`) per la finestra
+ *   borderless nativa su Tauri 2 (Windows/macOS/Linux).
+ * - **Angolo superiore sinistro (`hud-corner-left`)**:
+ *   - Menu principale Widget con **sottomenu flyout laterali** (`Chat` e `Sistema`) la cui
+ *     altezza massima viene calcolata dinamicamente in `useLayoutEffect` per non uscire mai
+ *     dal bordo inferiore dello schermo.
+ *   - Centro Notifiche & `Attività & Briefing` con badge numerico prioritario (errori > avvisi
+ *     > alert proattivi), supporto **Scudo Focus** e riepilogo raggruppato (`notifDigest`).
+ * - **Pila secondaria sinistra (`hud-left-sub`)**: pulsante vocale continuo **Live ("Hey ATLAS")**
+ *   e pillola timer **Focus** quando una sessione è attiva.
+ * - **Angolo superiore destro (`hud-corner-right`)**: selettore modelli raggruppato per provider
+ *   (posizionato dinamicamente verso il basso o verso l'alto in base allo spazio disponibile),
+ *   toggle ragionamento `Rapido`/`Profondo` e controlli finestra Desktop nativi (Riduci,
+ *   Ingrandisci/Ripristina sincronizzato via `onResized`, Nascondi in Tray).
+ * - **Pillola Meteo (`#weather-mini`)**: posizionata sotto i controlli finestra con stato live,
+ *   cache offline o disconnesso.
+ * - **Pop-up temporaneo (`briefing-toast`)**: notifica non invasiva centrata in alto per
+ *   nuovi Briefing o alert proattivi.
+ *
+ * Accessibilità (WCAG) & Prestazioni:
+ * - Menu e flyout espongono `role="menu"`, `role="menuitem"`, `role="listbox"`, `aria-haspopup`,
+ *   `aria-expanded` e `aria-controls`; chiusura unificata via clic esterno e tasto `Escape`.
+ * - Il toast briefing usa `role="status"` e `aria-live="polite"`.
+ * - Memoizzato con `React.memo` per limitare i re-render durante lo streaming della chat.
  */
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -52,66 +72,125 @@ import {
 // 1. Tipi Props HudControls & Pop-up Briefing
 // ============================================================================
 
+/**
+ * Payload del banner pop-up temporaneo visualizzato in alto al centro dell'HUD.
+ */
 export interface BriefingToastData {
+  /** Identificativo univoco usato per deduplicare i toast già mostrati. */
   id: string;
+  /** Titolo sintetico del briefing o dell'alert proattivo. */
   title: string;
+  /** Testo riassuntivo di una riga visualizzato nel banner. */
   body: string;
+  /** Gravità semantica che attiva lo stile di avviso (`warning`/`critical`). */
   severity?: "info" | "warning" | "critical" | string;
 }
 
+/**
+ * Proprietà pubbliche del componente {@link HudControls}.
+ */
 export interface HudControlsProps {
+  /** Elenco unificato delle notifiche server + client. */
   notifications: NotificaSistema[];
+  /** Alert proattivi attivi generati dal motore Attività & Briefing. */
   proactiveAlerts: ProactiveAlert[];
+  /** Snapshot del briefing mattutino/giornaliero corrente (se disponibile). */
   briefingSummary: MorningBriefingSnapshot | null;
+  /** Eventuale banner toast temporaneo attualmente visibile. */
   briefingToast: BriefingToastData | null;
+  /** Plugin registrati con visibilità nel menu Widget. */
   menuPlugins: AtlasPluginDefinition[];
+  /** Stato della modalità navigazione TV D-pad. */
   tvMode: boolean;
+  /** `true` quando ATLAS gira in shell desktop nativa Tauri (abilita controlli finestra/autostart/hotkey). */
   isDesktopNative?: boolean;
+  /** Stato corrente dell'avvio automatico all'accensione del PC. */
   autostartEnabled?: boolean;
+  /** Stato corrente della scorciatoia globale da tastiera Desktop. */
   hotkeyEnabled?: boolean;
+  /** Stato live della sessione Focus (timer `MM:SS` mostrato sotto il pulsante Live). */
   focusState?: FocusSessionState | null;
+  /** Riepilogo notifiche filtrate quando lo Scudo Focus è attivo. */
   notifDigest?: NotificationDigestSummary | null;
+  /** Elenco deduplicato dei modelli AI sincronizzati dai provider attivi. */
   models: ModelloAi[];
+  /** Tooltip informativo sul trigger del selettore modelli (es. conteggio modelli o errore). */
   modelsTitle: string;
+  /** UID univoco (`provider::model`) del modello attualmente selezionato. */
   selectedUid: string;
+  /** `true` se esiste almeno una chiave API / provider AI configurato. */
   aiControlsEnabled: boolean;
+  /** `true` per risposta rapida, `false` per ragionamento profondo. */
   fastThinking: boolean;
+  /** Ultimo snapshot meteo ricevuto (live o in cache offline). */
   weather: WeatherData | null;
+  /** Numero di appunti/fatti salvati nella chat corrente (mostrato come badge nel sottomenu Chat). */
   notesCount: number;
+  /** Abilita il comando "Salva" nel sottomenu Chat solo se ci sono contenuti utente/appunti. */
   canSaveChat: boolean;
+  /** Avvia una nuova conversazione salvando automaticamente quella corrente. */
   onNewChat: () => void;
+  /** Apre la modale con l'archivio delle chat salvate. */
   onOpenSavedChats: () => void;
+  /** Salva manualmente la conversazione corrente. */
   onSaveChat: () => void;
+  /** Apre la modale Appunti della chat. */
   onOpenNotes: () => void;
+  /** Seleziona un nuovo modello AI tramite UID `provider::model`. */
   onSelectModel: (uid: string) => void;
+  /** Alterna tra modalità ragionamento rapido e profondo. */
   onToggleThinking: () => void;
+  /** Apre la modale dettagli Meteo e previsioni. */
   onOpenWeather: () => void;
+  /** Richiede aggiornamento immediato delle notifiche server all'apertura del pannello. */
   onRefreshNotifications: () => void;
+  /** Svuota i log e le notifiche client/server. */
   onClearNotifications: () => void;
+  /** Rimuove un singolo alert proattivo dal Centro Notifiche. */
   onDismissProactiveAlert: (alertId: string) => void;
+  /** Chiude manualmente il banner pop-up Briefing/Attività. */
   onDismissBriefingToast: () => void;
+  /** Apre la modale di un plugin tramite identificativo (`"weather"`, `"proactive"`, `"routines"`, `"system"`, ...). */
   onOpenPlugin: (pluginId: string) => void;
+  /** Apre l'overlay rapido (`Ctrl+K`). */
   onOpenQuickOverlay?: () => void;
+  /** Apre la modale Aspetto (tema, colore, font). */
   onOpenThemes: () => void;
+  /** Apre la modale Voci TTS & Wake Word. */
   onOpenVoices: () => void;
+  /** Apre la modale Chiavi API. */
   onOpenSettings: () => void;
+  /** Apre la modale Memoria, Backup & Continuità E2EE. */
   onOpenStorage: () => void;
+  /** Riapre la procedura guidata iniziale (Onboarding). */
   onOpenOnboarding?: () => void;
+  /** Attiva/disattiva la modalità TV D-pad. */
   onToggleTvMode: () => void;
+  /** Attiva/disattiva l'avvio automatico desktop. */
   onToggleAutostart?: () => void;
+  /** Attiva/disattiva la scorciatoia globale desktop. */
   onToggleHotkey?: () => void;
+  /** `true` quando il rilevamento vocale continuo Wake Word ("Hey ATLAS") è abilitato. */
   wakeWordEnabled?: boolean;
+  /** Stato runtime del motore Wake Word mostrato nel tooltip. */
   wakeWordStatus?: WakeWordStatus;
+  /** Attiva/disattiva la modalità vocale continua Live ("Hey ATLAS"). */
   onToggleWakeWord?: () => void;
 }
 
+/** Quale menu a tendina principale è attualmente aperto nell'HUD superiore. */
 type OpenDropdown = "none" | "notif" | "widgets" | "models";
 
 // ============================================================================
 // 2. Componente HudControls
 // ============================================================================
 
-/** Renderizza i controlli superiori dell'HUD e il pop-up temporaneo Attività. */
+/**
+ * Renderizza i controlli superiori agli angoli dell'HUD, i sottomenu flyout
+ * (`Chat`/`Sistema`), il selettore modelli e il pop-up temporaneo Briefing/Attività.
+ *
+ * @param props Dati di stato e callback fornite dal componente radice `App`.
+ */
 export const HudControls = memo(function HudControls({
   notifications,
   proactiveAlerts,
@@ -157,19 +236,25 @@ export const HudControls = memo(function HudControls({
   wakeWordStatus = "idle",
   onToggleWakeWord,
 }: HudControlsProps) {
+  // Menu principale attualmente aperto (`none` | `notif` | `widgets` | `models`).
   const [openMenu, setOpenMenu] = useState<OpenDropdown>("none");
+  // Sottomenu flyout aperto lateralmente rispetto al menu Widget (`none` | `chat` | `system`).
   const [openSubmenu, setOpenSubmenu] = useState<"none" | "chat" | "system">("none");
+  // Stili inline calcolati dinamicamente per ancorare il dropdown modelli dentro la viewport.
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+  // Riflette lo stato massimizzato della finestra nativa Tauri per alternare icona massimizza/ripristina.
   const [winMaximized, setWinMaximized] = useState(false);
+  // Ref DOM per click-outside e misure di posizionamento geometrico dei dropdown/flyout.
   const leftCornerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const rightCornerRef = useRef<HTMLDivElement | null>(null);
   const widgetsMenuRef = useRef<HTMLDivElement | null>(null);
   const submenuRef = useRef<HTMLDivElement | null>(null);
 
+  // Il selettore modelli si abilita solo se l'AI è configurata e almeno un modello è stato sincronizzato.
   const canEnablePicker = aiControlsEnabled && models.length > 0;
 
-  // Raggruppa i modelli sincronizzati per provider preservando l'ordine
+  // Raggruppa i modelli sincronizzati per provider preservando l'ordine ricevuto dal catalogo.
   const groupedModels = useMemo(() => {
     const map = new Map<string, { label: string; items: ModelloAi[] }>();
     for (const m of models) {
@@ -181,15 +266,21 @@ export const HudControls = memo(function HudControls({
     return Array.from(map.entries());
   }, [models]);
 
+  // Modello attivo corrente (con fallback sicuro al primo elemento dell'elenco).
   const activeModel = useMemo(
     () => models.find((m) => m.uid === selectedUid) || models[0] || null,
     [models, selectedUid],
   );
 
+  // Etichetta leggibile mostrata sul pulsante del selettore modelli.
   const selectedLabel = canEnablePicker && activeModel
     ? (activeModel.label && activeModel.label !== activeModel.id ? activeModel.label : activeModel.id)
     : "";
 
+  /**
+   * Calcola posizione (`top`/`bottom`/`left`), larghezza e `maxHeight` del dropdown modelli
+   * affinché resti sempre entro i margini del viewport (aprendo verso l'alto se lo spazio sotto è scarso).
+   */
   const updateMenuPosition = () => {
     const trigger = triggerRef.current;
     if (!trigger) return;
@@ -212,12 +303,14 @@ export const HudControls = memo(function HudControls({
     });
   };
 
+  // Richiude il dropdown modelli se il catalogo viene svuotato o disabilitato.
   useEffect(() => {
     if (!canEnablePicker) {
       setOpenMenu((prev) => (prev === "models" ? "none" : prev));
     }
   }, [canEnablePicker]);
 
+  // Chiusura globale su click esterno o tasto Escape + riposizionamento live su resize/scroll.
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as Node | null;
@@ -240,6 +333,7 @@ export const HudControls = memo(function HudControls({
     document.addEventListener("click", onDocClick);
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", onViewportChange);
+    // `capture: true` per intercettare anche scroll di contenitori annidati.
     window.addEventListener("scroll", onViewportChange, true);
     return () => {
       document.removeEventListener("click", onDocClick);
@@ -249,7 +343,7 @@ export const HudControls = memo(function HudControls({
     };
   }, [openMenu]);
 
-  // Limita l'altezza dei menu/sottomenu solo se eccedono il bordo inferiore della finestra
+  // Limita l'altezza dei menu/flyout in `useLayoutEffect` prima del paint per evitare flicker/overflow.
   useLayoutEffect(() => {
     if (openMenu !== "widgets") return;
     const fitToViewport = (el: HTMLDivElement | null) => {
@@ -269,7 +363,7 @@ export const HudControls = memo(function HudControls({
     };
   }, [openMenu, openSubmenu]);
 
-  // Sincronizza lo stato massimizzato della finestra borderless su Desktop nativo
+  // Sincronizza in tempo reale lo stato massimizzato della finestra borderless su Desktop nativo Tauri.
   useEffect(() => {
     if (!isDesktopNative) return;
     let active = true;
@@ -301,6 +395,7 @@ export const HudControls = memo(function HudControls({
     };
   }, [isDesktopNative]);
 
+  // Quando lo Scudo Focus è attivo mostra solo gli elementi urgenti lasciando gli altri nel riepilogo.
   const displayNotifications =
     notifDigest?.shield_active && notifDigest.urgent_items
       ? notifDigest.urgent_items
@@ -309,14 +404,17 @@ export const HudControls = memo(function HudControls({
   const warnCount = displayNotifications.filter((n) => n.livello !== "error").length;
   const proactiveCount = proactiveAlerts.length + (briefingSummary ? 1 : 0);
   const totalCount = displayNotifications.length + proactiveCount;
+  // Formattazione `MM:SS` del countdown per la pillola Focus.
   const focusMM = focusState?.active ? Math.floor((focusState.remaining_seconds || 0) / 60) : 0;
   const focusSS = focusState?.active ? Math.floor((focusState.remaining_seconds || 0) % 60) : 0;
   const focusClock = `${String(focusMM).padStart(2, "0")}:${String(focusSS).padStart(2, "0")}`;
 
+  // Calcolo icona meteo compatta in base a condizione WWO e fascia oraria (giorno/notte).
   const weatherPhase = getWeatherPhase();
   const weatherCond = classifyWeatherCondition(weather?.weather_code, weather?.desc || "");
   const miniEmoji = getWeatherMiniEmoji(weatherCond, weatherPhase.isNight);
 
+  /** Alterna apertura/chiusura di un dropdown principale aggiornando le notifiche o chiudendo eventuali flyout. */
   const toggleMenu = (target: OpenDropdown) => {
     setOpenMenu((prev) => {
       const next = prev === target ? "none" : target;
@@ -326,6 +424,7 @@ export const HudControls = memo(function HudControls({
     });
   };
 
+  /** Chiude menu e banner toast e apre direttamente il pannello Attività & Briefing (`proactive`). */
   const openActivityModal = () => {
     setOpenMenu("none");
     setOpenSubmenu("none");
@@ -362,6 +461,7 @@ export const HudControls = memo(function HudControls({
             <IconWidgetsGrid />
           </button>
 
+          {/* Pannello principale Widget e relativi flyout laterali (Chat / Sistema) */}
           {openMenu === "widgets" && (
             <div className="top-menu-panels">
               <div
@@ -371,6 +471,7 @@ export const HudControls = memo(function HudControls({
                 role="menu"
                 aria-label="Widget e impostazioni di sistema"
               >
+                {/* Trigger del sottomenu flyout "Chat" posizionato in alto (`--top`) */}
                 <button
                   type="button"
                   className={`top-menu-item widget-submenu-trigger${openSubmenu === "chat" ? " is-open" : ""}`}
@@ -397,6 +498,7 @@ export const HudControls = memo(function HudControls({
 
                 <div className="top-menu-divider" />
 
+                {/* Elenco dinamico dei plugin registrati nel `pluginRegistry` */}
                 {menuPlugins.map((plugin) => (
                   <button
                     key={plugin.id}
@@ -416,6 +518,7 @@ export const HudControls = memo(function HudControls({
 
                 <div className="top-menu-divider" />
 
+                {/* Trigger del sottomenu flyout "Sistema" posizionato in basso */}
                 <button
                   type="button"
                   className={`top-menu-item widget-submenu-trigger${openSubmenu === "system" ? " is-open" : ""}`}
@@ -437,6 +540,7 @@ export const HudControls = memo(function HudControls({
                 </button>
               </div>
 
+              {/* Flyout laterale Chat: Nuova, Apri archivio, Salva manuale e Appunti */}
               {openSubmenu === "chat" && (
                 <div
                   className="top-menu-dropdown widget-submenu-flyout widget-submenu-flyout--top"
@@ -527,6 +631,7 @@ export const HudControls = memo(function HudControls({
                 </div>
               )}
 
+              {/* Flyout laterale Sistema: Info, Aspetto, Voci, Chiavi, Backup, Onboarding, TV, Hotkey/Autostart */}
               {openSubmenu === "system" && (
                 <div
                   className="top-menu-dropdown widget-submenu-flyout"
@@ -696,6 +801,7 @@ export const HudControls = memo(function HudControls({
           )}
         </div>
 
+        {/* Centro Notifiche, Attività & Briefing con badge numerico prioritario */}
         <div className="notif-menu-wrap" id="notif-menu-wrap">
           <button
             type="button"
@@ -839,6 +945,7 @@ export const HudControls = memo(function HudControls({
                 )}
               </ul>
 
+              {/* Riepilogo raggruppato delle notifiche silenziate quando lo Scudo Focus è attivo */}
               {notifDigest && notifDigest.filtered_count > 0 && (
                 <div className="notif-digest-dropdown">
                   <div className="notif-section-title">
@@ -910,6 +1017,7 @@ export const HudControls = memo(function HudControls({
       {/* Angolo In Alto a Destra: Selettore Modelli, Ragionamento & Controlli Finestra */}
       <div className="hud-corner-right" ref={rightCornerRef}>
         <div className="hud-model-controls">
+          {/* Menu listbox personalizzato raggruppato per provider AI */}
           <div className={`model-picker${!canEnablePicker ? " is-disabled" : ""}${openMenu === "models" ? " open" : ""}`} id="model-picker">
             <button
               ref={triggerRef}
@@ -1013,6 +1121,7 @@ export const HudControls = memo(function HudControls({
           </button>
         </div>
 
+        {/* Controlli finestra nativi mostrati esclusivamente su Desktop borderless Tauri */}
         {isDesktopNative && (
           <>
             <span className="hud-win-divider" aria-hidden="true" />
@@ -1116,7 +1225,7 @@ export const HudControls = memo(function HudControls({
         </div>
       )}
 
-      {/* Indicatore Meteo in alto a destra, sotto i controlli finestra */}
+      {/* Indicatore Meteo in alto a destra, sotto i controlli finestra (live / cache offline / offline) */}
       {(() => {
         const hasWeatherCity = Boolean(weather && weather.citta);
         const isWeatherCached = Boolean(weather && !weather.ok && weather.cached);
@@ -1126,6 +1235,7 @@ export const HudControls = memo(function HudControls({
           : isWeatherOffline
             ? " is-offline"
             : "";
+        // Costruisce il tooltip adattandolo allo stato effettivo (cache con orario, live o offline).
         const weatherTitle = isWeatherCached && weather
           ? `${weather.citta}: ${weather.temp_c}°C (dati in cache${weather.cached_at ? ` · ${weather.cached_at}` : ""} — offline)`
           : weather && weather.ok && weather.citta

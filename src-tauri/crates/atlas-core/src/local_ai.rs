@@ -1,14 +1,30 @@
 //! ATLAS Core - AI Locale & Ollama Multipiattaforma (Livelli 1, 2 e 3)
 //!
-//! Gestisce l'ecosistema completo AI Locale 100% gratuito su tutte le piattaforme:
-//! - **Livello 1 (Desktop):** rilevamento binario Ollama / server `:11434`, consiglio modello
-//!   in base alla RAM fisica (`SistemaService`), avvio daemon, installazione via script
-//!   `integrations/ollama/` e download modelli via `/api/pull`;
-//! - **Livello 2 (LAN / Mesh):** discovery e interrogazione autenticata di nodi Ollama Desktop
-//!   esposti dai peer **ATLAS Mesh** tramite Web Bridge (`/api/local-ai/*`) e PIN condiviso;
-//! - **Livello 3 (On-Device Offline):** catalogo SLM `Q4_K_M` (`1B–1.5B`) on-demand per
-//!   dispositivi con RAM >= 6 GB, predisposizione feature flag `embedded-slm` e fallback
-//!   deterministico offline su SQLite/RAG/telemetria.
+//! # Ruolo del modulo
+//! Orchestrazione completa e 100% gratuita dell'ecosistema AI locale di ATLAS su Desktop,
+//! smartphone, tablet, Smart TV / Fire TV e Android Auto. Permette di operare senza chiavi
+//! cloud o senza connessione Internet degradando progressivamente su 3 livelli:
+//!
+//! - **Livello 1 (Desktop locale)**: rileva il binario `ollama` nei percorsi OS/PATH o un
+//!   server HTTP su `:11434`, consiglia il modello ottimale in base alla RAM fisica rilevata
+//!   da `SistemaService`, avvia il daemon `ollama serve` in background, esegue installazione
+//!   guidata tramite gli script `integrations/ollama/` e scarica modelli via `POST /api/pull`.
+//! - **Livello 2 (LAN / ATLAS Mesh)**: scopre i peer in rete locale via mDNS
+//!   (`224.0.0.251:5353`) con probe HTTP rapido (`:47821` / `:11434`) e interroga i nodi
+//!   Ollama Desktop associati tramite header autenticato `X-Atlas-Mesh-Pin`.
+//! - **Livello 3 (On-Device Offline)**: espone un catalogo SLM quantizzato `Q4_K_M`
+//!   (`1B–1.5B`) scaricabile on-demand solo su dispositivi con RAM >= 6 GB (`~5.5 GiB` utili),
+//!   verifica l'integrità del file tramite magic header `GGUF`, supporta l'esecuzione via
+//!   runner locale `llama.cpp` / feature `embedded-slm` e fornisce infine uno **Stadio 5**
+//!   deterministico basato su ora/sistema/meteo/SQLite/FTS5/RAG.
+//!
+//! # Sicurezza e vincoli di piattaforma
+//! - Validazione rigorosa dei tag Ollama (`validate_ollama_model_tag`) per bloccare flag
+//!   injection, path traversal (`..`, `\`) e caratteri speciali shell.
+//! - Scrittura atomica dei download GGUF tramite file temporaneo `.part` con verifica della
+//!   firma binaria `GGUF` e dimensione minima (`>= 1 MB`) prima del rename finale.
+//! - Su Android/iOS non vengono eseguiti binari o script Desktop (`ollama serve`, `install.*`).
+//! - Su Windows `ollama serve` e il runner SLM usano `CREATE_NO_WINDOW` per non aprire console.
 
 use crate::mesh_plugins::MeshService;
 use crate::models::{discover_local_models, normalize_local_api_base, provider_label};
@@ -36,23 +52,35 @@ use std::time::Duration;
 // 1. Costanti di Configurazione, Soglie RAM & Catalogo SLM Q4_K_M
 // ============================================================================
 
-/// Soglia pratica equivalente a 6 GB fisici (su Android/OS 6 GB spesso espongono ~5.5–5.8 GiB).
+/// Soglia pratica equivalente a 6 GB fisici (su Android/OS 6 GB spesso espongono ~5.5–5.8 GiB utilizzabili).
 pub const SLM_MIN_RAM_GB: f64 = 5.5;
+/// Nome della sottocartella locale in cui vengono salvati i pesi `.gguf` dei modelli on-device.
 const SLM_MODELS_DIR: &str = "slm_models";
+/// Chiave metadata SQLite usata per ricordare l'ID del modello SLM preferito dall'utente.
 const META_ACTIVE_SLM_ID: &str = "atlas_active_slm_model_id_v1";
+/// Lunghezza massima ammessa per un tag/nome modello Ollama passato a `/api/pull`.
 const OLLAMA_MODEL_MAX_LEN: usize = 96;
 
+/// Specifica statica di un modello SLM scaricabile on-demand nel catalogo gratuito ATLAS.
 #[derive(Clone, Copy)]
 struct SlmCatalogSpec {
+    /// Identificativo univoco interno del modello (usato in metadata e comandi UI).
     id: &'static str,
+    /// Nome leggibile mostrato nella schermata di gestione AI locale.
     name: &'static str,
+    /// Dimensione approssimativa del file `.gguf` in megabyte (MB).
     size_mb: u64,
+    /// Memoria RAM minima consigliata espressa in GiB (es. `5.5` ≈ 6 GB fisici).
     min_ram_gb: f64,
+    /// Nome file locale su disco dentro `SLM_MODELS_DIR`.
     file_name: &'static str,
+    /// URL HTTPS diretto per il download del modello quantizzato `Q4_K_M`.
     download_url: &'static str,
+    /// Breve descrizione delle caratteristiche e dell'uso ideale del modello.
     description: &'static str,
 }
 
+/// Catalogo predefinito dei modelli Small Language Model `Q4_K_M` gratuiti e compatti.
 const SLM_CATALOG: &[SlmCatalogSpec] = &[
     SlmCatalogSpec {
         id: "llama-3.2-1b-q4",
@@ -78,7 +106,13 @@ const SLM_CATALOG: &[SlmCatalogSpec] = &[
 // 2. Helper Puri: Consiglio Modello per RAM, Validazione & Rilevamento Binario
 // ============================================================================
 
-/** Restituisce `(modello_chat, etichetta, modello_embedding, fascia_ram, nota)` per la RAM rilevata. */
+/// Consiglia il modello Ollama e il modello embedding ottimali in base alla RAM totale rilevata.
+///
+/// # Parametri
+/// - `ram_total_gb`: memoria RAM totale del dispositivo espressa in GB/GiB.
+///
+/// # Valore restituito
+/// Tupla `(modello_chat, etichetta, modello_embedding, fascia_ram, nota_esplicativa)`.
 pub fn recommend_ollama_model(
     ram_total_gb: f64,
 ) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
@@ -117,7 +151,16 @@ pub fn recommend_ollama_model(
     }
 }
 
-/** Valida un identificativo modello Ollama prevenendo path traversal o injection di flag CLI. */
+/// Valida un identificativo/tag modello Ollama contro flag injection e path traversal.
+///
+/// Regole di sicurezza applicate:
+/// - non vuoto e lunghezza massima `OLLAMA_MODEL_MAX_LEN` (96 caratteri);
+/// - non può iniziare con `-` (evita interpretazione come flag CLI);
+/// - non può contenere `..` né backslash `\` (evita attraversamento directory);
+/// - ammette solo caratteri ASCII alfanumerici e `._:/-`.
+///
+/// # Errori
+/// Restituisce `AtlasError::Messaggio` con descrizione in italiano se la validazione fallisce.
 pub fn validate_ollama_model_tag(raw: &str) -> AtlasResult<String> {
     let clean = raw.trim();
     if clean.is_empty() || clean.len() > OLLAMA_MODEL_MAX_LEN {
@@ -141,7 +184,10 @@ pub fn validate_ollama_model_tag(raw: &str) -> AtlasResult<String> {
     Ok(clean.to_string())
 }
 
-/** Verifica se un file locale ha dimensione reale (>= 1 MB) e firma magica GGUF valida. */
+/// Verifica integrità minima di un file modello GGUF locale prima dell'uso o del commit finale.
+///
+/// Controlla che il file esista, abbia dimensione `>= 1 MB` (esclude download troncati o pagine
+/// HTML di errore) e inizi esattamente con i 4 byte magic ASCII `GGUF`.
 pub fn is_valid_gguf_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
@@ -156,7 +202,13 @@ pub fn is_valid_gguf_file(path: &Path) -> bool {
     f.read_exact(&mut magic).is_ok() && &magic == b"GGUF"
 }
 
-/** Individua l'eventuale eseguibile `ollama` nei percorsi standard OS o nel `PATH`. */
+/// Individua il percorso dell'eseguibile `ollama` nel `PATH` o nelle cartelle standard del OS.
+///
+/// # Vincoli di piattaforma
+/// Restituisce sempre `None` su Android e iOS dove Ollama Desktop non è eseguibile.
+/// Su Windows controlla `LOCALAPPDATA\Programs\Ollama` e `ProgramFiles\Ollama`;
+/// su macOS il bundle `/Applications/Ollama.app`, Homebrew e `/usr/local/bin`;
+/// su Linux `/usr/local/bin` e `/usr/bin`.
 pub fn detect_ollama_binary() -> Option<String> {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         return None;
@@ -202,7 +254,11 @@ pub fn detect_ollama_binary() -> Option<String> {
         .map(|p| p.to_string_lossy().to_string())
 }
 
-/** Cerca lo script leggero ufficiale presente in `integrations/ollama/` (`install.ps1` / `install.sh`). */
+/// Cerca lo script guidato ufficiale di installazione Ollama in `integrations/ollama/`.
+///
+/// Risale alcune directory antenate partendo sia da `current_dir` sia dal percorso
+/// dell'eseguibile (`current_exe`) per funzionare sia in sviluppo sia nei pacchetti installati.
+/// Restituisce `None` su piattaforme mobile (`android`/`ios`).
 pub fn find_install_script_path() -> Option<String> {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         return None;
@@ -232,6 +288,7 @@ pub fn find_install_script_path() -> Option<String> {
     None
 }
 
+/// Restituisce il percorso assoluto della cartella `slm_models` adiacente al database `MemoriaStore`.
 fn slm_models_dir(store: &MemoriaStore) -> PathBuf {
     store
         .file_path()
@@ -240,6 +297,7 @@ fn slm_models_dir(store: &MemoriaStore) -> PathBuf {
         .join(SLM_MODELS_DIR)
 }
 
+/// Formatta un valore metrico eterogeneo (`Intero`, `Decimale` con 1 cifra, `Testo`) per il testo UI/offline.
 fn fmt_metric(v: &ValoreMetrico) -> String {
     match v {
         ValoreMetrico::Intero(n) => n.to_string(),
@@ -248,6 +306,7 @@ fn fmt_metric(v: &ValoreMetrico) -> String {
     }
 }
 
+/// Indica se il profilo dispositivo corrisponde a una piattaforma mobile, TV o automotive.
 fn is_mobile_or_tv_kind(kind: &str) -> bool {
     matches!(kind, "smartphone" | "tablet" | "fire_tv" | "smart_tv" | "car")
 }
@@ -256,7 +315,15 @@ fn is_mobile_or_tv_kind(kind: &str) -> bool {
 // 3. Livello 1, 2 e 3: Diagnostica, Installazione, Mesh LAN & Download SLM
 // ============================================================================
 
-/** Costruisce lo stato SLM On-Device (Livello 3) controllando RAM fisica e modelli `Q4_K_M` locali. */
+/// Costruisce lo stato completo dell'AI on-device (Livello 3) verificando RAM e modelli locali.
+///
+/// Scansiona il catalogo `SLM_CATALOG`, verifica la validità di ogni `.gguf` presente su disco,
+/// seleziona il modello preferito salvato in `META_ACTIVE_SLM_ID` (o il primo valido disponibile)
+/// e adatta il messaggio di stato al tipo di piattaforma (Android, iOS, Desktop con o senza
+/// feature `embedded-slm`).
+///
+/// # Effetti collaterali
+/// Esegue letture filesystem (`metadata` + magic header) e telemetria hardware da `SistemaService`.
 pub fn get_on_device_slm_status(
     store: &MemoriaStore,
     sistema: &SistemaService,
@@ -354,7 +421,18 @@ pub fn get_on_device_slm_status(
     }
 }
 
-/** Esegue discovery autenticato (`X-Atlas-Mesh-Pin`) dei modelli Ollama su tutti i peer ATLAS Mesh in LAN. */
+/// Interroga in sicurezza i modelli Ollama esposti dai peer **ATLAS Mesh** associati in LAN.
+///
+/// Per ogni peer registrato in `MeshService`:
+/// - recupera il PIN di pairing dal vault/store (senza esporlo nei messaggi di errore);
+/// - invia `GET /api/local-ai/status` con header `X-Atlas-Mesh-Pin`, `Accept-Encoding: identity`
+///   (previene problemi di decompressione su bridge embedded/proxy LAN) e timeout `1400 ms`;
+/// - popola i modelli con `uid` nel formato `mesh::<peer_id>::<model_id>` per distinguerli
+///   dai modelli locali e cloud.
+///
+/// # Valore restituito
+/// Lista di `MeshLocalAiNode` comprensiva anche dei peer offline o non autorizzati, con
+/// relativo messaggio diagnostico leggibile in UI.
 pub async fn discover_mesh_nodes(
     store: &MemoriaStore,
     mesh: &MeshService,
@@ -471,6 +549,7 @@ pub async fn discover_mesh_nodes(
     out
 }
 
+/// Estrae la porta TCP da un elenco di token TXT mDNS cercando la voce `port=<numero>`.
 fn parse_mdns_txt_port(tokens: &[String]) -> Option<u16> {
     for t in tokens {
         if let Some(raw) = t.strip_prefix("port=") {
@@ -484,7 +563,10 @@ fn parse_mdns_txt_port(tokens: &[String]) -> Option<u16> {
     None
 }
 
-/** Classifica un pacchetto mDNS grezzo come candidato ATLAS Mesh o Ollama LAN. */
+/// Classifica un pacchetto mDNS grezzo come candidato `atlas_mesh` (porta default `47821`)
+/// oppure `ollama_lan` (porta default `11434`).
+///
+/// Restituisce `None` se l'IP è vuoto o se i token non corrispondono ai servizi AI riconosciuti.
 pub fn classify_mdns_mesh_packet(
     ip: &str,
     tokens: &[String],
@@ -525,7 +607,15 @@ pub fn classify_mdns_mesh_packet(
     None
 }
 
-/** Esegue auto-discovery mDNS Wi-Fi (`224.0.0.251:5353`) per nodi ATLAS Mesh e Ollama LAN con probe HTTP rapido. */
+/// Esegue auto-discovery mDNS Wi-Fi (`224.0.0.251:5353`) per nodi ATLAS Mesh e Ollama LAN.
+///
+/// # Flusso
+/// 1. Avvia una scansione mDNS bloccante in `spawn_blocking` (`650 ms`) cercando servizi
+///    `_atlas-mesh._tcp.local`, `_ollama._tcp.local` e `_http._tcp.local`.
+/// 2. Classifica i pacchetti ricevuti deduplicando per chiave `<kind>|<endpoint_url>`.
+/// 3. Sugli IP scoperti (massimo 12 per contenere i tempi), esegue un probe HTTP best-effort
+///    (`450 ms`) su `:47821/api/health` e `:11434/api/tags` per confermare servizi attivi che
+///    non pubblicano record TXT completi.
 pub async fn discover_lan_mesh_candidates(
     client: &reqwest::Client,
 ) -> Vec<MeshLanDiscoveryCandidate> {
@@ -626,7 +716,10 @@ pub async fn discover_lan_mesh_candidates(
     candidates
 }
 
-/** Raccoglie la guida completa Ollama Multipiattaforma (Livello 1 Desktop, Livello 2 Mesh LAN, Livello 3 On-Device). */
+/// Raccoglie la diagnostica unificata Ollama Multipiattaforma per i Livelli 1, 2 e 3.
+///
+/// Combina profilo hardware/RAM (`SistemaService`), stato del binario e dello script di
+/// installazione Desktop, modelli locali attivi, nodi ATLAS Mesh LAN e stato SLM on-device.
 pub async fn build_local_ai_guide(
     store: &MemoriaStore,
     sistema: &SistemaService,
@@ -678,7 +771,14 @@ pub async fn build_local_ai_guide(
     }
 }
 
-/** Avvia il demone `ollama serve` in background su Desktop se installato e non ancora attivo. */
+/// Avvia il demone `ollama serve` in background su Desktop se installato e non ancora raggiungibile.
+///
+/// # Comportamento e piattaforme
+/// - Se l'endpoint locale risponde già, restituisce successo immediato senza spawn duplicati.
+/// - Su Android e iOS ritorna esito negativo invitando all'uso di Mesh LAN o SLM On-Device.
+/// - Su Windows imposta `CREATE_NO_WINDOW | DETACHED_PROCESS` per evitare finestre console residue.
+/// - Dopo lo spawn esegue fino a 10 controlli ogni `450 ms` (~4.5 secondi totali) in attesa che
+///   `/api/tags` diventi pronto.
 pub async fn start_local_ollama(
     store: &MemoriaStore,
     client: &reqwest::Client,
@@ -754,7 +854,11 @@ pub async fn start_local_ollama(
     }
 }
 
-/** Esegue lo script leggero `integrations/ollama/install.{ps1,sh}` per installare Ollama su Desktop. */
+/// Avvia lo script leggero `integrations/ollama/install.{ps1,sh}` per installare Ollama su Desktop.
+///
+/// Su Windows invoca `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <script>`;
+/// su macOS/Linux invoca `sh <script>`. Lo script viene avviato in modo asincrono non bloccante.
+/// Su Android/iOS o se lo script non è presente, restituisce `ok: false` con istruzioni utili.
 pub fn install_local_ollama() -> LocalAiActionResult {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         return LocalAiActionResult {
@@ -810,7 +914,12 @@ pub fn install_local_ollama() -> LocalAiActionResult {
     }
 }
 
-/** Scarica un modello su Ollama Desktop tramite endpoint HTTP nativo `POST /api/pull`. */
+/// Scarica un modello su Ollama Desktop invocando l'endpoint HTTP nativo `POST /api/pull`.
+///
+/// # Sicurezza e timeout
+/// - Valida prima il tag tramite `validate_ollama_model_tag` per bloccare caratteri pericolosi.
+/// - Usa `stream: false` con timeout esteso a `900 s` (15 minuti) per gestire modelli 7B–14B.
+/// - Controlla anche il campo JSON `error` nelle risposte HTTP 200 di Ollama.
 pub async fn pull_local_ollama_model(
     store: &MemoriaStore,
     client: &reqwest::Client,
@@ -880,7 +989,18 @@ pub async fn pull_local_ollama_model(
     }
 }
 
-/** Scarica on-demand un modello SLM `Q4_K_M` solo se la RAM del dispositivo è >= 6 GB (~5.5 GiB). */
+/// Scarica on-demand un modello SLM `Q4_K_M` solo se la RAM fisica soddisfa `SLM_MIN_RAM_GB`.
+///
+/// # Garantire integrità e atomicità
+/// 1. Verifica che `model_id` appartenga al catalogo gratuito `SLM_CATALOG` e che il dispositivo sia idoneo.
+/// 2. Se il file `.gguf` finale esiste già ed è valido, aggiorna `META_ACTIVE_SLM_ID` e termina.
+/// 3. Scrive lo stream HTTP (timeout `1800 s`) su un file temporaneo `<nome>.part`, rimuovendolo
+///    in caso di errori di rete o scrittura I/O.
+/// 4. Verifica dimensione >= 1 MB e firma magica `GGUF` sul `.part`, poi esegue `fs::rename` atomico.
+///
+/// # Effetti collaterali
+/// Crea directory `slm_models`, scrive/rinomina file di grandi dimensioni (800–1000 MB) e
+/// aggiorna i metadata in `MemoriaStore`.
 pub async fn download_on_device_slm_model(
     store: &MemoriaStore,
     sistema: &SistemaService,
@@ -1027,7 +1147,10 @@ pub async fn download_on_device_slm_model(
     }
 }
 
-/** Rimuove dal dispositivo il file `.gguf` dell'SLM on-device liberando spazio. */
+/// Rimuove dallo storage locale il file `.gguf` del modello SLM indicato liberando spazio disco.
+///
+/// Non fallisce se il file era già stato eliminato manualmente; segnala errore solo per ID
+/// sconosciuti o errori di permesso/I/O durante `fs::remove_file`.
 pub fn delete_on_device_slm_model(store: &MemoriaStore, model_id: &str) -> LocalAiActionResult {
     let clean_id = model_id.trim();
     let Some(spec) = SLM_CATALOG.iter().find(|s| s.id == clean_id) else {
@@ -1057,7 +1180,12 @@ pub fn delete_on_device_slm_model(store: &MemoriaStore, model_id: &str) -> Local
     }
 }
 
-/// Rileva un runner locale compatibile `llama.cpp` (`llama-cli` / `llamafile`) per SLM GGUF off-line.
+/// Rileva un runner locale compatibile `llama.cpp` (`llama-cli`, `llama`, `main`, `llamafile`) per SLM GGUF offline.
+///
+/// Ordine di ricerca:
+/// 1. Variabile d'ambiente esplicita `ATLAS_SLM_RUNNER`;
+/// 2. Cartella dati applicazione `slm_bin/`;
+/// 3. Percorsi presenti nel `PATH` di sistema.
 pub fn detect_embedded_slm_runner(store: &MemoriaStore) -> Option<PathBuf> {
     if let Ok(custom) = std::env::var("ATLAS_SLM_RUNNER") {
         let p = PathBuf::from(custom.trim());
@@ -1092,6 +1220,7 @@ pub fn detect_embedded_slm_runner(store: &MemoriaStore) -> Option<PathBuf> {
     None
 }
 
+/// Cerca un eseguibile per nome scorrendo le directory elencate nella variabile d'ambiente `PATH`.
 fn find_binary_in_path(bin: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
@@ -1103,7 +1232,11 @@ fn find_binary_in_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
-/// Costruisce gli argomenti CLI sicuri per eseguire un'inferenza GGUF one-shot tramite runner locale.
+/// Costruisce gli argomenti CLI sicuri (passati senza shell) per l'inferenza GGUF one-shot.
+///
+/// Adatta il numero di thread CPU in base al parallelismo disponibile (clamped tra 2 e 8),
+/// limita la generazione a `256` token con contesto `2048` e temperatura `0.6`, disabilitando
+/// l'eco del prompt (`--no-display-prompt`).
 pub fn build_embedded_slm_cli_args(model_path: &str, full_prompt: &str) -> Vec<String> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 8))
@@ -1125,7 +1258,19 @@ pub fn build_embedded_slm_cli_args(model_path: &str, full_prompt: &str) -> Vec<S
     ]
 }
 
-/** Tenta l'inferenza locale on-device sul modello GGUF `Q4_K_M` tramite runner `embedded-slm` / `llama-cli`. */
+/// Tenta la generazione locale on-device (Stadio 4) tramite modello GGUF `Q4_K_M` e runner `llama.cpp`.
+///
+/// Si attiva esclusivamente se:
+/// - un modello GGUF valido è già pronto su disco (`status.model_ready`);
+/// - la build abilita la feature `embedded-slm` oppure è valorizzata la variabile `ATLAS_SLM_RUNNER`;
+/// - viene trovato un eseguibile runner valido.
+///
+/// Tronca il prompt di sistema a 1200 caratteri per contenere latenza e consumo RAM su CPU,
+/// ed esegue il processo in `spawn_blocking` (con `CREATE_NO_WINDOW` su Windows).
+///
+/// # Valore restituito
+/// `Some((testo_generato, model_id))` se l'inferenza riesce con output non vuoto; `None` altrimenti,
+/// consentendo al chiamante di scendere allo Stadio 5 offline deterministico.
 pub async fn try_generate_embedded_slm_for_chat(
     store: &MemoriaStore,
     sistema: &SistemaService,
@@ -1183,7 +1328,21 @@ pub async fn try_generate_embedded_slm_for_chat(
 // 4. Stadio 5: Fallback Deterministico 100% Offline su SQLite, RAG & Sistema
 // ============================================================================
 
-/** Costruisce una risposta offline deterministica sfruttando appunti SQLite, FTS5 RAG e telemetria reale. */
+/// Costruisce una risposta offline deterministica (Stadio 5) senza alcun modello generativo.
+///
+/// Quando Cloud, Ollama locale, Mesh LAN e SLM on-device non sono disponibili, estrae
+/// informazioni reali e verificabili interrogando localmente:
+/// 1. Data e ora di sistema (se la domanda contiene riferimenti temporali);
+/// 2. Telemetria hardware `SistemaService` (CPU, RAM, disco, batteria);
+/// 3. Ultimo snapshot meteo locale in cache (`weather_context`, se valido);
+/// 4. Appunti memorizzati con ranking per numero di keyword significative (>= 4 caratteri,
+///    escluse stopword italiane comuni);
+/// 5. Ricerca full-text FTS5 su tutta la memoria SQLite (`store.search_memory`);
+/// 6. Ricerca locale FTS5 nei documenti RAG indicizzati (disattivando esplicitamente `local_ai_enabled`
+///    per garantire assenza totale di chiamate di rete).
+///
+/// # Parametri
+/// - `upstream_error`: descrizione dell'ultimo errore di rete/provider da mostrare in nota trasparente.
 pub async fn build_deterministic_offline_reply(
     store: &MemoriaStore,
     sistema: &SistemaService,
@@ -1288,7 +1447,7 @@ pub async fn build_deterministic_offline_reply(
         ));
     }
 
-    // Ricerca deterministica nei documenti locali indicizzati (FTS5) senza rete
+    // Ricerca deterministica nei documenti locali indicizzati (FTS5) forzando modalità senza rete
     let imp = store.impostazioni();
     let mut offline_imp = imp.clone();
     offline_imp.local_ai_enabled = false;
@@ -1306,6 +1465,7 @@ pub async fn build_deterministic_offline_reply(
         }
     }
 
+    // Mantiene la firma uniforme con gli altri helper diagnostici anche se non registra errori qui
     let _ = notifiche;
     let body = if sections.is_empty() {
         format!(
@@ -1329,6 +1489,7 @@ Puoi comunque consultare i tuoi **Appunti**, i **Documenti RAG** già indicizzat
 mod tests {
     use super::*;
 
+    /// Verifica che `recommend_ollama_model` selezioni la taglia corretta per ogni fascia RAM.
     #[test]
     fn test_recommend_ollama_model_per_ram() {
         assert_eq!(recommend_ollama_model(4.0).0, "llama3.2:1b");
@@ -1337,6 +1498,7 @@ mod tests {
         assert_eq!(recommend_ollama_model(32.0).0, "qwen2.5:14b");
     }
 
+    /// Verifica la protezione contro tag vuoti, flag CLI (`--help`), command injection e path traversal.
     #[test]
     fn test_validate_ollama_model_tag_sicurezza() {
         assert_eq!(
@@ -1353,6 +1515,7 @@ mod tests {
         assert!(validate_ollama_model_tag("../etc/passwd").is_err());
     }
 
+    /// Verifica il controllo su dimensione minima + firma magica `GGUF` e la rimozione pulita del file.
     #[test]
     fn test_slm_gguf_validation_e_soglia_ram() {
         let dir = std::env::temp_dir().join(format!("atlas-slm-test-{}", std::process::id()));
@@ -1384,6 +1547,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Verifica che il fallback deterministico offline recuperi sia fatti SQLite sia telemetria RAM.
     #[tokio::test]
     async fn test_deterministic_offline_reply_usa_memoria_e_sistema() {
         let dir = std::env::temp_dir().join(format!("atlas-offline-rep-{}", std::process::id()));
@@ -1411,6 +1575,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Verifica la classificazione dei pacchetti mDNS per nodi ATLAS Mesh, Ollama LAN e servizi estranei.
     #[test]
     fn test_mdns_mesh_and_ollama_packet_parsing() {
         let tokens_mesh = vec![
@@ -1434,6 +1599,7 @@ mod tests {
         assert!(classify_mdns_mesh_packet("192.168.1.2", &["printer.local".into()]).is_none());
     }
 
+    /// Verifica che gli argomenti CLI per `llama.cpp` includano `--model` e `--no-display-prompt`.
     #[test]
     fn test_embedded_slm_cli_args_and_guardrail() {
         let args = build_embedded_slm_cli_args("/tmp/model.gguf", "Ciao ATLAS");

@@ -1,8 +1,40 @@
 /**
- * ATLAS HUD Frontend - Applicazione Principale React 19
+ * ATLAS HUD Frontend — Orchestratore Principale React 19
  *
- * Coordina trasporto dati, registro plugin/widget, stato nucleo olografico,
- * chat in streaming SSE, meteo, telemetria, notifiche e personalizzazione HUD.
+ * @module ui/App
+ *
+ * @description
+ * Componente radice dell'intera interfaccia olografica HUD di ATLAS. Coordina in modo
+ * centralizzato e reattivo tutti i sottosistemi client:
+ * - **Trasporto dati multipiattaforma** (`getTransport()`): IPC Tauri 2 (Desktop, Android/Fire TV,
+ *   iOS) e fallback web/Vega OS, con code-splitting `React.lazy` + `Suspense` per tutte le modali
+ *   secondarie al fine di minimizzare il tempo di avvio (TTI).
+ * - **Pipeline AI & Streaming SSE**: catalogo modelli multi-provider deduplicato, toggle
+ *   ragionamento rapido/profondo, streaming SSE con `agent_steps`, azioni sensibili con conferma
+ *   esplicita (`pending_action`) e fallback locale SLM On-Device prima della risposta offline.
+ * - **Voce a bassa latenza**: motore Wake Word continuo ("Hey ATLAS"), coda `StreamingTtsQueue`
+ *   frase-per-frase su risposte SSE e supporto **Barge-in** immediato (interruzione TTS quando
+ *   l'utente pronuncia un nuovo comando o invia un messaggio).
+ * - **Continuità cross-device E2EE & Persistenza**: auto-salvataggio chat ogni 30 s, flush di
+ *   sicurezza su `visibilitychange`/`pagehide`, auto-sync schedulabile con **handoff trasparente**
+ *   delle sessioni remote senza banner invasivi.
+ * - **Meteo & Proattività**: refresh resiliente ogni 10 min (con retry rapido 45 s e recupero su
+ *   ritorno in focus/rete online), timeout esplicito GPS WebView2, Briefing giornaliero e
+ *   pop-up temporanei rispettosi dello Scudo Focus.
+ * - **Routine Contestuali & Modalità Focus**: valutazione periodica ogni 60 s con prompt automatici
+ *   e countdown live 1 s nella pillola superiore.
+ * - **Estensibilità & Piattaforma**: registro plugin built-in + plugin dichiarativi utente,
+ *   tema Chiaro/Scuro/`auto` sincronizzato su alba/tramonto e barre di sistema Android/Tauri,
+ *   navigazione TV D-pad, scorciatoia `Ctrl+K` / globale Desktop e trigger nativi Android (Assist/Tile).
+ *
+ * Prestazioni & Fluidità Mobile:
+ * - Imposta la classe `body.has-open-modal` quando almeno una modale è aperta per mettere in pausa
+ *   il rendering GPU continuo dell'orb Canvas (`fluidOrbitRenderer`), preservando batteria e framerate.
+ * - Le modali secondarie sono caricate on-demand con `lazy()` per ridurre il bundle iniziale.
+ *
+ * Sicurezza:
+ * - Nessuna chiave API viene salvata in `.env` o `localStorage`: tutto passa dal trasporto sicuro
+ *   verso SQLite locale (`atlas.db`) e Vault cifrato (`vault.enc`).
  */
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -88,15 +120,24 @@ const ONBOARDING_DONE_KEY = "atlas_onboarding_done";
 // 1. Costanti & Helper Stato Iniziale
 // ============================================================================
 
+/** Messaggio canonico deduplicato nel Centro Notifiche quando nessuna chiave AI è attiva. */
 const MSG_CHIAVI_API_OFFLINE =
   "Chiavi API mancanti o non valide: inserire o verificare le chiavi API salvate nel sistema";
 
-// Intervalli scheduler aggiornamento meteo automatico e timeout GPS WebView2
+/** Intervallo standard di aggiornamento automatico del meteo in background (10 minuti). */
 const WEATHER_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+/** Intervallo di retry rapido in caso di assenza di dati meteo validi (45 secondi). */
 const WEATHER_RETRY_INTERVAL_MS = 45 * 1000;
+/** Tempo minimo tra due tentativi meteo al ritorno in focus/visibilità (30 secondi). */
 const WEATHER_MIN_RESUME_GAP_MS = 30 * 1000;
+/** Timeout richiesto all'API `navigator.geolocation` prima del fallback (4 secondi). */
 const WEATHER_GPS_TIMEOUT_MS = 4000;
 
+/**
+ * Contratto opzionale del bridge nativo Android (`window.AtlasAndroid`) esposto dalla
+ * WebView Tauri/Android per geolocalizzazione, batteria, app installate, barre di sistema,
+ * riconoscimento vocale, notifiche native e deep-link assistente.
+ */
 interface AtlasAndroidBridge {
   getLocation?: () => string;
   getDeviceStats?: () => string;
@@ -114,10 +155,21 @@ interface AtlasAndroidBridge {
   openExternalUrl?: (url: string) => boolean;
 }
 
+/** Restituisce il bridge nativo Android se presente sul contesto globale `window`. */
 function getAtlasAndroidBridge(): AtlasAndroidBridge | undefined {
   return (window as unknown as { AtlasAndroid?: AtlasAndroidBridge }).AtlasAndroid;
 }
 
+/**
+ * Raccoglie metadati sul dispositivo client per arricchire il profilo contestuale inviato al backend.
+ *
+ * Priorità di rilevamento:
+ * 1. Bridge nativo Android (`getDeviceInfo` + `getInstalledApps`).
+ * 2. Euristiche User-Agent per ambiente TV (`fire_tv` / `smart_tv`).
+ * 3. Euristiche User-Agent per browser/PWA mobile (`smartphone` / `tablet`).
+ *
+ * @returns Override parziale del contesto dispositivo oppure `null` su desktop standard.
+ */
 function collectClientDeviceOverride(): DeviceContextOverride | null {
   const bridge = getAtlasAndroidBridge();
   if (bridge?.getDeviceInfo) {
@@ -163,6 +215,11 @@ function collectClientDeviceOverride(): DeviceContextOverride | null {
   return null;
 }
 
+/**
+ * Legge le coordinate GPS finite dal bridge nativo Android, se disponibili.
+ *
+ * @returns Oggetto `{ lat, lon }` validato con `Number.isFinite` oppure `null`.
+ */
 function readAndroidLocation(): { lat: number; lon: number } | null {
   try {
     const raw = getAtlasAndroidBridge()?.getLocation?.();
@@ -175,6 +232,10 @@ function readAndroidLocation(): { lat: number; lon: number } | null {
   return null;
 }
 
+/**
+ * Legge percentuale di carica e stato alimentazione dal bridge Android come integrazione
+ * quando il backend non espone la telemetria batteria del dispositivo.
+ */
 function readAndroidDeviceStats(): { battery_percent?: number; battery_plugged?: boolean } | null {
   try {
     const raw = getAtlasAndroidBridge()?.getDeviceStats?.();
@@ -192,6 +253,7 @@ function readAndroidDeviceStats(): { battery_percent?: number; battery_plugged?:
   return null;
 }
 
+/** Pool di frasi brevi di benvenuto suddivise per fascia oraria e generiche. */
 const GREETING_TIME_TEMPLATES = {
   morning: [
     "Buongiorno! Come posso aiutarti?",
@@ -215,7 +277,10 @@ const GREETING_TIME_TEMPLATES = {
   ],
 };
 
-/** Seleziona un saluto breve e casuale per la schermata iniziale in sovraimpressione. */
+/**
+ * Seleziona un saluto breve e casuale per la schermata iniziale in base all'ora locale,
+ * evitando se possibile di ripetere lo stesso saluto precedente (`prev`).
+ */
 function pickRandomGreeting(prev?: string): string {
   const ora = new Date().getHours();
   const timeList =
@@ -229,14 +294,23 @@ function pickRandomGreeting(prev?: string): string {
   return candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
 }
 
+/** Formatta l'ora locale corrente in formato compatto `HH:MM` per i timestamp dei messaggi chat. */
 function nowTimeHHMM(): string {
   return new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
 }
 
+/** Formatta l'ora locale corrente in formato `HH:MM:SS` per le notifiche di sistema. */
 function nowTimeHHMMSS(): string {
   return new Date().toTimeString().slice(0, 8);
 }
 
+/**
+ * Applica tema (`scuro`/`chiaro`/`auto` risolto tramite `sun`), palette colore e font al DOM,
+ * aggiornando `<meta name="theme-color">`, le barre di sistema Android e la finestra nativa Tauri.
+ *
+ * @param cfg Configurazione estetica (`modeId`, `colorId`, `fontId`).
+ * @param sun Eventuali orari di alba/tramonto usati quando `modeId === "auto"`.
+ */
 function applyAppearanceToDom(cfg: AppearanceConfig, sun?: SunSchedule | null): void {
   const isLight = isLightModeActive(cfg.modeId, sun);
   document.body.classList.toggle("mode-light", isLight);
@@ -258,6 +332,7 @@ function applyAppearanceToDom(cfg: AppearanceConfig, sun?: SunSchedule | null): 
     document.head.appendChild(metaTheme);
   }
   metaTheme.setAttribute("content", bgHex);
+  // Propaga colore e polarità icone alle status/navigation bar native su Android e finestra Tauri Desktop.
   const androidBridge = (window as unknown as {
     AtlasAndroid?: { setSystemBarsTheme?: (light: boolean, bg: string) => void };
   }).AtlasAndroid;
@@ -269,8 +344,15 @@ function applyAppearanceToDom(cfg: AppearanceConfig, sun?: SunSchedule | null): 
 // 2. Componente Principale App
 // ============================================================================
 
-/** Componente radice dell'interfaccia olografica HUD di ATLAS. */
+/**
+ * Componente radice dell'interfaccia olografica HUD di ATLAS.
+ *
+ * Mantiene lo stato globale dell'app, orchestra gli scheduler di background (statistiche,
+ * meteo, briefing proattivo, auto-sync E2EE, autosave chat 30 s, routine contestuali)
+ * ed espone i dati condivisi ai plugin tramite `AtlasPluginContext`.
+ */
 export function App() {
+  // Registrazione idempotente dei plugin built-in (sidebar e modali widget) prima del primo lookup.
   registerBuiltinPlugins();
 
   // Stato AI & Modelli (parte sempre da elenco vuoto fino a sync completato)
@@ -370,6 +452,7 @@ export function App() {
   const [externalPluginsRev, setExternalPluginsRev] = useState(0);
   const isDesktopNative = useMemo(() => Boolean(getTransport().isDesktopNative?.()), []);
 
+  // Carica e registra nel `pluginRegistry` eventuali plugin dichiarativi creati dall'utente.
   const refreshExternalUserPlugins = useCallback(async () => {
     try {
       const manifests = await getTransport().listUserPlugins();
@@ -400,6 +483,7 @@ export function App() {
     return () => window.removeEventListener("atlas:user-plugins-updated", onUpdated);
   }, [refreshExternalUserPlugins]);
 
+  // Ricalcola gli elenchi plugin solo al variare della revisione dei plugin esterni.
   const sidebarPlugins = useMemo(() => pluginRegistry.getBySlot("sidebar"), []);
   const menuPlugins = useMemo(
     () => pluginRegistry.getMenuPlugins().filter((p) => p.id !== "system"),
@@ -409,6 +493,7 @@ export function App() {
     () => pluginRegistry.getBySlot("modal"),
     [externalPluginsRev],
   );
+  // True quando una qualsiasi modale è visibile (usato per mettere in pausa il loop Canvas 2D).
   const anyModalOpen = Boolean(
     activePluginModal || themesOpen || voicesOpen || chatsOpen || settingsOpen || storageOpen || quickOverlayOpen || onboardingOpen,
   );
@@ -550,7 +635,8 @@ export function App() {
     [applyModelsCatalog, addClientNotification, updateOnlineIndicator],
   );
 
-  // Interruzione vocale immediata ("Barge-in") e coda TTS streaming per frasi
+  // Interruzione vocale immediata ("Barge-in"): svuota la coda TTS streaming, ferma l'audio HTML5
+  // corrente e cancella l'eventuale sintesi `speechSynthesis` locale.
   const stopAllSpeech = useCallback((silent = false) => {
     ttsQueueRef.current?.interrupt(silent);
     if (currentAudioRef.current) {
@@ -569,6 +655,7 @@ export function App() {
     }
   }, []);
 
+  // Inizializza la coda TTS streaming a bassa latenza e collega gli hook di stato all'orb centrale.
   useEffect(() => {
     const queue = new StreamingTtsQueue({
       onStart: () => {
@@ -601,7 +688,7 @@ export function App() {
     };
   }, []);
 
-  // Sintesi vocale (Bridge nativo / coda streaming TTS / Web Speech fallback)
+  // Sintesi vocale unificata: coda streaming TTS -> bridge standalone -> fetch TTS -> Web Speech fallback.
   const speakText = useCallback(async (text: string, voiceId: string | null = null) => {
     if (!text) return;
     stopAllSpeech(true);
@@ -675,7 +762,7 @@ export function App() {
     } catch { }
   }, []);
 
-  // Telemetria sistema & profilo dispositivo
+  // Aggiorna la telemetria di sistema integrando i dati batteria Android quando mancanti dal backend.
   const refreshStats = useCallback(async () => {
     try {
       const s = await getTransport().getStats();
@@ -897,6 +984,15 @@ export function App() {
     } catch { }
   }, []);
 
+  /**
+   * Esegue un ciclo di sincronizzazione E2EE cross-device (`startup` / `check` / `push` / `shutdown`).
+   *
+   * Comportamento handoff trasparente:
+   * - Se il server segnala `pending_handoff` e non c'è uno streaming locale in corso, applica
+   *   immediatamente memoria e conversazione remota aprendo la chat senza chiedere click di conferma.
+   * - In caso contrario importa eventuali nuovi fatti/chat (solo se la conversazione locale è vuota)
+   *   e ricarica i modelli AI qualora siano state importate nuove chiavi API dal Vault remoto.
+   */
   const triggerAutoSync = useCallback(
     async (reason: "check" | "push" | "startup" | "shutdown") => {
       if ((reason === "check" || reason === "startup") && isStreamingRef.current) return;
@@ -932,6 +1028,7 @@ export function App() {
     [loadAiModels, loadMemory],
   );
 
+  // Debounce di 3,5 s per accorpare più modifiche ravvicinate (messaggi, note, fork) in un unico push E2EE.
   const scheduleAutoSyncPush = useCallback(() => {
     if (autoSyncDebounceRef.current !== null) {
       window.clearTimeout(autoSyncDebounceRef.current);
@@ -951,6 +1048,7 @@ export function App() {
     } catch { }
   }, []);
 
+  // Aggiorna Briefing e alert proattivi inviando fino a 2 notifiche native fuori dalla fascia silenziosa.
   const refreshProactive = useCallback(async (forceBriefing = false) => {
     setProactiveBusy(true);
     try {
@@ -994,6 +1092,7 @@ export function App() {
     } catch { }
   }, []);
 
+  // Apre il pannello rapido (Ctrl+K / hotkey / Tray / Tile o Assistente Android) etichettando la sorgente.
   const openQuickOverlay = useCallback((source = "menu") => {
     setQuickOverlaySource(
       source === "hotkey"
@@ -1011,6 +1110,7 @@ export function App() {
     setQuickOverlayOpen(true);
   }, []);
 
+  // Attiva/disattiva la scorciatoia globale OS su Desktop e persiste la scelta nelle impostazioni.
   const toggleHotkey = useCallback(async () => {
     const next = !hotkeyEnabled;
     try {
@@ -1029,6 +1129,7 @@ export function App() {
     }
   }, [hotkeyEnabled, hotkeyCombo, addClientNotification]);
 
+  // Attiva/disattiva l'avvio automatico in background all'accensione del sistema Desktop.
   const toggleAutostart = useCallback(async () => {
     const next = !autostartEnabled;
     try {
@@ -1098,7 +1199,13 @@ export function App() {
     };
   }, [addClientNotification, tvMode]);
 
-  // Bootstrap iniziale ATLAS (con sync forzato modelli all'avvio)
+  // Bootstrap iniziale orchestrato di ATLAS:
+  // 1. Legge le impostazioni con fino a 5 retry (400 ms) per attendere l'avvio del backend locale.
+  // 2. Applica aspetto (tema/colore/font), lancia il fetch meteo iniziale e sincronizza il catalogo modelli AI.
+  // 3. Se mancano chiavi AI apre l'Onboarding al primo avvio, altrimenti la modale Chiavi API.
+  // 4. Carica telemetria, profilo dispositivo, autostart Desktop, nuova sessione chat, memoria e stato E2EE.
+  // 5. Esegue `triggerAutoSync("startup")` e passa il meteo già scaricato al motore proattivo (timeout 2,5 s)
+  //    così da evitare una doppia chiamata HTTP meteo al boot.
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -1212,7 +1319,10 @@ export function App() {
     };
   }, [fetchWeather, loadAiModels, loadMemory, loadProactiveState, loadWeatherFromSettings, refreshContinuity, refreshDeviceProfile, refreshNotifications, refreshProactive, refreshStats, triggerAutoSync, updateOnlineIndicator]);
 
-  // Scheduler meteo resiliente: refresh periodico ogni 10 min, retry rapido se fallito e recupero su focus/rete
+  // Scheduler meteo resiliente:
+  // - Controllo ogni 60 s: se il meteo è valido aggiorna ogni 10 min (`WEATHER_REFRESH_INTERVAL_MS`).
+  // - Se manca o è fallito ritenta ogni 45 s (`WEATHER_RETRY_INTERVAL_MS`).
+  // - Su ritorno in focus/visibilità (con gap >= 30 s) o ripristino rete (`online`, gap 2 s) forza il recupero.
   useEffect(() => {
     const maybeRefreshWeather = (forceOnlineRecovery = false) => {
       if (weatherRefreshingRef.current) return;
@@ -1255,7 +1365,7 @@ export function App() {
     };
   }, []);
 
-  // Aggiornamento periodico automatico di Briefing e alert proattivi
+  // Aggiornamento periodico automatico di Briefing e alert proattivi (clamp tra 5 e 10 minuti).
   useEffect(() => {
     const enabled = proactiveState?.prefs?.enabled !== false;
     const refreshMin = proactiveState?.prefs?.briefing_refresh_minutes ?? 30;
@@ -1288,7 +1398,10 @@ export function App() {
     };
   }, [savedAppearance, themesOpen, weather?.sunrise, weather?.sunset]);
 
-  // Scheduler auto-sync configurabile (intervallo personalizzabile, pausa background/Tray, backup giornaliero)
+  // Scheduler auto-sync E2EE configurabile:
+  // - Rispetta l'intervallo scelto dall'utente (min 1 min); se disattivo ma c'è backup giornaliero controlla ogni 15 min.
+  // - Mette in pausa i check in background se `auto_sync_allow_background === false`.
+  // - Al ritorno in scheda visibile esegue un check rapido se sono passati almeno 45 s dall'ultimo controllo.
   useEffect(() => {
     const intervalMin = continuity?.auto_sync_interval_minutes ?? 2;
     const allowBg = continuity?.auto_sync_allow_background !== false;
@@ -1334,7 +1447,8 @@ export function App() {
     triggerAutoSync,
   ]);
 
-  // Auto-salvataggio chat ogni 30s + salvataggio e sync in chiusura/background
+  // Auto-salvataggio chat ogni 30 s + flush e sync E2EE in chiusura/background (`visibilitychange`/`pagehide`).
+  // Un guard anti-duplicato da 4 s evita di eseguire due flush consecutivi su eventi ravvicinati.
   useEffect(() => {
     const flushAndSyncExit = () => {
       if (isStreamingRef.current) return;
@@ -1372,7 +1486,8 @@ export function App() {
     };
   }, [triggerAutoSync]);
 
-  // Pop-up temporaneo non invasivo per nuovo Briefing o alert Attività (rispetta Scudo Focus)
+  // Pop-up temporaneo non invasivo per nuovo Briefing o alert Attività.
+  // Deduplica via `shownToastIdsRef` e rispetta lo Scudo Focus (lascia passare solo alert `critical`).
   useEffect(() => {
     const topAlert = proactiveState?.alerts?.[0] ?? null;
     const briefing = proactiveState?.briefing ?? null;
@@ -1401,7 +1516,8 @@ export function App() {
     setBriefingToast(candidate);
   }, [proactiveState, routinesOverview?.notif_digest?.shield_active]);
 
-  // Routine Contestuali, Modalità Focus live & Notifiche Intelligenti (Fase 12)
+  // Routine Contestuali, Modalità Focus live & Notifiche Intelligenti (Fase 12):
+  // valuta ogni 60 s i trigger automatici ed esegue gli eventuali prompt pendenti in chat.
   const refreshRoutinesOverview = useCallback(async () => {
     try {
       const data = await getTransport().getRoutinesFocusOverview();
@@ -1439,6 +1555,7 @@ export function App() {
     };
   }, [refreshRoutinesOverview]);
 
+  // Countdown locale 1 Hz della pillola Focus; a zero richiede subito il refresh completo dal backend.
   useEffect(() => {
     if (!routinesOverview?.focus.active) return;
     const tick = window.setInterval(() => {
@@ -1460,6 +1577,7 @@ export function App() {
     return () => window.clearInterval(tick);
   }, [routinesOverview?.focus.active, refreshRoutinesOverview]);
 
+  // Chiusura automatica del toast Briefing dopo 7 secondi di visualizzazione.
   useEffect(() => {
     if (!briefingToast) return;
     const timer = window.setTimeout(() => {
@@ -1478,7 +1596,13 @@ export function App() {
     };
   }, [anyModalOpen]);
 
-  // Invio messaggio in streaming SSE con eventuale sintesi vocale progressiva a bassa latenza
+  // Invio messaggio in streaming SSE con gestione di 4 eventi:
+  // - `status`: aggiorna stato testuale dell'orb e del thinking indicator.
+  // - `meta`: salva fonti web e traccia `agent_steps` del motore agentico.
+  // - `delta`: accoda progressivamente il testo e, se attivato dal Wake Word, alimenta la coda TTS
+  //            estraendo le frasi già complete (`extractReadySentences`) per latenza minima.
+  // - `done`: finalizza messaggio, eventuale azione pendente Workspace, fallback SLM On-Device (Livello 3),
+  //           azioni client (`APRI_APP`, `APRI_URL`, `MEMORIZZA`), flush TTS finale e push auto-sync.
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
@@ -1658,7 +1782,8 @@ export function App() {
     };
   }, [loadMemory]);
 
-  // Ciclo di vita motore Wake Word ("Hey ATLAS") con pausa automatica durante streaming/TTS
+  // Ciclo di vita motore Wake Word ("Hey ATLAS"): avvia in ascolto continuo se abilitato e
+  // implementa il Barge-in immediato (interrompe il TTS in corso appena riconosce la parola di attivazione).
   useEffect(() => {
     const engine = new WakeWordEngine(wakeWordCfg, {
       onWakeWord: (command) => {
@@ -1792,6 +1917,7 @@ export function App() {
     [stats, refreshStats, deviceProfile, refreshDeviceProfile, launchApp, facts, loadMemory, scheduleAutoSyncPush, weather, weatherRefreshing, weatherLastUpdated, weatherError, refreshWeather, fetchWeather, loadWeatherByGpsOrDefault, proactiveState, proactiveBusy, refreshProactive, saveProactivePrefs, dismissProactiveAlert, resetProactiveHabits, sendMessage, speakText, isDesktopNative, autostartEnabled, toggleAutostart, hotkeyEnabled, hotkeyCombo, toggleHotkey, openQuickOverlay],
   );
 
+  // Riporta l'elenco modelli/meteo/telemetria al volo su reset cache Tauri e ascolta `Ctrl+K` / trigger Android.
   // Listener scorciatoia Ctrl+K, evento Tauri Overlay Rapido e trigger nativi Android (Assist / Tile)
   useEffect(() => {
     const win = window as unknown as {

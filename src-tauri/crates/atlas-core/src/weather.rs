@@ -1,8 +1,38 @@
-//! ATLAS Core - Servizio Meteo Open-Meteo, Fallback wttr.in & Geocoding
+//! ATLAS Core — Servizio Meteo Open-Meteo, Fallback `wttr.in` e Geocoding
 //!
-//! Recupera meteo attuale e previsioni 3 giorni tramite Open-Meteo (100% gratuito),
-//! con client HTTP/1.1 resiliente, fallback geografico Nominatim/tabella locale,
-//! provider secondario gratuito (`wttr.in`) e reverse geocoding con cache in memoria.
+//! ## Ruolo del modulo
+//! Fornisce dati meteo attuali, orari di alba/tramonto, previsioni giornaliere a 3 giorni e
+//! autocompletamento località, utilizzando esclusivamente servizi pubblici **100% gratuiti**
+//! e senza chiavi API obbligatorie.
+//!
+//! ## Architettura e catena di fallback
+//! 1. **Rete resiliente (`fetch_json_resiliente`):** usa prioritariamente un client HTTP/1.1
+//!    dedicato (con `Accept-Encoding: identity` e connect timeout di 6 s) per evitare problemi
+//!    con proxy/VPN aziendali o negoziazioni HTTP/2 difettose; riprova una volta sul client
+//!    condiviso (salvo errori HTTP 4xx definitivi).
+//! 2. **Geocoding diretto (`geocode_citta` / `suggerisci_citta`):**
+//!    Open-Meteo Geocoding → OpenStreetMap Nominatim → tabella locale di emergenza per le
+//!    principali città italiane (`coordinate_fallback_citta`).
+//! 3. **Reverse geocoding (`reverse_geocode`):**
+//!    cache in memoria arrotondata a ~110 m (`{lat:.3},{lon:.3}`) → Nominatim → BigDataCloud.
+//! 4. **Previsioni meteo (`ottieni_meteo`):**
+//!    Open-Meteo `/v1/forecast` → fallback secondario gratuito `wttr.in/?format=j1`
+//!    (per coordinate o per nome città) → cache persistente SQLite `kv_meta` fino a 72 ore
+//!    (marcata `cached = true`, `ok = false` se la rete è offline).
+//! 5. **Priorità risoluzione località:** coordinate esplicite query string → parametro `citta`
+//!    → configurazione manuale salvata → ultima posizione GPS risolta → `citta_default`.
+//!
+//! ## Dipendenze rilevanti
+//! - `reqwest::Client`: richieste HTTP asincrone.
+//! - `tokio::sync::Mutex`: protezione asincrona della cache reverse geocoding e ultima posizione GPS.
+//! - `chrono`: timestamp epoch e formattazione locale per la cache persistente.
+//! - `urlencoding`: codifica sicura dei nomi città e dei parametri query.
+//! - `MemoriaStore` & `RegistroNotifiche`: persistenza cache SQLite e segnalazione warning utente.
+//!
+//! ## Vincoli di piattaforma e policy
+//! - 100% gratuito e multipiattaforma (Desktop, Android/Fire TV, iOS, FFI).
+//! - Nominatim riceve sempre uno `User-Agent` identificativo (`ATLAS_WEATHER_UA`) come richiesto
+//!   dalle policy d'uso di OpenStreetMap.
 
 use crate::notifications::RegistroNotifiche;
 use crate::storage::{valida_nodo_meteo, MemoriaStore};
@@ -14,39 +44,64 @@ use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
 // ============================================================================
-// 1. Costanti di Configurazione & Struct Servizio Meteo
+// 1. Costanti di Configurazione e Struct Servizio Meteo
 // ============================================================================
 
+/// Endpoint base API previsioni meteo di Open-Meteo (provider primario gratuito).
 const OPEN_METEO_FORECAST_BASE: &str = "https://api.open-meteo.com";
+/// Endpoint base API geocoding/autocompletamento di Open-Meteo.
 const OPEN_METEO_GEO_BASE: &str = "https://geocoding-api.open-meteo.com";
+/// Endpoint base di OpenStreetMap Nominatim (fallback geocoding diretto e reverse geocoding primario).
 const NOMINATIM_BASE: &str = "https://nominatim.openstreetmap.org";
+/// Endpoint base di BigDataCloud (fallback gratuito per il reverse geocoding senza chiave).
 const BIGDATACLOUD_BASE: &str = "https://api.bigdatacloud.net";
+/// Endpoint base di `wttr.in` (provider meteo secondario gratuito via JSON `format=j1`).
 const WTTR_BASE: &str = "https://wttr.in";
+/// User-Agent applicativo inviato a Nominatim e `wttr.in` per rispettare le rispettive policy.
 const ATLAS_WEATHER_UA: &str = "ATLAS-Assistant/5.0 (weather-module)";
+/// Chiave di persistenza nella tabella SQLite `kv_meta` per l'ultimo snapshot meteo valido.
 const META_WEATHER_CACHE_KEY: &str = "atlas_weather_cache_v1";
 
+/// Wrapper persistito in SQLite contenente l'istante di salvataggio (Unix UTC) e i dati meteo.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct WeatherCacheSnapshot {
+    /// Timestamp epoch UTC in secondi del momento in cui lo snapshot è stato salvato.
     saved_at_epoch: i64,
+    /// Dati meteo normalizzati (`cached` viene sempre azzerato al salvataggio).
     weather: WeatherData,
 }
 
+/// Servizio asincrono per recupero meteo, previsioni 3 giorni, geocoding e cache offline.
+///
+/// Gli URL base sono campi stringa di istanza per consentire l'iniezione di mock server locali
+/// durante i test unitari (`new_with_bases`) senza toccare la rete reale.
 pub struct MeteoService {
+    /// Client HTTP condiviso di riserva (configurazione standard di `AtlasCore`).
     client: reqwest::Client,
+    /// Client HTTP/1.1 dedicato usato come primo tentativo per maggiore resilienza con proxy/VPN.
     http_client: reqwest::Client,
+    /// Cache in memoria `(lat:.3,lon:.3) -> nome località` per ridurre le chiamate reverse geocoding.
     reverse_cache: AsyncMutex<HashMap<String, String>>,
+    /// Ultima posizione GPS risolta con successo `(lat, lon, label)` riutilizzata nelle query senza coordinate.
     ultima_posizione_gps: AsyncMutex<Option<(f64, f64, String)>>,
+    /// URL base Open-Meteo Forecast (override nei test).
     open_meteo_forecast_base: String,
+    /// URL base Open-Meteo Geocoding (override nei test).
     open_meteo_geo_base: String,
+    /// URL base OpenStreetMap Nominatim (override nei test).
     nominatim_base: String,
+    /// URL base BigDataCloud reverse geocoding (override nei test).
     bigdatacloud_base: String,
+    /// URL base `wttr.in` (override nei test).
     wttr_base: String,
 }
 
 // ============================================================================
-// 2. Helper Puri Codici Meteo, Query String, Orari & Parser JSON
+// 2. Helper Puri: Codici Meteo, Query String, Orari e Parser JSON
 // ============================================================================
 
+/// Traduce un codice meteo standard WMO (restituito da Open-Meteo) nella coppia
+/// `(descrizione italiana, codice icona WWO compatibile con il frontend)`.
 fn wmo_to_info(code: Option<i64>) -> (&'static str, &'static str) {
     match code {
         Some(0) => ("Sereno", "113"),
@@ -62,6 +117,7 @@ fn wmo_to_info(code: Option<i64>) -> (&'static str, &'static str) {
     }
 }
 
+/// Traduce un codice meteo WWO (restituito da `wttr.in`) in una descrizione italiana sintetica.
 fn wwo_to_desc(code: &str) -> &'static str {
     match code.trim() {
         "113" => "Sereno",
@@ -79,12 +135,16 @@ fn wwo_to_desc(code: &str) -> &'static str {
     }
 }
 
+/// Analizza una query string URL (con o senza `?` iniziale) decodificando chiavi e valori UTF-8.
+///
+/// Parametri malformati o con chiave vuota vengono ignorati senza sollevare errori.
 fn parse_query_params(params: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for pair in params.trim_start_matches('?').split('&') {
         if pair.is_empty() {
             continue;
         }
+        // Usa `splitn(2, '=')` per preservare eventuali caratteri `=` contenuti nel valore.
         let mut parts = pair.splitn(2, '=');
         let k = parts.next().unwrap_or("");
         let v = parts.next().unwrap_or("");
@@ -97,6 +157,9 @@ fn parse_query_params(params: &str) -> HashMap<String, String> {
     map
 }
 
+/// Converte un campo JSON numerico o stringa numerica in `ValoreMetrico::Intero` arrotondato.
+///
+/// Se il campo è assente o non interpretabile come numero, restituisce il segnaposto `"--"`.
 fn arrotonda_metrico(val: Option<&Value>) -> ValoreMetrico {
     if let Some(num) = val.and_then(|v| v.as_f64()) {
         return ValoreMetrico::Intero(num.round() as i64);
@@ -109,12 +172,17 @@ fn arrotonda_metrico(val: Option<&Value>) -> ValoreMetrico {
     ValoreMetrico::Testo("--".to_string())
 }
 
-/** Converte un orario `HH:MM AM/PM` o `HH:MM` in formato 24h `HH:MM` per il calcolo alba/tramonto. */
+/// Converte un orario `HH:MM AM/PM` o `HH:MM` nel formato 24 ore `HH:MM` per il calcolo alba/tramonto.
+///
+/// Gestisce i casi particolari `12:xx AM` → `00:xx`, `12:xx PM` → `12:xx` e scarta le diciture
+/// polari `"No sunrise"` / `"No sunset"` restituite da `wttr.in`.
 fn parse_wttr_time_to_24h(raw: &str) -> Option<String> {
+    // Rimuove spazi e scarta le diciture polari ("No sunrise" / "No sunset") restituite da wttr.in.
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("no sunrise") || trimmed.eq_ignore_ascii_case("no sunset") {
         return None;
     }
+    // Identifica il suffisso meridiano (AM/PM) e isola la parte numerica `HH:MM`.
     let upper = trimmed.to_ascii_uppercase();
     let is_am = upper.ends_with("AM");
     let is_pm = upper.ends_with("PM");
@@ -125,9 +193,11 @@ fn parse_wttr_time_to_24h(raw: &str) -> Option<String> {
     let mut parts = core.split(':');
     let mut hour: u32 = parts.next()?.trim().parse().ok()?;
     let minute: u32 = parts.next()?.trim().parse().ok()?;
+    // Valida i limiti orari prima della conversione 12h -> 24h.
     if minute > 59 || hour > 23 {
         return None;
     }
+    // Gestisce i casi di mezzanotte (12 AM -> 00) e pomeriggio (1..11 PM -> 13..23).
     if is_am {
         if hour == 12 {
             hour = 0;
@@ -138,7 +208,9 @@ fn parse_wttr_time_to_24h(raw: &str) -> Option<String> {
     Some(format!("{hour:02}:{minute:02}"))
 }
 
-/** Coordinate di emergenza per grandi città note quando entrambi i servizi geocoding sono offline. */
+/// Coordinate di emergenza per le principali città italiane quando Open-Meteo e Nominatim sono offline.
+///
+/// Consente almeno al fallback `wttr.in` via coordinate di continuare a funzionare sulle città più comuni.
 fn coordinate_fallback_citta(query: &str) -> Option<(f64, f64, String)> {
     let norm = query.trim().to_ascii_lowercase();
     match norm.as_str() {
@@ -160,7 +232,10 @@ fn coordinate_fallback_citta(query: &str) -> Option<(f64, f64, String)> {
     }
 }
 
-/** Estrae la struttura `WeatherData` dal payload JSON Open-Meteo `/v1/forecast`. */
+/// Estrae la struttura normalizzata `WeatherData` dal payload JSON Open-Meteo `/v1/forecast`.
+///
+/// Estrae condizioni istantanee (`current`), alba/tramonto della giornata odierna e fino a
+/// 3 giorni di previsioni (`daily`). Se `apparent_temperature` manca, ripiega sulla temperatura reale.
 fn parse_open_meteo_forecast_json(
     data: &Value,
     nome_citta: String,
@@ -246,7 +321,11 @@ fn parse_open_meteo_forecast_json(
     })
 }
 
-/** Estrae la struttura `WeatherData` dal payload JSON gratuito `wttr.in/?format=j1` usato come fallback. */
+/// Estrae la struttura normalizzata `WeatherData` dal payload JSON gratuito `wttr.in/?format=j1`.
+///
+/// Usato come parser del provider secondario: converte i codici WWO, normalizza alba/tramonto
+/// in formato 24h e seleziona lo slot orario centrale (~12:00) come sintesi delle condizioni diurne,
+/// calcolando al contempo il massimo giornaliero di `chanceofrain`.
 fn parse_wttr_json(data: &Value, nome_citta: String, is_gps: bool) -> Result<WeatherData, String> {
     let curr = data
         .get("current_condition")
@@ -349,7 +428,10 @@ fn parse_wttr_json(data: &Value, nome_citta: String, is_gps: bool) -> Result<Wea
 // ============================================================================
 
 impl MeteoService {
-    /** Crea il servizio meteo dotandolo di un client HTTP/1.1 dedicato resistente ai proxy/VPN. */
+    /// Crea il servizio meteo dotandolo di un client HTTP/1.1 dedicato resistente a proxy e VPN.
+    ///
+    /// Il client primario forza `http1_only()` con connect timeout di 6 secondi; in caso di
+    /// errore la rete ripiega sul `client` condiviso passato dal chiamante (`AtlasCore`).
     pub fn new(client: reqwest::Client) -> Self {
         let http_client = reqwest::Client::builder()
             .http1_only()
@@ -369,6 +451,7 @@ impl MeteoService {
         }
     }
 
+    /// Costruttore riservato ai test unitari per reindirizzare tutti gli endpoint verso mock locali.
     #[cfg(test)]
     fn new_with_bases(
         client: reqwest::Client,
@@ -387,7 +470,11 @@ impl MeteoService {
         svc
     }
 
-    /** Esegue una GET JSON con HTTP/1.1 prioritario e fallback sul client condiviso in caso di errore di rete. */
+    /// Esegue una richiesta GET JSON tentando prima HTTP/1.1 dedicato e poi il client condiviso.
+    ///
+    /// - Imposta `Accept-Encoding: identity` per evitare decompressioni difettose su proxy/gateway.
+    /// - Non effettua retry su errori HTTP 4xx (client error definitivi, es. 404/429).
+    /// - Interpone un breve backoff di 120 ms tra primo e secondo tentativo.
     async fn fetch_json_resiliente(
         &self,
         url: &str,
@@ -395,12 +482,15 @@ impl MeteoService {
         user_agent: Option<&str>,
     ) -> Result<Value, String> {
         let mut last_err = String::new();
+        // Itera sui due client: prima `self.http_client` (HTTP/1.1 puro), poi `self.client` condiviso.
         for (idx, cli) in [&self.http_client, &self.client].iter().enumerate() {
             let mut req = cli
                 .get(url)
                 .header("Accept", "application/json")
+                // Disabilita gzip/brotli su endpoint JSON leggeri per evitare corruzioni tramite proxy.
                 .header("Accept-Encoding", "identity")
                 .timeout(timeout);
+            // Aggiunge User-Agent solo quando richiesto dal provider (es. policy Nominatim/wttr.in).
             if let Some(ua) = user_agent {
                 req = req.header("User-Agent", ua);
             }
@@ -443,7 +533,10 @@ impl MeteoService {
         Err(last_err)
     }
 
-    /** Suggerisce fino a 6 città corrispondenti alla ricerca utente (Open-Meteo + fallback Nominatim). */
+    /// Suggerisce fino a 6 città corrispondenti alla ricerca utente (Open-Meteo + fallback Nominatim).
+    ///
+    /// Restituisce un vettore vuoto se la query contiene meno di 2 caratteri o se entrambi i
+    /// servizi di autocompletamento non sono raggiungibili.
     pub async fn suggerisci_citta(&self, query: &str) -> Vec<WeatherSuggestion> {
         let q = query.trim();
         if q.chars().count() < 2 {
@@ -547,6 +640,11 @@ impl MeteoService {
             .collect()
     }
 
+    /// Converte una coppia di coordinate `(lat, lon)` nel nome leggibile della località in italiano.
+    ///
+    /// Usa una chiave arrotondata a 3 decimali (~110 m di precisione) nella `reverse_cache`
+    /// per massimizzare il riuso quando il GPS oscilla leggermente. In caso di miss interroga
+    /// prima OpenStreetMap Nominatim e poi BigDataCloud come fallback gratuito.
     async fn reverse_geocode(&self, lat: f64, lon: f64) -> String {
         let key = format!("{lat:.3},{lon:.3}");
         {
@@ -556,6 +654,7 @@ impl MeteoService {
             }
         }
 
+        // Priorità al dettaglio locale più specifico: frazione/quartiere prima del comune/città.
         let mut nome = String::new();
         let nom_url = format!(
             "{}/reverse?format=jsonv2&lat={lat}&lon={lon}&accept-language=it",
@@ -611,6 +710,12 @@ impl MeteoService {
         nome
     }
 
+    /// Risolve un nome città in `(latitudine, longitudine, nome normalizzato)`.
+    ///
+    /// Catena di tentativi:
+    /// 1. Open-Meteo Geocoding (`/v1/search`, lingua italiana).
+    /// 2. OpenStreetMap Nominatim (`/search`, con `User-Agent` dedicato).
+    /// 3. Tabella statica locale `coordinate_fallback_citta` per le principali città italiane.
     async fn geocode_citta(&self, query: &str) -> Result<(f64, f64, String), String> {
         let q = query.trim();
         if q.is_empty() {
@@ -682,6 +787,9 @@ impl MeteoService {
         Err(om_err)
     }
 
+    /// Interroga il provider meteo secondario gratuito `wttr.in` in formato JSON (`?format=j1`).
+    ///
+    /// `query_target` può essere una coppia di coordinate `"lat,lon"` oppure uno slug città URL-encoded.
     async fn fetch_wttr_weather(
         &self,
         query_target: &str,
@@ -695,11 +803,15 @@ impl MeteoService {
         parse_wttr_json(&data, nome_citta, is_gps)
     }
 
-    /** Salva in SQLite `kv_meta` l'ultimo snapshot meteo valido per uso offline/proattivo. */
+    /// Salva in SQLite `kv_meta` l'ultimo snapshot meteo valido per uso offline e regole proattive.
+    ///
+    /// Non sovrascrive la cache se il payload ricevuto ha `ok == false`.
     fn persist_weather_cache(&self, store: &MemoriaStore, weather: &WeatherData) {
         if !weather.ok {
             return;
         }
+        // Azzera i flag di cache prima della serializzazione così la data viene gestita
+        // esclusivamente tramite `saved_at_epoch`.
         let snap = WeatherCacheSnapshot {
             saved_at_epoch: chrono::Utc::now().timestamp(),
             weather: WeatherData {
@@ -713,7 +825,10 @@ impl MeteoService {
         }
     }
 
-    /** Restituisce l'ultimo meteo salvato in SQLite se più recente di `max_age_secs` marcandolo `cached = true`. */
+    /// Restituisce l'ultimo meteo salvato in SQLite se non più vecchio di `max_age_secs`.
+    ///
+    /// L'oggetto restituito è sempre marcato con `cached = true` e `cached_at` formattato
+    /// nel fuso orario locale (`dd/mm HH:MM`).
     pub fn cached_weather_if_fresh(
         &self,
         store: &MemoriaStore,
@@ -732,7 +847,20 @@ impl MeteoService {
         Some(out)
     }
 
-    /** Recupera il meteo corrente e le previsioni 3 giorni usando query string (`lat`, `lon`, `citta`, `nome`). */
+    /// Recupera il meteo corrente e le previsioni 3 giorni a partire da una query string
+    /// (`lat`, `lon`, `citta`, `nome`).
+    ///
+    /// # Ordine di risoluzione della località
+    /// 1. Coordinate esplicite `lat` + `lon` passate dal client (GPS).
+    /// 2. Parametro testuale `citta`.
+    /// 3. Impostazione manuale persistita (`imp.meteo.modo == "manuale"`).
+    /// 4. Ultima posizione GPS risolta in memoria (utile per frazioni locali).
+    /// 5. Città predefinita salvata nello store (`citta_default`).
+    ///
+    /// # Catena di resilienza provider
+    /// Open-Meteo → `wttr.in` (per coordinate o nome) → ricorsione sulla città default se
+    /// falliva una query GPS → cache persistente SQLite fino a 72 ore (`ok = false`, `cached = true`)
+    /// → payload segnaposto `"--"` con registrazione di un `warning` su `RegistroNotifiche`.
     pub async fn ottieni_meteo(
         &self,
         store: &MemoriaStore,
@@ -760,10 +888,13 @@ impl MeteoService {
         let citta_default = store.citta_default();
         let last_gps = self.ultima_posizione_gps.lock().await.clone();
 
+        // Passo 1: in assenza di coordinate GPS esplicite nella query, determina
+        // target_lat/target_lon secondo la priorità: citta arg → manuale salvato → GPS cache → default.
         if !has_coords {
             let imp = store.impostazioni();
             let meteo_salvato = valida_nodo_meteo(&imp.meteo);
             if let Some(q) = citta_arg {
+                // Ricerca esplicita per nome città passata dal chiamante.
                 let q = q.to_string();
                 fallback_label = q.clone();
                 match self.geocode_citta(&q).await {
@@ -775,6 +906,7 @@ impl MeteoService {
                     Err(e) => last_error_detail = Some(format!("Geocoding: {e}")),
                 }
             } else if let Some(ms) = meteo_salvato.filter(|m| m.modo == "manuale") {
+                // L'utente ha fissato manualmente una località nelle impostazioni.
                 if ms.lat.is_some() && ms.lon.is_some() {
                     target_lat = ms.lat;
                     target_lon = ms.lon;
@@ -796,6 +928,7 @@ impl MeteoService {
                         Err(e) => last_error_detail = Some(format!("Geocoding: {e}")),
                     }
                 } else if let Some((la, lo, nom)) = last_gps {
+                    // Fallback sull'ultima posizione GPS se il nodo manuale è incompleto.
                     target_lat = Some(la);
                     target_lon = Some(lo);
                     fallback_label = nom;
@@ -818,6 +951,7 @@ impl MeteoService {
                 fallback_label = nom;
                 used_cached_gps = true;
             } else {
+                // Nessun GPS né città manuale: risolve la città predefinita dell'utente.
                 fallback_label = citta_default.clone();
                 match self.geocode_citta(&citta_default).await {
                     Ok((la, lo, nom)) => {
@@ -830,6 +964,7 @@ impl MeteoService {
             }
         }
 
+        // Passo 2: con coordinate disponibili interroga Open-Meteo e, in caso di errore, `wttr.in`.
         if let (Some(lat), Some(lon)) = (target_lat, target_lon) {
             let url = format!(
                 "{}/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset&timezone=auto&forecast_days=4",
@@ -914,11 +1049,14 @@ impl MeteoService {
             }
         }
 
+        // Se il tentativo GPS fallisce completamente su entrambi i provider, ripiega una sola volta
+        // sulla città di default usando `Box::pin` perché la funzione è async ricorsiva.
         if has_coords {
             let fallback_query = format!("citta={}", urlencoding::encode(&citta_default));
             return Box::pin(self.ottieni_meteo(store, notifiche, &fallback_query)).await;
         }
 
+        // Registra il warning nel centro notifiche prima di tentare la cache persistente offline.
         let detail = last_error_detail
             .map(|d| format!(" ({d})"))
             .unwrap_or_default();
@@ -928,6 +1066,9 @@ impl MeteoService {
             &format!("Dati meteo non disponibili per {fallback_label}{detail}"),
         );
 
+        // Ultimo paracadute offline: riutilizza dati salvati negli ultimi 3 giorni (72 h)
+        // segnalando esplicitamente `ok = false` e `cached = true` così la UI può mostrare
+        // il badge di dato stantio senza lasciare i widget vuoti.
         if let Some(mut cached) = self.cached_weather_if_fresh(store, 72 * 3600) {
             let generic_lookup = citta_arg.is_none() && nome_arg.is_none();
             let same_city = cached.citta.eq_ignore_ascii_case(fallback_label.trim());
@@ -959,7 +1100,7 @@ impl MeteoService {
 }
 
 // ============================================================================
-// 4. Unit Test Meteo, Fallback Provider & Query String
+// 4. Unit Test Meteo, Fallback Provider e Query String
 // ============================================================================
 
 #[cfg(test)]
@@ -968,6 +1109,8 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    /// Avvia un server HTTP/1.1 locale minimale in ascolto su porta effimera per simulare
+    /// risposte di Open-Meteo, Nominatim e `wttr.in` senza dipendere dalla rete internet.
     async fn spawn_mock_http_server(
         routes: Vec<(&'static str, u16, &'static str)>,
     ) -> (String, tokio::task::JoinHandle<()>) {

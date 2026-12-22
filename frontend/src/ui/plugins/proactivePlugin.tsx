@@ -1,10 +1,33 @@
 /**
- * ATLAS HUD Plugin - Modale Briefing Mattutino, Alert Proattivi & Abitudini (`PROACTIVE`)
+ * ATLAS HUD Plugin — Modale Briefing 2.0, Alert Proattivi, Timeline & Abitudini (`PROACTIVE`)
  *
- * Mostra il Briefing giornaliero (meteo, agenda, attività, email e appunti),
- * gli alert proattivi attivi con azione 1-click in chat, lo stato delle notifiche
- * OS native (Windows / macOS / Linux / Android / PWA), le preferenze con fascia
- * silenziosa e le abitudini apprese localmente sul dispositivo.
+ * Ruolo del file:
+ *   Registra nello slot `modal` del `PluginRegistry` il centro attività proattive
+ *   di ATLAS, unificando in un unico pannello:
+ *   1) Briefing del giorno (meteo, agenda, attività, email non lette/urgenti,
+ *      consigli meteo-agenda, lettura vocale TTS, export PDF e approfondimento chat);
+ *   2) Alert proattivi deduplicati con azione rapida in chat o chiusura manuale;
+ *   3) Timeline giornaliera unificata (Briefing + Meteo + Focus attivo + Routine
+ *      orarie odierne + Alert) con esportazione PDF dedicata;
+ *   4) Stato e test delle notifiche OS native (Desktop / Android / PWA);
+ *   5) Preferenze granulari, mittenti prioritari e fascia di ore silenziose;
+ *   6) Riepilogo delle abitudini apprese in locale (100% on-device).
+ *
+ * Architettura e flusso dati:
+ *   - Consuma `proactiveState`, `weather`, azioni proattive, `askAtlasPrompt` e
+ *     `speakText` tramite `useAtlasPluginData()`.
+ *   - All'apertura interroga inoltre `getTransport().getRoutinesFocusOverview()`
+ *     per arricchire la Timeline giornaliera con sessione Focus attiva e routine
+ *     pianificate nella giornata corrente.
+ *   - I report PDF sono generati lato client da `reportExport.ts` senza inviare
+ *     dati verso server esterni.
+ *
+ * Vincoli di sicurezza e fallback:
+ *   - Se le notifiche OS sono in stato `prompt` durante il test, richiede prima
+ *     il permesso utente e fornisce sempre feedback esplicito in caso di rifiuto
+ *     o runtime non supportato.
+ *   - In assenza di `proactiveState` applica valori di default sicuri e coerenti
+ *     con il backend per evitare render interrotti.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -27,12 +50,16 @@ import { DraggableModal } from "../components/DraggableModal";
 import { IconSparkles, IconSpeaker } from "../icons";
 
 // ============================================================================
-// 1. Helper Formattazione Orari & Etichette Permessi OS
+// 1. Costanti di Configurazione & Helper Formattazione Orari / Permessi OS
 // ============================================================================
 
+/** Tutte le 24 ore della giornata (0..23) per i selettori delle ore silenziose. */
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => h);
+/** Finestra mattutina consentita per la generazione automatica del Briefing. */
 const BRIEFING_HOURS = [5, 6, 7, 8, 9, 10, 11, 12];
+/** Intervalli di anticipo (in minuti) per gli alert meteo/calendario pre-evento. */
 const LEAD_MINUTE_OPTIONS = [15, 30, 45, 60, 90, 120];
+/** Opzioni di frequenza aggiornamento automatico del Briefing (0 = solo manuale). */
 const BRIEFING_REFRESH_OPTIONS = [
   { value: 0, label: "Solo manuale" },
   { value: 15, label: "Ogni 15 minuti" },
@@ -41,10 +68,22 @@ const BRIEFING_REFRESH_OPTIONS = [
   { value: 120, label: "Ogni 2 ore" },
 ];
 
+/**
+ * Converte un'ora intera (anche negativa o >= 24) nel formato `HH:00` normalizzato.
+ *
+ * @param h Ora intera da formattare.
+ * @returns Stringa oraria a due cifre seguita da `:00` (es. `"08:00"`).
+ */
 function formatHour(h: number): string {
   return `${String(((h % 24) + 24) % 24).padStart(2, "0")}:00`;
 }
 
+/**
+ * Formatta un timestamp ISO-8601 nell'orario locale `HH:MM` (`it-IT`).
+ *
+ * @param iso Stringa ISO opzionale proveniente dal backend.
+ * @returns Orario locale formattato oppure stringa vuota se assente o non valido.
+ */
 function formatLocalTime(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -52,6 +91,12 @@ function formatLocalTime(iso?: string): string {
   return d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
 }
 
+/**
+ * Traduce lo stato tecnico del permesso notifiche OS in un'etichetta utente leggibile.
+ *
+ * @param status Stato restituito da `getNativeNotificationStatus()`.
+ * @returns Descrizione concisa in italiano per il badge nella sezione Notifiche OS.
+ */
 function describeNotifStatus(status: NativeNotifPermissionStatus): string {
   if (status === "native") return "Canale nativo Desktop attivo";
   if (status === "granted") return "Permesso concesso su questo dispositivo";
@@ -64,7 +109,24 @@ function describeNotifStatus(status: NativeNotifPermissionStatus): string {
 // 2. Componente Modale Briefing & Proattività
 // ============================================================================
 
+/**
+ * Modale principale di Attività, Briefing 2.0, Timeline giornaliera e Preferenze
+ * proattive.
+ *
+ * @param props Proprietà standard fornite dal `PluginRegistry`.
+ * @param props.isOpen Controlla la visibilità della modale.
+ * @param props.onClose Callback invocata per chiudere il pannello.
+ * @returns La `DraggableModal` proattiva, oppure `null` quando chiusa.
+ *
+ * Effetti collaterali:
+ *   - All'apertura forza il controllo del permesso notifiche, richiede un refresh
+ *     soft del motore proattivo e carica la panoramica routine/focus via transport.
+ *   - Le modifiche alle preferenze vengono salvate immediatamente tramite
+ *     `saveProactivePrefs`, ad eccezione di `priority_senders` confermato su
+ *     `blur` o `Enter` per evitare salvataggi ad ogni tasto.
+ */
 function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  // Dati proattivi, meteo corrente e comandi globali (chat e sintesi vocale TTS).
   const {
     proactiveState,
     proactiveBusy,
@@ -77,30 +139,38 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     weather,
   } = useAtlasPluginData();
 
+  // Stato permessi OS rilevato localmente sul runtime corrente (Desktop/Web/Android).
   const [permStatus, setPermStatus] = useState<NativeNotifPermissionStatus>(() =>
     getNativeNotificationStatus(),
   );
+  // Messaggio transitorio di esito dopo richiesta permessi o notifica di test.
   const [notifFeedback, setNotifFeedback] = useState("");
+  // Bozza controllata del campo mittenti prioritari (persistita su blur / Invio).
   const [priorityDraft, setPriorityDraft] = useState("");
+  // Dati opzionali del plugin Routine & Focus per popolare la Timeline giornaliera unificata.
   const [routinesOverview, setRoutinesOverview] = useState<RoutinesFocusOverview | null>(null);
 
+  // Sincronizza permessi, stato proattivo e dati routine/focus ogni volta che la modale si apre.
   useEffect(() => {
     if (!isOpen) return;
     setNotifFeedback("");
     setPermStatus(getNativeNotificationStatus());
     void refreshProactive(false);
+    // Fallback silenzioso: se il modulo routine non risponde la timeline mostra gli altri dati.
     void getTransport()
       .getRoutinesFocusOverview()
       .then(setRoutinesOverview)
       .catch(() => {});
   }, [isOpen, refreshProactive]);
 
+  // Allinea la bozza locale dei mittenti prioritari quando cambia lo stato salvato sul backend.
   useEffect(() => {
     setPriorityDraft(proactiveState?.prefs?.priority_senders ?? "");
   }, [proactiveState?.prefs?.priority_senders]);
 
   if (!isOpen) return null;
 
+  // Fallback completo delle preferenze per garantire valori coerenti prima del primo caricamento.
   const prefs: ProactivePreferences = proactiveState?.prefs ?? {
     enabled: true,
     native_notifications: true,
@@ -120,6 +190,8 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const alerts = proactiveState?.alerts ?? [];
   const briefing = proactiveState?.briefing ?? null;
 
+  // Costruisce la Timeline giornaliera unificata aggregando Briefing, Meteo corrente,
+  // sessione Focus attiva, routine pianificate per oggi e alert proattivi, ordinati per orario `HH:MM`.
   const timelineItems = useMemo<TimelinePdfEntry[]>(() => {
     const items: TimelinePdfEntry[] = [];
     const nowTime = new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
@@ -148,8 +220,10 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         detail: `${Math.ceil(routinesOverview.focus.remaining_seconds / 60)} min rimanenti`,
       });
     }
+    // Converte `Date.getDay()` (0=Dom..6=Sab) nella convenzione backend ATLAS (0=Lun..6=Dom).
     const todayIdx = (new Date().getDay() + 6) % 7;
     for (const r of routinesOverview?.routines ?? []) {
+      // Include solo le routine attive basate su orario e programmate per il giorno corrente.
       if (!r.enabled || !r.trigger.time_hhmm) continue;
       if (r.trigger.days_of_week.length > 0 && !r.trigger.days_of_week.includes(todayIdx)) continue;
       items.push({
@@ -167,13 +241,23 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         detail: a.body,
       });
     }
+    // Ordinamento lessicografico valido grazie al formato orario fisso `HH:MM`.
     return items.sort((a, b) => a.time.localeCompare(b.time));
   }, [briefing, weather, routinesOverview, alerts, prefs.morning_briefing_hour]);
 
+  /**
+   * Applica una modifica parziale alle preferenze proattive correnti e la persiste.
+   *
+   * @param patch Sottoinsieme dei campi di `ProactivePreferences` da aggiornare.
+   */
   const updatePref = (patch: Partial<ProactivePreferences>) => {
     void saveProactivePrefs({ ...prefs, ...patch });
   };
 
+  /**
+   * Richiede esplicitamente al sistema operativo/browser il permesso per le notifiche
+   * e aggiorna lo stato visualizzato più il messaggio di feedback.
+   */
   const handleRequestPerm = async () => {
     const next = await requestNativeNotificationPermission();
     setPermStatus(next);
@@ -184,6 +268,11 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     }
   };
 
+  /**
+   * Invia una notifica nativa di prova per verificare il canale OS end-to-end.
+   * Se il permesso è ancora in stato `prompt`, lo richiede prima dell'invio e
+   * interrompe la procedura in caso di rifiuto esplicito.
+   */
   const handleTestNotification = async () => {
     setNotifFeedback("");
     if (permStatus === "prompt") {
@@ -233,18 +322,20 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       }
     >
       <div className="modal-body system-modal-scroll proactive-modal-body">
+        {/* Avviso informativo quando l'orario corrente ricade nella fascia silenziosa configurata */}
         {proactiveState?.quiet_hours_active && (
           <div className="proactive-quiet-pill">
             Ore silenziose attive ({formatHour(prefs.quiet_hours_start)} – {formatHour(prefs.quiet_hours_end)}): le notifiche automatiche sono sospese.
           </div>
         )}
 
-        {/* 1. Briefing Mattutino */}
+        {/* 1. Briefing Mattutino (Briefing 2.0: TTS, PDF, prompt chat, email urgenti e consigli meteo-agenda) */}
         <section className="storage-section proactive-briefing-card">
           <div className="storage-row-between proactive-briefing-head">
             <span className="storage-section-title">BRIEFING DEL GIORNO</span>
             {briefing ? (
               <div className="proactive-actions-inline">
+                {/* Riproduce lo script ottimizzato TTS se presente, altrimenti sintetizza i campi principali */}
                 <button
                   type="button"
                   className="small-btn"
@@ -258,6 +349,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 >
                   <IconSpeaker /> Ascolta Briefing
                 </button>
+                {/* Esportazione locale PDF del briefing giornaliero con alert e snapshot meteo */}
                 <button
                   type="button"
                   className="small-btn"
@@ -266,6 +358,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 >
                   PDF
                 </button>
+                {/* Trasferisce il prompt strutturato in chat per chiedere approfondimenti all'LLM */}
                 <button
                   type="button"
                   className="small-btn"
@@ -302,6 +395,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   ? ` · Aggiornamento automatico ogni ${refreshMinutes} min`
                   : " · Solo manuale (tasto Aggiorna)"}
               </div>
+              {/* Chip sintetici dei conteggi aggregati dal briefing */}
               <div className="proactive-briefing-stats">
                 <span className="proactive-chip">Agenda: {briefing.events_count}</span>
                 <span className="proactive-chip">Attività: {briefing.tasks_count}</span>
@@ -313,6 +407,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 )}
                 <span className="proactive-chip">Appunti: {briefing.notes_count}</span>
               </div>
+              {/* Raccomandazioni incrociate meteo + impegni in agenda */}
               {(briefing.weather_agenda_advice?.length ?? 0) > 0 && (
                 <div className="proactive-advice-box">
                   {briefing.weather_agenda_advice?.map((adv, idx) => (
@@ -320,6 +415,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   ))}
                 </div>
               )}
+              {/* Email classificate come prioritarie/urgenti interamente in locale */}
               {(briefing.urgent_emails?.length ?? 0) > 0 && (
                 <div className="proactive-urgent-box">
                   <div className="proactive-urgent-title">Email prioritarie rilevate localmente</div>
@@ -507,6 +603,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               Avvisi email urgenti (classificazione locale)
             </label>
           </div>
+          {/* Input mittenti prioritari: salva solo su perdita focus o pressione di Invio */}
           <div className="proactive-priority-row">
             <label className="proactive-select-field" style={{ flex: 1 }}>
               <span>Mittenti prioritari (separati da virgola)</span>
@@ -653,6 +750,12 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 // 3. Definizione Plugin Esportata
 // ============================================================================
 
+/**
+ * Definizione del plugin "Attività" registrata nel `PluginRegistry`.
+ * - `slot: "modal"`: finestra draggabile accessibile dal menu widget.
+ * - `order: 25`: posizionata prima di Routine & Focus (26) e Studio (27).
+ * - `showInWidgetsMenu: true`: mostrata nel catalogo widget dell'HUD.
+ */
 export const proactivePlugin: AtlasPluginDefinition = {
   id: "proactive",
   title: "Attività",
