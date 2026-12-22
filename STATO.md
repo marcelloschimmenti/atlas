@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (22/12/2026):**  
-> Ultima release pubblicata: **`v6.0.0`** · Roadmap `v5.5+ → v6.0` **completata e rilasciata**  
+> Ultima release pubblicata: **`v6.0.1`** · Roadmap `v5.5+ → v6.0` **completata + fix mobile Android**  
 > Test: **`102` unit test Rust** (`94` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
@@ -142,13 +142,13 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
 | WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | **Completato e rilasciato** |
 
-- **Prossimo passo:** definire la nuova roadmap evolutiva **`v6.1+`** (ultima release taggata: `v6.0.0`).
+- **Prossimo passo:** definire la nuova roadmap evolutiva **`v6.1+`** (ultima release taggata: `v6.0.1`).
 
 ---
 
 ## 5. Changelog Recente (`v5.5.0 → v6.0.1`)
 
-### Fix Mobile Post-`v6.0.0` (`v6.0.1` in sviluppo su `main`) — Permessi Android, Notifiche, Cloud Docs, Dettatura & Messaggistica (22/12/2026)
+### `v6.0.1` — Fix Mobile Android: Permessi Camera/Clipboard, Notifiche, Cloud Docs, Dettatura & Telegram/WhatsApp (22/12/2026)
 
 - **Permessi Fotocamera, Microfono & GPS WebView (`patch-android-manifest.mjs`, `MainActivity.kt`):** aggiunti `android.permission.CAMERA` e feature opzionali `camera`/`camera.autofocus` (`required="false"` per compatibilità Fire TV); implementato `WebChromeClient` (`onPermissionRequest` per `RESOURCE_VIDEO_CAPTURE`/`RESOURCE_AUDIO_CAPTURE`, `onGeolocationPermissionsShowPrompt`) preservando `onShowFileChooser` del client precedente di Tauri (API 26+) e aggiunto `hasCameraPermission()`.
 - **Clipboard OS nativa Android (`MainActivity.kt`, `productivityPlugin.tsx`, `QuickOverlayModal.tsx`):** esposti `readClipboard()` e `writeClipboard()` tramite `ClipboardManager` nativo su `window.AtlasAndroid` eliminando `Read permission denied` su Android WebView.

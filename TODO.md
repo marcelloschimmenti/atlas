@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.0.0`** · Roadmap **`v5.5+ → v6.0`** completata · test `adb` superato su `V2550` / Android 17.  
+> **Stato attuale:** ultima release pubblicata **`v6.0.1`** · Roadmap **`v5.5+ → v6.0`** completata (+ fix mobile Android) · test `adb` superato su `V2550` / Android 17.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -163,7 +163,7 @@ Tutte le attività pianificate fino alla **`v6.0.0`** risultano completate.
 
 ## 6. Bugfix Risolti
 
-- [x] (`v6.0.1` su `main`) **Bugfix Mobile Android (Fotocamera, Clipboard, Notifiche, Cloud Docs, Dettatura, Telegram/WhatsApp):**
+- [x] (`v6.0.1`) **Bugfix Mobile Android (Fotocamera, Clipboard, Notifiche, Cloud Docs, Dettatura, Telegram/WhatsApp):**
   - Aggiunti permesso `CAMERA`, feature opzionali e `WebChromeClient` (`onPermissionRequest` + `onGeolocationPermissionsShowPrompt` con delega `onShowFileChooser`) in `patch-android-manifest.mjs` e `MainActivity.kt`.
   - Aggiunto bridge nativo `ClipboardManager` (`readClipboard`/`writeClipboard`) su `window.AtlasAndroid` collegato a `productivityPlugin.tsx` e `QuickOverlayModal.tsx`.
   - `Svuota` nel Centro Notifiche ora azzera anche alert proattivi e briefing visibile nel menu.
