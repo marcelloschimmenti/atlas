@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.1.0`** · **Roadmap `v6.1+`**: Fase 27 rilasciata, **Fase 28 completata su `main`** (pronta per `v6.2.0`) · test `adb` superato su `V2550` / Android 17.  
+> **Stato attuale:** ultima release pubblicata **`v6.2.0`** · **Roadmap `v6.1+`**: Fasi 27–28 rilasciate · test `adb` superato su `V2550` / Android 17.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -23,7 +23,7 @@
 - [x] Registrazione audio continua per verbali lunghi (`MediaRecorder` → **Whisper STT locale offline**) in `Hub Conoscenza → Riunioni & Note Vocali`.
 - [x] Pannello **`DIAGNOSTICA SERVIZI`** in `Info` (`systemPlugin.tsx`: stato live Voce Offline, Google/Microsoft OAuth + BYO, Web Bridge LAN, permesso Fotocamera Android e Plugin esterni).
 
-### Fase 28 (`v6.2.0` — completata su `main`, da rilasciare) — Storico Routine, Backup Pianificato & Diagnostica Domotica
+### Fase 28 (`v6.2.0` — completata e rilasciata) — Storico Routine, Backup Pianificato & Diagnostica Domotica
 
 - [x] Registro storico esecuzioni delle routine contestuali (`routinesPlugin.tsx`: ultime 20 esecuzioni in `localStorage` con trigger `Manuale`/`Auto`, timestamp, esito `OK`/`Errore`, pannello collassabile `Storico esecuzioni` e pulsante `Pulisci`).
 - [x] Esportazione automatica periodica `.atlasbak` su cartella locale scelta (disco esterno / NAS) (`StorageModal.tsx`: selettore `Disattivato`/`Ogni giorno`/`Ogni settimana`, `showDirectoryPicker` con fallback download, pulsante `Esegui backup locale ora` e timestamp ultimo backup).
