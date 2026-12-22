@@ -9,7 +9,7 @@ use crate::storage::MemoriaStore;
 use crate::types::{
     AtlasError, AtlasResult, DailyFocusStat, FocusSessionRecord, FocusSessionState,
     NotificaSistema, NotificationDigestGroup, NotificationDigestSummary, NotificationFilterConfig,
-    RoutineAction, RoutineRule, RoutineTrigger, WeeklyHabitsReport,
+    RoutineAction, RoutineRule, RoutineTrigger, ValoreMetrico, WeatherData, WeeklyHabitsReport,
 };
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike, Weekday};
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,38 @@ pub fn haversine_meters(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     EARTH_RADIUS_M * c
 }
 
+/// Valuta se il meteo attuale soddisfa una condizione semplificata (`rain`/`clear`/`cold`/`hot`).
+pub fn weather_matches_condition(weather: Option<&WeatherData>, cond: &str) -> bool {
+    let norm = cond.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "any" {
+        return true;
+    }
+    let Some(w) = weather.filter(|d| d.ok) else {
+        return false;
+    };
+    let desc = w.desc.to_ascii_lowercase();
+    let temp = match &w.temp_c {
+        ValoreMetrico::Intero(n) => Some(*n as f64),
+        ValoreMetrico::Decimale(f) => Some(*f),
+        ValoreMetrico::Testo(s) => s.trim().replace(',', ".").parse::<f64>().ok(),
+    };
+    match norm.as_str() {
+        "rain" | "pioggia" => {
+            desc.contains("piogg")
+                || desc.contains("tempor")
+                || desc.contains("acquazz")
+                || desc.contains("piov")
+                || desc.contains("rain")
+        }
+        "clear" | "sereno" => {
+            desc.contains("seren") || desc.contains("sole") || desc.contains("clear")
+        }
+        "cold" | "freddo" => temp.map(|t| t <= 12.0).unwrap_or(false),
+        "hot" | "caldo" => temp.map(|t| t >= 28.0).unwrap_or(false),
+        _ => false,
+    }
+}
+
 fn weekday_index(w: Weekday) -> u8 {
     w.num_days_from_monday() as u8
 }
@@ -292,7 +324,7 @@ impl RoutinesFocusService {
         Ok(Some(updated))
     }
 
-    /** Valuta quali routine abilitate soddisfano ora orario, geofence o evento contestuale. */
+    /** Valuta quali routine abilitate soddisfano ora orario, geofence, evento, meteo o frase vocale. */
     pub fn find_due_routines_at(
         &self,
         store: &MemoriaStore,
@@ -301,10 +333,28 @@ impl RoutinesFocusService {
         lon: Option<f64>,
         event_kind: Option<&str>,
     ) -> Vec<RoutineRule> {
+        self.find_due_routines_multi(store, now, lat, lon, event_kind, None, None)
+    }
+
+    /** Variante multi-condizione (Fase 25) con supporto meteo e frase vocale in logica AND/OR. */
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_due_routines_multi(
+        &self,
+        store: &MemoriaStore,
+        now: DateTime<Local>,
+        lat: Option<f64>,
+        lon: Option<f64>,
+        event_kind: Option<&str>,
+        weather: Option<&WeatherData>,
+        voice_text: Option<&str>,
+    ) -> Vec<RoutineRule> {
         let items = self.list_routines(store);
         let today_idx = weekday_index(now.weekday());
         let now_min = (now.time().hour() * 60 + now.time().minute()) as i32;
         let clean_event = event_kind.map(str::trim).filter(|s| !s.is_empty());
+        let clean_voice = voice_text
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
 
         let mut matched = Vec::new();
         for rule in items {
@@ -312,51 +362,94 @@ impl RoutinesFocusService {
                 continue;
             }
             let elapsed_min = minutes_since_rfc3339(rule.last_triggered_at.as_deref(), now);
+            let trig = &rule.trigger;
+            let primary_kind = trig.kind.trim().to_ascii_lowercase();
 
-            match rule.trigger.kind.trim().to_lowercase().as_str() {
-                "schedule" => {
-                    if !rule.trigger.days_of_week.is_empty()
-                        && !rule.trigger.days_of_week.contains(&today_idx)
-                    {
-                        continue;
+            let mut checks: Vec<bool> = Vec::new();
+
+            // Condizione orario (attiva se kind == schedule oppure valorizzata con multi-condizione)
+            if primary_kind == "schedule"
+                || (trig.require_all_conditions && trig.time_hhmm.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            {
+                let ok = if !trig.days_of_week.is_empty() && !trig.days_of_week.contains(&today_idx) {
+                    false
+                } else if let Some(hhmm) = trig.time_hhmm.as_deref() {
+                    if let Ok(target_time) = NaiveTime::parse_from_str(hhmm.trim(), "%H:%M") {
+                        let target_min = (target_time.hour() * 60 + target_time.minute()) as i32;
+                        let diff = (now_min - target_min).abs();
+                        diff <= 2 && elapsed_min.map(|m| m >= 55).unwrap_or(true)
+                    } else {
+                        false
                     }
-                    let Some(hhmm) = rule.trigger.time_hhmm.as_deref() else {
-                        continue;
-                    };
-                    let Ok(target_time) = NaiveTime::parse_from_str(hhmm.trim(), "%H:%M") else {
-                        continue;
-                    };
-                    let target_min = (target_time.hour() * 60 + target_time.minute()) as i32;
-                    let diff = (now_min - target_min).abs();
-                    if diff <= 2 && elapsed_min.map(|m| m >= 55).unwrap_or(true) {
-                        matched.push(rule);
+                } else {
+                    false
+                };
+                checks.push(ok);
+            }
+
+            // Condizione geofence GPS
+            if primary_kind == "geofence"
+                || (trig.require_all_conditions && trig.geo_lat.is_some() && trig.geo_lon.is_some())
+            {
+                let ok = match (lat, lon, trig.geo_lat, trig.geo_lon) {
+                    (Some(cur_lat), Some(cur_lon), Some(t_lat), Some(t_lon)) => {
+                        let radius = trig.geo_radius_m.unwrap_or(250).max(50) as f64;
+                        let dist = haversine_meters(cur_lat, cur_lon, t_lat, t_lon);
+                        dist <= radius && elapsed_min.map(|m| m >= 30).unwrap_or(true)
                     }
-                }
-                "geofence" => {
-                    let (Some(cur_lat), Some(cur_lon), Some(t_lat), Some(t_lon)) =
-                        (lat, lon, rule.trigger.geo_lat, rule.trigger.geo_lon)
-                    else {
-                        continue;
-                    };
-                    let radius = rule.trigger.geo_radius_m.unwrap_or(250).max(50) as f64;
-                    let dist = haversine_meters(cur_lat, cur_lon, t_lat, t_lon);
-                    if dist <= radius && elapsed_min.map(|m| m >= 30).unwrap_or(true) {
-                        matched.push(rule);
+                    _ => false,
+                };
+                checks.push(ok);
+            }
+
+            // Condizione evento di sistema
+            if primary_kind == "event"
+                || (trig.require_all_conditions && trig.event_kind.as_deref().is_some_and(|s| !s.trim().is_empty()))
+            {
+                let ok = match (clean_event, trig.event_kind.as_deref()) {
+                    (Some(in_evt), Some(rule_evt)) => {
+                        in_evt.eq_ignore_ascii_case(rule_evt.trim())
+                            && elapsed_min.map(|m| m >= 5).unwrap_or(true)
                     }
-                }
-                "event" => {
-                    let (Some(in_evt), Some(rule_evt)) =
-                        (clean_event, rule.trigger.event_kind.as_deref())
-                    else {
-                        continue;
-                    };
-                    if in_evt.eq_ignore_ascii_case(rule_evt.trim())
-                        && elapsed_min.map(|m| m >= 5).unwrap_or(true)
-                    {
-                        matched.push(rule);
-                    }
-                }
-                _ => {}
+                    _ => false,
+                };
+                checks.push(ok);
+            }
+
+            // Condizione meteo aggiuntiva (Fase 25)
+            if let Some(cond) = trig
+                .weather_condition
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("any"))
+            {
+                checks.push(weather_matches_condition(weather, cond));
+            }
+
+            // Condizione frase vocale aggiuntiva (Fase 25)
+            if let Some(phrase) = trig
+                .voice_phrase
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+            {
+                let ok = clean_voice
+                    .as_deref()
+                    .map(|v| v.contains(&phrase))
+                    .unwrap_or(false);
+                checks.push(ok);
+            }
+
+            if checks.is_empty() {
+                continue;
+            }
+            let satisfied = if trig.require_all_conditions || checks.len() == 1 {
+                checks.into_iter().all(|c| c)
+            } else {
+                checks.into_iter().any(|c| c)
+            };
+            if satisfied {
+                matched.push(rule);
             }
         }
         matched
@@ -954,6 +1047,87 @@ mod tests {
         assert_eq!(digest.digest_groups.len(), 1);
         assert_eq!(digest.digest_groups[0].source, "Meteo");
         assert_eq!(digest.digest_groups[0].count, 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_trigger_multi_condizione_meteo_e_voce() {
+        let dir = temp_routines_dir();
+        let store = MemoriaStore::new(&dir);
+        let svc = RoutinesFocusService::new();
+
+        let rain_weather = WeatherData {
+            citta: "Palermo".to_string(),
+            temp_c: ValoreMetrico::Intero(11),
+            feels_like_c: ValoreMetrico::Intero(10),
+            humidity: ValoreMetrico::Intero(82),
+            wind_kmph: ValoreMetrico::Intero(18),
+            desc: "Pioggia leggera".to_string(),
+            weather_code: Some("61".to_string()),
+            gps: false,
+            manual: Some(true),
+            sunrise: None,
+            sunset: None,
+            forecast: vec![],
+            ok: true,
+            cached: false,
+            cached_at: None,
+        };
+        assert!(weather_matches_condition(Some(&rain_weather), "rain"));
+        assert!(weather_matches_condition(Some(&rain_weather), "cold"));
+        assert!(!weather_matches_condition(Some(&rain_weather), "clear"));
+        assert!(!weather_matches_condition(Some(&rain_weather), "hot"));
+
+        let now = Local::now();
+        let hhmm = format!("{:02}:{:02}", now.time().hour(), now.time().minute());
+        svc.upsert_routine(
+            &store,
+            RoutineRule {
+                id: "rain_morning".to_string(),
+                name: "Mattina Piovosa".to_string(),
+                description: "Test AND meteo + orario + voce".to_string(),
+                enabled: true,
+                trigger: RoutineTrigger {
+                    kind: "schedule".to_string(),
+                    time_hhmm: Some(hhmm),
+                    days_of_week: vec![],
+                    weather_condition: Some("rain".to_string()),
+                    voice_phrase: Some("esco".to_string()),
+                    require_all_conditions: true,
+                    ..Default::default()
+                },
+                actions: vec![RoutineAction {
+                    kind: "chat_prompt".to_string(),
+                    target: "Ricordami l'ombrello".to_string(),
+                    value: None,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let miss = svc.find_due_routines_multi(
+            &store,
+            now,
+            None,
+            None,
+            None,
+            Some(&rain_weather),
+            Some("ciao"),
+        );
+        assert!(miss.iter().all(|r| r.id != "rain_morning"));
+
+        let hit = svc.find_due_routines_multi(
+            &store,
+            now,
+            None,
+            None,
+            None,
+            Some(&rain_weather),
+            Some("Atlas, esco di casa"),
+        );
+        assert!(hit.iter().any(|r| r.id == "rain_morning"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -20,6 +20,7 @@ import type {
   SemanticQueryResult,
   SendMessageResult,
 } from "../../core/types";
+import { exportMeetingPdfReport } from "../../core/reportExport";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconDatabase, IconMessageSquare, IconMic, IconNotes, IconRefresh, IconSparkles } from "../icons";
 
@@ -782,13 +783,23 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       {m.duration_sec > 0 ? ` · ${formatDuration(m.duration_sec)}` : ""}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="small-btn"
-                    onClick={() => void getTransport().deleteMeeting(m.id).then(setMeetings)}
-                  >
-                    Elimina
-                  </button>
+                  <div style={{ display: "inline-flex", gap: "6px" }}>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      onClick={() => exportMeetingPdfReport(m)}
+                      title="Esporta o stampa il verbale in PDF"
+                    >
+                      PDF
+                    </button>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      onClick={() => void getTransport().deleteMeeting(m.id).then(setMeetings)}
+                    >
+                      Elimina
+                    </button>
+                  </div>
                 </div>
                 <p className="focus-report-summary">{m.summary}</p>
                 {m.decisions.length > 0 && (

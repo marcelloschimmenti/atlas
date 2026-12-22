@@ -874,6 +874,9 @@ export interface RoutineTrigger {
   geo_lon?: number | null;
   geo_radius_m?: number | null;
   event_kind?: string | null;
+  weather_condition?: string | null;
+  voice_phrase?: string | null;
+  require_all_conditions?: boolean;
 }
 
 export type RoutineActionKind =

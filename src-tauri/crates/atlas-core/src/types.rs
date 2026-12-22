@@ -1298,6 +1298,15 @@ pub struct RoutineTrigger {
     pub geo_radius_m: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_kind: Option<String>,
+    /// Condizione meteo aggiuntiva opzionale: `rain` | `clear` | `cold` | `hot` (Fase 25).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weather_condition: Option<String>,
+    /// Frase vocale opzionale per trigger vocale/contestuale personalizzato (Fase 25).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_phrase: Option<String>,
+    /// Se `true`, tutte le condizioni valorizzate devono risultare vere (AND); altrimenti OR.
+    #[serde(default)]
+    pub require_all_conditions: bool,
 }
 
 /// Singola azione eseguita in sequenza da una routine contestuale.

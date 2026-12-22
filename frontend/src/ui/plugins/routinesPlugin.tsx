@@ -73,9 +73,26 @@ function triggerSummary(rule: RoutineRule): string {
     return `Geofence "${label}" (${rad}m)`;
   }
   if (kind === "event") {
-    return `Evento: ${rule.trigger.event_kind || "startup"}`;
+    const base = `Evento: ${rule.trigger.event_kind || "startup"}`;
+    return appendExtraTriggerSummary(base, rule);
   }
-  return "Avvio manuale";
+  return appendExtraTriggerSummary("Avvio manuale", rule);
+}
+
+function appendExtraTriggerSummary(base: string, rule: RoutineRule): string {
+  const parts: string[] = [base];
+  const wx = (rule.trigger.weather_condition || "").trim();
+  if (wx && wx !== "any") {
+    parts.push(`Meteo: ${wx}`);
+  }
+  const voice = (rule.trigger.voice_phrase || "").trim();
+  if (voice) {
+    parts.push(`Voce: "${voice}"`);
+  }
+  if (parts.length > 1) {
+    parts.push(rule.trigger.require_all_conditions ? "(AND)" : "(OR)");
+  }
+  return parts.join(" · ");
 }
 
 function notifyRoutinesUpdated(): void {
@@ -122,6 +139,9 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [editGeoLon, setEditGeoLon] = useState("");
   const [editGeoRadius, setEditGeoRadius] = useState("250");
   const [editEventKind, setEditEventKind] = useState("startup");
+  const [editWeatherCond, setEditWeatherCond] = useState("any");
+  const [editVoicePhrase, setEditVoicePhrase] = useState("");
+  const [editRequireAll, setEditRequireAll] = useState(true);
   const [editActions, setEditActions] = useState<RoutineAction[]>([]);
 
   // --- Stato Controlli Focus ---
@@ -284,6 +304,9 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setEditGeoLon(rule.trigger.geo_lon != null ? String(rule.trigger.geo_lon) : "");
       setEditGeoRadius(String(rule.trigger.geo_radius_m ?? 250));
       setEditEventKind(rule.trigger.event_kind || "startup");
+      setEditWeatherCond(rule.trigger.weather_condition || "any");
+      setEditVoicePhrase(rule.trigger.voice_phrase || "");
+      setEditRequireAll(Boolean(rule.trigger.require_all_conditions));
       setEditActions(rule.actions.length > 0 ? [...rule.actions] : []);
     } else {
       setEditId("");
@@ -298,6 +321,9 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setEditGeoLon("");
       setEditGeoRadius("250");
       setEditEventKind("startup");
+      setEditWeatherCond("any");
+      setEditVoicePhrase("");
+      setEditRequireAll(true);
       setEditActions([{ kind: "set_focus", target: "deep_work", value: "25" }]);
     }
     setEditorOpen(true);
@@ -332,6 +358,9 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         geo_lon: editTriggerKind === "geofence" && Number.isFinite(parsedLon) ? parsedLon : null,
         geo_radius_m: editTriggerKind === "geofence" && Number.isFinite(parsedRad) ? parsedRad : 250,
         event_kind: editTriggerKind === "event" ? editEventKind : null,
+        weather_condition: editWeatherCond !== "any" ? editWeatherCond : null,
+        voice_phrase: editVoicePhrase.trim() || null,
+        require_all_conditions: editRequireAll,
       },
       actions: editActions.filter((a) => a.target.trim().length > 0),
       last_triggered_at: null,
@@ -593,6 +622,36 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   onChange={(e) => setEditEventKind(e.target.value)}
                 />
               )}
+
+              <div className="routine-multi-cond-row">
+                <select
+                  className="studio-input"
+                  aria-label="Condizione meteo aggiuntiva"
+                  value={editWeatherCond}
+                  onChange={(e) => setEditWeatherCond(e.target.value)}
+                >
+                  <option value="any">Meteo: Qualsiasi</option>
+                  <option value="rain">Meteo: Pioggia</option>
+                  <option value="clear">Meteo: Sereno</option>
+                  <option value="cold">Meteo: Freddo (&le; 12°C)</option>
+                  <option value="hot">Meteo: Caldo (&ge; 28°C)</option>
+                </select>
+                <input
+                  type="text"
+                  className="studio-input"
+                  placeholder="Frase vocale trigger (opzionale, es. esco di casa)"
+                  value={editVoicePhrase}
+                  onChange={(e) => setEditVoicePhrase(e.target.value)}
+                />
+                <label className="wakeword-toggle-row">
+                  <input
+                    type="checkbox"
+                    checked={editRequireAll}
+                    onChange={(e) => setEditRequireAll(e.target.checked)}
+                  />
+                  <span>Richiedi tutte le condizioni (AND)</span>
+                </label>
+              </div>
 
               <div className="routine-actions-editor">
                 <div className="studio-media-cap">AZIONI IN SEQUENZA</div>

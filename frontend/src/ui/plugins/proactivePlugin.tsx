@@ -7,8 +7,14 @@
  * silenziosa e le abitudini apprese localmente sul dispositivo.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAtlasPluginData } from "../../core/atlasContext";
+import {
+  exportBriefingPdfReport,
+  exportTimelinePdfReport,
+  type TimelinePdfEntry,
+} from "../../core/reportExport";
+import { getTransport } from "../../core/transport";
 import {
   dispatchNativeNotification,
   getNativeNotificationStatus,
@@ -16,7 +22,7 @@ import {
   type NativeNotifPermissionStatus,
 } from "../../core/nativeNotifications";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
-import type { ProactivePreferences } from "../../core/types";
+import type { ProactivePreferences, RoutinesFocusOverview } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconSparkles, IconSpeaker } from "../icons";
 
@@ -68,6 +74,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     resetProactiveHabits,
     askAtlasPrompt,
     speakText,
+    weather,
   } = useAtlasPluginData();
 
   const [permStatus, setPermStatus] = useState<NativeNotifPermissionStatus>(() =>
@@ -75,12 +82,17 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   );
   const [notifFeedback, setNotifFeedback] = useState("");
   const [priorityDraft, setPriorityDraft] = useState("");
+  const [routinesOverview, setRoutinesOverview] = useState<RoutinesFocusOverview | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setNotifFeedback("");
     setPermStatus(getNativeNotificationStatus());
     void refreshProactive(false);
+    void getTransport()
+      .getRoutinesFocusOverview()
+      .then(setRoutinesOverview)
+      .catch(() => {});
   }, [isOpen, refreshProactive]);
 
   useEffect(() => {
@@ -107,6 +119,56 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const habits = proactiveState?.habits;
   const alerts = proactiveState?.alerts ?? [];
   const briefing = proactiveState?.briefing ?? null;
+
+  const timelineItems = useMemo<TimelinePdfEntry[]>(() => {
+    const items: TimelinePdfEntry[] = [];
+    const nowTime = new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+
+    if (briefing) {
+      items.push({
+        time: formatLocalTime(briefing.generated_at) || `${String(prefs.morning_briefing_hour).padStart(2, "0")}:00`,
+        category: "Briefing",
+        title: briefing.greeting,
+        detail: `${briefing.events_count} eventi · ${briefing.tasks_count} attività · ${briefing.unread_emails_count} email non lette`,
+      });
+    }
+    if (weather?.ok) {
+      items.push({
+        time: nowTime,
+        category: "Meteo",
+        title: `${weather.citta}: ${weather.temp_c}°C`,
+        detail: `${weather.desc} · Umidità ${weather.humidity}% · Vento ${weather.wind_kmph} km/h`,
+      });
+    }
+    if (routinesOverview?.focus?.active) {
+      items.push({
+        time: nowTime,
+        category: "Focus",
+        title: `Sessione "${routinesOverview.focus.label}" attiva`,
+        detail: `${Math.ceil(routinesOverview.focus.remaining_seconds / 60)} min rimanenti`,
+      });
+    }
+    const todayIdx = (new Date().getDay() + 6) % 7;
+    for (const r of routinesOverview?.routines ?? []) {
+      if (!r.enabled || !r.trigger.time_hhmm) continue;
+      if (r.trigger.days_of_week.length > 0 && !r.trigger.days_of_week.includes(todayIdx)) continue;
+      items.push({
+        time: r.trigger.time_hhmm,
+        category: "Routine",
+        title: r.name,
+        detail: r.description || `${r.actions.length} azioni configurate`,
+      });
+    }
+    for (const a of alerts) {
+      items.push({
+        time: nowTime,
+        category: a.severity === "warning" ? "Alert" : "Promemoria",
+        title: a.title,
+        detail: a.body,
+      });
+    }
+    return items.sort((a, b) => a.time.localeCompare(b.time));
+  }, [briefing, weather, routinesOverview, alerts, prefs.morning_briefing_hour]);
 
   const updatePref = (patch: Partial<ProactivePreferences>) => {
     void saveProactivePrefs({ ...prefs, ...patch });
@@ -195,6 +257,14 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   }}
                 >
                   <IconSpeaker /> Ascolta Briefing
+                </button>
+                <button
+                  type="button"
+                  className="small-btn"
+                  title="Esporta Briefing in PDF"
+                  onClick={() => exportBriefingPdfReport(briefing, alerts, weather)}
+                >
+                  PDF
                 </button>
                 <button
                   type="button"
@@ -318,6 +388,46 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                     >
                       Chiudi
                     </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* 2b. Timeline Giornaliera Unificata (Fase 25) */}
+        <section className="storage-section" id="daily-timeline-section">
+          <div className="storage-row-between">
+            <span className="storage-section-title">
+              TIMELINE DI OGGI ({timelineItems.length})
+            </span>
+            <button
+              type="button"
+              className="small-btn"
+              onClick={() =>
+                exportTimelinePdfReport(
+                  timelineItems,
+                  new Date().toLocaleDateString("it-IT"),
+                )
+              }
+            >
+              Esporta Timeline PDF
+            </button>
+          </div>
+          {timelineItems.length === 0 ? (
+            <p className="storage-muted">Nessun elemento registrato nella timeline di oggi.</p>
+          ) : (
+            <div className="timeline-list">
+              {timelineItems.map((it, idx) => (
+                <div key={`${it.time}-${it.category}-${idx}`} className="timeline-item">
+                  <span className="timeline-time">{it.time}</span>
+                  <span className={`timeline-dot cat-${it.category.toLowerCase()}`} aria-hidden="true" />
+                  <div className="timeline-body">
+                    <div className="timeline-head">
+                      <strong>{it.title}</strong>
+                      <span className="proactive-chip">{it.category}</span>
+                    </div>
+                    <div className="storage-muted">{it.detail}</div>
                   </div>
                 </div>
               ))}

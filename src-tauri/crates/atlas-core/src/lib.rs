@@ -1634,14 +1634,23 @@ impl AtlasCore {
         }
     }
 
-    /** Valuta ed esegue le routine automatiche corrispondenti a orario, geofence o evento corrente. */
+    /** Valuta ed esegue le routine automatiche corrispondenti a orario, geofence, meteo o evento corrente. */
     pub async fn evaluate_context_routines(
         &self,
         lat: Option<f64>,
         lon: Option<f64>,
         event_kind: Option<&str>,
     ) -> Vec<RoutineRunResult> {
-        let due = self.routines.find_due_routines(&self.store, lat, lon, event_kind);
+        let cached_weather = self.meteo.cached_weather_if_fresh(&self.store, 3600);
+        let due = self.routines.find_due_routines_multi(
+            &self.store,
+            chrono::Local::now(),
+            lat,
+            lon,
+            event_kind,
+            cached_weather.as_ref(),
+            None,
+        );
         let mut results = Vec::new();
         for rule in due {
             results.push(self.run_routine(&rule.id).await);

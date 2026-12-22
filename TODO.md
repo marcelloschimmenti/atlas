@@ -125,9 +125,9 @@
 
 ### Fase 25 (`v5.7.0`) — Timeline Giornaliera, Trigger Multi-Condizione & Report PDF Ricchi
 
-- [ ] Dashboard/timeline giornaliera unificata (eventi, scadenze, alert proattivi, sessioni Focus, domotica e Briefing).
-- [ ] Trigger vocali/domotici personalizzati multi-condizione (orario + geofence GPS + meteo + stato dispositivi).
-- [ ] Esportazione e condivisione di note, verbali riunioni e Briefing in report PDF impaginati.
+- [x] (Completato su `main` — Fase 25) Dashboard/timeline giornaliera unificata in `proactivePlugin.tsx` (`#daily-timeline-section`: Briefing, Meteo, Focus attivo, Routine odierne e Alert proattivi).
+- [x] (Completato su `main` — Fase 25) Trigger vocali/domotici personalizzati multi-condizione (`find_due_routines_multi` / `weather_matches_condition` / `voice_phrase` + `require_all_conditions` AND/OR in `routines.rs`, `types.rs` e `routinesPlugin.tsx`).
+- [x] (Completato su `main` — Fase 25) Esportazione e condivisione di verbali riunioni, Timeline giornaliera e Briefing in report PDF A4 impaginati anti-XSS (`frontend/src/core/reportExport.ts`).
 
 ### Fase 26 (`v6.0.0`) — Onboarding Guidato, Documentazione & Audit Sicurezza
 
