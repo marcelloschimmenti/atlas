@@ -42,6 +42,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.UiModeManager
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -61,7 +63,11 @@ import android.os.StatFs
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.View
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -197,7 +203,16 @@ class MainActivity : TauriActivity() {
     }
 
     /**
-     * Configura la WebView Tauri appena creata abilitando geolocalizzazione e bridge JS.
+     * Configura la WebView Tauri appena creata abilitando geolocalizzazione,
+     * permessi hardware WebRTC/Camera/Microfono (`WebChromeClient`) e bridge JS.
+     *
+     * Sicurezza e compatibilità:
+     *   - Preserva il `WebChromeClient` precedente creato da Tauri (API 26+)
+     *     delegando `onShowFileChooser` affinché il caricamento file/foto resti
+     *     pienamente funzionante insieme ai permessi camera/microfono/GPS.
+     *   - I permessi `RESOURCE_VIDEO_CAPTURE` e `RESOURCE_AUDIO_CAPTURE` vengono
+     *     concessi solo dopo il controllo (o la richiesta runtime) dei relativi
+     *     permessi Android `CAMERA` e `RECORD_AUDIO`.
      *
      * Effetti collaterali: salva il riferimento in [attachedWebView] e inietta
      * l'oggetto nativo `window.AtlasAndroid`.
@@ -207,6 +222,110 @@ class MainActivity : TauriActivity() {
         super.onWebViewCreate(webView)
         attachedWebView = webView
         webView.settings.setGeolocationEnabled(true)
+        webView.settings.mediaPlaybackRequiresUserGesture = false
+
+        val prevChrome = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.webChromeClient
+        } else {
+            null
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            /**
+             * Gestisce richieste WebView (`getUserMedia`) per fotocamera e microfono.
+             */
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    val neededAndroidPerms = mutableListOf<String>()
+                    val grantable = mutableListOf<String>()
+                    for (res in request.resources) {
+                        when (res) {
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                grantable.add(res)
+                                if (ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.CAMERA,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    neededAndroidPerms.add(Manifest.permission.CAMERA)
+                                }
+                            }
+                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                grantable.add(res)
+                                if (ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    neededAndroidPerms.add(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        }
+                    }
+
+                    if (grantable.isEmpty()) {
+                        request.deny()
+                        return@runOnUiThread
+                    }
+
+                    if (neededAndroidPerms.isEmpty()) {
+                        request.grant(grantable.toTypedArray())
+                        return@runOnUiThread
+                    }
+
+                    requestPermissions(neededAndroidPerms.distinct().toTypedArray()) { granted ->
+                        if (granted == true) {
+                            request.grant(grantable.toTypedArray())
+                        } else {
+                            request.deny()
+                        }
+                    }
+                }
+            }
+
+            /**
+             * Gestisce richieste di geolocalizzazione JS (`navigator.geolocation`)
+             * controllando o richiedendo i permessi runtime GPS Android.
+             */
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String,
+                callback: GeolocationPermissions.Callback,
+            ) {
+                runOnUiThread {
+                    val hasFine = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val hasCoarse = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasFine || hasCoarse) {
+                        callback.invoke(origin, true, false)
+                    } else {
+                        requestPermissions(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ),
+                        ) { granted ->
+                            callback.invoke(origin, granted == true, false)
+                        }
+                    }
+                }
+            }
+
+            /** Delega la selezione file (`<input type="file">`) al client creato da Tauri. */
+            override fun onShowFileChooser(
+                wv: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                return prevChrome?.onShowFileChooser(wv, filePathCallback, fileChooserParams)
+                    ?: super.onShowFileChooser(wv, filePathCallback, fileChooserParams)
+            }
+        }
+
         webView.addJavascriptInterface(AtlasAndroidBridge(), "AtlasAndroid")
     }
 
@@ -753,6 +872,53 @@ class MainActivity : TauriActivity() {
                 }
             }
             return false
+        }
+
+        /**
+         * Legge in modo nativo il testo corrente dagli appunti di sistema Android
+         * tramite `ClipboardManager`, aggirando il blocco `Read permission denied`
+         * imposto dalla WebView su `navigator.clipboard.readText()`.
+         *
+         * @return Testo presente nella clipboard oppure stringa vuota se assente/non leggibile.
+         */
+        @JavascriptInterface
+        fun readClipboard(): String {
+            return try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+                val clip = cm.primaryClip ?: return ""
+                if (clip.itemCount <= 0) return ""
+                clip.getItemAt(0)?.coerceToText(applicationContext)?.toString().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        /**
+         * Copia in modo nativo del testo negli appunti di sistema Android.
+         *
+         * @param text Contenuto testuale da copiare.
+         * @return `true` se la copia riesce, `false` in caso di errore.
+         */
+        @JavascriptInterface
+        fun writeClipboard(text: String): Boolean {
+            return try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+                cm.setPrimaryClip(ClipData.newPlainText("ATLAS", text))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /**
+         * Verifica se il permesso Android `CAMERA` e' gia' stato concesso all'app.
+         */
+        @JavascriptInterface
+        fun hasCameraPermission(): Boolean {
+            return ContextCompat.checkSelfPermission(
+                applicationContext,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
         }
 
         /**

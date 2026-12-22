@@ -29,7 +29,7 @@
  *     invii accidentali senza revisione dell'utente.
  */
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useAtlasPluginData } from "../../core/atlasContext";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
@@ -126,6 +126,8 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [docsError, setDocsError] = useState("");
   const [openedDoc, setOpenedDoc] = useState<CloudDocumentReadResult | null>(null);
   const [readingDocId, setReadingDocId] = useState("");
+  // Evita il loop infinito di auto-caricamento quando la ricerca cloud restituisce 0 file.
+  const docsAutoLoadedRef = useRef(false);
 
   // Form nuovo evento Calendar e provider destinazione quando Google e Microsoft sono entrambi connessi.
   const [evSummary, setEvSummary] = useState("");
@@ -216,7 +218,13 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         ].filter(Boolean);
         if (errs.length > 0) setDocsError(errs.join(" · "));
       } catch (err) {
-        setDocsError(err instanceof Error ? err.message : "Errore ricerca documenti cloud.");
+        const msg =
+          typeof err === "string"
+            ? err
+            : err instanceof Error
+              ? err.message
+              : "Errore ricerca documenti cloud.";
+        setDocsError(msg);
       } finally {
         setDocsLoading(false);
       }
@@ -224,12 +232,18 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     [docQuery, docProviderFilter],
   );
 
-  // Caricamento lazy: popola l'elenco documenti solo la prima volta che l'utente apre il tab "Documenti".
+  // Caricamento lazy eseguito UNA sola volta all'apertura del tab "Documenti".
+  // Quando la modale viene chiusa, il flag si azzera per il prossimo accesso.
   useEffect(() => {
-    if (isOpen && tab === "docs" && docs.length === 0 && !docsLoading) {
+    if (!isOpen) {
+      docsAutoLoadedRef.current = false;
+      return;
+    }
+    if (tab === "docs" && !docsAutoLoadedRef.current && !docsLoading) {
+      docsAutoLoadedRef.current = true;
       void loadDocuments("", docProviderFilter);
     }
-  }, [isOpen, tab, docs.length, docsLoading, loadDocuments, docProviderFilter]);
+  }, [isOpen, tab, docsLoading, loadDocuments, docProviderFilter]);
 
   /**
    * Scarica il contenuto testuale di un documento cloud e, se richiesto, ne genera un riassunto AI.

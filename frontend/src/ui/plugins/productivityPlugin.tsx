@@ -83,6 +83,15 @@ const CLIPBOARD_ACTIONS: Array<{ id: ClipboardActionKind; label: string }> = [
  */
 async function copyToClipboardSafe(text: string): Promise<boolean> {
   if (!text) return false;
+  // Su Android nativo usa prima ClipboardManager per evitare blocchi WebView.
+  try {
+    const bridge = (window as unknown as { AtlasAndroid?: { writeClipboard?: (t: string) => boolean } }).AtlasAndroid;
+    if (bridge?.writeClipboard && bridge.writeClipboard(text)) {
+      return true;
+    }
+  } catch {
+    // Prosegue con Web Clipboard API / fallback textarea
+  }
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
@@ -383,13 +392,26 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
 
   // --- Azioni Clipboard ---
   /**
-   * Legge il contenuto testuale degli appunti di sistema con strategia a doppio livello:
-   * 1) comando nativo `getTransport().readClipboard()` (prioritario su Desktop/Tauri);
-   * 2) ripiego browser `navigator.clipboard.readText()` se in contesto sicuro.
+   * Legge il contenuto testuale degli appunti di sistema con strategia a tre livelli:
+   * 1) bridge nativo Android `window.AtlasAndroid.readClipboard()` (`ClipboardManager`),
+   *    evitando il blocco `Read permission denied` imposto da Android WebView;
+   * 2) comando nativo `getTransport().readClipboard()` (Desktop Tauri / HTTP);
+   * 3) ripiego browser `navigator.clipboard.readText()` se in contesto sicuro.
    */
   const handleReadClipboard = async () => {
     setClipStatus("Lettura appunti in corso...");
     try {
+      const bridge = (window as unknown as { AtlasAndroid?: { readClipboard?: () => string } }).AtlasAndroid;
+      if (bridge?.readClipboard) {
+        const androidText = bridge.readClipboard();
+        if (androidText && androidText.trim()) {
+          setClipInput(androidText);
+          setClipStatus(`Letti ${androidText.length} caratteri dagli appunti Android.`);
+          return;
+        }
+        setClipStatus("Appunti Android vuoti o contenuto non testuale.");
+        return;
+      }
       const res = await getTransport().readClipboard();
       if (res.ok && res.text) {
         setClipInput(res.text);
@@ -406,7 +428,13 @@ function StudioModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       }
       setClipStatus(res.message || "Nessun testo presente negli appunti.");
     } catch (err) {
-      setClipStatus(err instanceof Error ? err.message : "Impossibile leggere gli appunti.");
+      const msg =
+        typeof err === "string"
+          ? err
+          : err instanceof Error
+            ? err.message
+            : "Impossibile leggere gli appunti.";
+      setClipStatus(msg);
     }
   };
 

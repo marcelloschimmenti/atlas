@@ -381,6 +381,7 @@ export function App() {
   const [serverNotifs, setServerNotifs] = useState<NotificaSistema[]>([]);
   const [clientNotifs, setClientNotifs] = useState<NotificaSistema[]>([]);
   const [offlineNotifDismissed, setOfflineNotifDismissed] = useState(false);
+  const [briefingNotifDismissed, setBriefingNotifDismissed] = useState(false);
   const offlineSinceRef = useRef<{ ts: number; ora: string }>({ ts: Date.now(), ora: nowTimeHHMMSS() });
   const clientSeqRef = useRef(0);
 
@@ -538,12 +539,22 @@ export function App() {
 
   const clearAllNotifications = useCallback(async () => {
     setOfflineNotifDismissed(true);
+    setBriefingNotifDismissed(true);
+    setBriefingToast(null);
     setClientNotifs([]);
     setServerNotifs([]);
+    // Scarta anche tutti gli alert proattivi attivi così "Svuota" pulisce davvero l'intero pannello.
+    const activeAlerts = proactiveState?.alerts ?? [];
+    if (activeAlerts.length > 0) {
+      setProactiveState((prev) => (prev ? { ...prev, alerts: [] } : prev));
+      await Promise.allSettled(
+        activeAlerts.map((a) => getTransport().dismissProactiveAlert(a.id)),
+      );
+    }
     try {
       await getTransport().clearNotifications();
     } catch { }
-  }, []);
+  }, [proactiveState?.alerts]);
 
   // Combina notifiche server + client + avviso Offline se mancano chiavi API
   const mergedNotifications = useMemo(() => {
@@ -1054,6 +1065,9 @@ export function App() {
     try {
       const res = await getTransport().evaluateProactive(forceBriefing, weatherRef.current);
       setProactiveState(res.state);
+      if (forceBriefing) {
+        setBriefingNotifDismissed(false);
+      }
       if (
         res.state.prefs.native_notifications &&
         !res.state.quiet_hours_active &&
@@ -2011,7 +2025,7 @@ export function App() {
         <HudControls
           notifications={mergedNotifications}
           proactiveAlerts={proactiveState?.alerts ?? []}
-          briefingSummary={proactiveState?.briefing ?? null}
+          briefingSummary={briefingNotifDismissed ? null : (proactiveState?.briefing ?? null)}
           briefingToast={briefingToast}
           menuPlugins={menuPlugins}
           tvMode={tvMode}

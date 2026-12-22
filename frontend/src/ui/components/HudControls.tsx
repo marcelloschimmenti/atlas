@@ -849,7 +849,7 @@ export const HudControls = memo(function HudControls({
                     type="button"
                     className="small-btn notif-clear-btn"
                     id="btn-clear-notifications"
-                    title="Svuota log di sistema"
+                    title="Svuota tutte le notifiche, alert e briefing"
                     onClick={onClearNotifications}
                   >
                     <IconTrash />

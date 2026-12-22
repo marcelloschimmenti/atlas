@@ -58,6 +58,7 @@ const ANDROID_RES_SRC_DIR = path.join(__dirname, "res");
 /**
  * Permessi Android dichiarati nel manifest:
  * - `ACCESS_COARSE_LOCATION` / `ACCESS_FINE_LOCATION`: meteo e contesto locale.
+ * - `CAMERA`: acquisizione foto/webcam in Studio Produttività (WebRTC `getUserMedia`).
  * - `RECORD_AUDIO` / `MODIFY_AUDIO_SETTINGS`: STT vocale, live voice e audio routing.
  * - `QUERY_ALL_PACKAGES`: launcher e ricerca app installate sul dispositivo.
  * - `POST_NOTIFICATIONS`: notifiche runtime su Android 13+ (API 33+).
@@ -65,6 +66,7 @@ const ANDROID_RES_SRC_DIR = path.join(__dirname, "res");
 const ANDROID_PERMISSIONS = [
   `<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />`,
   `<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />`,
+  `<uses-permission android:name="android.permission.CAMERA" />`,
   `<uses-permission android:name="android.permission.RECORD_AUDIO" />`,
   `<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />`,
   `<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />`,
@@ -74,12 +76,14 @@ const ANDROID_PERMISSIONS = [
 /**
  * Feature marcate `android:required="false"` affinche' un unico APK sia
  * installabile sia su smartphone/tablet che su TV box Fire TV / Android TV
- * privi di touchscreen, GPS o microfono integrato.
+ * privi di touchscreen, GPS, fotocamera o microfono integrato.
  */
 const OPTIONAL_FEATURES = [
   `<uses-feature android:name="android.software.leanback" android:required="false" />`,
   `<uses-feature android:name="android.hardware.touchscreen" android:required="false" />`,
   `<uses-feature android:name="android.hardware.location.gps" android:required="false" />`,
+  `<uses-feature android:name="android.hardware.camera" android:required="false" />`,
+  `<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />`,
   `<uses-feature android:name="android.hardware.microphone" android:required="false" />`,
 ];
 

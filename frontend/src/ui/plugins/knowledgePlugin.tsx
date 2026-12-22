@@ -106,6 +106,20 @@ const SOURCE_LABELS: Record<string, string> = {
  * @param sec - Durata in secondi (tipicamente dal contatore di dettatura o da `MeetingRecord.duration_sec`).
  * @returns Stringa formattata con zero-padding a due cifre per minuti e secondi.
  */
+/**
+ * Estrae il messaggio di errore leggibile sia da `Error` standard sia dalle
+ * stringhe grezze restituite da Tauri 2 IPC (dove `err instanceof Error` è `false`).
+ */
+function extractErrMsg(err: unknown, fallback: string): string {
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (err && typeof err === "object" && "message" in err) {
+    const m = (err as { message?: unknown }).message;
+    if (typeof m === "string" && m.trim()) return m.trim();
+  }
+  return fallback;
+}
+
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -371,6 +385,47 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
    * Solo i segmenti con `isFinal === true` vengono accodati alla trascrizione per evitare duplicati.
    */
   const startRecording = () => {
+    // Su Android WebView `SpeechRecognition` spesso resta silenziosa: usa il microfono
+    // nativo `AtlasAndroid.startVoiceRecognition()` e accoda il testo riconosciuto.
+    const winAndroid = window as unknown as {
+      AtlasAndroid?: { startVoiceRecognition?: () => boolean };
+      __atlasAndroidVoiceResult?: (text: string) => void;
+      __atlasAndroidVoiceError?: (msg: string) => void;
+    };
+    if (winAndroid.AtlasAndroid?.startVoiceRecognition) {
+      stopRecording();
+      const prevOnResult = winAndroid.__atlasAndroidVoiceResult;
+      const prevOnError = winAndroid.__atlasAndroidVoiceError;
+      const restore = () => {
+        winAndroid.__atlasAndroidVoiceResult = prevOnResult;
+        winAndroid.__atlasAndroidVoiceError = prevOnError;
+        setRecording(false);
+      };
+      setRecording(true);
+      setMtgStatus("In ascolto dal microfono Android...");
+      winAndroid.__atlasAndroidVoiceResult = (text: string) => {
+        const piece = (text || "").trim();
+        if (piece) {
+          setMtgTranscript((prev) => (prev ? `${prev}\n${piece}` : piece));
+          setMtgStatus("Testo trascritto. Premi di nuovo 'Avvia Dettatura' per continuare.");
+        } else {
+          setMtgStatus("Nessun testo rilevato dal microfono.");
+        }
+        restore();
+      };
+      winAndroid.__atlasAndroidVoiceError = (msg: string) => {
+        setMtgStatus(msg || "Dettatura vocale interrotta.");
+        restore();
+      };
+      try {
+        winAndroid.AtlasAndroid.startVoiceRecognition();
+      } catch {
+        setMtgStatus("Impossibile avviare il microfono Android.");
+        restore();
+      }
+      return;
+    }
+
     const win = window as unknown as {
       SpeechRecognition?: new () => SpeechRecLike;
       webkitSpeechRecognition?: new () => SpeechRecLike;
@@ -446,7 +501,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setMtgStatus("Verbale riunione salvato con successo.");
       await loadMeetings();
     } catch (err) {
-      setMtgStatus(err instanceof Error ? err.message : "Errore analisi riunione.");
+      setMtgStatus(extractErrMsg(err, "Errore analisi riunione."));
     } finally {
       setMtgBusy(false);
     }
@@ -500,7 +555,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setTgTokenInput("");
       setMsgStatus("Configurazione messaggistica salvata (token cifrato nel Vault).");
     } catch (err) {
-      setMsgStatus(err instanceof Error ? err.message : "Errore salvataggio configurazione.");
+      setMsgStatus(extractErrMsg(err, "Errore salvataggio configurazione."));
     } finally {
       setMsgBusy(false);
     }
@@ -536,14 +591,20 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
    * lo stato locale con i nuovi messaggi ricevuti.
    */
   const handleSyncTelegram = async () => {
+    if (!msgState?.config.telegram_token_saved && !tgTokenInput.trim()) {
+      setMsgStatus(
+        "Inserisci e salva prima il Telegram Bot Token (@BotFather) per sincronizzare l'inbox.",
+      );
+      return;
+    }
     setMsgBusy(true);
     setMsgStatus("Sincronizzazione inbox Telegram...");
     try {
       const st = await getTransport().syncTelegramInbox();
       setMsgState(st);
-      setMsgStatus(`Inbox aggiornata (${st.inbox.length} messaggi).`);
+      setMsgStatus(`Inbox Telegram aggiornata (${st.inbox.length} messaggi).`);
     } catch (err) {
-      setMsgStatus(err instanceof Error ? err.message : "Errore sync Telegram.");
+      setMsgStatus(extractErrMsg(err, "Errore sync Telegram."));
     } finally {
       setMsgBusy(false);
     }
@@ -586,7 +647,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         }
       }
     } catch (err) {
-      setMsgStatus(err instanceof Error ? err.message : "Errore invio messaggio.");
+      setMsgStatus(extractErrMsg(err, "Errore invio messaggio."));
     } finally {
       setMsgBusy(false);
     }
@@ -1074,6 +1135,12 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
 
           {msgStatus && <div className="studio-status-line">{msgStatus}</div>}
+
+          <div className="studio-status-line" role="note">
+            <strong>Telegram:</strong> invio e sincronizzazione inbox tramite Bot API gratuita.{" "}
+            <strong>WhatsApp:</strong> solo invio rapido tramite link <code>wa.me</code>{" "}
+            (WhatsApp non offre API gratuite per leggere o sincronizzare le chat personali).
+          </div>
 
           <div className="studio-snippet-grid">
             <div className="studio-result-box">

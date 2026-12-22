@@ -163,5 +163,12 @@ Tutte le attività pianificate fino alla **`v6.0.0`** risultano completate.
 
 ## 6. Bugfix Risolti
 
+- [x] (`v6.0.1` su `main`) **Bugfix Mobile Android (Fotocamera, Clipboard, Notifiche, Cloud Docs, Dettatura, Telegram/WhatsApp):**
+  - Aggiunti permesso `CAMERA`, feature opzionali e `WebChromeClient` (`onPermissionRequest` + `onGeolocationPermissionsShowPrompt` con delega `onShowFileChooser`) in `patch-android-manifest.mjs` e `MainActivity.kt`.
+  - Aggiunto bridge nativo `ClipboardManager` (`readClipboard`/`writeClipboard`) su `window.AtlasAndroid` collegato a `productivityPlugin.tsx` e `QuickOverlayModal.tsx`.
+  - `Svuota` nel Centro Notifiche ora azzera anche alert proattivi e briefing visibile nel menu.
+  - Risolto il loop infinito `Workspace → Documenti` (`docsAutoLoadedRef`) con `0` file trovati.
+  - Collegata la dettatura **Riunioni & Note Vocali** al microfono nativo Android (`RecognizerIntent`), aggiunto `extractErrMsg()` per errori Tauri IPC su Telegram + pre-check token `@BotFather` e nota esplicita sui limiti WhatsApp (`wa.me` solo invio).
+
 - [x] (`v3.7.1`) **Login OAuth Google/Microsoft su Android:** risolta la pagina nera dopo le credenziali aprendo OAuth nel browser di sistema tramite `AtlasAndroid.openExternalUrl` (`Intent.ACTION_VIEW` + `BROWSABLE`) e callback mobile-friendly.
 - [x] (`v3.8.0`) **Auto-sync multi-provider & layout banner mobile:** `Automatico` ora sincronizza tutti i provider connessi (non solo OneDrive) e i banner `.handoff-banner`/`.proactive-banner` rispettano `max-width`/`min-width: 0` su smartphone.

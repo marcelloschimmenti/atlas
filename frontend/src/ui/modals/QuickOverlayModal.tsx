@@ -124,18 +124,29 @@ export function QuickOverlayModal({
     setFeedback("");
     setRecentCommands(loadRecentCommands());
     let active = true;
-    void getTransport()
-      .readClipboard()
-      .then((res) => {
-        if (!active) return;
-        const txt = (res?.text || "").trim();
-        // Mostra il blocco suggerimenti solo per testi significativi (>= 6 char),
-        // limitando lo snippet a 260 caratteri per mantenere compatto l'overlay.
+    // Su Android legge prima dalla Clipboard nativa per evitare blocchi WebView.
+    const androidBridge = (window as unknown as { AtlasAndroid?: { readClipboard?: () => string } }).AtlasAndroid;
+    if (androidBridge?.readClipboard) {
+      try {
+        const txt = (androidBridge.readClipboard() || "").trim();
         setClipboardSnippet(txt.length >= 6 ? txt.slice(0, 260) : "");
-      })
-      .catch(() => {
-        if (active) setClipboardSnippet("");
-      });
+      } catch {
+        setClipboardSnippet("");
+      }
+    } else {
+      void getTransport()
+        .readClipboard()
+        .then((res) => {
+          if (!active) return;
+          const txt = (res?.text || "").trim();
+          // Mostra il blocco suggerimenti solo per testi significativi (>= 6 char),
+          // limitando lo snippet a 260 caratteri per mantenere compatto l'overlay.
+          setClipboardSnippet(txt.length >= 6 ? txt.slice(0, 260) : "");
+        })
+        .catch(() => {
+          if (active) setClipboardSnippet("");
+        });
+    }
     const timer = window.setTimeout(() => {
       inputRef.current?.focus();
     }, 40);

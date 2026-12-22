@@ -146,7 +146,15 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.0.0`)
+## 5. Changelog Recente (`v5.5.0 → v6.0.1`)
+
+### Fix Mobile Post-`v6.0.0` (`v6.0.1` in sviluppo su `main`) — Permessi Android, Notifiche, Cloud Docs, Dettatura & Messaggistica (22/12/2026)
+
+- **Permessi Fotocamera, Microfono & GPS WebView (`patch-android-manifest.mjs`, `MainActivity.kt`):** aggiunti `android.permission.CAMERA` e feature opzionali `camera`/`camera.autofocus` (`required="false"` per compatibilità Fire TV); implementato `WebChromeClient` (`onPermissionRequest` per `RESOURCE_VIDEO_CAPTURE`/`RESOURCE_AUDIO_CAPTURE`, `onGeolocationPermissionsShowPrompt`) preservando `onShowFileChooser` del client precedente di Tauri (API 26+) e aggiunto `hasCameraPermission()`.
+- **Clipboard OS nativa Android (`MainActivity.kt`, `productivityPlugin.tsx`, `QuickOverlayModal.tsx`):** esposti `readClipboard()` e `writeClipboard()` tramite `ClipboardManager` nativo su `window.AtlasAndroid` eliminando `Read permission denied` su Android WebView.
+- **Pulsante `Svuota` Notifiche (`App.tsx`, `HudControls.tsx`):** `clearAllNotifications` ora rimuove anche tutti gli alert proattivi attivi (`dismissProactiveAlert`), chiude `briefingToast` e nasconde il briefing corrente dal menu notifiche fino al successivo `forceBriefing`.
+- **Loop Infinito `Workspace → Documenti` (`workspacePlugin.tsx`):** introdotto `docsAutoLoadedRef` per eseguire il caricamento iniziale una sola volta per apertura della modale (evitando loop perpetuo con `0` risultati) + gestione errori stringa Tauri IPC.
+- **Dettatura Riunioni, Errori Telegram & Nota WhatsApp (`knowledgePlugin.tsx`):** su Android nativo `startRecording()` usa ora `AtlasAndroid.startVoiceRecognition()` (salvando e ripristinando i callback chat) per trascrivere realmente nella textarea; introdotto `extractErrMsg()` per mostrare i veri errori Tauri IPC (`string`), pre-check token `@BotFather` e nota trasparente sui limiti di WhatsApp (solo invio rapido `wa.me`, nessuna API gratuita di lettura chat personali).
 
 ### `v6.0.0` — Fase 26: Onboarding Guidato, Audit Sicurezza, Commenti Integrali & Suite `scripts/` (22/12/2026)
 
