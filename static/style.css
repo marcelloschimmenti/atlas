@@ -2616,12 +2616,22 @@ body.mode-light .msg.atlas.msg-thinking {
 
 @media (prefers-reduced-motion: reduce) {
   .msg.atlas.msg-thinking::after,
-  .msg-thinking-orb::after {
+  .msg-thinking-orb::after,
+  .status-pill .dot,
+  .orb-wrapper::before,
+  .orb-wrapper::after,
+  .wave-bars span {
     animation: none;
   }
   .msg-thinking-bars span,
   .msg-thinking-dots span {
     animation-duration: 2.2s;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -3467,15 +3477,15 @@ body.mode-light {
   --bg-panel: rgba(255, 255, 255, 0.88);
   --bg-card: var(--bg-panel);
   --input-bg: #ffffff;
-  --cyan: #0284c7;
-  --cyan-dim: rgba(2, 132, 199, 0.25);
-  --cyan-soft: rgba(2, 132, 199, 0.12);
-  --cyan-border: rgba(2, 132, 199, 0.58);
+  --cyan: #0369a1;
+  --cyan-dim: rgba(3, 105, 161, 0.25);
+  --cyan-soft: rgba(3, 105, 161, 0.12);
+  --cyan-border: rgba(3, 105, 161, 0.58);
   --accent: var(--cyan);
   --border: rgba(15, 23, 42, 0.14);
   --hud-border: var(--border);
   --border-bright: var(--cyan);
-  --blue: #0369a1;
+  --blue: #075985;
   --amber: #d97706;
   --text: #0f172a;
   --text-main: var(--text);
@@ -3507,13 +3517,13 @@ body.mode-light.color-quantum-green {
   --bg-dark: #f0fdf4;
   --bg-panel: rgba(255, 255, 255, 0.88);
   --bg-card: var(--bg-panel);
-  --cyan: #059669;
-  --cyan-dim: rgba(5, 150, 105, 0.24);
-  --cyan-soft: rgba(5, 150, 105, 0.12);
-  --cyan-border: rgba(5, 150, 105, 0.56);
+  --cyan: #047857;
+  --cyan-dim: rgba(4, 120, 87, 0.24);
+  --cyan-soft: rgba(4, 120, 87, 0.12);
+  --cyan-border: rgba(4, 120, 87, 0.56);
   --accent: var(--cyan);
   --border-bright: var(--cyan);
-  --blue: #047857;
+  --blue: #065f46;
   --amber: #65a30d;
   --text: #064e3b;
   --text-main: var(--text);
@@ -3536,7 +3546,7 @@ body.mode-light.color-ultron-crimson {
   --amber: #ea580c;
   --text: #1f2937;
   --text-main: var(--text);
-  --text-dim: #6b7280;
+  --text-dim: #4b5563;
   --muted: var(--text-dim);
   background: radial-gradient(circle at 50% 25%, #ffffff 0%, #ffe4e6 85%);
 }

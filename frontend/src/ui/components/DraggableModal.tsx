@@ -10,6 +10,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -55,6 +56,8 @@ export function DraggableModal({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const offsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const suppressBackdropClickRef = useRef(false);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const titleId = useId();
   const [dragging, setDragging] = useState(false);
 
   const applyOffset = useCallback((x: number, y: number) => {
@@ -90,15 +93,62 @@ export function DraggableModal({
     };
   }, []);
 
-  // Ripristina posizione centrale alla chiusura o se lo schermo scende sotto Desktop
+  // Ripristina posizione centrale alla chiusura, gestisce focus trap e ripristino focus
   useEffect(() => {
     if (!isOpen) {
       resetPosition();
+      const prev = restoreFocusRef.current;
+      restoreFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
       return;
     }
 
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && !cardRef.current?.contains(activeEl)) {
+      restoreFocusRef.current = activeEl;
+    }
+
+    const focusTimer = window.setTimeout(() => {
+      const card = cardRef.current;
+      if (!card || card.contains(document.activeElement)) return;
+      const firstFocusable = card.querySelector<HTMLElement>(
+        "input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex='-1'])",
+      );
+      if (firstFocusable) firstFocusable.focus({ preventScroll: true });
+      else card.focus({ preventScroll: true });
+    }, 0);
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key === "Tab") {
+        const card = cardRef.current;
+        if (!card) return;
+        const focusables = Array.from(
+          card.querySelectorAll<HTMLElement>(
+            "a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])",
+          ),
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          card.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const current = document.activeElement;
+        if (e.shiftKey && (current === first || !card.contains(current))) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        } else if (!e.shiftKey && (current === last || !card.contains(current))) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
+      }
     };
 
     const onResize = () => {
@@ -119,6 +169,7 @@ export function DraggableModal({
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", onResize);
     return () => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", onResize);
     };
@@ -198,6 +249,10 @@ export function DraggableModal({
       <div
         ref={cardRef}
         id={cardId}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         className={`hud-card modal-card ${cardClassName} ${dragging ? "is-dragging" : ""}`.trim()}
       >
         <div
@@ -205,7 +260,12 @@ export function DraggableModal({
           onPointerDown={handlePointerDown}
           onDoubleClick={handleHeaderDoubleClick}
         >
-          {title}
+          <span
+            id={titleId}
+            style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }}
+          >
+            {title}
+          </span>
           <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexShrink: 0 }}>
             {headerActions}
             <button type="button" className="small-btn" onClick={onClose} title="Chiudi" aria-label="Chiudi">

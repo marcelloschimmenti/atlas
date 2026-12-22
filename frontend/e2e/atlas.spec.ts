@@ -40,6 +40,7 @@ test.describe("ATLAS HUD E2E", () => {
     await page.click("#btn-system-submenu");
     await page.click("#btn-open-themes");
     await expect(page.locator("#theme-modal")).toBeVisible();
+    await expect(page.locator("#theme-modal [role='dialog']")).toHaveAttribute("aria-modal", "true");
 
     if (isMobile) {
       // Su viewport <= 600px le card modalità tema devono risultare su 2 colonne

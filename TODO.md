@@ -109,3 +109,27 @@
 - [x] (Completato in `v5.4.3`) Fix visuali CSS (`AppearanceModal` `.font-sample` e `<select>` Light Mode chevron/padding in `style.css`), conformità HTML5 (`frontend/index.html`), `@types/node` + `forceConsistentCasingInFileNames` in `tsconfig.json` e azzeramento avvisi `markdownlint` + `cspell.json`.
 - [x] (Completato in `v5.4.4` + `0c89644`) Fix build/warning `aarch64-apple-ios` (`productivity.rs`, `device_control.rs`, `system.rs`), job CI `apple-check` in `tauri-check.yml`, caching release + gating pubblicazione in `release.yml` e profilo `[profile.dev]` snello in `src-tauri/Cargo.toml`.
 - [x] (Completato in `v5.4.5`) Streaming nativo Ollama `/api/chat` (`keep_alive`, `num_ctx`/`num_predict` per **Rapido / Profondo**, fallback `/v1/chat/completions`), prompt locale compatto (`ai.rs`), fix CSS pulsante fotocamera chat (`ChatPanel.tsx` + test E2E `atlas.spec.ts`), isolamento Playwright dal Web Bridge locale e fix `clippy` macOS (`system.rs`).
+
+## 7. Nuova Roadmap Evolutiva `v5.5+ → v6.0` (100% gratuita)
+
+### Fase 23 (`v5.5.0`) — Qualità, Accessibilità WCAG AA, Avvio Rapido & Verifica Live
+
+- [x] (Completato — Fase 23) **Audit & Fix Accessibilità WCAG AA:** corretti i contrasti insufficienti in modalità Chiara (`default` `--cyan` `#0284c7` → `#0369a1`, `quantum-green` `#059669` → `#047857`, `ultron-crimson` `--text-dim` `#6b7280` → `#4b5563`), esteso `prefers-reduced-motion` a CSS globale e renderer Canvas `Fluid Orbit 3C`, e potenziato `DraggableModal.tsx` (`role="dialog"`, `aria-modal`, `aria-labelledby`, focus trap `Tab` e ripristino focus alla chiusura).
+- [x] (Completato — Fase 23) **Avvio Rapido & Offline-First:** caricamento asincrono non-bloccante dei Google Fonts in `frontend/index.html` (+ `<meta name="color-scheme">` e fallback `<noscript>`) e verifica live con `ollama` (`qwen2.5:1.5b` freddo `4.4s` / caldo `< 1s`) e controllo `adb devices`.
+- [ ] (In attesa di dispositivo USB) Verifica end-to-end su smartphone Android / Android Auto reali via `adb` (non rilevati dispositivi collegati in questa sessione).
+
+### Fase 24 (`v5.6.0`) — AI Locale & Voce 100% Offline (`Whisper` STT + `Piper` / `Kokoro` TTS)
+
+- [ ] Integrazione STT locale gratuito (`whisper.cpp` / server locale compatibile) per dettatura e Wake Word funzionanti anche senza internet.
+- [ ] Integrazione TTS locale gratuito (**Piper** o **Kokoro**) come fallback automatico offline/zero-quota prima di Web Speech.
+
+### Fase 25 (`v5.7.0`) — Timeline Giornaliera, Trigger Multi-Condizione & Report PDF Ricchi
+
+- [ ] Dashboard/timeline giornaliera unificata (eventi, scadenze, alert proattivi, sessioni Focus, domotica e Briefing).
+- [ ] Trigger vocali/domotici personalizzati multi-condizione (orario + geofence GPS + meteo + stato dispositivi).
+- [ ] Esportazione e condivisione di note, verbali riunioni e Briefing in report PDF impaginati.
+
+### Fase 26 (`v6.0.0`) — Onboarding Guidato, Documentazione & Audit Sicurezza
+
+- [ ] Onboarding guidato al primo avvio (scelta AI Cloud/Locale, tema, microfono, meteo, backup/ATLAS Mesh).
+- [ ] Audit completo sicurezza e permessi su `web_bridge.rs`, client `mcp.rs`, plugin utente JSON e whitelist file locali.

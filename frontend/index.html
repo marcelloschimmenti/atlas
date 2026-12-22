@@ -11,6 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ATLAS">
+  <meta name="color-scheme" content="dark light">
   <title>ATLAS — HUD</title>
   <meta name="description" content="Assistente personale AI con interfaccia olografica HUD, chat in streaming, meteo locale, diagnostica di sistema, annotazioni e sintesi vocale.">
   <link rel="manifest" href="/manifest.json">
@@ -20,9 +21,17 @@
   <link rel="apple-touch-icon" href="/static/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Caricamento asincrono non-bloccante per ridurre la latenza di avvio e supportare offline mobile -->
   <link
     href="https://fonts.googleapis.com/css2?family=Audiowide&family=Chakra+Petch:wght@400;500;600;700&family=Exo+2:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700&family=Nunito+Sans:wght@400;600;700&family=Orbitron:wght@500;700;900&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&family=Space+Grotesk:wght@500;700&display=swap"
-    rel="stylesheet">
+    rel="stylesheet"
+    media="print"
+    onload="this.media='all'">
+  <noscript>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Audiowide&family=Chakra+Petch:wght@400;500;600;700&family=Exo+2:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700&family=Nunito+Sans:wght@400;600;700&family=Orbitron:wght@500;700;900&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&family=Space+Grotesk:wght@500;700&display=swap"
+      rel="stylesheet">
+  </noscript>
 </head>
 
 <body>

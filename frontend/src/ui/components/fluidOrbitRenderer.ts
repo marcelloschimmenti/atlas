@@ -683,9 +683,16 @@ export function mountFluidOrbitCanvas(
   let lastTs = performance.now();
   let simTime = 0;
 
+  const reducedMotionQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+
   const isPaused = (): boolean =>
     typeof document !== "undefined" &&
-    (document.hidden || document.body.classList.contains("has-open-modal"));
+    (document.hidden ||
+      document.body.classList.contains("has-open-modal") ||
+      Boolean(reducedMotionQuery?.matches));
 
   const renderFrame = (now: number) => {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
@@ -743,6 +750,7 @@ export function mountFluidOrbitCanvas(
   syncAnimationState();
 
   const onVisibility = () => syncAnimationState();
+  const onReducedMotion = () => syncAnimationState();
   const onResize = () => {
     applyDpr();
     renderFrame(performance.now());
@@ -750,6 +758,7 @@ export function mountFluidOrbitCanvas(
 
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("resize", onResize);
+  reducedMotionQuery?.addEventListener?.("change", onReducedMotion);
 
   const observer = new MutationObserver(() => {
     renderFrame(performance.now());
@@ -764,6 +773,7 @@ export function mountFluidOrbitCanvas(
     }
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("resize", onResize);
+    reducedMotionQuery?.removeEventListener?.("change", onReducedMotion);
     observer.disconnect();
   };
 }
