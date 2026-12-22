@@ -14,12 +14,25 @@
 
 ---
 
-## 1. Attività Aperte & Prossimi Passi
+## 1. Nuova Roadmap Evolutiva `v6.1+` (100% gratuita)
 
-Tutte le attività pianificate fino alla **`v6.0.0`** risultano completate.
+### Fase 27 (`v6.1.0` — in sviluppo su `main`) — Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata
 
-- [x] Tag e rilascio ufficiale di **`v6.0.0`** (Fase 26: Onboarding guidato, hardening sicurezza, commenti integrali, suite `scripts/` e verifica `adb`).
-- [ ] _(Opzionale post-release)_ Definire la nuova roadmap evolutiva **`v6.1+`**.
+- [x] Guida in-app passo-passo in `StorageModal.tsx` per configurare gratuitamente un **Client ID Google BYO** (sblocca ricerca su **tutto Google Drive**, inclusi file condivisi, più **Gmail** senza audit CASA).
+- [x] Filtri avanzati per tipo file (`Documenti & PDF`, `Fogli`, `Presentazioni`, `Testo & Codice`) e ordinamento (`Più recenti`, `Nome A→Z`, `Più grandi`) in `Workspace → Documenti`.
+- [x] Registrazione audio continua per verbali lunghi (`MediaRecorder` → **Whisper STT locale offline**) in `Hub Conoscenza → Riunioni & Note Vocali`.
+- [x] Pannello **`DIAGNOSTICA SERVIZI`** in `Info` (`systemPlugin.tsx`: stato live Voce Offline, Google/Microsoft OAuth + BYO, Web Bridge LAN, permesso Fotocamera Android e Plugin esterni).
+
+### Fase 28 (`v6.2.0` — pianificata) — Storico Routine, Backup Pianificato & Diagnostica Domotica
+
+- [ ] Registro storico esecuzioni delle routine contestuali (trigger attivato, orario, esito azioni).
+- [ ] Esportazione automatica periodica `.atlasbak` su cartella locale scelta (disco esterno / NAS).
+- [ ] Indicatore live stato connessione **MQTT / WebSocket Home Assistant** con riconnessione manuale.
+
+### Fase 29 (`v6.3.0` — pianificata) — Mobile Widget, Efficienza RAM & CI Script Check
+
+- [ ] Widget Home Android rapido (Briefing / Focus / Richiamo vocale).
+- [ ] Ottimizzazione impronta RAM su Android e check automatico sintassi `scripts/` in CI.
 
 ---
 

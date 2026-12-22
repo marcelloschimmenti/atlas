@@ -142,11 +142,18 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
 | WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | **Completato e rilasciato** |
 
-- **Prossimo passo:** definire la nuova roadmap evolutiva **`v6.1+`** (ultima release taggata: `v6.0.1`).
+- **Prossimo passo:** **Fase 27 (`v6.1.0`) in sviluppo su `main`** (nuova roadmap `v6.1+` in [`TODO.md`](TODO.md); ultima release pubblicata: `v6.0.1` — asset macOS/iOS rimandati per coda runner `macos-latest` arm64).
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.0.1`)
+## 5. Changelog Recente (`v5.5.0 → v6.1.0`)
+
+### Fase 27 (`v6.1.0` in sviluppo su `main`) — Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata (22/12/2026)
+
+- **Guida Google BYO (`StorageModal.tsx`):** istruzioni passo-passo per configurare gratuitamente un Client ID OAuth Desktop (modalità *Test* su Google Cloud Console) e sbloccare `drive.readonly` (tutti i file Drive inclusi i condivisi) + Gmail senza audit CASA.
+- **Filtri & Ordinamento Documenti (`workspacePlugin.tsx`):** selettori client-side per categoria (`Tutti i tipi`, `Documenti / PDF`, `Fogli`, `Presentazioni`, `Testo / Codice`) e ordinamento (`Più recenti`, `Nome A→Z`, `Più grandi`).
+- **Registrazione Continua Whisper (`knowledgePlugin.tsx`):** supporto `MediaRecorder` → `transcribeWithLocalWhisper` (pulsante **`Registra (Whisper)`** quando `stt_ready` è attivo) per lunghi verbali offline.
+- **Diagnostica Servizi Unificata (`systemPlugin.tsx`):** nuova card `DIAGNOSTICA SERVIZI` in `Info` con stato live di Whisper STT, TTS Offline, Google/Microsoft OAuth (+ badge `BYO attivo`), Web Bridge LAN e permesso `CAMERA` su Android.
 
 ### `v6.0.1` — Fix Mobile Android: Permessi Camera/Clipboard, Notifiche, Cloud Docs, Dettatura & Telegram/WhatsApp (22/12/2026)
 

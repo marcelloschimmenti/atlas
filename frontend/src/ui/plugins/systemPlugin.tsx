@@ -34,9 +34,11 @@ import { useAtlasPluginData } from "../../core/atlasContext";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
 import type {
+  CloudSyncStatus,
   DeviceControlState,
   LocalFileEntry,
   LocalFileReadResult,
+  LocalVoiceStatus,
   MeshLanDiscoveryCandidate,
   MeshPairingInfo,
   ScreenshotResult,
@@ -259,6 +261,9 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [upFieldKey, setUpFieldKey] = useState("argomento");
   const [upPromptTpl, setUpPromptTpl] = useState("Analizza in breve: {{argomento}}");
   const [upFeedback, setUpFeedback] = useState("");
+  // Diagnostica unificata servizi locali/cloud (Fase 27).
+  const [diagVoice, setDiagVoice] = useState<LocalVoiceStatus | null>(null);
+  const [diagCloud, setDiagCloud] = useState<CloudSyncStatus | null>(null);
 
   // Rilevamento bridge nativo Android WebView per impostare ATLAS come assistente digitale OS.
   const androidBridge =
@@ -267,6 +272,7 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           AtlasAndroid?: {
             openAssistantSettings?: () => boolean;
             getSystemIntegrationInfo?: () => string;
+            hasCameraPermission?: () => boolean;
           };
         }).AtlasAndroid
       : undefined;
@@ -301,6 +307,14 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       ]);
       setMeshInfo(mi);
       setUserPlugins(ups);
+      try {
+        setDiagCloud(await transport.getCloudSyncStatus());
+      } catch { }
+      if (transport.getLocalVoiceStatus) {
+        try {
+          setDiagVoice(await transport.getLocalVoiceStatus());
+        } catch { }
+      }
     } catch { }
   }, []);
 
@@ -656,6 +670,36 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             invertedScale={battHasPct}
             charging={Boolean(stats?.battery_plugged)}
           />
+        </div>
+
+        {/* Sezione 1b: Diagnostica Unificata Servizi (Fase 27) */}
+        <div className="device-profile-card">
+          <div className="device-profile-head">
+            <span className="storage-section-title">DIAGNOSTICA SERVIZI</span>
+            <span className="proactive-chip">Stato live</span>
+          </div>
+          <div className="onboarding-status-row" style={{ marginTop: 6 }}>
+            <span className={`onboarding-pill${diagVoice?.stt_ready ? " is-ok" : ""}`}>
+              Whisper STT: {diagVoice?.stt_ready ? "Pronto" : "Opzionale"}
+            </span>
+            <span className={`onboarding-pill${diagVoice?.tts_ready ? " is-ok" : ""}`}>
+              TTS Offline: {diagVoice?.tts_ready ? diagVoice.active_tts_engine : "Opzionale"}
+            </span>
+            <span className={`onboarding-pill${diagCloud?.connected ? " is-ok" : ""}`}>
+              Google: {diagCloud?.connected ? (diagCloud.google_using_custom_client ? "BYO attivo" : "Connesso") : "Non collegato"}
+            </span>
+            <span className={`onboarding-pill${diagCloud?.microsoft_connected ? " is-ok" : ""}`}>
+              Microsoft: {diagCloud?.microsoft_connected ? "Connesso" : "Non collegato"}
+            </span>
+            <span className={`onboarding-pill${bridgeStatus?.running ? " is-ok" : ""}`}>
+              Web Bridge: {bridgeStatus?.running ? (bridgeStatus.lan_enabled ? "LAN" : "Locale") : "Spento"}
+            </span>
+            {isAndroidNative && androidBridge?.hasCameraPermission && (
+              <span className={`onboarding-pill${androidBridge.hasCameraPermission() ? " is-ok" : ""}`}>
+                Camera Android: {androidBridge.hasCameraPermission() ? "Concessa" : "Da autorizzare"}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Sezione 2: Integrazione nativa OS (Desktop autostart/hotkey e Android Assistant/Tile) */}

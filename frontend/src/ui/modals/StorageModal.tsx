@@ -1288,7 +1288,8 @@ export function StorageModal({
 
               <ol>
                 <li>
-                  <strong>Google BYO:</strong> su{" "}
+                  <strong>Google BYO (gratuito — sblocca tutto Google Drive e Gmail):</strong>
+                  apri{" "}
                   <button
                     type="button"
                     className="cloud-link-btn"
@@ -1296,7 +1297,10 @@ export function StorageModal({
                   >
                     Google Cloud Console
                   </button>{" "}
-                  crea un client <em>Desktop App</em>, abilita Drive, Calendar, Tasks e Gmail API e aggiungi la tua email ai Test Users.
+                  → crea un progetto gratuito → abilita <em>Google Drive API</em>, <em>Calendar API</em>, <em>Tasks API</em> e <em>Gmail API</em> →
+                  in <em>Schermata consenso OAuth</em> scegli <strong>Esterno / Modalità Test</strong> e aggiungi la tua email tra i <em>Test Users</em> →
+                  in <em>Credenziali</em> crea un <strong>ID client OAuth (App desktop)</strong>, incolla qui Client ID e Secret, salva e ricollega Google.
+                  Con il tuo Client ID personale ATLAS attiva lo scope <code>drive.readonly</code> e trova anche i file condivisi o creati fuori dall&apos;app.
                 </li>
                 <li>
                   <strong>Microsoft BYO:</strong> su{" "}

@@ -38,6 +38,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAtlasPluginData } from "../../core/atlasContext";
+import { transcribeWithLocalWhisper } from "../../core/localVoice";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
 import type {
@@ -173,6 +174,11 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   // Riferimenti mutabili per fermare riconoscimento e timer senza dipendere da re-render.
   const speechRef = useRef<SpeechRecLike | null>(null);
   const recTimerRef = useRef<number | null>(null);
+  // Stato e riferimenti per la registrazione audio continua -> Whisper STT offline.
+  const [whisperReady, setWhisperReady] = useState(false);
+  const [whisperRec, setWhisperRec] = useState(false);
+  const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const mediaChunksRef = useRef<Blob[]>([]);
 
   // --- Stato Messaggistica Telegram & WhatsApp (config, rubrica, compositore, conferma invio) ---
   const [msgState, setMsgState] = useState<MessagingState | null>(null);
@@ -258,8 +264,18 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       void loadRagStatus();
       void loadMeetings();
       void loadMessaging();
+      void getTransport()
+        .getLocalVoiceStatus?.()
+        ?.then((st) => setWhisperReady(Boolean(st.stt_ready)))
+        .catch(() => setWhisperReady(false));
     } else {
       stopRecording();
+      if (mediaRecRef.current && mediaRecRef.current.state !== "inactive") {
+        try {
+          mediaRecRef.current.stop();
+        } catch { }
+      }
+      setWhisperRec(false);
     }
   }, [isOpen, loadRagStatus, loadMeetings, loadMessaging, stopRecording]);
 
@@ -472,6 +488,72 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       rec.start();
     } catch {
       stopRecording();
+    }
+  };
+
+  /**
+   * Avvia o interrompe la registrazione audio continua via `MediaRecorder` e la invia
+   * a Whisper STT locale offline (`transcribeWithLocalWhisper`) al termine, consentendo
+   * di trascrivere lunghi verbali senza limiti di durata della Web Speech API.
+   */
+  const toggleWhisperRecording = async () => {
+    if (whisperRec && mediaRecRef.current) {
+      try {
+        mediaRecRef.current.stop();
+      } catch { }
+      setWhisperRec(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setMtgStatus("Registrazione audio continua (MediaRecorder) non supportata qui.");
+      return;
+    }
+    stopRecording();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      mediaChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) mediaChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recTimerRef.current !== null) {
+          window.clearInterval(recTimerRef.current);
+          recTimerRef.current = null;
+        }
+        const blob = new Blob(mediaChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        mediaChunksRef.current = [];
+        if (blob.size < 256) {
+          setMtgStatus("Registrazione troppo breve o vuota.");
+          return;
+        }
+        setMtgBusy(true);
+        setMtgStatus("Trascrizione locale con Whisper STT offline in corso...");
+        try {
+          const res = await transcribeWithLocalWhisper(blob, "it");
+          const piece = (res.text || "").trim();
+          if (res.ok && piece) {
+            setMtgTranscript((prev) => (prev ? `${prev}\n${piece}` : piece));
+            setMtgStatus(`Trascrizione Whisper completata (${res.engine}).`);
+          } else {
+            setMtgStatus(res.error || "Whisper non ha restituito testo.");
+          }
+        } catch (err) {
+          setMtgStatus(extractErrMsg(err, "Errore trascrizione Whisper locale."));
+        } finally {
+          setMtgBusy(false);
+        }
+      };
+      mediaRecRef.current = recorder;
+      setRecordSec(0);
+      setWhisperRec(true);
+      setMtgStatus("Registrazione continua Whisper attiva...");
+      recTimerRef.current = window.setInterval(() => setRecordSec((prev) => prev + 1), 1000);
+      recorder.start();
+    } catch (err) {
+      setWhisperRec(false);
+      setMtgStatus(extractErrMsg(err, "Impossibile avviare la registrazione audio."));
     }
   };
 
@@ -952,7 +1034,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 onChange={(e) => setMtgTitle(e.target.value)}
               />
               {!recording ? (
-                <button type="button" className="small-btn" onClick={startRecording}>
+                <button type="button" className="small-btn" disabled={whisperRec} onClick={startRecording}>
                   <IconMic />
                   <span>Avvia Dettatura</span>
                 </button>
@@ -960,6 +1042,18 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 <button type="button" className="small-btn primary" onClick={stopRecording}>
                   <IconMic />
                   <span>Stop ({formatDuration(recordSec)})</span>
+                </button>
+              )}
+              {whisperReady && (
+                <button
+                  type="button"
+                  className={`small-btn${whisperRec ? " primary" : ""}`}
+                  disabled={mtgBusy || recording}
+                  onClick={() => void toggleWhisperRecording()}
+                  title="Registra audio continuo e trascrive offline con Whisper locale"
+                >
+                  <IconMic />
+                  <span>{whisperRec ? `Stop Whisper (${formatDuration(recordSec)})` : "Registra (Whisper)"}</span>
                 </button>
               )}
             </div>

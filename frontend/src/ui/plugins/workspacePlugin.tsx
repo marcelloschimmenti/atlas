@@ -29,7 +29,7 @@
  *     invii accidentali senza revisione dell'utente.
  */
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useAtlasPluginData } from "../../core/atlasContext";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
@@ -121,6 +121,9 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   // Ricerca, filtro provider e anteprima lettura/riassunto documenti cloud (Drive & OneDrive).
   const [docQuery, setDocQuery] = useState("");
   const [docProviderFilter, setDocProviderFilter] = useState<"all" | "google" | "microsoft">("all");
+  // Filtri locali client-side per categoria file e ordinamento rapido risultati cloud.
+  const [docTypeFilter, setDocTypeFilter] = useState<"all" | "docs" | "sheets" | "slides" | "code">("all");
+  const [docSortBy, setDocSortBy] = useState<"recent" | "name" | "size">("recent");
   const [docs, setDocs] = useState<CloudDocumentItem[]>([]);
   const [docsLoading, setDocsLoading] = useState(false);
   const [docsError, setDocsError] = useState("");
@@ -231,6 +234,48 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     },
     [docQuery, docProviderFilter],
   );
+
+  // Applica filtro tipo file e ordinamento client-side ai documenti restituiti da Drive/OneDrive.
+  const visibleDocs = useMemo(() => {
+    const filtered = docs.filter((d) => {
+      if (docTypeFilter === "all") return true;
+      const name = d.name.toLowerCase();
+      const mime = (d.mime_type || "").toLowerCase();
+      if (docTypeFilter === "docs") {
+        return (
+          mime.includes("document") ||
+          mime.includes("word") ||
+          mime.includes("pdf") ||
+          /\.(docx?|pdf|odt|rtf)$/.test(name)
+        );
+      }
+      if (docTypeFilter === "sheets") {
+        return (
+          mime.includes("spreadsheet") ||
+          mime.includes("excel") ||
+          /\.(xlsx?|csv|tsv|ods)$/.test(name)
+        );
+      }
+      if (docTypeFilter === "slides") {
+        return (
+          mime.includes("presentation") ||
+          mime.includes("powerpoint") ||
+          /\.(pptx?|odp)$/.test(name)
+        );
+      }
+      // code / testo semplice
+      return (
+        mime.startsWith("text/") ||
+        mime.includes("json") ||
+        /\.(md|txt|json|yml|yaml|toml|xml|ts|tsx|js|py|rs|sh)$/.test(name)
+      );
+    });
+    return [...filtered].sort((a, b) => {
+      if (docSortBy === "name") return a.name.localeCompare(b.name, "it");
+      if (docSortBy === "size") return (b.size_bytes || 0) - (a.size_bytes || 0);
+      return (b.modified_at || "").localeCompare(a.modified_at || "");
+    });
+  }, [docs, docTypeFilter, docSortBy]);
 
   // Caricamento lazy eseguito UNA sola volta all'apertura del tab "Documenti".
   // Quando la modale viene chiusa, il flag si azzera per il prossimo accesso.
@@ -843,6 +888,30 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       <option value="microsoft">OneDrive</option>
                     </select>
                   )}
+                  <select
+                    className="workspace-provider-select"
+                    aria-label="Filtra tipo documento"
+                    value={docTypeFilter}
+                    onChange={(e) =>
+                      setDocTypeFilter(e.target.value as "all" | "docs" | "sheets" | "slides" | "code")
+                    }
+                  >
+                    <option value="all">Tutti i tipi</option>
+                    <option value="docs">Documenti / PDF</option>
+                    <option value="sheets">Fogli</option>
+                    <option value="slides">Presentazioni</option>
+                    <option value="code">Testo / Codice</option>
+                  </select>
+                  <select
+                    className="workspace-provider-select"
+                    aria-label="Ordina documenti"
+                    value={docSortBy}
+                    onChange={(e) => setDocSortBy(e.target.value as "recent" | "name" | "size")}
+                  >
+                    <option value="recent">Più recenti</option>
+                    <option value="name">Nome A→Z</option>
+                    <option value="size">Più grandi</option>
+                  </select>
                   <button type="submit" className="small-btn primary-mini" disabled={docsLoading}>
                     {docsLoading ? "..." : "Cerca"}
                   </button>
@@ -853,12 +922,14 @@ function WorkspaceModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 <div className="workspace-items-list">
                   {docsLoading && docs.length === 0 ? (
                     <div className="storage-muted">Ricerca documenti su cloud in corso...</div>
-                  ) : docs.length === 0 ? (
+                  ) : visibleDocs.length === 0 ? (
                     <div className="storage-muted">
-                      Nessun documento trovato (nota: su Google Drive senza Client ID personalizzato sono visibili i file gestiti dall&apos;app, mentre su OneDrive sono visibili i file recenti e cercabili con il filtro).
+                      {docs.length > 0
+                        ? "Nessun documento corrisponde al filtro tipo selezionato."
+                        : "Nessun documento trovato (nota: su Google Drive senza Client ID personalizzato sono visibili i file gestiti dall'app; vedi la guida gratuita in Backup → Configurazione OAuth avanzata per sbloccare tutto Drive e i file condivisi)."}
                     </div>
                   ) : (
-                    docs.map((d) => (
+                    visibleDocs.map((d) => (
                       <div key={`${d.provider}-${d.id}`} className="workspace-item-card">
                         <div className="workspace-item-head">
                           <div className="workspace-item-title-wrap">
