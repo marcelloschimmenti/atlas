@@ -53,7 +53,16 @@ const ANDROID_GEN_DIR = path.join(ROOT_DIR, "src-tauri", "gen", "android");
 const AUTO_SRC_DIR = path.join(ROOT_DIR, "integrations", "android-auto");
 const MAIN_ACTIVITY_SRC = path.join(__dirname, "MainActivity.kt");
 const QUICK_TILE_SRC = path.join(__dirname, "AtlasQuickTileService.kt");
+const HOME_WIDGET_SRC = path.join(__dirname, "AtlasHomeWidgetProvider.kt");
 const ANDROID_RES_SRC_DIR = path.join(__dirname, "res");
+
+/** Risorse XML e layout del Widget Home Android rapido (Briefing / Focus / Voce). */
+const HOME_WIDGET_RES_FILES = [
+  "xml/atlas_home_widget_info.xml",
+  "layout/atlas_home_widget.xml",
+  "drawable/atlas_widget_bg.xml",
+  "drawable/atlas_widget_btn.xml",
+];
 
 /**
  * Permessi Android dichiarati nel manifest:
@@ -193,6 +202,24 @@ const QUICK_TILE_SERVICE_XML = [
   `        </service>`,
 ].join("\n");
 
+/**
+ * Dichiarazione XML del Widget Home Android rapido (`AtlasHomeWidgetProvider`).
+ * Espone azioni dirette verso Briefing, Focus e Richiamo Vocale senza servizi in background.
+ */
+const HOME_WIDGET_RECEIVER_XML = [
+  `        <receiver`,
+  `            android:name="com.atlas.assistant.AtlasHomeWidgetProvider"`,
+  `            android:label="ATLAS — Azioni Rapide"`,
+  `            android:exported="false">`,
+  `            <intent-filter>`,
+  `                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />`,
+  `            </intent-filter>`,
+  `            <meta-data`,
+  `                android:name="android.appwidget.provider"`,
+  `                android:resource="@xml/atlas_home_widget_info" />`,
+  `        </receiver>`,
+].join("\n");
+
 // ============================================================================
 // 2. Funzioni Pure di Patching Manifest & Gradle
 // ============================================================================
@@ -302,6 +329,14 @@ export function patchManifestXml(xmlInput) {
     );
   }
 
+  // Passo 9: registrazione Widget Home Android rapido (Briefing / Focus / Voce)
+  if (!xml.includes("com.atlas.assistant.AtlasHomeWidgetProvider")) {
+    xml = xml.replace(
+      /<\/application>/,
+      `${HOME_WIDGET_RECEIVER_XML}\n    </application>`,
+    );
+  }
+
   return xml;
 }
 
@@ -393,6 +428,9 @@ function runSelfCheck() {
     "com.atlas.assistant.AtlasQuickTileService",
     "android.permission.BIND_QUICK_SETTINGS_TILE",
     "android.service.quicksettings.action.QS_TILE",
+    "com.atlas.assistant.AtlasHomeWidgetProvider",
+    "android.appwidget.action.APPWIDGET_UPDATE",
+    "@xml/atlas_home_widget_info",
   ]) {
     if (!patched.includes(needle) || !patchedWithQueries.includes(needle)) {
       throw new Error(`Patch manifest incompleta: manca '${needle}'.`);
@@ -440,6 +478,30 @@ function runSelfCheck() {
   for (const symbol of ["TileService", "onStartListening", "onClick"]) {
     if (!quickTileSource.includes(symbol)) {
       throw new Error(`AtlasQuickTileService.kt deve implementare '${symbol}'.`);
+    }
+  }
+
+  // Verifica contrattuale del Widget Home Android rapido e delle relative risorse XML
+  if (!fs.existsSync(HOME_WIDGET_SRC)) {
+    throw new Error(`AtlasHomeWidgetProvider.kt mancante: ${HOME_WIDGET_SRC}`);
+  }
+  const widgetSource = fs.readFileSync(HOME_WIDGET_SRC, "utf-8");
+  for (const symbol of ["AppWidgetProvider", "onUpdate", "widget_briefing", "widget_focus", "widget_voice"]) {
+    if (!widgetSource.includes(symbol)) {
+      throw new Error(`AtlasHomeWidgetProvider.kt deve implementare '${symbol}'.`);
+    }
+  }
+  for (const rel of HOME_WIDGET_RES_FILES) {
+    const full = path.join(ANDROID_RES_SRC_DIR, rel);
+    if (!fs.existsSync(full)) {
+      throw new Error(`Risorsa Widget Home Android mancante: ${full}`);
+    }
+  }
+
+  // Verifica gestione pressione RAM Android (Fase 29) in MainActivity.kt
+  for (const symbol of ["onTrimMemory", "onLowMemory", "onDestroy"]) {
+    if (!mainActivitySource.includes(symbol)) {
+      throw new Error(`MainActivity.kt deve implementare '${symbol}' per ottimizzazione RAM.`);
     }
   }
 
@@ -535,6 +597,14 @@ function applyToGeneratedAndroid() {
   const resDestDir = path.join(mainDir, "res");
   copyAdaptiveIcons(resDestDir);
 
+  // Copia risorse XML/layout/drawable del Widget Home Android rapido
+  for (const rel of HOME_WIDGET_RES_FILES) {
+    const src = path.join(ANDROID_RES_SRC_DIR, rel);
+    const dst = path.join(resDestDir, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+  }
+
   // Copia descrittore Android Auto
   const xmlDestDir = path.join(resDestDir, "xml");
   fs.mkdirSync(xmlDestDir, { recursive: true });
@@ -543,11 +613,12 @@ function applyToGeneratedAndroid() {
     path.join(xmlDestDir, "automotive_app_desc.xml"),
   );
 
-  // Copia MainActivity.kt (bridge sensori GPS/microfono/batteria), Quick Settings Tile e modulo Kotlin Android Auto
+  // Copia MainActivity.kt (bridge sensori GPS/microfono/batteria), Quick Settings Tile, Widget Home e modulo Kotlin Android Auto
   const appKtDir = path.join(mainDir, "java", "com", "atlas", "assistant");
   fs.mkdirSync(appKtDir, { recursive: true });
   fs.copyFileSync(MAIN_ACTIVITY_SRC, path.join(appKtDir, "MainActivity.kt"));
   fs.copyFileSync(QUICK_TILE_SRC, path.join(appKtDir, "AtlasQuickTileService.kt"));
+  fs.copyFileSync(HOME_WIDGET_SRC, path.join(appKtDir, "AtlasHomeWidgetProvider.kt"));
 
   const ktDestDir = path.join(appKtDir, "auto");
   fs.mkdirSync(ktDestDir, { recursive: true });

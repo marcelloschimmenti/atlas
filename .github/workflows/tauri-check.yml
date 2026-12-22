@@ -25,6 +25,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # === 0. Verifica Sintassi & Line Ending Script Multipiattaforma (Fase 29) ===
+  scripts-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Verifica sintassi bash/node e LF su scripts/ e patcher mobile
+        run: bash scripts/check/scripts.sh
+
   # === 1. Verifica Frontend React & Dry-Run Android / iOS ===
   frontend-check:
     runs-on: ubuntu-latest

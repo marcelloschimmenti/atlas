@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- === 1. Descrittore Widget Home Android ATLAS (Fase 29) === -->
+<!-- updatePeriodMillis="0" evita risvegli periodici inutili della CPU (0 impatto batteria). -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/atlas_home_widget"
+    android:minWidth="250dp"
+    android:minHeight="64dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen"
+    android:description="@string/app_name" />

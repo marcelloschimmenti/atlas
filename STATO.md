@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (22/12/2026):**  
-> Ultima release pubblicata: **`v6.2.0`** · Roadmap `v6.1+`: **Fasi 27–28 rilasciate**  
+> Ultima release pubblicata: **`v6.2.0`** · Roadmap `v6.1+`: **Fasi 27–28 rilasciate · Fase 29 completata su `main`**  
 > Test: **`102` unit test Rust** (`94` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
@@ -142,11 +142,17 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
 | WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | **Completato e rilasciato** |
 
-- **Prossimo passo:** **Fase 29 (`v6.3.0`)** (nuova roadmap `v6.1+` in [`TODO.md`](TODO.md); ultima release taggata: `v6.2.0`).
+- **Prossimo passo:** rilasciare **`v6.3.0`** (Fase 29 completata su `main`, chiusura Roadmap `v6.1+`) in [`TODO.md`](TODO.md); ultima release taggata: `v6.2.0`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.2.0`)
+## 5. Changelog Recente (`v5.5.0 → v6.3.0` in sviluppo)
+
+### `main` (in preparazione per `v6.3.0`) — Fase 29: Widget Home Android, Efficienza RAM & CI Script Check (22/12/2026)
+
+- **Widget Home Android (`AtlasHomeWidgetProvider.kt`, `patch-android-manifest.mjs`, `App.tsx`):** `AppWidgetProvider` nativo leggero (`updatePeriodMillis="0"`, `PendingIntent.FLAG_IMMUTABLE`) con tre azioni rapide **Briefing**, **Focus** e **Voce** collegate ai trigger `widget_briefing`, `widget_focus` e `widget_voice`.
+- **Efficienza RAM Android (`MainActivity.kt`):** aggiunti `onTrimMemory`, `onLowMemory` (`clearCache(false)` preservando storage/cookie + notifica JS `window.__atlasMemoryPressure`) e `onDestroy` (`attachedWebView = null`) contro leak di contesto.
+- **CI Script Check (`scripts/check/scripts.sh`, `tauri-check.yml`):** nuovo job `scripts-check` che verifica `bash -n`, `node --check` e assenza di `CRLF` (`LF` obbligatorio) su tutti gli script `.sh`/`.mjs` e i patcher mobile.
 
 ### `v6.2.0` — Fase 28: Storico Routine, Backup Locale/NAS & Stato Live Domotica (22/12/2026)
 

@@ -329,6 +329,50 @@ class MainActivity : TauriActivity() {
         webView.addJavascriptInterface(AtlasAndroidBridge(), "AtlasAndroid")
     }
 
+    /**
+     * Libera risorse cache RAM della WebView quando Android segnala pressione di
+     * memoria (Fase 29) e notifica il frontend React per eventuali pulizie leggere.
+     *
+     * Effetti collaterali: invoca `WebView.clearCache(false)` (preserva storage
+     * locale, SQLite e cookie) e invia `window.__atlasMemoryPressure(level)`.
+     *
+     * @param level Livello di pressione memoria riportato da `ComponentCallbacks2`.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            runOnUiThread {
+                attachedWebView?.clearCache(false)
+                attachedWebView?.evaluateJavascript(
+                    "window.__atlasMemoryPressure && window.__atlasMemoryPressure($level);",
+                    null,
+                )
+            }
+        }
+    }
+
+    /**
+     * Gestisce la callback legacy di memoria critica svuotando subito la cache
+     * RAM della WebView senza eliminare i dati utente persistenti.
+     */
+    @Deprecated("Usare onTrimMemory su API recenti; mantenuto come fallback sicuro.")
+    override fun onLowMemory() {
+        @Suppress("DEPRECATION")
+        super.onLowMemory()
+        runOnUiThread {
+            attachedWebView?.clearCache(false)
+        }
+    }
+
+    /**
+     * Rimuove il riferimento alla WebView alla distruzione dell'Activity per
+     * prevenire memory leak del contesto grafico su ricreazioni/chiusure Android.
+     */
+    override fun onDestroy() {
+        attachedWebView = null
+        super.onDestroy()
+    }
+
     // ========================================================================
     // 2. Helper Riconoscimento Vocale & Eventi JS
     // ========================================================================

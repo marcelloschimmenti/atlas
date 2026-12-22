@@ -1115,11 +1115,13 @@ export function App() {
           ? "System Tray"
           : source === "quick_tile"
             ? "Tile Android"
-            : source === "assist"
-              ? "Assistente Android"
-              : source === "kbd"
-                ? "Ctrl+K"
-                : "",
+            : source === "widget_voice"
+              ? "Widget Android"
+              : source === "assist"
+                ? "Assistente Android"
+                : source === "kbd"
+                  ? "Ctrl+K"
+                  : "",
     );
     setQuickOverlayOpen(true);
   }, []);
@@ -1937,15 +1939,20 @@ export function App() {
     const win = window as unknown as {
       __atlasSystemTrigger?: (trigger: string) => void;
     };
-    win.__atlasSystemTrigger = (trigger: string) => {
-      if (trigger === "quick_tile" || trigger === "assist") {
+    const handleSystemTrigger = (trigger: string) => {
+      if (trigger === "quick_tile" || trigger === "assist" || trigger === "widget_voice") {
         openQuickOverlay(trigger);
+      } else if (trigger === "widget_briefing") {
+        setActivePluginModal("proactive");
+      } else if (trigger === "widget_focus") {
+        setActivePluginModal("routines");
       }
     };
+    win.__atlasSystemTrigger = handleSystemTrigger;
     try {
       const pending = getAtlasAndroidBridge()?.consumePendingTrigger?.();
-      if (pending === "quick_tile" || pending === "assist") {
-        openQuickOverlay(pending);
+      if (pending) {
+        handleSystemTrigger(pending);
       }
     } catch { }
 
