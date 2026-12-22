@@ -1,718 +1,218 @@
 # ATLAS — Stato del Progetto e Contesto
 
-> **Istruzione per Antigravity su un nuovo PC:**  
-> L'utente non è un programmatore e vuole costruire un assistente personale stile **ATLAS di Iron Man**, **100% gratuito** (solo API e strumenti senza costi), con istruzioni chiare passo passo. Leggi questo file per riprendere esattamente da dove abbiamo lasciato.
+> **Istruzione per Antigravity / collaboratori su un nuovo PC:**  
+> L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
+
+> **Stato rapido (22/12/2026):**  
+> Ultima release pubblicata: **`v5.7.0`** · Branch `main`: **Fase 26 (`v6.0.0`) pronta al rilascio**  
+> Test: **`102` unit test Rust** (`94` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
+
+## Indice
+
+1. [Architettura Attuale](#1-architettura-attuale)
+2. [Funzionalità Attive per Dominio](#2-funzionalità-attive-per-dominio)
+3. [Ambiente, Comandi & Pipeline CI/CD](#3-ambiente-comandi--pipeline-cicd)
+4. [Riepilogo Roadmap & Prossimi Passi](#4-riepilogo-roadmap--prossimi-passi)
+5. [Changelog Recente (`v5.5.0 → v6.0.0`)](#5-changelog-recente-v550--v600)
+6. [Archivio Release Precedenti (`v1.0.0 → v5.4.5`)](#6-archivio-release-precedenti-v100--v545)
 
 ---
 
-## 1. Architettura Attuale (`v5.7.0`)
+## 1. Architettura Attuale
 
-Il progetto adotta un'architettura multipiattaforma unificata basata interamente su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS su Desktop, Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser:
+ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **React 19 + TypeScript + Vite**, con un solo backend condiviso privo di limiti CORS su Desktop (Windows/Linux/macOS), Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser.
 
-- `src-tauri/crates/atlas-core/` — **Backend unificato Rust condiviso** (zero limiti CORS, `94` unit test offline):
-  - `src/types.rs` e `src/lib.rs`: schema dati e facciata thread-safe `AtlasCore` (inclusi `quick_ask`, `get_car_cards`, `probe_local_ai`, RAG documenti locali, client MCP esterni, motore agentico multi-step, ricerca FTS5, backup `.atlasbak`, Cloud Sync multi-provider, continuità cross-device, Workspace, motore proattivo/abitudini/Briefing 2.0, controlli dispositivo/screenshot/file locali e servizi domotica/scene Smart Home).
-  - `src/mcp.rs`: client nativo **Model Context Protocol (`MCP`)** in JSON-RPC 2.0 (`http_sse` multipiattaforma e `stdio` Desktop), token Bearer cifrati in `VaultSecrets::extra_tokens`, discovery `tools/list`, guardrail permessi (`read_only`, `ask_write`, `trusted`) e catalogo iniettato nel prompt.
-  - `src/open_standards.rs` e `src/smarthome_realtime.rs`: connettori **Standard Aperti** (`CalDAV / .ics`, `CardDAV / .vcf`, `RSS / Atom`, `IMAP` lettura e `SMTP` confermato) e domotica real-time (**Home Assistant WebSocket** `/api/websocket`, **MQTT v3.1.1** e auto-discovery LAN **`mDNS`**).
-  - `src/mesh_plugins.rs`: sincronizzazione P2P LAN cifrata E2EE (**ATLAS Mesh** AES-256-GCM con pairing PIN/QR e scambio su `/api/mesh/exchange`) e loader sicuro di plugin utente dichiarativi da `<data_dir>/plugins/*.json`.
-  - `src/rag.rs`: motore **RAG Locale Offline-First** (`RagService`) con scansione incrementale delle cartelle autorizzate (`.pdf`, `.docx`, `.md`, `.txt`, `.json`, codice sorgente), chunking con overlap ed etichette pagina/sezione, ricerca ibrida **SQLite FTS5 BM25 + embedding Ollama opzionali + fallback coseno TF locale** e iniezione automatica in chat (`[AZIONE:RAG_CERCA:...]`).
-  - `src/local_voice.rs`: **Voce Locale 100% Offline** (`LocalVoiceService`: **Whisper** STT via HTTP `/v1/audio/transcriptions` / `/inference` multipart puro senza crate aggiuntivi o CLI `whisper-cli` con `.bin`, **Kokoro** HTTP `:8880` e **Piper** CLI `.onnx` su `stdin` sicuro), fallback automatico TTS `Gemini TTS → Kokoro/Piper → Web Speech` in `AtlasCore::synthesize_tts`.
-  - `src/device_control.rs`: controllo multimediale e volume OS (Windows Win32 `keybd_event`, Linux `pactl`/`playerctl`, macOS `osascript`), luminosità schermo (`WmiMonitorBrightness` / `brightnessctl`), blocco schermo e sospensione protetti da conferma esplicita, cattura screenshot PNG in `<data_dir>/screenshots/` con rotazione degli ultimi 20 file e gestione sicura dei file locali limitata alla whitelist di cartelle autorizzate (blocco path traversal `canonicalize` e protezione da file sensibili).
-  - `src/smarthome.rs`: integrazione **Domotica & Casa Smart** 100% gratuita (`SmartHomeService`: Home Assistant REST API `/api/states` e `/api/services/*` con token cifrato nel Vault, connettori LAN diretti Shelly Gen1/Gen2, Philips Hue Bridge, WLED, Tasmota e Webhook HTTP, scene multi-step, filtro stanze, schedulazione refresh configurabile `0` = solo manuale o `5..=3600` secondi e guardrail esplicito di conferma per serrature, allarmi e comandi `unlock`/`disarm`/`arm`).
-  - `src/storage.rs` e `src/vault.rs`: persistenza transazionale su **SQLite WAL + indice FTS5** (`atlas.db`) con migrazione automatica dal vecchio `memoria_atlas.json`, identificativo dispositivo (`device_id`) e UUID sessione (`active_session_id` / `active_session_updated_at`), tombstones di cancellazione sincronizzati (`deleted_chats` / `deleted_facts`), esportazione/ripristino `.atlasbak` con snapshot `active_session` e **Vault cifrato AES-256-GCM** (`vault.enc` + Portachiavi OS su desktop, inclusi `home_assistant_token` e `hue_api_key`).
-  - `src/cloud_sync.rs`: autenticazione OAuth 2.0 1-click **Google** (Strada A gratuita senza audit CASA con scope `drive.appdata`, `drive.file`, `calendar.events`, `tasks` + `drive.readonly`/`gmail.*` con Client ID BYO) e **Microsoft Entra ID** (`pkce` loopback `http://localhost:<port>` su Desktop e `device` flow su Mobile/Fire TV con apertura browser esterno su Android e scope `Files.Read`, `Files.ReadWrite.AppFolder`, Calendario/Tasks/Mail), risoluzione credenziali build-time / `.env` / BYO, scheduler **Auto-Sync E2EE** configurabile (intervallo personalizzabile, backup automatico giornaliero, pausa su batteria scarica `<= 20%`, esecuzione background/tray, sincronizzazione `"auto"` parallela su tutti i provider connessi, storico ultimi 10 sync) protetto da passphrase nel Vault con lock `sync_in_flight`, protezione anti-clobbering su **Google Drive** (`appDataFolder`) / **Microsoft OneDrive** (`special/approot`) e riepilogo dettagliato in KB/inventario.
-  - `src/workspace.rs`: integrazione **Google Workspace** (Calendar, Tasks, Gmail BYO e Documenti su **Google Drive** v3) e **Microsoft Graph** (Calendario Outlook, Microsoft To Do, Outlook Mail e **OneDrive** con estrazione `.docx`, Google Docs/Sheets/Slides export, PDF testuale/Vision e testi), con guardrail esplicito di conferma in chat per le operazioni di scrittura.
-  - `src/proactive.rs`: **motore proattivo, apprendimento locale delle abitudini e Briefing 2.0** persistito in SQLite `kv_meta` (`ProactiveService`: fascia oraria più attiva, temi ricorrenti, città preferite azzerabili in 1 clic), generazione automatica/on-demand/periodica configurabile del **Briefing del Giorno** (con aggiornamento dinamico del saluto per fascia oraria, classificazione locale delle **email urgenti** e dei **mittenti prioritari**, incrocio orario **meteo × agenda** e copione vocale `spoken_script`), alert **meteo anticipato prima degli eventi**, promemoria eventi imminenti, scadenze attività oggi, alert email urgenti, avviso batteria scarica, deduplicazione giornaliera/evento e rispetto automatico delle **ore silenziose**.
-  - `src/models.rs`: discovery live parallela dei modelli da **Google Gemini**, **Groq**, **OpenAI** e **Anthropic** con paginazione, filtro modelli non-chat e deprecati, cache di sessione e nessuna lista hardcoded di fallback.
-  - `src/ai.rs`: streaming SSE nativo Rust multi-provider, ricerca web gratuita (DuckDuckGo HTML + fallback Wikipedia IT), analisi visiva immagini/PDF Vision (`analizza_immagine` multi-provider Gemini/OpenAI/Anthropic), iniezione del contesto abitudini/proattività, cartelle autorizzate e domotica (`DOMOTICA & CASA SMART`) nel System Prompt, parser `[AZIONE:...]` / `[RICERCA:...]` (inclusi tag Workspace `CALENDARIO_*`, `ATTIVITA_*`, `GMAIL_*`, `MAIL_*`, `CLOUD_CERCA`/`CLOUD_LEGGI`, controlli locali `MEDIA`, `VOLUME`, `LUMINOSITA`, `SCREENSHOT`, `FILE_*`, `SISTEMA_*` e domotica `DOMOTICA` / `DOMOTICA_SCENA`) e sintesi vocale WAV **Gemini TTS** (`gemini-3.8-flash-lite-tts` con fallback su `3.8-flash`, `3.1-flash-preview`, `2.5-flash-preview`, client HTTP/1.1 dedicato, cache WAV e cooldown per-modello).
-  - `src/weather.rs`, `src/system.rs` e `src/notifications.rs`: Open-Meteo (inclusi orari giornalieri reali di alba `sunrise` e tramonto `sunset` in `WeatherData`) + reverse geocoding (Nominatim/BigDataCloud), telemetria hardware `sysinfo` + profilo dispositivo (`desktop`, `smartphone`, `tablet`, `fire_tv`, `smart_tv`, `car` con rilevamento nativo `tauri-ios` / `tauri-android` / `tauri-desktop`) e catalogo/avvio app (`avvia_app`), oltre al registro notifiche/log.
-- `src-tauri/crates/atlas-ffi/` — **Bridge C-ABI nativo (`atlas_ffi.h` / `libatlas_ffi.so` / `libatlas_ffi.a`)**: espone `AtlasCore` tramite puntatori sicuri `extern "C"` (`3` unit test offline) per alimentare **Android Auto (JNI)** e **Amazon Vega OS / Kepler (C++17)**, inclusi `chat_json`, `suggest_cities`, `probe_local_ai`, `get_local_ai_guide`, pairing/sync **ATLAS Mesh** e stato/valutazione **Proattivo**.
-- `src-tauri/` — **Shell Nativa Tauri 2**: finestra desktop nativa borderless (`decorations: false`) con fascia superiore trasparente trascinabile, comandi finestra integrati e sincronizzazione tema (`set_window_theme` + attributi DWM Windows), tema scuro `#04090f`, minimizzazione automatica nella **System Tray** (`Richiamo Rapido (Overlay)`, `Mostra / Nascondi ATLAS`, `Riavvia / Reset cache` con salvataggio chat, reset cache backend, riavvio Web Bridge ed evento `atlas://cache-reset`, `Esci da ATLAS`), **bridge HTTP/SSE locale `axum` (`web_bridge.rs`)** con modalità opt-in Web Companion LAN protetta da token, **avvio automatico opzionale all'accensione del PC** (`get_autostart_status` / `set_autostart` su Windows/Linux/macOS con lancio silenzioso `--autostart` in tray), **scorciatoia globale da tastiera opzionale** (`CommandOrControl+Shift+Space`, disattivata di default in `capabilities/desktop.json`) con apertura **Overlay Rapido** (`atlas://quick-overlay`), apertura URL esterni Windows via Win32 `ShellExecuteW`, notifiche OS native desktop (`send_native_notification` per Windows/macOS/Linux con icona e identità ATLAS senza dipendenze esterne), bridge JNI integrato per **Android Auto** (`jni` in `libatlas_tauri_lib.so`) e predisposizione Android/Fire TV (`android-firetv/patch-android-manifest.mjs`, `AtlasQuickTileService.kt` per **Quick Settings Tile**, `MainActivity.kt` con gestione `WindowInsetsCompat`, ruolo **Assistente Android** `ACTION_ASSIST`/`ACTION_VOICE_COMMAND`, `openAssistantSettings`, `consumePendingTrigger`, `openExternalUrl` browser di sistema, bridge `getDeviceInfo`/`getInstalledApps`/`launchApp`, permessi/voce/GPS/batteria e canale notifiche `POST_NOTIFICATIONS` + `showNotification`/`requestNotificationPermission`).
-- `frontend/` — **Frontend HUD React 19 + TypeScript + Vite (`75` moduli bundlati con code-splitting `React.lazy` sui 10 plugin e 6 modali + chunk `react-vendor`/`tauri-vendor`, bundle iniziale ~`240 kB`):**
-  - `src/core/`: astrazione `AtlasTransport` con auto-rilevamento `TauriTransport` (IPC Rust per Desktop, Android/Fire TV e iOS), `VegaTransport` (bridge Kepler per Amazon Vega OS), `HttpTransport` (verso `web_bridge.rs` su browser/LAN) e `BrowserPreviewTransport` (fallback `localStorage`), helper multipiattaforma notifiche OS `nativeNotifications.ts` (Android Bridge → Desktop Tauri → Web/PWA Notification API), registro dinamico `PluginRegistry` (`sidebar` / `modal` / `view`) e motore di navigazione spaziale **Modalità TV 10-foot D-pad** (`tvNavigation.ts` con auto-rilevamento Fire TV / Android TV / Vega OS).
-  - `src/ui/`: `App.tsx` (nuova chat ad ogni avvio con auto-salvataggio ogni `30s` e alla chiusura, auto-sync E2EE ad avvio e chiusura con continuità cross-device trasparente, tema **Auto** sincronizzato su alba/tramonto con aggiornamento ogni minuto, scheduler proattivo con pop-up temporaneo `.briefing-toast`, scorciatoia `Ctrl+K` / evento `atlas://quick-overlay` / trigger Android `Assist` & `Quick Tile`, mount condizionale modali + pausa GPU per fluidità mobile), `HudControls.tsx` (senza Topbar né toast menu `☰`: in alto a sinistra Menu Widget con sottomenu `Chat` [`Nuova`, `Apri...`, `Salva`, `Appunti`] e `Sistema`, Centro Notifiche, e pulsante vocale **Live** + pillola **Focus** `#btn-hud-focus-pill` impilati verticalmente in `.hud-left-sub` per evitare sovrapposizioni sui viewport stretti; in alto a destra selettore modello linguistico, toggle `Rapido`/`Profondo`, pulsanti finestra Desktop e indicatore **Meteo** cliccabile sotto di essi), `HoloOrb.tsx` + `fluidOrbitRenderer.ts` (nucleo animato **Fluid Orbit 3C** su Canvas 2D DPR-scaled adattivo ai temi Scuro/Chiaro: vetro ossidiana in Scuro e cristallo ghiaccio traslucido in Chiaro con riflesso speculare e bordo Fresnel, spirale e plasma interno ciano/viola/oro, nastri orbitali fluidi 3D multi-filamento con precessione, onde e comete luminose + stelle e pulviscolo orbitanti + saluto casuale in sovraimpressione e barra chat fissa in basso prima della conversazione), `ChatPanel.tsx` (chat full-screen semitrasparente con comandi Riduci/Chiudi), `DraggableModal.tsx`, plugin built-in (`annotationsPlugin`, `proactivePlugin` **Attività**, `smarthomePlugin` **Domotica**, `systemPlugin` **Info** con 4 tachimetri SVG per CPU/RAM/Disco/Batteria e pannello Web Companion LAN, `workspacePlugin` **Workspace**, `weatherPlugin`, `studioPlugin` **Studio**, `routinesPlugin` **Routine & Focus**, `knowledgePlugin` **Hub Conoscenza**, `opsPlugin` **Centro Ops**) e modali (`QuickOverlayModal`, `StorageModal` **Backup**, `AppearanceModal` con modalità `Chiaro` / `Scuro` / `Auto`, `VoicesModal`, `SavedChatsModal`, `ApiKeysModal`).
-- `integrations/android-auto/` — Modulo **Android Auto** (`CarAppService` con `minCarApiLevel=1`, `AtlasCarScreen` con schede proattive/Briefing, pulsante `ActionStrip` Aggiorna, `ListTemplate`/`MessageTemplate`, bridge Kotlin `AtlasCoreBridge.kt` su `libatlas_tauri_lib.so` / `libatlas_ffi.so`, `automotive_app_desc.xml`).
-- `integrations/vega-os/` — Kit **Amazon Vega OS (Kepler)** per i nuovi dispositivi Amazon Fire TV senza Android (`AtlasVegaTurboModule.h` / `.cpp` C++17 RAII su `libatlas_ffi.a`, `manifest.toml` e guida `README.md`).
-- `static/` — Asset HUD statici condivisi (`style.css`, icone multipiattaforma **Obsidian Orbit 3C Pro** a sfondo trasparente `icon*.png` / `icon.svg`, manifest PWA `manifest.json` e `sw.js`).
-- `.github/workflows/tauri-check.yml` & `.github/workflows/release.yml` — Verifica continua parallela su `main` (`lint`, build UI Tauri, dry-run Fire TV/Auto, `cargo clippy --all-targets -- -D warnings` e `102` unit test Rust (`94` in `atlas-core` + `3` in `atlas-ffi` + `5` in `atlas-tauri-lib`) su Linux e Windows, con cache Cargo allineata a `main`) e pipeline release multipiattaforma ottimizzata (`lint` gate rapido, `test-rust` in parallelo alle build, job Apple unificato `build-apple` su `macos-latest` per `.dmg` + `.ipa`, injection segreti OAuth compile-time e upload diretto sulla GitHub Release su tag `v*.*.*`).
-- `atlas.db` & `vault.enc` — Archiviano in locale fatti a lungo termine (`fatti`), cronologia recente, `chat_salvate`, preferenze HUD e segreti cifrati (con migrazione automatica dal vecchio `memoria_atlas.json`, esclusi da Git).
+### 1.1 Backend Condiviso Rust — `src-tauri/crates/atlas-core/` (`94` test)
 
----
+- **Facciata & Schema (`src/lib.rs`, `src/types.rs`):** facciata thread-safe `AtlasCore` (`quick_ask`, `get_car_cards`, `probe_local_ai`, `synthesize_tts`, RPC unificate).
+- **AI, Modelli & RAG (`src/ai.rs`, `src/models.rs`, `src/local_ai.rs`, `src/rag.rs`):**
+  - Discovery live multi-provider (**Gemini**, **Groq**, **OpenAI**, **Anthropic**, **Ollama / LM Studio** locale) senza liste hardcoded di fallback.
+  - Streaming SSE/NDJSON nativo (Ollama `/api/chat` con `keep_alive` e opzioni `Rapido`/`Profondo`), loop agentico `Pianifica → Esegui → Verifica`, ricerca web gratuita (DuckDuckGo HTML + Wikipedia IT), Vision AI (`analizza_immagine`).
+  - Catena AI a 5 stadi: `Cloud → Localhost → Nodo Ollama Mesh/LAN → SLM On-Device → Offline deterministico`.
+  - **RAG Locale** (`rag.rs`): indicizzazione incrementale di PDF, DOCX, Markdown e codice in SQLite FTS5 + embedding Ollama opzionali + fallback coseno TF.
+- **Voce Locale & TTS (`src/local_voice.rs`, `src/ai.rs`):**
+  - **Whisper STT** (HTTP `/v1/audio/transcriptions` / `/inference` multipart RFC 7578 puro o `whisper-cli` `.bin`).
+  - **Kokoro** HTTP (`:8880`) e **Piper** CLI (`.onnx` via `stdin`), con catena TTS `Gemini TTS → Kokoro/Piper → Web Speech`.
+- **Persistenza, Sicurezza & Sync (`src/storage.rs`, `src/vault.rs`, `src/cloud_sync.rs`, `src/mesh_plugins.rs`):**
+  - **SQLite WAL + FTS5** (`atlas.db`) con tombstones (`deleted_chats` / `deleted_facts`), `device_id`, UUID sessione e cache meteo persistita.
+  - **Vault cifrato AES-256-GCM** (`vault.enc` + Portachiavi OS su Desktop) per chiavi API, token OAuth, MCP, Telegram, Home Assistant, Hue, MQTT e PIN peer Mesh.
+  - **Cloud Sync E2EE** Google Drive (`appDataFolder`) / Microsoft OneDrive (`special/approot`) con scheduler configurabile, continuità cross-device trasparente e **ATLAS Mesh** P2P LAN cifrata.
+  - Loader sandbox di plugin utente dichiarativi JSON (`<data_dir>/plugins/*.json`).
+- **Workspace, Standard Aperti & MCP (`src/workspace.rs`, `src/open_standards.rs`, `src/mcp.rs`):**
+  - **Google Workspace** (Calendar, Tasks, Gmail BYO, Drive) e **Microsoft Graph** (Outlook Calendar, To Do, Mail, OneDrive + estrazione `.docx`/`.pdf`).
+  - **Standard Aperti** puri (`CalDAV/.ics`, `CardDAV/.vcf`, `RSS/Atom`, `IMAP`/`SMTP`).
+  - **Client MCP** JSON-RPC 2.0 (`http_sse` multipiattaforma, `stdio` Desktop) con permessi `read_only`, `ask_write`, `trusted`.
+- **Proattività, Routine, Produttività & Ops (`src/proactive.rs`, `src/routines.rs`, `src/productivity.rs`, `src/knowledge_comms.rs`, `src/ops_automation.rs`):**
+  - Abitudini locali, Briefing 2.0 vocale, email urgenti, incrocio meteo × agenda, ore silenziose.
+  - Routine multi-condizione AND/OR (`orario`, `geofence GPS`, `evento`, `meteo`, `frase vocale`), timer **Focus** con report 7gg e filtro notifiche (`Scudo Focus` / Digest).
+  - Visione webcam/schermo, clipboard intelligente, snippet/template, memoria semantica trasversale, verbali riunioni, Telegram Bot/WhatsApp, manutenzione PC, VPN/rete, Git/script e watch web.
+- **Dispositivo, Domotica & Sistema (`src/device_control.rs`, `src/smarthome.rs`, `src/smarthome_realtime.rs`, `src/weather.rs`, `src/system.rs`, `src/notifications.rs`):**
+  - Controlli volume/media/luminosità, blocco/sospensione confermati, screenshot PNG, whitelist file locali anti-traversal (con blacklist estesa in `SECURITY_AUDIT.md`).
+  - **Home Assistant** REST + WebSocket, **Shelly**, **Philips Hue**, **WLED**, **Tasmota**, **Webhook HTTP**, **MQTT v3.1.1** e auto-discovery LAN **`mDNS`**.
+  - **Open-Meteo** (+ fallback `wttr.in`, alba/tramonto reali e cache offline), telemetria `sysinfo` e launcher app.
 
-## 2. Funzionalità Già Implementate e Verificate
+### 1.2 Bridge Nativo C-ABI — `src-tauri/crates/atlas-ffi/` (`3` test)
 
-1. **Desktop Nativo, System Tray & Scorciatoia Opzionale (Tauri 2):**
-   - Finestra desktop nativa con icona nella **System Tray** (clic sinistro per mostrare/nascondere, menu tray per uscita reale, chiusura finestra minimizzata in tray).
-   - **Scorciatoia globale opzionale** (`Ctrl+Shift+Spazio` / `CommandOrControl+Shift+Space`), disattivata di default e attivabile/disattivabile dal menu `☰` su desktop.
-2. **Cervello & Sync Live Multi-Provider (Gemini, Groq, ChatGPT, Claude):**
-   - Unico backend Rust `atlas-core` senza limiti CORS su tutte le piattaforme (Desktop, Android/Fire TV/Android Auto, iOS e Amazon Vega OS).
-   - **Sincronizzazione live reale dei modelli** ad ogni avvio e salvataggio delle API Key senza liste hardcoded di fallback, con filtro automatico di modelli non-chat e deprecati e reset pulito dello stato UI.
-   - Streaming in tempo reale (`atlas://chat-stream` su Tauri IPC), ricerca web gratuita (DuckDuckGo HTML + fallback Wikipedia IT) con link alle fonti, toggle **Rapido**/**Profondo**, memoria persistente (`[AZIONE:MEMORIZZA:...]`, `[AZIONE:IMPOSTA_NOME:...]`, `[AZIONE:STATO_PC]`, `[AZIONE:METEO:...]`) e sintesi vocale **Gemini TTS** (`Kore`, `Zephyr`, `Charon`, `Fenrir`, `Puck`) con fallback `speechSynthesis`.
-3. **Interfaccia HUD Modulare (`PluginRegistry`), Notifiche & Meteo Open-Meteo:**
-   - Architettura a plugin estensibile in `frontend/src/core/pluginRegistry.ts` per aggiungere nuove viste, widget sidebar e modali trascinabili senza modificare il core applicativo.
-   - Centro notifiche/log in topbar (`#btn-notifications`) con avviso automatico offline e contatori errori/avvisi.
-   - Widget **Meteo Locale** con Open-Meteo + previsioni 3 giorni + autocomplete + reverse geocoding GPS (Nominatim/BigDataCloud), **Diagnostica Sistema** (`sysinfo`), modale **Appunti** legati alle singole chat, animazione olografica di attesa in chat e modale **Aspetto** (`Chiaro`/`Scuro`/`Sistema`, 5 layout, 5 colori, 5 preset font).
-4. **Supporto Smart TV (Fire TV / Android TV / Vega OS) & Android Auto:**
-   - **Modalità TV (10-foot)** con navigazione spaziale telecomando **D-pad** e attivazione automatica su Fire Stick / Fire TV / Android TV / Amazon Vega OS.
-   - **Android Auto** tramite `CarAppService` nativo condiviso con la memoria locale del dispositivo.
-5. **Storage SQLite, Vault Cifrato, Backup `.atlasbak` & Cloud Sync E2EE Multi-Provider (`☰ → Memoria & Backup`):**
-   - Archiviazione locale transazionale su **SQLite (WAL + FTS5)** con separazione delle chiavi API e dei token OAuth Google/Microsoft nel **Vault AES-256-GCM** (integrato con Portachiavi OS su desktop).
-   - Ricerca full-text istantanea in annotazioni e chat salvate, esportazione/ripristino portatile `.atlasbak` (PBKDF2-SHA256 + AES-256-GCM), sincronizzazione cloud cifrata **End-to-End** 1-click su **Google Drive** (`appDataFolder`) e **Microsoft OneDrive** (`special/approot`) con passphrase opzionale salvabile/rimovibile (`Salva` / `Dimentica`), **continuità automatica cross-device E2EE** (UUID sessione, banner **Continua da Smartphone/PC** `.handoff-banner`, tombstones anti-resurrezione per chat/appunti eliminati) e riepilogo dettagliato dei dati sul cloud (dimensione in KB e conteggio effettivo di chat, appunti e chiavi).
-6. **Workspace Multi-Provider (Google & Microsoft Graph) & Guardrail di Conferma (`☰ → Workspace & Account`):**
-   - Accesso e gestione in linguaggio naturale o via modale dedicata di **Google Calendar**, **Google Tasks**, **Gmail** (con Client ID personalizzato in *Configurazione OAuth avanzata*) e di **Microsoft Outlook Calendar**, **Microsoft To Do** e **Outlook Mail** (lettura e creazione bozze, mai invio automatico).
-   - Anteprima interattiva con conferma esplicita in chat (`.msg-action-confirm`) prima di creare o modificare eventi, attività o bozze email.
-7. **Motore Proattivo, Consapevolezza Abitudini, Briefing Mattutino & Notifiche OS Native (`Widget → Briefing & Proattività`):**
-   - Apprendimento locale delle abitudini d'uso in `kv_meta` (fascia oraria più attiva, temi ricorrenti, località consultate di frequente con azzeramento 1-click), usato per contestualizzare le risposte nel System Prompt senza inviare dati a terzi.
-   - Generazione automatica e on-demand del **Briefing Mattutino**, alert proattivi per **meteo avverso prima di eventi in calendario**, impegni imminenti, scadenze di oggi e batteria scarica, nel rispetto della fascia **ore silenziose**, con banner interattivo in chat (`.proactive-banner`) e notifiche OS native su Desktop (Windows/macOS/Linux), Android 13+ (`POST_NOTIFICATIONS`) e PWA.
-8. **Integrazione Profonda nel Sistema OS (Autostart, Overlay Rapido, Assistente Android, Quick Tile & Android Auto Proattivo):**
-   - **Avvio automatico Desktop (`☰ → Avvio automatico PC` o `Widget → Sistema`):** registrazione nativa senza crate esterni su Windows (`HKCU\...\Run`), Linux (`~/.config/autostart/atlas.desktop`) e macOS (`LaunchAgents`) con avvio silenzioso `--autostart` nella System Tray.
-   - **Overlay Rapido Spotlight (`Ctrl+K` / Scorciatoia globale / Tray / Android):** pannello rapido per inviare richieste testuali o vocali, avviare app installate e aprire gli alert proattivi con 1 clic.
-   - **Android & Android Auto:** registrazione come app **Assistente digitale** (`ACTION_ASSIST` / `ACTION_VOICE_COMMAND`), **Quick Settings Tile** nella tendina rapida (`AtlasQuickTileService`) e schede proattive + Briefing di Oggi direttamente su Android Auto.
+- Espone `AtlasCore` via `extern "C"` (`atlas_ffi.h`, `libatlas_ffi.so`, `libatlas_ffi.a`) per **Android Auto (JNI)** e **Amazon Vega OS (C++17)**, inclusi `chat_json`, `suggest_cities`, `probe_local_ai`, `get_local_ai_guide`, pairing/sync ATLAS Mesh e stato proattivo.
+
+### 1.3 Shell Nativa — `src-tauri/` (`5` test)
+
+- **Desktop:** finestra borderless (`decorations: false`), fascia trascinabile, sync tema/DWM, **System Tray** (`Richiamo Rapido`, `Mostra / Nascondi`, `Riavvia / Reset cache`, `Esci da ATLAS`), autostart opzionale (`--autostart`), scorciatoia globale opzionale (`CommandOrControl+Shift+Space`), notifiche OS native Windows/macOS/Linux.
+- **Web Bridge HTTP/SSE (`src/web_bridge.rs`):** server locale `axum` (default `127.0.0.1:47821`) con modalità opt-in **Web Companion LAN** protetta da PIN/Token constant-time, route `/api/local-ai/*` protette da `X-Atlas-Mesh-Pin`, responder `mDNS`, header di sicurezza HTTP (`nosniff`, `DENY`, `no-referrer`) e limite body esplicito (`16 MiB` / `8 MiB` Mesh).
+- **Android / Fire TV / iOS:** script post-init `patch-android-manifest.mjs` e `patch-ios-project.mjs`, `MainActivity.kt` (`WindowInsetsCompat`, `ACTION_ASSIST`, `openExternalUrl`, sensori, app launcher, `POST_NOTIFICATIONS`, ML Kit GenAI / MediaPipe), `AtlasQuickTileService.kt` e bridge Swift `AtlasIosSlmBridge.swift`.
+
+### 1.4 Frontend HUD — `frontend/` (`77` moduli Vite, `React.lazy`)
+
+- **Trasporti (`src/core/`):** auto-rilevamento `TauriTransport`, `VegaTransport`, `HttpTransport` e fallback `BrowserPreviewTransport` (`localStorage`); `PluginRegistry`, navigazione **TV 10-foot D-pad** (`tvNavigation.ts`), `streamingTts.ts` ("Barge-in"), `localVoice.ts`, `reportExport.ts` (PDF A4 anti-XSS), `nativeNotifications.ts` e `appearanceUtils.ts`.
+- **Interfaccia (`src/ui/`):**
+  - `HudControls.tsx`: senza topbar né vecchio menu `☰` — angolo sinistro con Menu Widget (sottomenu `Chat`, plugin, sottomenu `Sistema` con `Guida iniziale`), Notifiche, pulsante vocale **Live** e pillola **Focus**; angolo destro con selettore modello, `Rapido`/`Profondo`, controlli finestra Desktop e pillola **Meteo** (stati `Cache`/`Offline`).
+  - `HoloOrb.tsx` + `fluidOrbitRenderer.ts`: nucleo Canvas 2D **Fluid Orbit 3C** adattivo a temi Scuro/Chiaro e `prefers-reduced-motion`.
+  - `ChatPanel.tsx`: chat full-screen semitrasparente con badge stadio AI (`Cloud`/`Localhost`/`Ollama Mesh`/`SLM On-Device`/`Offline`).
+  - `DraggableModal.tsx`: accessibilità WCAG AA (`role="dialog"`, `aria-modal`, `aria-labelledby`, focus trap e ripristino focus).
+  - **10 Plugin lazy:** `annotations`, `proactive` (**Attività** + Timeline PDF), `smarthome` (**Domotica**), `system` (**Info** + tachimetri SVG + Mesh + Plugin JSON), `workspace` (**Workspace** + Documenti + Standard Aperti), `weather`, `productivity` (**Studio**), `routines` (**Routine & Focus** + multi-condizione), `knowledge` (**Hub Conoscenza** + RAG + verbali PDF), `ops` (**Centro Ops** + MCP).
+  - **7 Modali lazy:** `OnboardingModal`, `QuickOverlayModal`, `StorageModal` (**Backup**), `AppearanceModal` (`Scuro`/`Chiaro`/`Auto`), `VoicesModal` (**Voce Offline**), `SavedChatsModal`, `ApiKeysModal`.
+
+### 1.5 Integrazioni & Asset
+
+- `integrations/android-auto/`: `AtlasCarAppService`, `AtlasCarScreen`, `AtlasCoreBridge.kt` (`minCarApiLevel=1`, TTS italiano, Briefing, Domotica).
+- `integrations/vega-os/`: `AtlasVegaTurboModule.{h,cpp}`, `manifest.toml`, kit `libatlas_ffi.a` ARM64.
+- `integrations/ollama/`: script leggeri `install.ps1` e `install.sh` (senza clonare sorgenti).
+- `static/`: `style.css` (temi Scuro/Chiaro WCAG AA), icone trasparenti **Obsidian Orbit 3C Pro**, `manifest.json` e `sw.js`.
 
 ---
 
-## 3. Avvio, Sviluppo e Test
+## 2. Funzionalità Attive per Dominio
 
-- **Prerequisiti:** **Node.js 22+** (`npm`) per il frontend React/Vite e la CLI Tauri; per compilare localmente la shell nativa desktop/Android/iOS è necessaria la toolchain **Rust** (`rustup` + build tools C++/Android NDK/Xcode). Su Windows senza privilegi amministratore la compilazione desktop locale opera con `scoop` (`rustup` + `llvm`) + `xwin` in spazio utente (`%USERPROFILE%\.xwin` + `%CARGO_HOME%\config.toml`). Tutte le build ufficiali e i test Rust girano comunque automaticamente su GitHub Actions ad ogni push su `main`.
-- **Configurazione chiavi API:** al primo avvio (o da `☰ → Chiavi`), inserire la chiave Google Gemini e/o quelle opzionali (Groq, OpenAI, Anthropic); vengono salvate nel **Vault cifrato locale** (`vault.enc` / Portachiavi OS, mai in chiaro nel database) e sincronizzate su Drive solo con passphrase E2EE di almeno 8 caratteri.
-- **Comandi principali di sviluppo e verifica:**
-  - `npm --prefix frontend install` — installa le dipendenze del frontend React 19 + Vite + Tauri CLI.
-  - `npm run dev` / `npm run dev:ui` — avvia Vite HMR in sviluppo (`http://localhost:5173`) usato da `tauri:dev`.
-  - `npm run build` / `npm run build:ui:tauri` — verifica TypeScript e compila il bundle React 19 in `frontend/dist/`.
-  - `npm run lint` / `npm run lint:ui` — verifica statica TypeScript (`tsc --noEmit`) sul frontend React.
-  - `npm run tauri:dev` / `npm run tauri:build` — avvia o compila localmente la finestra nativa Tauri 2 dalla root del repository.
-  - `npm run check:android` — verifica dry-run dell'integrazione Leanback Fire TV e Android Auto.
-  - `cargo test --manifest-path src-tauri/Cargo.toml --workspace` — esegue tutti gli unit test Rust (`atlas-core` + `atlas-ffi`).
-- **Cartelle e segreti da non committare su Git:** `node_modules/`, `frontend/node_modules/`, `frontend/dist/`, `src-tauri/target/`, `src-tauri/gen/`, `src-tauri/android-keystore/`, `dist/`, `dists/`, `build_ipa/`, `build_vega_tmp/`, `logs/`, `.env`, `memoria_atlas.json*`, `atlas.db*`, `vault.enc`, `.atlas_device.key`, `*.atlasbak`, `*.jks`, `*.keystore`, `keystore.properties`.
+- **AI & Voce:** 5 provider (Gemini, Groq, OpenAI, Anthropic, Ollama/LM Studio), streaming SSE/NDJSON, fallback 5 stadi con badge diagnostico, loop agentico multi-step, Wake Word `"Hey ATLAS"`, TTS streaming con Barge-in, voce 100% offline (`Whisper` STT + `Kokoro`/`Piper` TTS).
+- **Conoscenza & Produttività:** RAG locale incrementale su cartelle autorizzate, memoria semantica trasversale, Workspace Google/Microsoft (Calendar, Tasks, Mail bozze, Drive/OneDrive documenti `.docx`/`.pdf`), Standard Aperti (`CalDAV`/`CardDAV`/`RSS`/`IMAP`/`SMTP`), **Studio** (visione webcam/schermo, clipboard AI, snippet), verbali riunioni con **report PDF A4**, messaggistica Telegram/WhatsApp confermata.
+- **Proattività & Automazione:** abitudini locali, Briefing 2.0 vocale + email urgenti + incrocio meteo × agenda, **Timeline Giornaliera** esportabile in PDF, routine multi-condizione AND/OR (`orario`, `geofence`, `evento`, `meteo`, `frase vocale`), modalità **Focus** + **Scudo Focus** / Digest, Centro Ops (manutenzione PC, VPN/rete, Git/script, watch web, **Tool MCP**).
+- **Domotica & Controllo Dispositivo:** Home Assistant REST/WebSocket, Shelly, Hue, WLED, Tasmota, Webhook, MQTT v3.1.1, mDNS LAN, scene multi-step, controllo volume/media/luminosità, blocco/sospensione confermati, screenshot Vision AI e file locali protetti da whitelist.
+- **Continuità, Sicurezza & Onboarding:** SQLite WAL + FTS5, Vault AES-256-GCM, backup `.atlasbak`, Cloud Sync E2EE schedulabile con continuità trasparente e tombstones, **ATLAS Mesh** P2P LAN cifrata, plugin esterni JSON sandbox, **Onboarding guidato** in 4 step, audit e hardening sicurezza ([`SECURITY_AUDIT.md`](SECURITY_AUDIT.md)).
+- **Multipiattaforma & OS Integration:** Desktop borderless con System Tray / Autostart / Quick Overlay `Ctrl+K`, Web Companion LAN, Android (`Assist`, Quick Tile, `adb` verificato su Android 17), Android Auto, Fire TV / Android TV (10-foot D-pad), iOS (`.ipa` unsigned + PWA) e Amazon Vega OS.
 
 ---
 
-## 3.1 Milestone Fissata — ATLAS HUD (27/11/2026)
-
-- **Identità e UI:** progetto rinominato interamente in **ATLAS** (rimossi tutti i riferimenti a Jarvis/Stark).
-- **Nucleo olografico "Nebulosa":** nucleo parlante traslucido con scanlines, filamenti rotanti e fascio di proiezione inferiore, circondato da 4 strati nebulosa sfumati con pulviscolo stellare e reattività agli stati `active` / `thinking`.
-- **Gestione Chat (`💬 CHAT`):**
-  - Pulsanti `+ Nuova` (salva la chat corrente e ne apre una nuova), `📂 Salvate` (modale di selezione/eliminazione chat salvate con salvataggio automatico di quella aperta) e `🗑️ Azzera`.
-  - Titoli automatici sintetici generati dal contenuto della chat (`genera_titolo_chat()`).
-  - Avvio del server/app sempre su una nuova chat (archiviando in automatico l'eventuale sessione precedente).
-- **Widget aggiornati:**
-  - **⚙️ Diagnostica Sistema:** barre CPU e RAM con gradiente dinamico verde → giallo → rosso proporzionale alla percentuale e icone sulle label (`🖥️ CPU`, `🧩 RAM`, `💾 DISCO`, `🔋 BATTERIA`).
-  - **🌤️ Meteo Locale:** icone sulle label (`🌡️ PERCEPITA`, `💧 UMIDITÀ`, `💨 VENTO`) e pulsante `📅` con modale delle previsioni dei prossimi giorni (`wttr.in`).
-  - **📝 Annotazioni:** widget memoria a lungo termine rinominato in Annotazioni.
-
-## 3.2 Aggiornamenti Successivi (27/11/2026 — Pomeriggio)
-
-- **Menu azioni in alto a destra (`☰`):** raggruppati tutti i pulsanti della topbar (`Temi e Layout`, `Voci`, `Impostazioni`, `Voce attiva/disattiva`, `Riavvia server`, `Spegni ATLAS`) in un menu a tendina/toast compatto.
-- **Riavvio e Spegnimento:**
-  - Aggiunto **Riavvia server** (`POST /api/restart`, icona SVG freccia circolare verde) con attesa automatica del server e refresh della pagina.
-  - Sostituito il `confirm()` del browser allo spegnimento con la modale dedicata `#shutdown-modal` (`"Vuoi spegnere ATLAS?"`).
-- **Widget Chat & Mobile:**
-  - Su dispositivi mobili (`<= 1024px`) i pulsanti `+ Nuova`, `📂 Salvate` e `🗑️ Azzera` mostrano solo l'icona (`➕`, `📂`, `🗑️`).
-  - Rimosso il badge `WEB SEARCH + AI` e spostato al suo posto il selettore rapido `GEMINI_MODEL` nel formato `Model Name (model-code)`.
-- **Prerequisiti APK Android (verificati sul PC):** Python 3.15.2 (`venv\`) pronto; per un eventuale APK locale con Capacitor mancano ancora `Node.js`, `JDK 17/21 LTS` (JDK 27 sconsigliata per incompatibilità Gradle) e `Android SDK` (`ANDROID_HOME`).
-
-## 3.3 Aggiornamenti Successivi (28/11/2026 — Notte)
-
-- **Pulizia modelli Gemini & fallback robusto:** filtrati i modelli non testuali, deprecati (`2.5-*`) e a quota 0; rimosso `GEMINI_MODEL` da `.env`/`.env.example`; preselezione da `memoria_atlas.json` con fallback su `gemini-flash-latest` e gestione automatica di `ReadTimeout` / `high demand` / `404` in `_chiama_gemini()`.
-- **Centralizzazione meteo su `memoria_atlas.json`:** rimosso `CITTA_DEFAULT` da `.env`/`.env.example` e rimosso il campo **LOCALITÀ METEO** dalla modale `⚙️`; validazione del nodo `meteo` all'avvio con fallback predefinito su **Palermo**.
-- **Compatibilità Python 3.15.2:** ricostruito `venv\` su Python `3.15.2` e aggiunto il marker `python_version < "3.15"` a `piper-tts` in `requirements.txt` (mantenendo `pywebview`, `pyinstaller` e tutte le voci online Edge TTS pienamente operativi).
-
-## 3.4 Aggiornamenti Successivi (28/11/2026 — Pomeriggio)
-
-- **Controllo voce nella barra chat:** spostato il toggle `🔊 Voce` / `🔇 Muto` (`#btn-toggle-voice`) dal menu `☰` nella barra controlli della chat accanto a `➕ Nuova`, `📂 Salvate` e `🗑️ Azzera`.
-- **Architettura Multi-Provider AI:** aggiunto supporto a **Groq**, **OpenRouter** (modelli `:free`) e **Ollama** (locale) oltre a **Google Gemini**, con campi chiave dedicati nella modale `⚙️`, discovery dinamico su `/api/ai/models`, menu `#cfg-model` raggruppato per `<optgroup>` e fallback cross-provider automatico in `_chiama_ai()`.
-
-## 3.5 Aggiornamenti Successivi (29/11/2026 — Notte)
-
-- **Nuovi provider AI (7 totali):** aggiunto supporto a **ChatGPT (OpenAI)**, **Claude (Anthropic)** (`_chiama_anthropic()`) e **Perplexity** (`sonar*`), con relative variabili in `.env`/`.env.example` e campi nella modale `🔑 Chiavi` (con `OLLAMA_URL` spostato all'ultimo posto).
-- **Menu `☰` & UI:** rinominato `Temi e Layout` in `🎨 Aspetto` e `Impostazioni` in `🔑 Chiavi`; corretto il contrasto di `#cfg-model` in tema scuro (`color-scheme: dark` + stile `<optgroup>`).
-- **Nome utente, saluti & pulizia:** rimosso `NOME_UTENTE` da `.env` e da `🔑 Chiavi` (priorità: utente loggato nel SO → `nome_utente` in `memoria_atlas.json` → richiesta in chat con `[AZIONE:IMPOSTA_NOME:...]`); ATLAS non pronuncia né scrive mai il nome utente nelle risposte né nei saluti (`"Ciao, sono Atlas, il tuo assistente digitale personale! Come posso aiutarti?"`, `"Arrivederci!"`). Rimossi `jarvis.py` e `static/jarvis.ico` obsoleti.
-- **Icone Nebulosa:** rigenerate `static/icon.svg`, `static/icon-192.png`, `static/icon-512.png` e `static/atlas.ico` con il nuovo design Nebulosa.
-
-## 3.6 Aggiornamenti Successivi (29/11/2026 — App Android Standalone)
-
-- **Motore Standalone Mobile (`static/mobile_standalone.js`):** implementato il layer client-side che attiva `window.ATLAS_STANDALONE` e intercetta le chiamate `/api/*`, salvando impostazioni, chat salvate, memoria e stato nel `localStorage` del telefono, senza necessità di configurare alcun URL o tenere acceso il PC.
-- **Provider AI, Meteo e Voce su Android:** su app standalone ATLAS chiama direttamente dal telefono tutti i 7 provider AI (Gemini, Groq, OpenRouter, ChatGPT/OpenAI, Claude/Anthropic, Perplexity, oltre a un eventuale Ollama in rete locale), legge meteo e previsioni via Open-Meteo, monitora la batteria del dispositivo e usa la sintesi vocale nativa Android (`speechSynthesis` tramite `window.ATLAS_SPEAK_STANDALONE` in `static/app.js`).
-- **Ambiente Capacitor & Build APK (`build_android.ps1`):** configurato `ANDROID_HOME` (`C:\Users\marce\AppData\Local\Android\Sdk`), OpenJDK 21 LTS (Temurin) e Node.js `v26.13.1`; inizializzato il progetto Capacitor in `mobile_android/` (`com.atlas.assistant`) e compilato con successo l'APK debug standalone `dists/android/Atlas-Android-debug.apk`.
-
-## 3.7 Aggiornamenti Successivi (29/11/2026 — Mattina / v1.1.0 & Repository GitHub)
-
-- **Fix App Android (`MainActivity.java`, `build_android.ps1`, `static/mobile_standalone.js`, `static/app.js`, `static/style.css`):**
-  - Icona adattiva Android aggiornata con sfondo `#050a14` (`ic_launcher_background.xml`) e `ic_launcher_foreground.png` generato da `static/icon-512.png`.
-  - Risolto l'overflow laterale dei widget su schermi stretti e al cambio preset font (`min-width: 0`, `max-width: 100%`, `overflow-x: hidden`, `minmax(0, 1fr)`).
-  - Aggiunto bridge nativo Java `AtlasNative` in `MainActivity.java` per diagnostica reale su Android (`getSystemStats()` con CPU, RAM, disco e batteria) e fallback GPS (`getLocation()`), collegati a `/api/status` e `loadWeatherByGpsOrDefault()`.
-  - Aggiunto reverse geocoding automatico (`BigDataCloud` + fallback `Nominatim`) in `handleWeather()` per mostrare il nome reale della località GPS invece di `Posizione GPS`.
-- **UI & Build `v1.1.0`:** spostato il selettore modello `#cfg-model` sotto il nucleo olografico (`templates/index.html`, `static/style.css`), introdotto il versionamento unificato SemVer `Atlas-vMAJOR.MINOR.PATCH` per Android (`build_android.ps1`) e Windows (`build_windows.ps1`), e rigenerati `Atlas-v1.1.0.apk`, `Atlas-v1.1.0.exe` e `Atlas-Windows-v1.1.0-x64.zip`.
-- **Repository Git & GitHub:** inizializzato repository Git (`main`) con `.gitignore` (esclusi `.env`, `memoria_atlas.json`, `venv/`, `logs/`, `node_modules/` e binari di distribuzione), ricostruita la cronologia dei commit con tag `v1.1.0` e pubblicato su `https://github.com/marcelloschimmenti/atlas.git`.
-
-## 3.8 Aggiornamenti Successivi (29–30/11/2026 — v1.2.0)
-
-- **Pulizia provider AI (4 principali):** rimosso il supporto per OpenRouter, Perplexity e Ollama da `brain.py`, `server.py`, `templates/index.html`, `static/app.js`, `static/mobile_standalone.js` e `.env.example`, mantenendo **Google Gemini**, **Groq**, **ChatGPT (OpenAI)** e **Claude (Anthropic)**.
-- **Sintesi vocale nativa Android (`MainActivity.java`, `static/mobile_standalone.js`, `build_android.ps1`):** integrato `android.speech.tts.TextToSpeech` in italiano tramite `AtlasNative.speak()` / `stopSpeak()` e query `TTS_SERVICE` nel manifest per Android 11+.
-- **Meteo GPS in chat & Reverse Geocoding (`brain.py`, `server.py`, `static/app.js`, `static/mobile_standalone.js`):** collegato `weather_context` alla chat (risponde alle richieste meteo generiche usando la località GPS attiva, o chiede la città se assente) e aggiunto `_reverse_geocode_nome()` con **Nominatim** + fallback **BigDataCloud** per evitare troncamenti di `wttr.in` (es. *Villagrazia di Carini*).
-- **Diagnostica CPU Android (`MainActivity.java`, `templates/index.html`, `static/app.js`):** implementato il calcolo CPU a 3 livelli (`/proc/stat` → frequenza normalizzata `(cur - min)/(max - min)` sui core online → `Process.getElapsedCpuTime()`) con etichetta dinamica `CPU` / `CPU (Freq)` / `CPU (App)`.
-- **Azioni Chat & Icone SVG Outline Minimal (`brain.py`, `server.py`, `templates/index.html`, `static/app.js`, `static/style.css`, `static/mobile_standalone.js`):** aggiunti `/api/chat/truncate` e `/api/chat/fork`, azioni per messaggio (Copia, Modifica e reinvia, `👍`/`👎`, Rigenera, Nuova chat da qui, Ascolta, Salva in Annotazioni, Condividi/Email, Visualizza fonti, Scarica `.md`, Converti in PDF) e uniformate tutte le icone dell'interfaccia con il set **Outline Minimal (SVG)** (solo icona su mobile `<= 1024px`).
-
-## 3.9 Aggiornamenti Successivi (30/11/2026 — v1.3.0)
-
-- **Sintesi vocale solo su richiesta (`templates/index.html`, `static/app.js`):** rimossa la lettura vocale automatica all'avvio e dopo le risposte in chat; rimosso `#btn-toggle-voice` dalla barra chat; ATLAS pronuncia i testi esclusivamente tramite il pulsante **Ascolta** (o **Prova** nella modale Voci).
-- **Meteo Open-Meteo su Desktop (`brain.py`):** sostituito `wttr.in` con **Open-Meteo** (`api.open-meteo.com/v1/forecast` + `geocoding-api.open-meteo.com/v1/search`) in `ottieni_meteo_dettagliato()` con helper `_wmo_to_info()` e `_geocode_citta_open_meteo()`, eliminando i falsi rilevamenti di `wttr.in`.
-- **Scroll interno chat & Scrollbar HUD (`static/style.css`):** bloccata l'altezza della griglia e di `.chat-card` su tutti e 5 i layout desktop (`minmax(0, 1fr)`, `min-height: 0` su `.chat-messages`) per mantenere lo scrolling confinato nella sola chat; aggiunta scrollbar HUD sottile (`6px`) coerente con i temi (`--cyan-dim` / `--cyan`).
-- **Topbar, Status Mobile & Icona Elimina Chat (`templates/index.html`, `static/style.css`, `static/app.js`):** rimosso l'orologio dalla topbar; centrato il titolo `ATLAS` con lo status `● ONLINE` a sinistra (`grid-template-columns: 1fr auto 1fr`); reso visibile `.status-pill` anche su mobile (`<= 600px`); sostituita l'icona `×` di eliminazione delle chat salvate con l'icona SVG Outline Minimal.
-
-## 3.10 Aggiornamenti Successivi (30/11/2026 — CI/CD Cloud v1.3.1 & Pulizia Progetto)
-
-- **Pipeline Cloud Multipiattaforma ([release.yml](.github/workflows/release.yml)):** configurata e verificata con successo su tutte e 5 le piattaforme (`v1.3.1` verde su **Windows**, **Linux**, **Android**, **macOS** e **iOS** con Python `3.14` e Node `22` LTS). Risolti i path assoluti PyInstaller in `build_linux.sh` e rimosso `android-actions/setup-android` obsoleto sfruttando l'SDK preinstallato sui runner Ubuntu.
-- **Ordine Repository & Ambiente Locale:**
-  - Spostato `build_linux.sh` nella root accanto a `build_windows.ps1` e `build_android.ps1`.
-  - Rimossa la cartella `dists/` dal repository e ignorata interamente in `.gitignore` (le distribuzioni ufficiali vivono ora nelle **GitHub Releases**).
-  - Rimosse le cartelle locali non necessarie (`venv_linux/`, `mobile_android/node_modules/`, `mobile_android/www/`, cache Gradle/build, `.idea/`) e riallineato l'ambiente virtuale Python locale in `venv/`.
-
-## 3.11 Aggiornamenti Successivi (01/12/2026 — v1.4.0)
-
-- **Streaming SSE delle risposte (`brain.py`, `server.py`, `static/app.js`, `static/mobile_standalone.js`):** aggiunto l'endpoint `/api/chat/stream` (con fallback automatico su `/api/chat`) e connettori SSE per Gemini, OpenAI/Groq e Anthropic con decodifica UTF-8 esplicita e filtro dei tag `[RICERCA:...]` / `[AZIONE:...]`.
-- **Prestazioni & Modalità Rapido/Profondo (`brain.py`, `templates/index.html`, `static/style.css`, `static/app.js`, `static/mobile_standalone.js`):** aggiunto riuso connessioni `_HTTP_SESSION`, fallback lazy in `_chiama_ai()`, timeout con `AbortController` e discovery parallelo su mobile, e toggle `#btn-thinking-mode` (**Rapido** `thinkingBudget: 0` / **Profondo**) con fallback automatico su `400`.
-- **Modelli aggiornati & Refresh automatico (`brain.py`, `static/app.js`, `static/mobile_standalone.js`):** aggiornati i cataloghi/filtri di Claude (5.5/5.2), OpenAI (GPT-6/GPT-5), Groq e Gemini escludendo i modelli deprecati, con aggiornamento automatico ad ogni avvio e salvataggio delle API Key.
-
-## 3.12 Aggiornamenti Successivi (01/12/2026 — v1.4.1)
-
-- **Firma APK persistente & `versionCode` automatico (`mobile_android/android/app/build.gradle`, `.github/workflows/release.yml`, `build_android.ps1`, `.gitignore`):** configurata la firma release (`signingConfigs.release`) con keystore persistente (`atlas-release.jks` + `keystore.properties` in locale, esclusi da Git; `ATLAS_KEYSTORE_BASE64`, `ATLAS_KEYSTORE_PASSWORD`, `ATLAS_KEY_ALIAS`, `ATLAS_KEY_PASSWORD` nei GitHub Secrets) e calcolo automatico del `versionCode` dal tag SemVer (`MAJOR * 10000 + MINOR * 100 + PATCH`), consentendo aggiornamenti Android in-place senza conflitti di firma né perdita di dati.
-- **Distribuzione iOS gratuita confermata:** mantenuta la build `.ipa` non firmata (`Atlas-iOS-unsigned-vX.Y.Z.ipa`) per sideloading gratuito (AltStore / Sideloadly con Apple ID gratuito) oltre alla PWA integrata, senza account Apple Developer a pagamento.
-
-## 3.13 Aggiornamenti Successivi (01/12/2026 — v1.5.0)
-
-- **Header Widget Meteo (`templates/index.html`, `static/style.css`):** spostato `#weather-city` sotto il titolo `METEO LOCALE` (`.weather-title-group`), mantenendo titolo e pulsanti sempre allineati su una sola riga (`white-space: nowrap`, `flex-wrap: nowrap`) sia su desktop che su mobile.
-- **Refresh Meteo Manuale & Orario (`templates/index.html`, `static/style.css`, `static/app.js`):** aggiunto il pulsante `#btn-weather-refresh` (con animazione `.is-refreshing`) e un timer automatico ogni ora (`setInterval` 60 min); in modalità GPS riesegue la localizzazione prima di aggiornare il meteo, mentre in modalità manuale aggiorna solo i dati meteo della località visualizzata.
-- **Adattamento Altezza, Larghezza & Proiezione Nucleo (`templates/index.html`, `static/style.css`):** impostato `align-self: start` su `.card-diag` e `.card-weather` nei layout desktop, ottimizzata la griglia `layout-terminal` a 3 righe (`auto minmax(0, 1fr) auto`) per eliminare gli spazi vuoti tra i widget, aggiunto `.orb-brand-group` + `.core-info-group` per mantenere `ATLAS` centrato sotto il nucleo in tutti i layout (incluso `tower`) e rimosso il limite `max-width: 1600px` su `.hud-grid` (`max-width: 100%`) per sfruttare l'intera larghezza della finestra.
-
-## 3.14 Aggiornamenti Successivi (01–02/12/2026 — v2.0.0: Migrazione Backend Node.js / TypeScript & Pipeline CI/CD)
-
-- **Porting Backend da Python/Flask a Node.js/Express TypeScript (`server.ts`, `src/brain.ts`, `package.json`, `tsconfig.json`, `metadata.json`):** rimossi i vecchi sorgenti Python (`server.py`, `brain.py`, `atlas.py`, `desktop_app.py`, `requirements*.txt`) e riscritti tutti gli endpoint REST e SSE su Express in ascolto diretto su `0.0.0.0:3000` (esecuzione nativa `node server.ts` su Node.js 22, senza conflitti con `PORT=8080` del proxy e con bind immediato all'avvio).
-- **Integrazione `@google/genai` & Gemini TTS (`src/brain.ts`, `templates/index.html`, `static/app.js`):** adottato l'SDK ufficiale `@google/genai` lato server con modello predefinito `gemini-4-hydrogen`, supporto a `thinkingLevel` (`LOW`/`HIGH`) per la modalità **Rapido**/**Profondo**, sintesi vocale server-side con `gemini-3.8-flash-lite-tts` (`Kore`, `Zephyr`, `Charon`, `Fenrir`, `Puck`) e fallback automatico su `window.speechSynthesis`.
-- **Sicurezza Chiavi API & Metadati (`templates/index.html`, `static/app.js`, `.env.example`, `metadata.json`):** rimossi gli input delle API Key dal browser sostituendo la modale con lo stato dei provider in sola lettura basato sulle variabili d'ambiente server, aggiunta `GEMINI_API_KEY` a `.env.example` e sincronizzati i meta tag HTML con `metadata.json`.
-- **Riallineamento Launcher, Ambiente & Build Multipiattaforma (`avvia_atlas.bat`, `avvia_atlas.ps1`, `avvia_atlas.sh`, `build_windows.ps1`, `build_linux.sh`, `.github/workflows/release.yml`, `.gitignore`, `.vscode/settings.json`):** aggiornati i launcher locali per Node.js 22+ / `npm` sulla porta `3000`, aggiunti `node_modules/` e `dist/` a `.gitignore`, rimossi i residui Python locali e convertite le build desktop Windows/Linux/macOS in pacchetti portabili autonomi con binario `node` integrato e check `npm run lint` su GitHub Actions.
-
-## 3.15 Aggiornamenti Successivi (02/12/2026 — v2.0.1)
-
-- **Ottimizzazione Pacchetti Desktop (`package.json`, `package-lock.json`, `build_windows.ps1`, `build_linux.sh`, `.github/workflows/release.yml`):** spostati `typescript`, `@types/node` e `@types/express` in `devDependencies`; i pacchetti portabili Windows/Linux/macOS installano ora le sole dipendenze di produzione (`npm ci --omit=dev`), escludendo ~32 MB di file superflui (`tsconfig.json`, `package-lock.json` e `devDependencies`).
-- **Cache CI/CD & GitHub Actions Node 24 (`.github/workflows/release.yml`):** aggiornate le action a `checkout@v6`, `setup-node@v6`, `setup-java@v5`, `upload-artifact@v7` e `download-artifact@v8`, abilitata la cache `npm` su tutti i job e la cache `gradle` su Android.
-- **Fix Warning macOS, iOS & Android (`.github/workflows/release.yml`, `MainActivity.java`, `README.md`):** rinominato il pacchetto macOS in `Atlas-macOS-vX.Y.Z-arm64.dmg`, aggiunto `-destination 'generic/platform=iOS'` a `xcodebuild` e aggiornato `UtteranceProgressListener` (`@Deprecated` su `onError(String)` + `onError(String, int)`) in `MainActivity.java`.
-
-## 3.16 Aggiornamenti Successivi (02/12/2026 — v2.0.2)
-
-- **Pipeline CI/CD snella & Zero Warning Node 20 (`.github/workflows/release.yml`):** introdotto il job dedicato `lint` (`needs: [lint]` sui job desktop) eliminando il doppio `npm ci` su Windows/Linux/macOS, impostato `archive: false` su `actions/upload-artifact@v7` per evitare la doppia compressione degli artefatti e sostituito `softprops/action-gh-release@v2` con `gh release` nativo.
-- **iOS in lockfile & Pulizia Android (`mobile_android/package.json`, `mobile_android/package-lock.json`, `gradle-wrapper.properties`, `build.gradle`, `app/build.gradle`):** aggiunto `@capacitor/ios` (`^8.6.3`) al lockfile di `mobile_android` (rimuovendo `continue-on-error: true` e l'installazione runtime), rimosso il blocco `flatDir` inutilizzato, aggiornato `rootProject.layout.buildDirectory` e ripristinato Gradle `8.14.3-bin.zip` compatibile con AGP `8.13.0`.
-
-## 3.17 Aggiornamenti Successivi (02/12/2026 — v2.0.3)
-
-- **Fix Download Artefatti & ZIP Windows POSIX (`.github/workflows/release.yml`, `build_windows.ps1`):** aggiunto `skip-decompress: true` su `actions/download-artifact@v8` nel job `release` (evitando la decompressione automatica di `Atlas-Windows-vX.Y.Z-x64.zip`) e sostituito `ZipFile::CreateFromDirectory` con `tar.exe -a -cf` in `build_windows.ps1` per generare archivi `.zip` con separatori `/` standard POSIX.
-- **Verifica Pipeline CI/CD `v2.0.3`:** tutti e 7 i job (`lint`, Windows, Linux, Android, macOS `arm64`, iOS, `release`) completati con successo (`0` errori, `0` warning Node.js 20, cache npm/Gradle attive e 5/5 artefatti pubblicati correttamente su GitHub Releases).
-
-## 3.18 Aggiornamenti Successivi (02/12/2026 — v2.0.4)
-
-- **Spegnimento & Riavvio Reali (`server.ts`, `avvia_atlas.*`, `build_windows.ps1`, `build_linux.sh`, `.github/workflows/release.yml`):** implementato `gracefulExit()` in `server.ts` per `/api/shutdown` (uscita con codice `0`) e `/api/restart` (uscita con codice `75` quando avviato da launcher `ATLAS_MANAGED_RESTART=1`, oppure respawn staccato se eseguito direttamente), con loop di riavvio automatico in tutti i launcher locali e portabili (Windows, Linux, macOS).
-- **URL di avvio in console (`server.ts`):** aggiornato il log di startup da `http://0.0.0.0:3000` a `http://localhost:3000` mantenendo invariato il bind su `0.0.0.0:3000`.
-
-## 3.19 Aggiornamenti Successivi (02/12/2026 — v2.1.0)
-
-- **Nuovo Job Installer Windows (`installer_windows.iss`, `build_windows_installer.ps1`, `build_windows.ps1`, `.github/workflows/release.yml`):** aggiunto il job `build-windows-installer` (`Build Windows (Installer .exe)`) basato su **Inno Setup 6** per generare `Atlas-Windows-vX.Y.Z-Setup.exe` con installazione per-utente in `%LOCALAPPDATA%\Programs\ATLAS` senza UAC (`PrivilegesRequired=lowest`), aggiornamento in-place preservando `.env` e `memoria_atlas.json`, e flag `-SkipZip` su `build_windows.ps1`.
-
-## 3.20 Aggiornamenti Successivi (02/12/2026 — v2.2.0)
-
-- **Installer Windows `.msi` (`installer_windows.wxs`, `build_windows_installer.ps1`, `.github/workflows/release.yml`):** esteso il job `build-windows-installer` (`Build Windows (Installer .exe / .msi)`) con **WiX Toolset** (`Scope="perUser"`, `LocalAppDataFolder\Programs\ATLAS`) per generare `Atlas-Windows-vX.Y.Z-Setup.msi` accanto a `Atlas-Windows-vX.Y.Z-Setup.exe`.
-- **Pacchetti Linux `.deb` e `.rpm` (`build_linux_packages.sh`, `build_linux.sh`, `src/brain.ts`, `.github/workflows/release.yml`, `.gitignore`):** aggiunto il job `build-linux-packages` (`Build Linux (Pacchetti .deb / .rpm)`) che genera `Atlas-Linux-vX.Y.Z-amd64.deb` e `Atlas-Linux-vX.Y.Z-x86_64.rpm` (con `/usr/bin/atlas`, desktop entry e icone `hicolor`), e introdotto il supporto a `ATLAS_DATA_DIR` in `src/brain.ts` per salvare `.env` e `memoria_atlas.json` in `~/.config/atlas`.
-
-## 3.21 Aggiornamenti Successivi (02/12/2026 — v2.2.1)
-
-- **Fix WiX Toolset `5.0.2` & Compressione Linux (`.github/workflows/release.yml`, `build_windows_installer.ps1`, `build_linux_packages.sh`):** fissata la versione `5.0.2` di `wix` (risolvendo l'errore `WIX7015` della v7 sull'EULA OSMF) e velocizzata la compressione di `.deb` (`-Zxz -z2`) e `.rpm` (`_binary_payload w2T.xzdio`).
-- **Unificazione Job Windows & Linux (`.github/workflows/release.yml`, `build_windows_installer.ps1`, `build_linux_packages.sh`):** uniti i due job Windows nell'unico job `build-windows` (`Build Windows (.zip / .exe / .msi)`) e i due job Linux nell'unico job `build-linux` (`Build Linux (.tar.gz / .deb / .rpm)`), con i nuovi flag `-SkipPrepare` e `--skip-prepare` per riutilizzare la cartella già preparata senza ripetere `npm ci --omit=dev`.
-
-## 3.22 Aggiornamenti Successivi (02–03/12/2026 — v3.0.0: Architettura Unificata React 19 + Tauri 2 + Rust Core, Fire TV, Android Auto & Amazon Vega OS)
-
-- **Modali HUD, Widget Dinamici & Sync Modelli Reale (`frontend/`, `src/brain.ts`, `server.ts`):** introdotte le modali trascinabili, il menu dinamico widget/plugin in topbar, la modale unificata Meteo+Previsioni, il centro notifiche dei log e la sincronizzazione live dei modelli ad ogni avvio/salvataggio senza fallback hardcoded e con filtraggio dei modelli deprecati o non testuali.
-- **Fase 1 — Frontend Modulare React 19 + TypeScript + Vite (`frontend/`):** migrata l'interfaccia HUD a React 19 con `PluginRegistry` (`sidebar`/`modal`/`view`), `AtlasTransport`, `HttpTransport` e navigazione 10-foot **Modalità TV D-pad** (`tvNavigation.ts` + `tv.css`), preservando `templates/index.html` per il fallback legacy e iOS.
-- **Fase 2 — Backend Unificato Rust (`atlas-core`) & Shell Nativa Tauri 2 (`src-tauri/`):** creato il crate Rust condiviso `atlas-core` (AI multi-provider SSE, ricerca web, meteo, diagnostica `sysinfo`, memoria atomica e Gemini TTS senza limiti CORS, con 15 unit test), affiancato alla shell Tauri 2 (`TauriTransport`) dotata di finestra nativa, **System Tray** e **scorciatoia globale opzionale** (`capabilities/desktop.json`).
-- **Fase 3 — FFI C-ABI (`atlas-ffi`), Android / Fire TV, Android Auto & Amazon Vega OS:** creato il bridge C-ABI `atlas-ffi` (`atlas_ffi.h`, 2 unit test), lo script post-init `patch-android-manifest.mjs` per Fire TV Leanback e Android Auto, il modulo Kotlin `CarAppService` (`integrations/android-auto/`), il trasporto/bridge C++17 per Amazon Vega OS / Kepler (`integrations/vega-os/`, `VegaTransport`) e le pipeline aggiornate `.github/workflows/tauri-check.yml` e `.github/workflows/release.yml` (verificate 7/7 verdi con pubblicazione del tag `v3.0.0`).
-
-## 3.23 Aggiornamenti Successivi (04/12/2026 — v3.0.1: Fix Bootstrap, Quota Gemini & Cache Meteo GPS)
-
-- **Fix loop bootstrap & stato iniziale AI (`frontend/src/ui/App.tsx`):** stabilizzato `refreshWeather` tramite ref (`weatherRefreshingRef`, `weatherGpsRef`, `refreshWeatherRef`) per impedire il re-trigger ciclico del `useEffect` di avvio che esauriva la quota `Read API requests` di Google Gemini, e introdotto `aiStatusChecked` per evitare il falso stato `Chiavi API` prima del completamento della sincronizzazione iniziale.
-- **Cache coordinate GPS per frazioni locali (`src-tauri/crates/atlas-core/src/weather.rs`, `src/brain.ts`):** sostituita la cache solo-nome della località GPS con la cache completa `(lat, lon, nome)` (`ultima_posizione_gps` / `ultimaPosizioneGps`), eliminando i falsi avvisi meteo quando Open-Meteo Geocoding non riconosce frazioni risolte via reverse geocoding.
-- **Cooldown anti-raffica modelli (`src-tauri/crates/atlas-core/src/models.rs`, `src/brain.ts`):** aggiunto cooldown di `15s` su `force_refresh` a firma chiavi invariata e stato `ai_online`, evitando doppie richieste a Gemini in React `StrictMode` pur mantenendo l'azzeramento immediato della cache al cambio chiavi.
-
-## 3.24 Aggiornamenti Successivi (04/12/2026 — v3.0.2: Icona Adattiva & Permessi Sensori Android)
-
-- **Icona adattiva ATLAS su Android (`src-tauri/android-firetv/patch-android-manifest.mjs`):** integrata nella fase post-init di Tauri Android la copia automatica delle icone Nebulosa (`mipmap-mdpi` → `mipmap-xxxhdpi`), dei descriptor adattivi `mipmap-anydpi-v26/ic_launcher*.xml` e dello sfondo `#050a14` (`values/ic_launcher_background.xml`), rimuovendo i residui dell'icona predefinita di Tauri.
-- **Permessi sensori & bridge nativo Android (`src-tauri/android-firetv/MainActivity.kt`, `patch-android-manifest.mjs`, `frontend/src/ui/App.tsx`, `frontend/src/ui/components/ChatPanel.tsx`):** dichiarati nel manifest Android `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, feature hardware opzionali (`required="false"` per compatibilità Fire TV) e `<queries>` per `TTS_SERVICE` / `RecognitionService`; aggiunto il bridge Kotlin `window.AtlasAndroid` su `TauriActivity` per dettatura vocale nativa con richiesta permesso microfono runtime, fallback GPS `LocationManager` e lettura reale della batteria.
-
-## 3.25 Aggiornamenti Successivi (04/12/2026 — v3.1.0: SQLite + Vault Cifrato, Backup `.atlasbak`, Google Drive Sync E2EE & Ottimizzazione CI/CD)
-
-- **Step 1 — Persistenza SQLite WAL + FTS5 & Vault AES-256-GCM (`src-tauri/crates/atlas-core/src/{storage,vault,types,lib}.rs`, `src-tauri/src/lib.rs`, `src/brain.ts`, `server.ts`):**
-  - Migrata la memoria persistente di ATLAS su **SQLite** (`atlas.db` con `journal_mode=WAL` e indici full-text **FTS5** `fatti_fts` / `chat_fts`) con importazione automatica e backup di sicurezza (`.migrated.bak`) dal precedente `memoria_atlas.json`.
-  - Isolate API key e segreti nel **Vault cifrato AES-256-GCM** (`vault.enc` + chiave dispositivo `.atlas_device.key` o Portachiavi OS tramite feature `os-keyring` abilitata su desktop).
-  - Introdotto il formato di esportazione/ripristino **`.atlasbak`** con cifratura opzionale PBKDF2-HMAC-SHA256 (`210.000` iterazioni) + AES-256-GCM e blocco sicurezza che richiede una passphrase di almeno 8 caratteri per includere le chiavi API.
-- **Step 2 — Google OAuth 2.0 & Sync Google Drive `appDataFolder` E2EE (`src-tauri/crates/atlas-core/src/cloud_sync.rs`, `src/brain.ts`, `server.ts`, `frontend/src/core/*`):**
-  - Implementato il flusso **OAuth 2.0 PKCE (S256)** con listener loopback locale `127.0.0.1:0` per Desktop/Browser e il flusso **Device Flow** per Android, iOS e Fire TV, salvando il refresh token esclusivamente nel Vault cifrato.
-  - Aggiunta la sincronizzazione `sync` (merge + upload), `push` e `pull` sullo snapshot `atlas-sync-v1.atlasbak` nella cartella privata `appDataFolder` di Google Drive; le chiavi API vengono incluse nel sync solo con passphrase E2EE (`>= 8` caratteri).
-- **Modale Unificata `☰ → Memoria & Backup` (`frontend/src/ui/modals/StorageModal.tsx`, `Topbar.tsx`, `App.tsx`, `static/style.css`):** aggiunta la modale scorrevole (`.storage-modal-card`) con stato archivio/sicurezza locale, configurazione e sync Google Drive E2EE, ricerca FTS5 istantanea in note/chat ed export/import `.atlasbak`.
-- **Ottimizzazione Pipeline CI/CD & Profilo Release (`.github/workflows/release.yml`, `.github/workflows/tauri-check.yml`, `src-tauri/Cargo.toml`):**
-  - Limitata la build Android ai due target ARM reali (`aarch64-linux-android` e `armv7-linux-androideabi`), riusando NDK/SDK preinstallati ed eliminando la doppia build frontend e l'upload della cache Gradle su tag.
-  - Condivisa la cache Rust (`shared-key: "atlas-rust"`, lettura su tag senza upload superflui) e `npm` su tutti i job, parallelizzati `frontend-check` e `tauri-check`, rimosso il `cargo check` ridondante prima di `cargo test`, aggiunti `--no-install-recommends`, `concurrency` e `[profile.release] strip = true`.
-
-## 3.26 Aggiornamenti Successivi (04–05/12/2026 — v3.1.1: Stop TTS Automatico, Icone Azioni Chat, Fix Proxy `tauri:dev`, Condivisione Real-Time `atlas.db` & Bridge Android Auto)
-
-- **Lettura vocale esclusivamente manuale (`frontend/src/ui/App.tsx`):** rimossa la pronuncia automatica (`speakText`) al termine delle risposte in chat; l'ascolto avviene solo su richiesta tramite la voce **Ascolta** nel menu contestuale della risposta (`⋯`) o la prova voce in **Voci**, con reset immediato del nucleo olografico al termine dello stream.
-- **Icone Outline Minimal allineate al tema (`frontend/src/ui/icons.tsx`, `ChatPanel.tsx`, `static/style.css`):** sostituite le emoji residue e aggiunte le icone vettoriali monocromatiche `currentColor` (`IconThumbUp`, `IconThumbDown`, `IconRefresh`, `IconCopy`, `IconCheck`, `IconEdit`, `IconMoreHorizontal`, `IconBranch`, `IconSpeaker`, `IconNotes`, `IconMail`, `IconLink`, `IconDownload`, `IconPrinter`) su tutte le azioni e voci del menu contestuale dei messaggi, adattate dinamicamente a tutti i temi e colori.
-- **Fix errori proxy Vite in `tauri:dev` (`frontend/vite.config.ts`):** aggiunto il plugin `serveLocalStaticAssets` per servire `/manifest.json` e `/static/*` da disco senza dipendere dal server Express `:3000` e disattivato il proxy `/api` quando Vite è avviato per Tauri.
-- **Condivisione real-time `atlas.db` + chiavi API tra App nativa e WebApp (`src-tauri/crates/atlas-core/src/{vault,storage}.rs`, `src/brain.ts`):** allineata `DATA_DIR` di Express alla directory utente Tauri (`com.atlas.assistant`), migrato `src/brain.ts` su **`node:sqlite`** (`atlas.db` WAL + FTS5 + `kv_meta`), sincronizzata la chiave master AES-256-GCM con `.atlas_device.key`, aggiunto `PRAGMA busy_timeout = 5000` e introdotta l'invalidazione cache basata su file-stamp (`StorageStamp`), verificata con nuovi unit test (`test_vault_chiave_file_condivisa`, `test_condivisione_realtime_tra_due_store`).
-- **Fix manifest & bridge JNI Android Auto nell'APK (`src-tauri/android-firetv/patch-android-manifest.mjs`, `src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`, `integrations/android-auto/kotlin/.../AtlasCoreBridge.kt`):** aggiunto `androidx.car.app.minCarApiLevel=1` e icona/etichetta sul servizio `AtlasCarAppService`, e integrati gli entry-point JNI (`jni = "0.21"`) direttamente in `libatlas_tauri_lib.so` (caricata per prima da `AtlasCoreBridge`).
-
-## 3.27 Aggiornamenti Successivi (05/12/2026 — v3.2.0: Appunti per Singola Chat in Modale, Safe-Area Mobile & Animazione di Attesa Chat)
-
-- **Appunti legati alle singole chat (`src-tauri/crates/atlas-core/src/{types,storage,lib,cloud_sync}.rs`, `src/brain.ts`, `frontend/src/core/{types,constants}.ts`):**
-  - Rinominato **Annotazioni → Appunti** in tutta l'interfaccia, nei backup/sync e nella ricerca FTS5 (`chat_fts`).
-  - Aggiunto `appunti` su `ChatSalvata` e la colonna SQLite `chat_salvate.appunti_json` con migrazione automatica in-place senza perdita di dati.
-  - All'avvio di una nuova chat (`nuova_chat`), gli appunti correnti vengono archiviati nella chat appena chiusa e l'elenco attivo si svuota; al caricamento di una chat salvata (`apri_chat_salvata`), gli appunti associati vengono ripristinati e sincronizzati in tempo reale tra `atlas-core` e `src/brain.ts` (verificato anche nei test Rust e `node:sqlite`).
-- **Modale dedicata Appunti nella finestra chat (`frontend/src/ui/plugins/annotationsPlugin.tsx`, `ChatPanel.tsx`, `App.tsx`, `SavedChatsModal.tsx`, `StorageModal.tsx`, `static/style.css`):** convertito il plugin `annotationsPlugin` da sidebar a `slot: "modal"` (`APPUNTI`) con form inline di inserimento, aggiunto il pulsante `#btn-chat-notes` con badge contatore (`.chat-notes-badge`) nella barra della chat e adattato il layout della griglia principale con `.hud-grid.no-sidebar`.
-- **Fix sovrapposizione topbar e barre di sistema su dispositivi mobili (`src-tauri/android-firetv/{MainActivity.kt,patch-android-manifest.mjs}`, `frontend/index.html`, `templates/index.html`, `static/style.css`):**
-  - Integrata in `MainActivity.kt` la gestione nativa `WindowInsetsCompat` (`systemBars()`, `displayCutout()`, `ime()`) su `android.R.id.content` con `WindowInsetsCompat.CONSUMED` e sfondo HUD `#04090f`, evitando la sovrapposizione su Android 15 edge-to-edge e il doppio padding (con verifica automatica in `patch-android-manifest.mjs --check`).
-  - Aggiunto `viewport-fit=cover` nei meta viewport (preservando intatti tutti i segnaposto del template) e regole `env(safe-area-inset-*)` su `.topbar`, `.hud-grid` mobile e `.notif-dropdown` per iOS/PWA e browser mobili.
-- **Animazione olografica di attesa in chat (`frontend/src/core/types.ts`, `frontend/src/ui/App.tsx`, `ChatPanel.tsx`, `static/style.css`):** sostituito il balloon vuoto mostrato dopo l'invio del prompt con l'indicatore animato `.msg.atlas.msg-thinking` (mini-orb rotante, 5 barre equalizzate e stato streaming live `streamStatus`, coerente con tutte le palette colore e Dark/Light mode), nascondendo orario e icone azione (`.msg-footer`) fino al completamento della risposta.
-
-## 3.28 Aggiornamenti Successivi (07/12/2026 — v3.2.1: Fix Colori Tema Chiaro, Barre di Sistema Android & Altezza Chat Mobile)
-
-- **Correzione completa colori e contrasti in Tema Chiaro (`static/style.css`):**
-  - Introdotta la variabile `--border` in `:root` con override dedicato in `body.mode-light` (`rgba(15, 23, 42, 0.14)`).
-  - Corretti gli sfondi scuri e i contrasti nella modale **Memoria & Backup** (`.storage-section`, `.storage-stat-item`, `.storage-hit-item`, `.storage-hit-kind`, input/select) e nella sezione **Sincronizzazione Cloud** (`.cloud-status-pill`, `.cloud-guide`, `.cloud-auth-box`, `.cloud-connected-panel`, `.cloud-code-box`).
-  - Allineati i selettori dei messaggi chat nel tema chiaro a `.msg.atlas` / `.msg.user`, migliorato il contrasto di pulsanti primari/badge/danger (`.send-btn`, `.small-btn.primary-mini`, `.chat-notes-badge`, `.ctrl-btn.primary`, `.ctrl-btn.btn-danger`), tag notifiche e bordi input nella modale **Appunti**.
-- **Sincronizzazione dinamica barre di sistema Android (`src-tauri/android-firetv/MainActivity.kt`, `frontend/src/ui/App.tsx`):** aggiunto `setSystemBarsTheme(isLight, bgHex)` sul bridge `window.AtlasAndroid` e aggiornamento automatico di `<meta name="theme-color">` al cambio tra tema chiaro/scuro e palette colori.
-- **Altezza a pieno schermo chat su mobile & fix clipping (`static/style.css`):** esteso `#root` a `100dvh` in layout flex con `.hud-grid` (`grid-template-rows: auto minmax(0, 1fr)`), `.right-col` (`flex: 1 1 auto; min-height: 0`) e `.chat-card` (`height: 100%; min-height: 220px` al posto di `55vh`), aggiungendo `flex-shrink: 0` su `.msg` per prevenire la compressione verticale dei messaggi e dell'animazione `.msg.atlas.msg-thinking`.
-
-## 3.29 Aggiornamenti Successivi (07/12/2026 — v3.3.0: Fase 1 System Agent — Profilo Dispositivo, Catalogo/Avvio App & Upload Diretto Release)
-
-- **Consapevolezza del dispositivo, profilo hardware/OS & catalogo app (`src-tauri/crates/atlas-core/src/{types,system,ai,lib}.rs`, `src-tauri/src/lib.rs`, `src/brain.ts`, `server.ts`):**
-  - Introdotti `DeviceProfile`, `DeviceContextOverride`, `InstalledApp` e `LaunchAppResponse` per riconoscere automaticamente il tipo di dispositivo (`desktop`, `smartphone`, `tablet`, `fire_tv`, `smart_tv`, `car`), modello CPU e core, OS e versione, architettura, RAM/disco e indicizzare le applicazioni di sistema e installate (Menu Start Windows `.lnk` + utility di sistema, `.desktop` Linux, `.app` macOS, `PackageManager` Android/Fire TV).
-  - Iniettata la sezione `DISPOSITIVO E SISTEMA ATTUALE` nel prompt di ATLAS con stile di risposta adattivo per dispositivo (inclusa la guida in Android Auto tramite contesto JNI `"car"`), ed estese le azioni `[AZIONE:APRI_APP:...]` e `[AZIONE:INFO_SISTEMA]` / `[AZIONE:STATO_PC]`, oltre ai nuovi endpoint `/api/device`, `/api/device/context`, `/api/apps/launch` e ai comandi Tauri `get_device_profile`, `sync_device_context`, `launch_app`.
-- **Bridge nativo Android/Fire TV & Manifest (`src-tauri/android-firetv/{MainActivity.kt,patch-android-manifest.mjs}`):** aggiunti `getDeviceInfo()`, `getInstalledApps()` e `launchApp(query)` su `window.AtlasAndroid`, dichiarato `QUERY_ALL_PACKAGES` e l'intent launcher in `<queries>` (verificati in `--check`).
-- **UI Modale Sistema, Launcher App & Icona GPS SVG (`frontend/src/core/*`, `frontend/src/ui/{App.tsx,icons.tsx,plugins/systemPlugin.tsx,plugins/weatherPlugin.tsx}`, `static/style.css`):**
-  - Arricchita la modale **SISTEMA & DISPOSITIVO** (`systemPlugin.tsx`) con badge tipo dispositivo, specifiche CPU/OS/host ed elenco ricercabile delle applicazioni con pulsante di reset rapido (`.device-apps-clear-btn`) e pulsante **Apri**; aggiunta l'esecuzione automatica in `App.tsx` per le azioni `APRI_APP:` su Android e `APRI_URL:`.
-  - Sostituita l'emoji `📍` nell'intestazione della modale Meteo con l'icona vettoriale `IconMapPin` allineata allo stile Outline Minimal del tema.
-- **Fix Pipeline Release CI/CD (`.github/workflows/release.yml`):** eliminati `actions/upload-artifact` e `actions/download-artifact` caricando gli asset compilati direttamente sulla bozza GitHub Release (`gh release upload`) e liberando gli artefatti obsoleti nel job `lint`, evitando il limite da 500 MB degli Actions Artifacts.
-
-## 3.30 Aggiornamenti Successivi (07–08/12/2026 — v3.4.0: Fase 2 System Agent — Workspace Google & Microsoft Graph, SSO 1-Click, OneDrive E2EE & Passphrase nel Vault)
-
-- **Workspace Multi-Provider Google & Microsoft Graph (`src-tauri/crates/atlas-core/src/{workspace,ai,types,lib}.rs`, `src/brain.ts`, `server.ts`):**
-  - Introdotto il modulo unificato `workspace.rs` (con piena parità nel fallback Node/Express `src/brain.ts`) per interrogare **Google Calendar**, **Google Tasks** e **Gmail** (lettura/riepilogo + creazione bozze in modalità BYO) insieme a **Microsoft Outlook Calendar**, **Microsoft To Do** e **Outlook Mail** via Microsoft Graph (`calendars`, `todo/lists`, `messages` e `me/messages` in sola lettura e bozze, senza mai inviare email automaticamente).
-  - Iniettato il contesto Workspace nel prompt di sistema e aggiunte le azioni strutturate `[AZIONE:CALENDARIO_*]`, `[AZIONE:ATTIVITA_*]`, `[AZIONE:GMAIL_*]` e `[AZIONE:MAIL_*]`, affiancate dalla modale **`Workspace & Account`** (`frontend/src/ui/plugins/workspacePlugin.tsx`) e dai pulsanti di conferma esplicita `.msg-action-confirm` in `ChatPanel.tsx`.
-- **SSO 1-Click Google (Strada A) & Microsoft Entra ID + OneDrive E2EE (`src-tauri/crates/atlas-core/src/{cloud_sync,vault}.rs`, `src-tauri/src/lib.rs`, `src/brain.ts`, `.github/workflows/release.yml`):**
-  - Implementato il doppio provider cloud (`google` + `microsoft`) nel Vault e in `cloud_sync.rs`: **Google** usa di default gli scope gratuiti senza audit CASA (**Strada A**: `drive.appdata`, `userinfo.email`, `calendar.events`, `tasks`) mentre il Client ID personale opzionale in *Configurazione OAuth avanzata* sblocca anche Gmail; **Microsoft Entra ID** abilita con 1 click sia il sync E2EE su **OneDrive AppFolder** (`atlas-sync-v1.atlasbak`) sia Calendario, To Do e Outlook Mail.
-  - Aggiunte le variabili compile-time / GitHub Secrets (`ATLAS_GOOGLE_CLIENT_ID`, `ATLAS_GOOGLE_CLIENT_SECRET`, `ATLAS_GOOGLE_TV_CLIENT_ID`, `ATLAS_GOOGLE_TV_CLIENT_SECRET`, `ATLAS_MICROSOFT_CLIENT_ID`) con loader `.env` sicuro locale in `cloud_sync.rs` e `brain.ts` per lo sviluppo (`npm run tauri:dev` / `npm run dev`).
-  - Risolti due bug critici su Windows/Desktop: apertura browser in `open_external_url` riscritta tramite Win32 `ShellExecuteW` (eliminando il troncamento di `cmd /C start` sui parametri `&` delle URL OAuth), allineamento redirect `http://localhost:<port>` per Entra ID, miglioramento diagnostica errori Google Drive e visualizzazione corretta delle stringhe d'errore Tauri nel frontend.
-- **Passphrase E2EE opzionale nel Vault locale (`src-tauri/crates/atlas-core/src/{vault,cloud_sync,types,lib}.rs`, `src/brain.ts`, `server.ts`, `frontend/src/ui/modals/StorageModal.tsx`, `static/style.css`):**
-  - Aggiunti i bottoni `Salva` e `Dimentica` nella modale `Memoria & Backup` e l'endpoint `POST /api/cloud/passphrase` (comando Tauri `save_cloud_passphrase`): quando l'utente lo sceglie esplicitamente, la passphrase E2EE viene cifrata nel Vault locale (`vault.enc` / Portachiavi OS), non viene mai inclusa nei backup `.atlasbak` né restituita in chiaro al frontend e sblocca il sync automatico cross-sessione senza reinserimento ad ogni riavvio.
-
-## 3.31 Aggiornamenti Successivi (08/12/2026 — v3.5.0: Fase 3 System Agent — Continuità Cross-Device Automatica, Auto-Sync E2EE, Banner Handoff & Tombstones)
-
-- **Identità Dispositivo, UUID Sessione & Protezione Anti-Clobbering (`src-tauri/crates/atlas-core/src/{types,storage,cloud_sync,lib}.rs`, `src-tauri/src/lib.rs`, `src/brain.ts`, `server.ts`):**
-  - Aggiunti `device_id` persistente e `session_id` / `session_updated_at` UTC sulla conversazione attiva (con collegamento automatico alle `chat_salvate`), snapshot `active_session` nei backup `.atlasbak` e logica anti-clobbering per evitare che un dispositivo vuoto o inattivo sovrascriva una sessione più recente già presente sul cloud.
-  - Implementato il motore **Auto-Sync E2EE** con lock `sync_in_flight` e vincolo stretto di sicurezza (attivo solo se abilitato e con passphrase salvata nel Vault cifrato locale), esposto tramite i comandi Tauri (`get_continuity_state`, `configure_auto_sync`, `run_auto_sync`, `accept_session_handoff`, `dismiss_session_handoff`) e le API REST `/api/continuity/*`.
-- **Banner Handoff Cross-Device, Controlli Auto-Sync & Conferma Contenuti Cloud (`frontend/src/core/*`, `frontend/src/ui/{App.tsx,icons.tsx,components/ChatPanel.tsx,modals/StorageModal.tsx}`, `static/style.css`):**
-  - Aggiunto in `App.tsx` il ciclo automatico di controllo (all'avvio, su ritorno in primo piano `visibilitychange` e ogni 90s) + push con debounce (3,5s) su invio messaggi, appunti e cambio/eliminazione chat.
-  - Introdotto in `ChatPanel.tsx` il banner `.handoff-banner` (`Continua da Smartphone / PC`) con anteprima, conteggi, azioni `Continua qui` (che archivia l'eventuale chat locale prima di caricare quella remota) / `Ignora` e pill `E2EE`, più icone dispositivo (`IconSmartphone`, `IconLaptop`) e compatibilità Dark/Light/Mobile/TV D-pad.
-  - Migliorata `StorageModal.tsx` con toggle di continuità automatica, selettore del provider target (`Automatico`, `Google Drive`, `OneDrive`, `Entrambi`, con fix larghezza select), riepilogo persistente `Sul cloud: ...` per singola card (con peso in KB, tag `E2EE` e conteggi reali di chat, appunti, messaggi attivi e chiavi) e conteggio reale delle sole chiavi modificate in `merge`.
-- **Tombstones Anti-Resurrezione & Isolamento Appunti per-Chat (`src-tauri/crates/atlas-core/src/{storage,cloud_sync}.rs`, `src/brain.ts`, `frontend/src/ui/modals/SavedChatsModal.tsx`):**
-  - Introdotti i registri `deleted_chats` e `deleted_facts` (`sync_deleted_chats_json` / `sync_deleted_facts_json`) propagati negli snapshot cloud e uniti in fase di sync, impedendo la ricomparsa di chat salvate o appunti eliminati (e ignorando gli handoff verso chat eliminate).
-  - Isolati gli appunti per-chat durante la sync cloud dello stesso dispositivo (`from_cloud_sync`), collegato `onChatDeleted` in `SavedChatsModal.tsx` a `scheduleAutoSyncPush()` e aggiunti test unitari dedicati in `storage.rs` e `cloud_sync.rs`.
-
-## 3.32 Aggiornamenti Successivi (08/12/2026 — v3.6.0: Fase 4 System Agent — Motore Proattivo, Consapevolezza Abitudini, Briefing Mattutino & Notifiche OS Native)
-
-- **Motore Proattivo & Apprendimento Locale Abitudini (`src-tauri/crates/atlas-core/src/{proactive,types,ai,lib}.rs`, `src/brain.ts`, `server.ts`):**
-  - Introdotto `ProactiveService` persistito in SQLite `kv_meta` (`proactive_prefs_json`, `proactive_habits_json`, `proactive_alerts_json`, `proactive_briefing_json`, `proactive_last_eval_at`) con 4 nuovi unit test offline in `proactive.rs` e parità completa Node/Express (`/api/proactive/{state,prefs,evaluate,dismiss,habits/reset}`).
-  - Rilevamento automatico 100% locale di fascia oraria più attiva, temi ricorrenti (`detect_topics_from_text`) e località meteo consultate, iniettato nel System Prompt di `ai.rs` e `brain.ts` (`ABITUDINI E CONTESTO PROATTIVO UTENTE`) e azzerabile in qualsiasi momento dall'utente.
-  - Valutazione periodica con deduplicazione e fascia silenziosa (`is_quiet_hours`, default `22:00–07:00`) per **Briefing Mattutino**, **alert meteo anticipato prima degli eventi in calendario** (pioggia/temporale/neve nelle prossime 12 ore), promemoria impegni imminenti, attività in scadenza oggi e batteria scarica (`<= 18%`).
-- **Notifiche OS Native Desktop, Android 13+ & Web/PWA (`src-tauri/src/lib.rs`, `src-tauri/android-firetv/{MainActivity.kt,patch-android-manifest.mjs}`, `frontend/src/core/nativeNotifications.ts`):**
-  - Implementato il comando Tauri `send_native_notification` senza nuove dipendenze Cargo (Windows Toast WinRT / macOS `osascript` / Linux `notify-send`).
-  - Aggiunto `android.permission.POST_NOTIFICATIONS` al manifest Android (con verifiche in `--check`) ed esposti `getNotificationPermission`, `requestNotificationPermission` e `showNotification` con `NotificationChannel("atlas_proactive")` e `BigTextStyle` in `MainActivity.kt`.
-  - Creato il router multipiattaforma `nativeNotifications.ts` (Android nativo → Desktop Tauri → Web `Notification` API / Service Worker) collegato ai trasporti `HttpTransport`, `TauriTransport` e `VegaTransport`.
-- **HUD `Briefing & Proattività`, Banner Chat & Scheduler (`frontend/src/ui/plugins/proactivePlugin.tsx`, `ChatPanel.tsx`, `App.tsx`, `icons.tsx`, `static/style.css`):**
-  - Creato e registrato `proactivePlugin` nel menu Widget con card **Briefing del Giorno**, elenco alert attivi con azione **"Chiedi ad ATLAS"**, test/attivazione **Notifiche OS Native**, configurazione preferenze/ore silenziose e pannello **Abitudini Apprese (100% locale)**.
-  - Aggiunto il banner `.proactive-banner` in `ChatPanel.tsx` (compatibile Dark Mode, Light Mode, Mobile e Modalità TV D-pad) e il controllo automatico all'avvio + ogni 10 minuti in `App.tsx`.
-
-## 3.33 Aggiornamenti Successivi (08/12/2026 — v3.7.0: Fase 5 System Agent — Autostart Desktop, Overlay Rapido, Assistente Android, Quick Settings Tile & Android Auto Proattivo)
-
-- **Autostart Desktop & Richiamo Overlay dalla System Tray/Scorciatoia (`src-tauri/src/lib.rs`):**
-  - Implementati `get_autostart_status` e `set_autostart` senza nuovi crate Cargo (Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, Linux `~/.config/autostart/atlas.desktop`, macOS `~/Library/LaunchAgents/com.atlas.assistant.plist`), con supporto al flag `--autostart` per avviare l'app minimizzata in System Tray.
-  - Aggiunta la voce tray **`Richiamo Rapido (Overlay)`** ed emesso l'evento `atlas://quick-overlay` all'attivazione dalla tray o tramite scorciatoia globale da tastiera.
-- **Ruolo Assistente Android & Quick Settings Tile (`src-tauri/android-firetv/{AtlasQuickTileService.kt,MainActivity.kt,patch-android-manifest.mjs}`):**
-  - Creato `AtlasQuickTileService` (`TileService` API 24+ compatibile con Android 14+ `PendingIntent`) e integrata nel manifest la coppia di intent-filter `android.intent.action.ASSIST` / `android.intent.action.VOICE_COMMAND` + permesso `BIND_QUICK_SETTINGS_TILE` (con verifiche aggiunte in `--check`).
-  - Aggiunti in `MainActivity.kt` `onNewIntent`, `handleLaunchIntent`, `consumePendingTrigger`, `openAssistantSettings` e `getSystemIntegrationInfo`.
-- **Schede Proattive su Android Auto (`src-tauri/crates/atlas-core/src/lib.rs`, `integrations/android-auto/.../AtlasCarScreen.kt`):**
-  - Aggiornato `get_car_cards` per mostrare fino a 2 alert proattivi attivi e il **Briefing di Oggi** in cima alla lista (con nuovo test unitario offline `test_car_cards_includono_alert_proattivi_e_briefing`) e aggiunto il pulsante `ActionStrip` **Aggiorna** su Android Auto.
-- **Overlay Rapido Spotlight & Sezione Integrazione OS (`frontend/src/{core/*,ui/modals/QuickOverlayModal.tsx,ui/components/Topbar.tsx,ui/plugins/systemPlugin.tsx,ui/App.tsx}`, `static/style.css`):**
-  - Creato `QuickOverlayModal.tsx` (richiamabile con `Ctrl+K` / `Cmd+K`, scorciatoia globale, tray e Android Tile/Assist) e aggiunta la sezione **`INTEGRAZIONE SISTEMA OS`** in `systemPlugin.tsx` più i controlli in `Topbar.tsx`.
-- **Tracciamento Avanzamenti Spostato in `STATO.md`:** trasferita l'intera documentazione di stato da `README.md` (svuotato come richiesto per separarlo dalla documentazione utente) a `STATO.md`.
-
-## 3.34 Aggiornamenti Successivi (08/12/2026 — v3.7.1: Bugfix Login OAuth Google & Microsoft su Android)
-
-- **Apertura OAuth nel browser di sistema Android (`src-tauri/android-firetv/{MainActivity.kt,patch-android-manifest.mjs}`, `frontend/src/core/{tauriTransport.ts,httpTransport.ts}`, `frontend/src/ui/App.tsx`):**
-  - Aggiunto `@JavascriptInterface fun openExternalUrl(url: String): Boolean` in `MainActivity.kt` (`Intent.ACTION_VIEW` + `CATEGORY_BROWSABLE` + `FLAG_ACTIVITY_NEW_TASK`) e la relativa `<queries>` `BROWSABLE` (`https`) nel manifest con verifica automatica in `--check`.
-  - Aggiornati `tauriTransport.ts` e `httpTransport.ts` per dare priorità a `window.AtlasAndroid.openExternalUrl(url)`, evitando l'apertura di Chrome/OAuth Google o Microsoft in pop-up WebView interni che causavano la pagina nera vuota prima della schermata di consenso permessi.
-- **Rientro fluido su Android & Callback OAuth Mobile (`frontend/src/ui/modals/StorageModal.tsx`, `src-tauri/crates/atlas-core/src/cloud_sync.rs`, `src/brain.ts`):**
-  - Aggiunto refresh immediato dello stato OAuth su eventi `focus` / `visibilitychange` al rientro dal browser esterno in `StorageModal.tsx`.
-  - Resa responsive la pagina HTML di callback OAuth (`<meta name="viewport">`) con pulsante **"Torna su ATLAS"** visibile automaticamente su Android (`intent://...package=com.atlas.assistant`).
-
-## 3.35 Aggiornamenti Successivi (08/12/2026 — v3.8.0: Fase 6 — Scheduler Cloud Configurabile, Briefing 2.0 & Fix Banner Mobile)
-
-- **Scheduler Auto-Sync E2EE Configurabile & Sync Multi-Provider (`src-tauri/crates/atlas-core/src/{types,cloud_sync,lib}.rs`, `src-tauri/src/lib.rs`, `src/{brain,server}.ts`, `frontend/src/{core/*,ui/App.tsx,ui/modals/StorageModal.tsx}`):**
-  - Aggiunti in **Memoria & Backup** i controlli scheduler: frequenza (`Solo manuale`, `2`, `5`, `15`, `30`, `60` min), backup automatico giornaliero (`Disattivato`, `08:00`, `12:00`, `18:00`, `21:00`, `23:00`), `Pausa con batteria scarica (≤ 20%)`, `Esegui anche in background / System Tray` e pannello comprimibile **`Storico ultimi sync`** (ultime 10 operazioni).
-  - Risolto il bug per cui `"auto"` escludeva **Google Drive** quando era attivo **OneDrive**: `resolve_auto_sync_targets` / `resolveAutoSyncTargetsNode` ora sincronizzano automaticamente tutti i provider connessi (con nuovo test `test_scheduler_config_e_sync_history` e verifica in `test_auto_sync_config_e_ready_state`).
-- **Briefing 2.0 Vocale, Email Urgenti, Meteo × Agenda & Refresh Periodico (`src-tauri/crates/atlas-core/src/{types,proactive}.rs`, `src/brain.ts`, `frontend/src/ui/{App.tsx,plugins/proactivePlugin.tsx}`):**
-  - Rinominata la modale **`Briefing & Proattività` → `Briefing`**, rimosso il pulsante ridondante `Genera Briefing Ora` quando il briefing è già presente (affidato ad `Aggiorna` in header) e affiancato **`Ascolta Briefing`** (`speakText` su `spoken_script`) ad **`Approfondisci in Chat`**.
-  - Introdotti la classificazione locale delle **email urgenti** (`urgent_emails`, Regola 6 `urgent_email` e lista configurabile **Mittenti prioritari**), i consigli incrociati **Meteo × Agenda**, l'aggiornamento periodico automatico configurabile (`Solo manuale`, `15`, `30`, `60`, `120` min) con ricalcolo automatico del saluto per fascia oraria senza spam notifiche e timestamp dell'ultimo aggiornamento (verificati con `test_urgent_emails_classification_and_spoken_briefing` e `test_periodic_briefing_refresh_and_greeting_shift`).
-- **Fix Visualizzazione Banner Handoff & Briefing su Mobile (`static/style.css`):**
-  - Rimossa la regola media prematura di `.handoff-banner` (sovrascritta dalle regole desktop sottostanti) e aggiunti vincoli anti-overflow (`box-sizing: border-box`, `max-width: calc(100% - 16px)`, `flex: 1 1 0; min-width: 0`, wrap su anteprima e bottoni impilati su `<= 768px`) su `.handoff-banner` e `.proactive-banner` per eliminare il taglio orizzontale su smartphone.
-
-## 3.36 Aggiornamenti Successivi (09/12/2026 — v3.9.0: Fase 7 — Controllo Multimediale, Sistema Avanzato, Screenshot & File Locali)
-
-- **Controllo Multimediale, Luminosità & Alimentazione Protetta (`src-tauri/crates/atlas-core/src/device_control.rs`, `src-tauri/src/lib.rs`, `src/{brain,server}.ts`):**
-  - Introdotto `DeviceControlService` multipiattaforma (zero nuove dipendenze Cargo/npm): controllo volume/muto/play-pausa/traccia (`keybd_event` Win32 su Windows, `pactl`/`playerctl` su Linux, `osascript` su macOS), regolazione luminosità schermo (`WmiMonitorBrightness` / `brightnessctl`), blocco schermo e sospensione PC protetti da conferma esplicita.
-  - Aggiunti i relativi comandi Tauri (`get_device_control_state`, `run_media_control`, `set_screen_brightness`, `run_power_action`) e la parità completa sugli endpoint Express (`/api/device/controls`, `/api/device/media`, `/api/device/brightness`, `/api/device/power`).
-- **Screenshot Locale & Analisi Visiva AI (`src-tauri/crates/atlas-core/src/{device_control,ai}.rs`, `src/brain.ts`, `server.ts`):**
-  - Implementata la cattura PNG in `<data_dir>/screenshots/` con rotazione degli ultimi 20 file (`capture_screenshot` / `/api/device/screenshot`), anteprima immagine nella UI e integrazione Vision AI multi-provider (`analizza_immagine` con Gemini/OpenAI/Anthropic) per `[AZIONE:SCREENSHOT:analizza ...]`.
-- **File Locali Autorizzati con Whitelist & Azioni Confermate (`src-tauri/crates/atlas-core/src/{device_control,lib}.rs`, `src/brain.ts`, `frontend/src/{core/*,ui/plugins/systemPlugin.tsx}`, `static/style.css`):**
-  - Aggiunta la gestione sicura di ricerca, lettura testuale, riassunto AI (`FILE_CERCA`, `FILE_LEGGI`), rinomina (`FILE_RINOMINA`) e spostamento (`FILE_SPOSTA`) esclusivamente entro cartelle autorizzate con `canonicalize`, blocco path traversal/file sensibili (`vault.enc`, `atlas.db*`, `.env`, chiavi) e conferma esplicita `.msg-action-confirm` in chat.
-  - Verificata la sicurezza e i flussi con 2 nuovi unit test offline in `device_control.rs` (`test_allowed_dirs_whitelist_and_traversal_block`, `test_local_file_search_read_and_confirmed_rename_move`), portando la suite Rust totale a `49` unit test passati (`47` in `atlas-core` + `2` in `atlas-ffi`).
-
-## 3.37 Aggiornamenti Successivi (09/12/2026 — v3.10.0: Fase 8 — Documenti Cloud al Volo su OneDrive & Google Drive)
-
-- **Scope OAuth Documenti & Ricerca/Lettura Multi-Provider (`src-tauri/crates/atlas-core/src/{cloud_sync,workspace,types,lib}.rs`, `src-tauri/src/lib.rs`, `src/{brain,server}.ts`):**
-  - Aggiornati gli scope OAuth gratuiti con `Files.Read` per Microsoft OneDrive, `drive.file` (Strada A) e `drive.readonly` (BYO Client ID) per Google Drive.
-  - Implementati ricerca documenti unificata (`search_cloud_documents` / `/api/workspace/documents`) e lettura/estrazione multi-formato al volo (`read_cloud_document` / `/api/workspace/documents/read`, limite 4,5 MB) per Google Docs/Slides (`text/plain`), Google Sheets (`text/csv`), Word `.docx` (`word/document.xml` nativo senza crate/pacchetti esterni), PDF (estrazione testuale + fallback Vision AI `application/pdf` in `analizza_immagine` / `analizzaImmagineAiNode`) e file testuali UTF-8.
-- **Tab `Documenti` in `Workspace & Account`, Tag Chat & Azioni Appunti (`frontend/src/{core/*,ui/plugins/workspacePlugin.tsx}`, `src-tauri/crates/atlas-core/src/ai.rs`, `static/style.css`):**
-  - Aggiunta la 4ª scheda **Documenti** in `workspacePlugin.tsx` con filtro provider (`Tutti` / `Google Drive` / `OneDrive`), barra ricerca, azioni **Leggi**, **Riassumi AI**, **Apri**, anteprima inline, salvataggio rapido negli **Appunti** e approfondimento in chat.
-  - Aggiunti i tag `[AZIONE:CLOUD_CERCA:query]` e `[AZIONE:CLOUD_LEGGI:nome_o_provider|id]` su entrambi i motori AI (Rust & Node) e verificati con i nuovi unit test offline `test_parse_cloud_documents_google_e_onedrive` e `test_extract_docx_xml_text_and_pdf_fallback` (`51` unit test totali: `49` in `atlas-core` + `2` in `atlas-ffi`).
-
-## 3.38 Aggiornamenti Successivi (09/12/2026 — v3.11.0: Fase 9 — Integrazione Domotica & Casa Smart)
-
-- **Motore Domotica Multiprotocollo & Segreti nel Vault (`src-tauri/crates/atlas-core/src/{smarthome,vault,types,lib}.rs`, `src-tauri/src/lib.rs`, `src/{brain,server}.ts`):**
-  - Implementato `SmartHomeService` (e parità Node Sezione 18 + 8 endpoint `/api/smarthome/*` + 8 comandi IPC Tauri) senza nuove dipendenze esterne, con supporto **Home Assistant** REST API (`GET /api/states`, `POST /api/services/{domain}/{service}`), **Shelly** Gen1/Gen2 LAN, **Philips Hue Bridge**, **WLED**, **Tasmota** HTTP e **Webhook HTTP**, oltre a **Scene & Routine** multi-step.
-  - Custoditi `home_assistant_token` e `hue_api_key` nel Vault cifrato AES-256-GCM (esponendo alla UI solo i booleani `ha_token_saved` e `hue_key_saved`) e aggiunti 2 unit test offline in `smarthome.rs` (`test_smarthome_config_devices_rooms_and_critical_guardrail`, `test_parse_home_assistant_states_and_prompt_block`) che portano la suite Rust totale a `53` unit test passati (`51` in `atlas-core` + `2` in `atlas-ffi`).
-- **Tag Chat AI & Guardrail di Conferma Esplicita (`src-tauri/crates/atlas-core/src/{ai,smarthome}.rs`, `src/brain.ts`):**
-  - Iniettato nel System Prompt lo stato compatto di dispositivi, stanze e scene disponibili e introdotti i tag `[AZIONE:DOMOTICA:{...}]` e `[AZIONE:DOMOTICA_SCENA:...]` su Rust e Node.
-  - Attivato il guardrail `parse_pending_smarthome_action` (`kind: "smarthome_command"` su card `.msg-action-confirm` in chat e conferma inline in UI) per dispositivi critici (`lock`, `alarm`) e comandi `unlock`, `disarm`, `arm`.
-- **Widget `Casa & Domotica` HUD Uniforme & Schedulazione Periodica (`frontend/src/{core/*,ui/icons.tsx,ui/plugins/smarthomePlugin.tsx,ui/plugins/index.ts}`, `static/style.css`):**
-  - Creato e registrato `smarthomePlugin` (icona `IconHome`) uniformato al design system HUD di Workspace e Briefing (`workspace-modal-card`, `workspace-tabs`, `storage-section`, `storage-input`, `small-btn.primary-mini`, Dark/Light/Mobile), articolato nelle 3 schede **Stanze & Controlli** (filtro stanze, toggle, slider luminosità, termostato +/-0.5°C, blocco/allarme protetti), **Scene** e **Dispositivi & Hub**.
-  - Aggiunta la **schedulazione periodica automatica** (`Solo manuale`, `10s`, `15s`, `30s`, `1 min`, `5 min`, `15 min`, persistita con `normalize_refresh_sec` / `normalizeRefreshSecNode`) accanto al pulsante manuale **`Aggiorna`** nell'header, con orario ultimo rilevamento e avviso stato in tempo reale.
-
-## 3.39 Pulizia Architettura Legacy & Migrazione iOS a Tauri 2 (09/12/2026)
-
-- **Rimozione definitiva stack Node.js / Express & Capacitor legacy:** eliminati `server.ts`, `src/brain.ts`, i launcher `avvia_atlas.*`, `tsconfig.json`, `package-lock.json` / `node_modules/` root, `frontend/src/core/httpTransport.ts`, `templates/`, `static/app.js`, `static/mobile_standalone.js` e l'intero progetto `mobile_android/` (mettendo prima in sicurezza `atlas-release.jks` e `keystore.properties` in `src-tauri/android-keystore/`, escluso da Git), oltre al vecchio file locale `memoria_atlas.json` e al branch già mergiato `feat/react-tauri-architecture` (locale + remoto).
-- **Migrazione `build-ios` a Tauri 2 iOS (`.github/workflows/release.yml`, `src-tauri/tauri.conf.json`, `src-tauri/crates/atlas-core/src/system.rs`):** configurato il runtime `tauri-ios` (`smartphone`), aggiunto target `aarch64-apple-ios` + `tauri ios init --ci` + `xcodebuild archive` senza firma (`CODE_SIGNING_ALLOWED=NO`) per produrre `Atlas-iOS-unsigned-vX.Y.Z.ipa` direttamente dalla codebase unificata React 19 + Rust in modo 100% gratuito.
-- **Semplificazione Frontend & CI (`package.json`, `frontend/vite.config.ts`, `frontend/index.html`, `.github/workflows/tauri-check.yml`, `AGENTS.md`):** configurata la build unica in `frontend/dist/`, aggiornato `transport.ts` a usare esclusivamente `TauriTransport` / `VegaTransport`, rimossi i segnaposto server-side Jinja/Express e snellite le pipeline CI.
-- **Ambiente Rust locale Windows senza privilegi amministratore:** configurata la toolchain `stable-x86_64-pc-windows-msvc` in spazio utente (`scoop` `rustup` + `llvm` + `xwin` Windows SDK/CRT in `%USERPROFILE%\.xwin`), con verifica locale superata (`53/53` unit test Rust in `--workspace` e avvio nativo `npm run tauri:dev`).
-
-## 3.40 Fase 10 — Restyling HUD senza Topbar, Continuità Trasparente, Tachimetri Info & Fluidità Mobile (14/12/2026)
-
-- **Persistenza chat, Auto-Sync avvio/chiusura & Continuità Trasparente (`src-tauri/crates/atlas-core/src/{storage,cloud_sync,lib}.rs`, `src-tauri/src/lib.rs`, `frontend/src/core/{transport,tauriTransport,vegaTransport}.ts`, `frontend/src/ui/App.tsx`):**
-  - Introdotto `salva_chat_attiva` idempotente su `MemoriaStore` (e comando IPC `save_current_chat`) con unit test offline `test_salva_chat_attiva_idempotente` (suite totale `54` unit test Rust: `52` in `atlas-core` + `2` in `atlas-ffi`).
-  - Attivato auto-salvataggio ogni `30s` e flush + sync E2EE in chiusura (`tray_quit`, `shutdown_app`, `visibilitychange`/`pagehide`) oltre all'auto-sync automatico ad ogni avvio (`"startup"`).
-  - Rimosso `.handoff-banner` da `ChatPanel.tsx`: l'allineamento e la ripresa cross-device (`acceptSessionHandoff`) avvengono ora automaticamente e in modo trasparente durante `triggerAutoSync`.
-- **Ridisegno HUD senza Topbar, Sottomenu `Sistema`, Rinominazioni & Pop-up Attività (`frontend/src/ui/{components/HudControls.tsx,components/ChatPanel.tsx,icons.tsx,plugins/*.tsx,modals/*}`, `.github/workflows/release.yml`):**
-  - Eliminati `Topbar.tsx` e `ShutdownModal.tsx` (spegnimento gestito da `Esci da ATLAS` nella System Tray): spostati Notifiche (in alto a sinistra) e Widget (in alto a destra con nuovo sottomenu `Sistema` contenente `Info` e tutte le voci ex toast `☰`) direttamente nel Main HUD.
-  - Sostituito `.proactive-banner` con notifica pop-up temporanea cliccabile `.briefing-toast` (auto-dismiss 7s verso modale **Attività**) e sezione persistente `ATTIVITÀ & BRIEFING` nel menu Notifiche.
-  - Uniformate le etichette di menu e modali in **Info**, **Workspace**, **Domotica**, **Backup** e **Attività**, e rinominata la pipeline GitHub Actions in `Release ATLAS`.
-- **Tachimetri SVG in `Info` & Fluidità Mobile (`frontend/src/ui/plugins/systemPlugin.tsx`, `frontend/src/ui/App.tsx`, `static/style.css`):**
-  - Sostituite le barre orizzontali CPU/RAM e i box Disco/Batteria con la griglia uniforme 2×2 di quadranti a lancetta `TelemetryGauge` SVG.
-  - Applicato mount condizionale delle modali chiuse, `React.memo` sui pannelli principali, pausa animazioni orb dietro modali (`has-open-modal`), debounce ricerca file locali (`180ms`) e rimozione di `backdrop-filter` pesanti su mobile (`<= 1024px`).
-
-## 3.41 Fase 11 — Voce Hands-Free (Wake Word), Visione Webcam/Schermo, Clipboard Intelligente & Snippet (14/12/2026)
-
-- **Backend Produttività & Visione (`src-tauri/crates/atlas-core/src/{productivity.rs,types.rs,ai.rs,lib.rs}`, `src-tauri/src/lib.rs`):**
-  - Introdotto `ProductivityService` con `5` template seed in SQLite (`email_follow_up`, `bug_report`, `riunione_verbale`, `spiegazione_tecnica`, `risposta_rapida`), CRUD completo, match su `/trigger`, compilazione deterministica `{{note}}`/`{{data}}`/`{{ora}}`/`{{oggetto}}` e helper AI `completa_prompt_breve` che non altera la cronologia chat attiva.
-  - Esposti e registrati `8` comandi Tauri IPC (`analyze_image`, `analyze_screen_context`, `read_clipboard`, `process_clipboard`, `list_snippets`, `upsert_snippet`, `delete_snippet`, `generate_snippet`), lettore clipboard multipiattaforma (PowerShell/pbpaste/wl-paste/xclip/xsel + fallback mobile) e `3` nuovi unit test offline (totale suite Rust: `57` test — `55` in `atlas-core` + `2` in `atlas-ffi`).
-- **Motore Wake Word `"Hey ATLAS"` & Plugin `Studio` (`frontend/src/core/{voiceWakeWord.ts,types.ts,transport.ts,tauriTransport.ts,vegaTransport.ts}`, `frontend/src/ui/{App.tsx,icons.tsx,modals/VoicesModal.tsx,components/ChatPanel.tsx,plugins/productivityPlugin.tsx,plugins/index.ts}`, `static/style.css`):**
-  - Creato `WakeWordEngine` su Web Speech API con ascolto continuo, pausa automatica durante streaming/TTS, toggle rapido `HEY ATLAS` nella chat, lettura automatica della risposta e impostazioni dedicate in `VoicesModal`.
-  - Creato e registrato il plugin **Studio** (`Fotocamera & Schermo` con preview live/upload/OCR/debug errori/estrazione tabelle, `Appunti Rapidi` su clipboard e `Snippet & Template`) più shortcut fotocamera nella barra input chat.
-
-## 3.42 Fase 12 — Routine Contestuali, Modalità Focus con Report Settimanale & Notifiche Intelligenti (14/12/2026)
-
-- **Backend Routine, Focus & Filtro Notifiche (`src-tauri/crates/atlas-core/src/{routines.rs,types.rs,lib.rs}`, `src-tauri/src/lib.rs`):**
-  - Introdotto `RoutinesFocusService` persistito in SQLite (`kv_meta`): `3` routine predefinite (`work_mode`, `deep_focus_25`, `relax_mode`), valutazione contestuale orari/giorni, geofence geodetica (`haversine_meters`) ed eventi con cooldown anti-duplicazione, timer Focus auto-completante con storico sessioni, report abitudini 7 giorni (`daily_minutes`, streak, fascia oraria top) e classificatore Digest notifiche (`all` / `urgent_only` / `focus_shield`).
-  - Esposti e registrati `8` comandi Tauri IPC (`get_routines_focus_overview`, `upsert_routine`, `delete_routine`, `run_routine`, `evaluate_context_routines`, `start_focus_session`, `stop_focus_session`, `save_notification_filter`) con `4` nuovi unit test offline (`test_haversine_e_valutazione_routine_orario_geofence`, `test_ciclo_vita_focus_e_report_settimanale`, `test_filtro_notifiche_intelligenti_e_digest`, `test_routines_focus_facade_offline`; totale suite Rust: `61` test — `59` in `atlas-core` + `2` in `atlas-ffi`).
-- **Widget `Routine & Focus` & Integrazione Live HUD (`frontend/src/core/{types,transport,tauriTransport,vegaTransport}.ts`, `frontend/src/ui/{App.tsx,icons.tsx,components/HudControls.tsx,plugins/routinesPlugin.tsx,plugins/index.ts}`, `static/style.css`):**
-  - Creato e registrato `routinesPlugin` con le 3 schede **Routine Contestuali** (editor multi-step, GPS, verifica contesto), **Focus & Report** (countdown MM:SS, preset 25/50/15m, KPI e barre 7gg) e **Notifiche Intelligenti** (scudo Focus, parole chiave urgenti, sorgenti silenziate e anteprima Digest).
-  - Integrati in `HudControls` il pill live `FOCUS MM:SS` nell'angolo superiore destro, badge `SCUDO ATTIVO`, sezione `RIEPILOGO RAGGRUPPATO` nel centro notifiche e soppressione dei toast non critici durante lo Scudo Focus in `App.tsx`.
-
-## 3.43 Fase 13 — Memoria Semantica Trasversale, Riunioni & Messaggistica Istantanea (14/12/2026)
-
-- **Backend Conoscenza & Messaggistica (`src-tauri/crates/atlas-core/src/{knowledge_comms.rs,vault.rs,types.rs,lib.rs}`, `src-tauri/src/lib.rs`):**
-  - Esteso `VaultSecrets` con `telegram_bot_token` cifrato AES-256-GCM e introdotto `KnowledgeCommsService`: ricerca semantica trasversale (`tokenize_semantic` / `compute_semantic_score`) su appunti, chat salvate, verbali riunioni, file locali in whitelist ed email Workspace recenti + sintesi AI incrociata.
-  - Aggiunta gestione verbali riunioni/note vocali (`analyze_meeting_transcript`, `list_meetings`, `delete_meeting`, `export_meeting_action` verso Appunti o Google Tasks/Microsoft To Do) e integrazione gratuita **Telegram Bot API** (`getUpdates` + `sendMessage`) + **WhatsApp** (`https://wa.me/...`) con conferma esplicita obbligatoria (`require_confirm_send`), esposta tramite `11` nuovi comandi Tauri IPC e `4` nuovi unit test offline (totale suite Rust: `65` test — `63` in `atlas-core` + `2` in `atlas-ffi`).
-- **Widget `Hub Conoscenza` (`frontend/src/core/{types,transport,tauriTransport,vegaTransport}.ts`, `frontend/src/ui/{icons.tsx,plugins/knowledgePlugin.tsx,plugins/index.ts}`, `static/style.css`):**
-  - Creato e registrato `knowledgePlugin` con le 3 schede **Memoria Semantica** (filtri, badge sorgente e punteggio `%`), **Riunioni & Note Vocali** (dettatura continua Web Speech API con timer, decisioni ed esportazione 1-click) e **Telegram & WhatsApp** (Vault token, rubrica contatti, sync inbox e invio protetto da conferma a 2 passaggi).
-
-## 3.44 Fase 14 — Manutenzione Proattiva PC, Rete/VPN, Monitoraggio Dev/Git & Automazione Browser (14/12/2026)
-
-- **Backend Ops & Automazione (`src-tauri/crates/atlas-core/src/{ops_automation.rs,types.rs,lib.rs}`, `src-tauri/src/lib.rs`):**
-  - Introdotto `OpsAutomationService` persistito in SQLite (`kv_meta`): scansione manutenzione cartelle autorizzate (file pesanti configurabili e duplicati exact-match SHA-256 con rimozione protetta da conferma e validazione anti-traversal), snapshot rete/VPN (`sysinfo::Networks` + rilevamento interfacce tunnel, avviso disconnessione in `RegistroNotifiche`, top processi CPU/RAM), controllo repository Git (`git status`/`log`) e script locali, più monitoraggio variazioni pagine HTTP (`strip_html_to_text` + SHA-256) e profili moduli browser.
-  - Esposti e registrati `13` comandi Tauri IPC (`scan_pc_maintenance`, `delete_maintenance_file`, `get_network_security_snapshot`, `save_network_monitor_config`, `get_automation_overview`, `upsert_dev_target`, `delete_dev_target`, `check_dev_target`, `upsert_web_watch`, `delete_web_watch`, `check_web_watch`, `upsert_form_profile`, `delete_form_profile`) con `4` nuovi unit test offline (totale suite Rust: `69` test — `67` in `atlas-core` + `2` in `atlas-ffi`).
-- **Widget `Centro Ops` (`frontend/src/core/{types,transport,tauriTransport,vegaTransport}.ts`, `frontend/src/ui/{icons.tsx,plugins/opsPlugin.tsx,plugins/index.ts}`, `static/style.css`):**
-  - Creato e registrato `opsPlugin` con le 4 schede **Manutenzione PC** (soglia MB, duplicati, eliminazione a 2 passaggi), **Rete & VPN** (badge VPN live, soglie CPU/RAM, interfacce e processi), **Git & Script** (verifica repo ed esecuzione controllata script) e **Browser & Moduli** (watch URL con badge `MODIFICATA` e generazione Bookmarklet JS 1-click per compilazione moduli ripetitivi).
-
-## 3.45 Patch `v4.0.1` — Stile Pulsante Microfono & Fix CI iOS Tauri 2 (14/12/2026)
-
-- **Uniformazione Pulsante Microfono (`static/style.css`):** rimossi gli override di `.mic-inline` così il tasto microfono eredita lo stile graduato `.send-btn` di Fotocamera e Invio in entrambi i temi (risolvendo anche l'icona invisibile in modalità chiara) e mantiene uno stato `.listening` ad alto contrasto.
-- **Fix Pipeline `Build iOS Tauri 2` (`.github/workflows/release.yml`):** precompilata la staticlib Rust `aarch64-apple-ios` in `--release` prima di `xcodebuild archive`, neutralizzata la build phase `xcode-script` (che cercava `cli-options-server.json` assente senza `tauri ios build`) e corretto `-configuration Release` → `-configuration release`.
-
-## 3.46 Patch `v4.0.2` — Fix `sysinfo` iOS & Cache Cargo/Gradle su Tag (14/12/2026)
-
-- **Fix Compilazione `sysinfo` su iOS (`atlas-core/Cargo.toml`, `ops_automation.rs`):** disabilitata la feature `network` di `sysinfo` su `target_os = "ios"` (`default-features = false, features = ["system", "disk"]`) e protetti con `#[cfg(not(target_os = "ios"))]` l'import e la lettura delle interfacce di rete (`Networks`), evitando l'errore di compilazione `libc::RTM_IFINFO2` su `aarch64-apple-ios`.
-- **Ottimizzazione Cache CI sui Tag (`.github/workflows/release.yml`):** assegnate `shared-key` dedicate a tutti i job `Swatinem/rust-cache@v2` con `save-if` abilitato anche su `refs/tags/v*` e aggiunta la cache Gradle (`~/.gradle/caches`, `~/.gradle/wrapper`) via `actions/cache@v4` in `build-android`.
-
-## 3.47 Patch `v4.0.3` — Fix Regex `xcode-script` & Cache iOS su Failure (14/12/2026)
-
-- **Fix Patch `project.pbxproj` in `Build iOS Tauri 2` (`.github/workflows/release.yml`):** convertito lo script inline Node in heredoc single-quoted (`node - "$PBXPROJ" <<'EOF'`) con regex capace di attraversare virgolette con escape (`\"`) dentro `shellScript`, neutralizzando correttamente la build phase `xcode-script` senza errori di escaping Bash.
-- **Resilienza Cache Rust iOS (`.github/workflows/release.yml`):** aggiunto `cache-on-failure: true` su `Swatinem/rust-cache@v2` in `build-ios` per preservare la compilazione `aarch64-apple-ios` in cache anche in caso di errori a valle.
-
-## 3.48 Patch `v4.0.4` — Inversione Pulsanti HUD & Fix Definitivo Script iOS (14/12/2026)
-
-- **Inversione Controlli HUD (`frontend/src/ui/components/HudControls.tsx`, `static/style.css`):** spostato il pulsante Menu Widget nell'angolo in alto a sinistra (`.hud-corner-left` con `.top-menu-dropdown` ancorato a sinistra) e il pulsante Centro Notifiche nell'angolo in alto a destra (`.hud-corner-right` con `.notif-dropdown` ancorato a destra).
-- **Fix `ENOENT` in `Build iOS Tauri 2` (`.github/workflows/release.yml`):** sostituito `node - "$PBXPROJ"` (che passava `'-'` in `process.argv[1]`) con passaggio del percorso via variabile d'ambiente `PBXPROJ="$PBXPROJ" node <<'EOF'` (`process.env.PBXPROJ`).
-
-## 3.49 Patch `v4.0.5` — Fix Flag `-arch` in `xcodebuild archive` iOS (14/12/2026)
-
-- **Fix `Build iOS Tauri 2` (`.github/workflows/release.yml`):** rimosso `-arch arm64` da `xcodebuild archive` perché incompatibile con `-destination 'generic/platform=iOS'` su Xcode 26 (`destination implies architecture, architecture must not also be specified`).
-
-## 3.50 Patch `v4.0.6` — Sottomenu Sistema Appendice, Controlli AI in Alto al Centro & `BrowserPreviewTransport` (14/12/2026)
-
-- **Sottomenu Sistema come Appendice (`HudControls.tsx`, `style.css`):** scorporato il sottomenu `Sistema` in una seconda tendina agganciata sotto la voce `Sistema` (`.widget-submenu-flyout` con `top: calc(100% - 6px)` e `left: 44px`) su Desktop e Mobile senza allungare la tendina Widget.
-- **Controlli AI in Alto al Centro HUD (`HudControls.tsx`, `HoloOrb.tsx`, `App.tsx`, `style.css`):** spostati il selettore dei modelli linguistici (`#model-picker`) e il toggle `Rapido`/`Profondo` (`#btn-thinking-mode`) in `.hud-top-center`, coordinando la chiusura automatica tra menu e adattando lo stile su schermi mobili stretti (`<= 600px` / `<= 440px`) e la posizione di `.briefing-toast`.
-- **Anteprima Browser DevTools (`browserPreviewTransport.ts`, `transport.ts`, `TODO.md`):** introdotto `BrowserPreviewTransport` mock persistito su `localStorage` per testare layout, chiavi demo, modelli, chat e modali in Chrome (`localhost:5173`), pianificando per il futuro l'**Opzione 2** (Bridge HTTP/SSE Rust `axum` su `atlas-core` + `HttpTransport`).
-
-## 3.51 Patch `v4.0.7` — Identità & Icona ATLAS nei Badge di Notifica Multipiattaforma (15/12/2026)
-
-- **Windows (`src-tauri/src/lib.rs`):** registrato l'`AppUserModelId` dedicato `com.atlas.assistant` in `HKCU` con `DisplayName = "ATLAS"` e `IconUri` da `icons/icon.png` (estratta in `atlas-toast-icon.png`) e migrato il Toast al template `ToastGeneric` con passaggio dati via variabili d'ambiente, sostituendo l'intestazione/icona di Windows PowerShell.
-- **macOS (`src-tauri/Cargo.toml`, `src-tauri/src/lib.rs`):** aggiunto `tauri-plugin-notification` v2 sul solo target `macos` così le notifiche native usano `UNUserNotificationCenter` con icona e nome di `ATLAS.app` (mantenendo `osascript` solo come fallback fuori bundle).
-- **Linux (`src-tauri/src/lib.rs`):** condiviso `ensure_desktop_toast_icon` con Windows passando `--icon=<path>` insieme a `--app-name=ATLAS` in `notify-send`.
-- **Android / Fire TV & Web / PWA (`MainActivity.kt`, `nativeNotifications.ts`):** aggiunto `setLargeIcon` a colori su Android M+ e corretto il percorso icona Web/PWA da `/static/icons/icon-192.png` (404) a `/static/icon-192.png` con `badge`.
-
-## 3.52 Release `v4.1.0` — Web Companion HTTP/SSE, Sottomenu `Chat` & Chat Full-Screen (15/12/2026)
-
-- **Estensione Web Reale Opzione 2 (`src-tauri/src/web_bridge.rs`, `frontend/src/core/httpTransport.ts`, `frontend/vite.config.ts`):** aggiunto server HTTP/SSE `axum` su `atlas-core` con autenticazione PIN/Token (`X-Atlas-Token`), proxy Vite dev, pannello di controllo in `Sistema → Info` e `initTransport()` con auto-rilevamento `HttpTransport` e fallback `BrowserPreviewTransport`; unificate le icone dev/prod e ripulito il progetto da file obsoleti.
-- **Ristrutturazione Chat & HUD Stage (`HudControls.tsx`, `HoloOrb.tsx`, `ChatPanel.tsx`, `App.tsx`, `style.css`):** nuova chat automatica ad ogni avvio, rimozione di `Azzera`, nuovo sottomenu **`Chat`** (`Nuova`, `Apri...`, `Salva`, `Appunti`), saluto casuale sotto `ATLAS` con barra input ancorata in basso e conversazione a tutto schermo semitrasparente con pulsanti Riduci/Chiudi.
-
-## 3.53 Patch `v4.1.1` — Nucleo Gassoso, Menu Dinamici, Pulsante `Live` & Nuova Disposizione HUD (15/12/2026)
-
-- **Restyling Nucleo Olografico (`HoloOrb.tsx`, `style.css`):** ridisegnato il nucleo come sfera morbida di gas ondeggiante con bagliori radiali 360° e pulviscolo stellare scintillante nei temi Scuro e Chiaro.
-- **Pulizia Aspetto & Menu Adattivi (`AppearanceModal.tsx`, `HudControls.tsx`, `constants.ts`):** rimossa l'obsoleta sezione *Disposizione Widget (Layout)* dalla modale Aspetto e adattata dinamicamente l'altezza di menu e sottomenu al contenuto (abilitando lo scroll solo in caso di overflow dal viewport).
-- **Pulsante `Live` & Riorganizzazione Angoli (`icons.tsx`, `ChatPanel.tsx`, `HudControls.tsx`, `style.css`):** spostato il pulsante vocale dall'header chat in alto a sinistra sotto Widget e Notifiche come **`Live`** con icona `IconLive` e stile/colore uniformati a tutti i controlli superiori.
-
-## 3.54 Release `v4.2.0` — Finestra Borderless Desktop, Meteo Sotto Controlli Finestra & Modalità `Auto` Alba/Tramonto (15/12/2026)
-
-- **Finestra Desktop Borderless (`tauri.conf.json`, `capabilities/desktop.json`, `HudControls.tsx`, `style.css`):** rimossa la barra del titolo nativa (`decorations: false`), introdotta la fascia superiore trasparente trascinabile (`data-tauri-drag-region`) e integrati i controlli finestra (`—`, `□`/`❐`, `×`) in stile ATLAS su Desktop nativo, insieme all'allineamento colore/tema uniforme su tutti i controlli dell'HUD superiore e al posizionamento dell'indicatore **Meteo** sotto i pulsanti finestra in modo speculare a **Live**.
-- **Modalità Tema `Auto` su Alba & Tramonto (`weather.rs`, `types.rs`, `AppearanceModal.tsx`, `App.tsx`, `constants.ts`):** esposti `sunrise` e `sunset` reali da Open-Meteo in `WeatherData` e sostituita la modalità `"Sistema"` con **`Auto`**, che commuta automaticamente tra stile **Chiaro** e **Scuro** all'alba e al tramonto (con fallback stagionale offline e aggiornamento ogni minuto).
-
-## 3.55 Aggiornamenti Pre-Release — Set Icone `Obsidian Orbit` & Nucleo Animato `Fluid Orbit 3C` (16/12/2026)
-
-- **Pulizia Workspace:** rimosse le directory locali obsolete `node_modules/` (root) e `static/dist/`, verificate le build frontend (`npm run lint`, `npm run build:ui:tauri`) e il dry-run Android (`npm run check:android`).
-- **Nuovo Set Icone Multipiattaforma (`Obsidian Orbit 3C Pro`):** rigenerate tutte le icone applicative partendo dalla proposta *Variante 3C Pro Edition 1 — Obsidian Orbit*: `src-tauri/icons/icon.png` (`512×512`), `src-tauri/icons/icon.ico` (7 frame squircle `16..256 px` con boost di contrasto sui tagli piccoli), `static/icon-192.png`, `static/icon-512.png`, `static/icon.svg` vettoriale, tutti i 15 asset Android `src-tauri/android-firetv/res/mipmap-*/{ic_launcher,ic_launcher_foreground,ic_launcher_round}.png` (foreground scontornato in safe-area `85%`) e `ic_launcher_background.xml` (`#060B10`). Archiviate le proposte grafiche e le tavole comparative in `samples/` (`atlas_icon_proposals.md`, `atlas_icon_v3_evolutions.md`, `atlas_icon_v3c_pro.md` + `samples/images/`).
-- **Nucleo Animato `Fluid Orbit 3C` (`frontend/src/ui/components/HoloOrb.tsx`, `static/style.css`):** ridisegnato il nucleo centrale animando lo stile *Variante 3C — Fluid Orbit* con doppio layer SVG `orb-ribbons-back`/`orb-ribbons-front` per occlusione 3D reale dietro/davanti alla sfera di cristallo, impulsi di luce ciano e oro (`ribbon-flow` / `ribbon-flow-rev`), riflesso speculare, anelli di plasma interni inclinati, 4 stelle angolari scintillanti, accelerazione in stato attivo/ascolto/pensiero, supporto tema Scuro/Chiaro e pausa animazioni con `body.has-open-modal`.
-- **Stato Pre-Release (`6e79526`):** modifiche committate su `main` prima del rilascio `v4.3.0`.
-
-## 3.56 Release `v4.3.0` — Nucleo Canvas `Fluid Orbit 3C`, Code-Splitting, Tray Reset Cache & `README.md` (16/12/2026)
-
-- **Nucleo Animato Canvas 2D `Fluid Orbit 3C` (`frontend/src/ui/components/fluidOrbitRenderer.ts`, `HoloOrb.tsx`, `static/style.css`):** riscritto il nucleo su Canvas 2D `320×320` DPR-scaled fedele al concept *Variante 3C Fluid Orbit*: sfera di cristallo ad alta definizione con bordo Fresnel e arco speculare, vortice centrale a spirale e plasma ciano/viola/oro, 2 nastri orbitali fluidi 3D multi-filamento (ciano e oro) con precessione giroscopica, ondulazione indipendente dei filamenti, comete luminose e transizione morbida fronte/retro rispetto alla sfera, 5 stelle concave scintillanti e 32 particelle di pulviscolo orbitanti, supporto temi Scuro/Chiaro e pausa automatica in background o a modale aperta.
-- **Layout HUD Anti-Sovrapposizione & PWA Meta (`HudControls.tsx`, `App.tsx`, `static/style.css`, `frontend/index.html`):** spostata la pillola `#btn-hud-focus-pill` dentro `.hud-left-sub` direttamente sotto il pulsante `Live` (con offset dinamici `.hud-stage.has-focus-pill` per chat full-screen e `.briefing-toast` su desktop e mobile) e sostituito `<meta name="apple-mobile-web-app-capable">` con `<meta name="mobile-web-app-capable">` rimuovendo il warning deprecato in Chrome DevTools.
-- **Code-Splitting Frontend (`frontend/src/core/appearanceUtils.ts`, `plugins/index.ts`, `App.tsx`, `AppearanceModal.tsx`, `frontend/vite.config.ts`):** estratti gli helper puri tema/alba-tramonto in `appearanceUtils.ts`, convertiti in `React.lazy` tutti i 10 plugin built-in e le 6 modali standalone (wrappate in `<Suspense fallback={null}>`) e configurato `manualChunks` (`react-vendor`, `tauri-vendor`). Il chunk iniziale `index-*.js` scende da `626.47 kB` a `198.31 kB` (`56.91 kB` gzip) eliminando il warning Rollup `>500 kB`.
-- **Voce `"Riavvia / Reset cache"` nella System Tray (`src-tauri/src/lib.rs`, `transport.ts`, `tauriTransport.ts`, `App.tsx`):** aggiunta la voce tray `tray_restart` che salva la chat corrente, esegue `core.reset_caches().await`, riavvia `WebBridgeManager` ed emette `atlas://cache-reset` per risincronizzare impostazioni, modelli, meteo, telemetria e notifiche sul frontend con feedback toast.
-- **Documentazione Pubblica (`README.md`):** redatto il `README.md` completo in italiano (logo `Obsidian Orbit`, funzionalità, tabella distribuzioni multipiattaforma, architettura repository, guida rapida sviluppo e note privacy/costo zero).
-- **Inclusione Asset Pre-Release (`6e79526`):** pubblicati nella release `v4.3.0` anche il set icone multipiattaforma **Obsidian Orbit 3C Pro** e la pulizia workspace.
-
-## 3.57 Aggiornamenti Post-Release `v4.3.0` — Ottimizzazione CI/CD, Fix Light Mode Sfera, UI Mobile Aspetto & Icone Trasparenti (16/12/2026)
-
-- **Ottimizzazione Pipeline CI/CD (`.github/workflows/release.yml`, `.github/workflows/tauri-check.yml`):** analizzati i log della release `v4.3.0` (`14m 37s`, tutti gli 8 job verdi, 9 asset) e ottimizzati i workflow: separato il gate rapido frontend `lint` da `test-rust` (eseguito in parallelo alle build native e richiesto prima della pubblicazione), unificati `build-macos` e `build-ios` nel singolo job `build-apple` su `macos-latest` (eliminando la coda del secondo runner macOS), allineate le `shared-key` `Swatinem/rust-cache@v2` tra `main` e release (`atlas-rust-ubuntu-latest`, `atlas-rust-windows-latest`), limitato `save-if` al solo branch `main`, aggiornata `actions/cache@v4` → `v5` su Android e validati entrambi i file in locale con `actionlint 1.17.1` (`0` errori).
-- **Fix Nucleo `Fluid Orbit 3C` in Modalità Chiara (`frontend/src/ui/components/fluidOrbitRenderer.ts`):** aggiornati `drawCrystalInterior` e `drawCrystalShell` per supportare il tema `body.mode-light` con vetro cristallino chiaro traslucido (`source-over`, correnti viola/oro/ciano, spirale centrale e pulviscolo calibrati per l'alta leggibilità diurna), preservando la resa ossidiana in tema Scuro.
-- **UI Modale Aspetto su Mobile (`static/style.css`):** aggiunti `min-width: 0` e wrapping sicuro in `.mode-card` / `.theme-info` + `padding-right: 8px` su `.customizer-body`; sotto `@media (max-width: 600px)` disposte le card di `.mode-grid` (`Chiaro / Scuro / Auto`) su **2 colonne** (`repeat(2, minmax(0, 1fr))`) con impilamento verticale compatto uniforme a `.color-grid` e `.font-grid`.
-- **Set Icone Multipiattaforma con Sfera Trasparente (`src-tauri/icons/`, `static/`, `src-tauri/android-firetv/res/`):** rigenerate tutte le icone *Obsidian Orbit 3C Pro* rimuovendo lo sfondo nero sia attorno ai nastri che **all'interno della sfera di vetro cristallina** tramite un-premultiplying del plasma, dei riflessi e del bordo Fresnel (`icon.png` `512×512`, `icon.ico` 7 frame `16..256 px`, `static/icon-192.png`, `static/icon-512.png`, `static/icon.svg` con vetro traslucido e stelle bordate, i 15 asset `mipmap-*` Android e `#00000000` in `ic_launcher_background.xml`).
-- **Adozione Nuova Roadmap Ufficiale `v4.4+ → v5.0` (`TODO.md`, `STATO.md`):** pianificate ufficialmente le **Fasi 15–19** (AI Locale + RAG, MCP + Agent Loop, Voce Streaming + TV/Auto, Standard Aperti + Domotica Real-Time e ATLAS Mesh P2P + Plugin Esterni + Test E2E).
-
-## 3.58 Release `v4.4.0` — AI Locale Offline-First (Ollama / LM Studio) & RAG Locale sui Documenti (16/12/2026)
-
-- **Connettore AI Locale Offline-First (`types.rs`, `storage.rs`, `models.rs`, `ai.rs`, `ApiKeysModal.tsx`):** introdotto il 5° provider `"local"` compatibile a costo zero con **Ollama** (`/api/tags`, default `http://localhost:11434`) e **LM Studio / OpenAI-compatibili** (`/v1/models`). Supporta discovery automatica in `sync_all`, streaming SSE nativo senza API key obbligatoria, verifica connettività con anteprima modelli/embedding da `☰ → Chiavi`, fallback automatico su `"local"` in caso di errore/assenza rete dei provider cloud e pieno sblocco UI anche in uso 100% offline.
-- **Motore RAG Locale su Cartelle Autorizzate (`rag.rs`, `storage.rs`, `knowledge_comms.rs`, `knowledgePlugin.tsx`):** aggiunte tabelle SQLite `rag_docs`, `rag_chunks` e `rag_chunks_fts` (FTS5) per indicizzare in modo incrementale documenti `.pdf`, `.docx`, `.md`, `.txt` e file di codice nelle cartelle whitelisted (`MAX_SCAN_DEPTH=5`, `MAX_INDEXED_FILES=400`, chunk `900` caratteri con overlap `140` e tracciamento pagina/sezione). Ricerca ibrida BM25 FTS5 + coseno vettoriale via embedding Ollama opzionali + fallback TF locale, iniezione automatica dei contesti pertinenti nel prompt chat, tag `[AZIONE:RAG_CERCA:...]`, integrazione in Memoria Semantica e tab dedicato **RAG Documenti** nell'**Hub Conoscenza**.
-- **Parità Trasporti & Build (`lib.rs`, `web_bridge.rs`, `types.ts`, `transport.ts`, `tauriTransport.ts`, `httpTransport.ts`, `vegaTransport.ts`, `browserPreviewTransport.ts`):** esposti i 5 comandi `probe_local_ai`, `get_rag_status`, `index_rag_documents`, `search_rag_documents`, `clear_rag_index` e verificati `tsc --noEmit`, `vite build --mode tauri`, dry-run Android e `77` test Rust workspace.
-
-## 3.59 Release `v4.5.0` — Motore Agentico Multi-Step (`Pianifica → Esegui → Verifica`) & Client Nativo `MCP` (16/12/2026)
-
-- **Client Nativo Model Context Protocol (`mcp.rs`, `vault.rs`, `storage.rs`, `opsPlugin.tsx`):** integrato il client JSON-RPC 2.0 `McpService` senza dipendenze a pagamento, compatibile sia con endpoint **`http_sse`** (multipiattaforma) che **`stdio`** locale su Desktop. Supporta salvataggio configurazioni in SQLite, Bearer Token cifrati in `VaultSecrets::extra_tokens`, discovery automatica `tools/list`, classificazione automatica lettura/scrittura, controlli di sicurezza (`read_only`, `ask_write`, `trusted`) e pannello dedicato **Tool MCP** in **Centro Ops** con esecuzione test e conferma esplicita.
-- **Motore Agentico Multi-Step (`ai.rs`, `types.rs`, `App.tsx`, `ChatPanel.tsx`, `style.css`):** evoluta `ragiona_e_rispondi_stream` in un loop `Pianifica → Esegui → Verifica` fino a 3 round che concatena automaticamente ricerche e tool di sola lettura (`RAG_CERCA`, `MAIL_LISTA`, `CALENDARIO_LISTA`, `CLOUD_CERCA`, `FILE_LEGGI`, `MCP_CALL`) e interrompe l'esecuzione con card interattiva `PendingAction` prima delle scritture o tool MCP non trusted, emettendo in tempo reale `agent_steps` visualizzati in chat.
-- **Parità Trasporti & Build:** esposti i 5 comandi `list_mcp_servers`, `upsert_mcp_server`, `delete_mcp_server`, `sync_mcp_server_tools`, `call_mcp_tool` in Tauri, `web_bridge.rs` e tutti i trasporti frontend; verificati `tsc --noEmit`, `vite build --mode tauri`, dry-run Android e `80` test Rust workspace.
-
-## 3.60 Release `v4.6.0` — Voce Streaming a Bassa Latenza ("Barge-in"), TV 10-foot Cinema, Android Auto & Quick Overlay Contestuale (16/12/2026)
-
-- **TTS Streaming per Frasi & Interruzione "Barge-in" (`frontend/src/core/streamingTts.ts`, `App.tsx`):** introdotti `extractReadySentences` e `StreamingTtsQueue` per avviare la sintesi vocale progressivamente già alla prima frase completata durante lo stream SSE senza attendere la fine della risposta. L'ascolto in modalità **Live** resta attivo durante la riproduzione e invoca `stopAllSpeech()` al volo ("Barge-in") appena l'utente parla o invia un nuovo prompt.
-- **Quick Overlay Contestuale (`QuickOverlayModal.tsx`, `streamingTts.ts`, `style.css`):** arricchito lo Spotlight (`Ctrl+K`) con lettura automatica degli appunti della clipboard (azioni 1-clic *Riassumi appunti* / *Traduci appunti* / *Apri Studio Clipboard*) e pillole dinamiche degli ultimi comandi inviati persistite in `localStorage`.
-- **Android Auto Vivavoce & Fire TV 10-foot Cinema (`AtlasCarScreen.kt`, `atlas-core/lib.rs`, `tvNavigation.ts`, `style.css`):** aggiunti sintesi vocale nativa Android `TextToSpeech` (`Locale.ITALIAN`) con pulsante `"Ascolta" / "Ferma Voce"` su `AtlasCarReplyScreen`, azione rapida `Briefing` nell'`ActionStrip` di `AtlasCarScreen`, scheda `Domotica Casa` e supporto `has_any_ai_backend()` in `get_car_cards`; potenziata inoltre la modalità `body.mode-tv` con scala tipografica 10-foot, anelli focus high-contrast e chiusura modali da telecomando (`Backspace` / `BrowserBack`).
-
-## 3.61 Release `v4.7.0` — Standard Aperti (`CalDAV/IMAP/RSS`) & Domotica Real-Time (`WebSocket HA`, `MQTT`, `mDNS`) (16/12/2026)
-
-- **Connettori Standard Aperti (`open_standards.rs`, `workspacePlugin.tsx`):** aggiunti parser puri RFC 5545 (`VEVENT`), vCard (`VCARD`), XML `RSS 2.0` / `Atom` e client TCP puri `IMAP` (lettura header `INBOX`) + `SMTP` (protetto da conferma esplicita `requires_confirmation`, compatibile Proton Bridge `127.0.0.1:1143/1025`). Esposto il nuovo tab **`Standard Aperti`** in **Workspace**, utilizzabile liberamente anche senza collegare account cloud OAuth Google/Microsoft.
-- **Domotica Real-Time Pure-Rust (`smarthome_realtime.rs`, `smarthomePlugin.tsx`):** introdotti client **MQTT v3.1.1** (`CONNECT`, `PUBLISH` QoS 0, credenziali nel Vault), handshake/sync **WebSocket Home Assistant** (`/api/websocket` con fallback REST TLS) e **Auto-Discovery LAN multiprotocollo** (`mDNS` UDP `224.0.0.251:5353` + discovery Hue / `.local`) con compilazione guidata 1-clic nella modale **Domotica**.
-- **Parità Trasporti & Test:** aggiunti tutti i 10 comandi RPC/IPC su Tauri, `web_bridge.rs` e tutti i trasporti frontend; verificati `tsc --noEmit`, `vite build --mode tauri`, dry-run Android e `84` test Rust workspace.
-
-## 3.62 Release `v5.0.0` — ATLAS Mesh (Sync P2P LAN Cifrata), Plugin Utente Esterni & Suite Playwright E2E (16/12/2026)
-
-- **ATLAS Mesh P2P LAN (`mesh_plugins.rs`, `web_bridge.rs`, `systemPlugin.tsx`):** introdotta sincronizzazione bidirezionale diretta Desktop ↔ Smartphone ↔ Tablet sulla stessa rete Wi-Fi tramite `POST /api/mesh/exchange`. I pacchetti vengono cifrati End-to-End con AES-256-GCM PBKDF2 usando un PIN condiviso di pairing a 8 cifre (derivato con prefisso `atlas-mesh-v1::`), stringhe URI QR pronte al pairing e merge anti-conflitto con tombstones tramite `MemoriaStore`.
-- **Loader Sicuro Plugin Utente Esterni (`mesh_plugins.rs`, `pluginRegistry.ts`, `UserPluginModal.tsx`, `App.tsx`, `systemPlugin.tsx`):** scansione e validazione sandbox (`<data_dir>/plugins/*.json`) per plugin dichiarativi senza ricompilare l'app, con creazione diretta da `Sistema → Info`, sostituzione segnaposto `{{chiave}}`, azioni `prompt` o URL `http(s)://` validate lato Rust e aggiornamento live nel menu Widget.
-- **Suite End-to-End Playwright & CI (`frontend/playwright.config.ts`, `frontend/e2e/atlas.spec.ts`, `.github/workflows/tauri-check.yml`):** integrati 4 test E2E su **Desktop Chromium (`1280×800`)** e **Mobile Pixel 7 Chromium (`390×844`)** su tema Chiaro/Scuro/Auto, griglia mobile Aspetto, configurazione AI Locale Ollama, chat full-screen con riduci/ripristina e modali Fasi 15–19, collegati al job `e2e-ui-check` in CI. Verificati localmente: `4/4` Playwright E2E passati e `87` unit test Rust workspace verdi.
-
-## 3.63 Post-`v5.0.0` — Uniformazione Interfacce HUD, Ottimizzazione Sintesi Vocale `Gemini 3.x TTS` & Bootstrap Ollama (16/12/2026)
-
-- **Uniformazione Design System UI (`static/style.css`, `StorageModal.tsx`, `opsPlugin.tsx`, `knowledgePlugin.tsx`, `productivityPlugin.tsx`, `routinesPlugin.tsx`, `systemPlugin.tsx`, `smarthomePlugin.tsx`):** aggiunti tutti gli alias CSS di tema mancanti (`--hud-border`, `--border-bright`, `--accent`, `--text-main`, `--muted`, `--mono`, `--input-bg`) e stili base tramite `:where(.modal-card, .hud-card)` per `<input>`, `<textarea>`, `<select>` (chevron custom dark/light senza sfondo bianco nativo) e checkbox ATLAS; risolto l'overflow delle modali a tab tramite `studio-modal-card` + `studio-modal-body` scrollabile, corretto l'allineamento di AI Locale in `ApiKeysModal` e dei pulsanti primari/eliminazione/SSO Cloud. Verificato visivamente via Playwright su 8 modali.
-- **Ottimizzazione Sintesi Vocale (`ai.rs`, `models.rs`, `streamingTts.ts`, `browserPreviewTransport.ts`, `VoicesModal.tsx`, `App.tsx`):** rimosso il campo illegale `speechMetadata`, ripristinata la cascata `gemini-3.8-flash-lite-tts` → `gemini-3.8-flash-tts` → `gemini-3.1-flash-tts-preview` → `gemini-2.5-flash-preview-tts` + discovery `/v1beta/models`, introdotto `tts_client` HTTP/1.1 dedicato, cache WAV in RAM, cooldown `429` per-modello associato all'API key, formattazione leggibile del `retryDelay` (`17h 15m` anziché `62100s`), pulsante `"⏹ Ferma"` + banner `.voices-tts-notice` in `VoicesModal` e profili prosodici differenziati nel fallback Web Speech.
-- **Script Bootstrap Ollama (`integrations/ollama/`):** inseriti gli script ufficiali `install.ps1` (Windows) e `install.sh` (Linux/macOS) e pianificata in `TODO.md §5` l'architettura AI Locale multipiattaforma (Desktop + LAN Mesh/Bridge protetto da PIN + SLM Mobile on-device opzionale).
-
-## 3.64 Release `v5.0.1` — Consolidamento Ambiente Dev/E2E, `.gitattributes`, Fix `release.yml` & Pubblicazione Cumulativa `v5` (16/12/2026)
-
-- **Ambiente Locale & Test E2E:** allineate dipendenze `@playwright/test` + Chromium locale, configurato `http.sslBackend=openssl` sul repository locale, aggiunti script root `npm run test:e2e` e `npm run test:rust` in `package.json`, verificati localmente `87/87` unit test Rust (Visual Studio Build Tools 2026) e `4/4` test Playwright E2E (Desktop + Mobile).
-- **Igiene Repository & Line-Ending:** rimosso il file superfluo `integrations/ollama/prompt.txt`, introdotto `.gitattributes` per garantire `LF` su `.sh`/`.mjs` e `CRLF` su `.ps1`/`.bat`, normalizzati a `LF` `integrations/ollama/install.sh` e `src-tauri/android-firetv/patch-android-manifest.mjs`, aggiornati `integrations/vega-os/manifest.toml` e `README.md`.
-- **Pipeline `Release ATLAS` (`.github/workflows/release.yml`):** abilitata la pubblicazione automatica finale anche su `workflow_dispatch`, aggiunta la sincronizzazione automatica della versione in `integrations/vega-os/manifest.toml` e rilascio tramite singolo tag `v5.0.1` (risolvendo il limite GitHub Actions di max 3 tag per singolo push che aveva bloccato `v4.4.0`–`v5.0.0`).
-
-## 3.65 Release `v5.1.0` — Fix Meteo Resiliente & Roadmap Integrata AI Locale / Ollama Multipiattaforma (17/12/2026)
-
-- **Resilienza Servizio Meteo & Scheduler Automatico (`weather.rs`, `App.tsx`, `weatherPlugin.tsx`, `atlasContext.tsx`):**
-  - Introdotto `http_client` HTTP/1.1 dedicato con `connect_timeout(6s)`, `Accept-Encoding: identity`, fallback geocoding OpenStreetMap Nominatim + coordinate locali per città note e provider secondario gratuito automatico `wttr.in/?format=j1` in `MeteoService`.
-  - Eliminato il loop infinito di `refreshWeather()` in `WeatherModalPlugin`, protetta `navigator.geolocation.getCurrentPosition` in WebView2 con timeout garantito `4s` (`WEATHER_GPS_TIMEOUT_MS`), sostituito `setInterval` passivo con scheduler su timestamp effettivi (ogni `10 min`, retry rapido `45s` se `!ok`, resume su `visibilitychange`/`focus`/`online`), preserva dei dati validi nei refresh in background, indicatore ultimo aggiornamento ed errori in modale (`93` unit test Rust workspace verdi).
-- **Livello 1 — Desktop Gestione Guidata Ollama (`local_ai.rs`, `lib.rs`, `ApiKeysModal.tsx`):** rilevamento automatico binario `ollama` nei path OS/PATH e endpoint `:11434`, raccomandazione modello in base a `ram_total_gb` di `SistemaService` (`llama3.2:1b`, `llama3.2:3b`, `qwen2.5:7b`, `qwen2.5:14b` + `nomic-embed-text`), installazione guidata tramite `integrations/ollama/install.{ps1,sh}`, avvio daemon `ollama serve` e pull modelli via `POST /api/pull` direttamente dalla modale Chiavi.
-- **Livello 2 — Mobile / Tablet / TV via Web Bridge / ATLAS Mesh (`web_bridge.rs`, `mesh_plugins.rs`, `local_ai.rs`, `models.rs`, `ai.rs`, `systemPlugin.tsx`):** aggiunte route protette in `web_bridge.rs` (`/api/local-ai/status`, `/api/local-ai/chat`, `/api/local-ai/chat/stream`, `/api/local-ai/embeddings`) autenticate via token Web Companion o `X-Atlas-Mesh-Pin` (`verify_incoming_pin` in tempo costante) senza esporre la porta `:11434`; discovery automatico dei nodi Mesh LAN in `sync_models` (`mesh_local::...`) e routing SSE in `stream_with_fallback`.
-- **Livello 3 — On-Device Offline & Catena Fallback a 5 Stadi (`local_ai.rs`, `Cargo.toml`, `ai.rs`, `MainActivity.kt`, `onDeviceSlm.ts`, `App.tsx`, `types.ts`):** implementata catena completa `Cloud → Localhost → Nodo Ollama Mesh/LAN → SLM On-Device → Offline deterministico`, aggiunti feature flag `embedded-slm` in `atlas-core`, catalogo/download on-demand `Q4_K_M` (`1B–1.5B`) solo su RAM >= `6 GB` (`SLM_MIN_RAM_GB = 5.5`) con verifica header `GGUF`, bridge nativo Android `AtlasAndroid.getOnDeviceLlmStatus`/`generateOnDeviceLlm` (AICore Gemini Nano / MediaPipe LLM), hook `AtlasIos` e fallback deterministico offline `build_deterministic_offline_reply` su appunti/RAG FTS5/telemetria. Verificati localmente `93` unit test Rust, `cargo check --features embedded-slm`, `tsc --noEmit`, `vite build --mode tauri`, `check:android` e `4/4` test Playwright E2E.
-
-## 3.66 Patch `v5.1.1` — Fix Compilazione Kotlin Android (`MainActivity.kt`) (17/12/2026)
-
-- **Fix Build Android (`src-tauri/android-firetv/MainActivity.kt`):** aggiunto `import java.io.File` mancante per `getOnDeviceLlmStatus()` e `generateOnDeviceLlm()` che aveva causato il fallimento del solo job Kotlin Android nella release `v5.1.0`. Verificati localmente `check:android`, `lint`, `vite build --mode tauri`, `cargo test --workspace` (`93` test) ed E2E Playwright (`4/4`).
-
-## 3.67 Release `v5.2.0` — Pulizia Repository, Zero-Warning Rust & Parità Vega OS / FFI (18/12/2026)
-
-- **Pulizia Repository & Documentazione (`samples/`, `debug.log`, `static/style.css`, `pluginRegistry.ts`, `MainActivity.kt`, `README.md`, `TODO.md`):** rimossi gli asset transitori `samples/` (`14` file rimossi da Git) e `debug.log`, eliminate le regole CSS orfane `.proactive-banner` in `static/style.css`, aggiornati i commenti legacy sulla vecchia topbar e definita la **Nuova Roadmap Evolutiva `v5.2+`** (Fasi 20–22) in `TODO.md`.
-- **Zero-Warning Rust & Gate CI (`device_control.rs`, `system.rs`, `workspace.rs`, `ai.rs`, `cloud_sync.rs`, `knowledge_comms.rs`, `local_ai.rs`, `mcp.rs`, `proactive.rs`, `productivity.rs`, `rag.rs`, `routines.rs`, `src-tauri/src/{lib,web_bridge}.rs`, `tauri-check.yml`):** azzerati tutti i warning `cargo clippy --all-targets -- -D warnings` su workspace Desktop e target Android (`device_control.rs` / `system.rs`), con gate `clippy` permanente in `.github/workflows/tauri-check.yml`.
-- **Parità Vega OS / FFI (`atlas-ffi`, `AtlasVegaTurboModule.{h,cpp}`, `vegaTransport.ts`):** esposti in C-ABI (`atlas_ffi.h`) e wrapper RAII C++17 i metodi `chatJson` (wrapper unificato di `AtlasCore::stream_chat`), `suggestCitiesJson`, `probeLocalAiJson`, `getLocalAiGuideJson`, CRUD/pairing/sync **ATLAS Mesh** (`getMeshInfo`, `regenerateMeshPin`, `upsertMeshPeer`, `deleteMeshPeer`, `syncMeshPeer`) e **Motore Proattivo** (`getProactiveState`, `saveProactivePrefs`, `evaluateProactive`, `dismissProactiveAlert`, `resetProactiveHabits`), collegati in `VegaTransport` (`3` unit test offline in `atlas-ffi`).
-
-## 3.68 Release `v5.3.0` — Auto-Discovery mDNS Mesh/Ollama, Runtime SLM & Badge Stadio AI (18/12/2026)
-
-- **Auto-Discovery mDNS Wi-Fi Mesh & Ollama LAN (`smarthome_realtime.rs`, `local_ai.rs`, `web_bridge.rs`, `atlas-ffi`, `systemPlugin.tsx`, `ApiKeysModal.tsx`):** aggiunti `build_mdns_service_announcement`, `scan_mdns_lan_packets`, `classify_mdns_mesh_packet` e `discover_lan_mesh_candidates` (`224.0.0.251:5353` per `_atlas-mesh._tcp.local`, `_ollama._tcp.local` e `_http._tcp.local` + probe HTTP rapido `:47821`/`:11434`), responder UDP mDNS best-effort in `web_bridge.rs` quando LAN è attivo, endpoint FFI/Tauri/RPC `discover_mesh_lan_candidates` e pulsanti **Scansiona Wi-Fi (mDNS)** / **Cerca Wi-Fi (mDNS)** in `Info` e `Chiavi`.
-- **Runtime SLM On-Device Reale & Bridge Nativi (`local_ai.rs`, `ai.rs`, `src-tauri/ios-assistant/`, `MainActivity.kt`):** aggiunto runner GGUF `Q4_K_M` reale per `embedded-slm` / `ATLAS_SLM_RUNNER` (`detect_embedded_slm_runner`, `try_generate_embedded_slm_for_chat`) integrato come stadio 4 prima del fallback deterministico, nuovo bridge Swift `AtlasIosSlmBridge.swift` + script `patch-ios-project.mjs` (`check:ios` in `tauri-check.yml` e patch automatica Xcode in `release.yml`) e supporto **Android ML Kit GenAI Prompt API** (`com.google.mlkit.genai.prompt.Generation`) + fallback MediaPipe `LlmInference` in `MainActivity.kt`.
-- **Badge Diagnostico Stadio AI (`types.rs`, `ai.rs`, `storage.rs`, `types.ts`, `App.tsx`, `ChatPanel.tsx`, `style.css`):** propagati `ai_stage` (`cloud`, `localhost`, `ollama_mesh`, `slm_on_device`, `offline_deterministic`) e `ai_provider_label` fino ai messaggi in chat (`.msg-ai-stage-badge`) e alla barra chat (`#chat-ai-stage-pill`), con promozione dinamica se risponde lo SLM On-Device mobile e verifica E2E + `96` unit test Rust verdi (`clippy` zero-warning anche con `--features embedded-slm`).
-
-## 3.69 Release `v5.4.0` — Meteo Cached/Offline, Boot Proattivo & Copertura E2E/HTTP Completa (18/12/2026)
-
-- **Pillola Meteo HUD Cached/Offline & Handoff Boot (`weather.rs`, `proactive.rs`, `types.{rs,ts}`, `App.tsx`, `HudControls.tsx`, `style.css`):** persistenza su SQLite `kv_meta` (`atlas_weather_cache_v1` / `cached_weather_if_fresh`), restituzione dell'ultimo meteo valido con `cached: true, cached_at` in caso di avvio/refresh offline, stati visivi `.is-cached` (`Cache`) e `.is-offline` (`Offline`) su `#weather-mini`, riuso diretto della cache `< 20 min` in `ProactiveService::evaluate` e handoff coordinato al boot in `App.tsx` per evitare doppie richieste di rete.
-- **Test Reali HTTP Bridge & Suite E2E Completa (`web_bridge.rs`, `tauri-check.yml`, `atlas.spec.ts`):** aggiunto `test_integrazione_http_reale_web_bridge` su server `axum` reale con `TcpListener` effimero (verifica `/api/health`, `/api/rpc/get_stats` e enforcement PIN Mesh su `/api/local-ai/status`), check `embedded-slm` in CI e 3° scenario Playwright Desktop+Mobile su `Meteo`, `Notifiche`, `Voci`, `Studio` e `Backup`.
-
-## 3.70 Patch `v5.4.1` — Fix Clippy Cross-Platform & Compatibilità CSS (18/12/2026)
-
-- **Fix `clippy::needless_return` Linux / macOS / Android (`device_control.rs`, `productivity.rs`, `system.rs`, `src-tauri/src/lib.rs`):** rimossi i `return` superflui a fine blocco `#[cfg(...)]` rilevati dalla pipeline `ubuntu-latest` (`device_control.rs`, `productivity.rs`) e allineati preventivamente i rami `macos` e `android` (`system.rs`, `lib.rs`).
-- **Compatibilità CSS Cross-Browser (`static/style.css`):** rimosso `-webkit-overflow-scrolling: touch`, ordinati i prefissi `-webkit-*` prima delle proprietà standard ed eliminati `scrollbar-width`/`scrollbar-color` e `color-mix()` sostituendoli con `--cyan-soft` e `--cyan-border` nei 10 preset tema (`0` warning esbuild/IDE).
-
-## 3.71 Patch `v5.4.2` — Hardening Statico TS/Rust, Service Worker & Fix Duplicazioni (18/12/2026)
-
-- **Fix Duplicazioni e TypeScript Stretto (`opsPlugin.tsx`, `weatherPlugin.tsx`, `vegaTransport.ts`, `frontend/tsconfig.json`):** rimosso un blocco duplicato di 72 righe (`handleAddMcpServer`/`handleSyncMcp`/`handleTestMcpTool`) finito nella `.map()` di `form_profiles` in `opsPlugin.tsx`, eliminata la dichiarazione duplicata inutilizzata `updatedLabel` in `weatherPlugin.tsx`, rimosso l'import `OpenAccountInput` in `vegaTransport.ts` e abilitati permanentemente `noUnusedLocals`, `noUnusedParameters` e `noFallthroughCasesInSwitch` in `frontend/tsconfig.json`.
-- **Hardening Produzione & PWA (`weather.rs`, `static/sw.js`, `patch-android-manifest.mjs`):** rimossi `.unwrap()` in `ottieni_meteo` (`weather.rs`) sostituendoli con `if let Some(...)`, aggiunto fallback `Response.error()` in `static/sw.js` su cache miss offline e normalizzato `patch-android-manifest.mjs` a line ending `LF`.
-
-## 3.72 Patch `v5.4.3` — Fix Visuali Font Preview, Select Light Mode & Documentazione (18/12/2026)
-
-- **Fix Grafici UI (`static/style.css`):** aumentata l'altezza utile di `.font-sample` (`min-height: 62px`, `padding: 8px 6px`, `gap: 4px`) con layout `flex` su `.font-card` e spaziatura verticale coerente per evitare taglio/schiacciamento dei testi in `AppearanceModal`; corretto inoltre lo shorthand `background:` e la specificità `:is(...)` → `:where(...)` su `<select>` in `static/style.css` eliminando la ripetizione a piastrella della chevron SVG e ripristinando `padding-right: 30px/34px` in Light Mode (es. `.workspace-provider-select` e `.settings-field select`).
-- **Allineamento IDE, HTML5 & Markdown (`frontend/index.html`, `App.tsx`, `frontend/tsconfig.json`, `frontend/vite.config.ts`, `@types/node`, `cspell.json`, `*.md`):** rimossi slash self-closing HTML5, `maximum-scale`/`user-scalable` e `<meta name="theme-color">` statico (gestito dinamicamente in `App.tsx`), aggiunto `@types/node` + `forceConsistentCasingInFileNames` in `tsconfig.json` e azzerati tutti gli avvisi `markdownlint` (`MD022`, `MD025`, `MD031`, `MD032`, `MD033`, `MD038`, `MD041`) su tutti i file Markdown del repository.
-
-## 3.73 Patch `v5.4.4` — Fix Build iOS, Zero-Warning Apple & Ottimizzazione Pipeline CI/CD (18/12/2026)
-
-- **Fix Compilazione & Warning iOS (`productivity.rs`, `device_control.rs`, `system.rs`):** escluso `target_os = "ios"` dal blocco Unix desktop di `read_system_clipboard` (che causava errore `E0308` su `aarch64-apple-ios`) e applicato `#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]` agli import desktop in `device_control.rs` e `system.rs` azzerando i 5 warning emersi su iOS.
-- **Ottimizzazione CI/CD (`.github/workflows/tauri-check.yml`, `.github/workflows/release.yml`):** aggiunto il job `apple-check` su `macos-latest` (`clippy` desktop + `aarch64-apple-ios`) in `tauri-check.yml`; abilitato `save-if` sui tag `v*.*.*` per `Swatinem/rust-cache@v2` in `release.yml`, ottimizzata la chiave cache Gradle Android, aggiunto `patch-ios-project.mjs --check` in `lint` e rimosso `always()` da `Pubblica GitHub Release` affinché le release vengano pubblicate solo a esito positivo di tutte le piattaforme.
-- **Ottimizzazione Disco Build Locali (`src-tauri/Cargo.toml`):** impostato `[profile.dev] debug = "line-tables-only"` e `[profile.dev.package."*"] debug = false`, riducendo l'impronta di `src-tauri/target/` dopo build e test completi a ~`3,6 GB` (rispetto ai `128,6 GB` accumulati in precedenza con `staticlib` full-debug).
-
-## 3.74 Patch `v5.4.5` — Ottimizzazioni Ollama Nativo, Fix Pulsante Chat & Isolamento E2E (21/12/2026)
-
-- **Ottimizzazioni Ollama in `atlas-core` (`src-tauri/crates/atlas-core/src/ai.rs`):** aggiunto streaming NDJSON sull'endpoint nativo `/api/chat` con `keep_alive: "20m"` (evita i cold reload da ~`20s`), opzioni `num_ctx`/`num_predict`/`temperature` collegate al toggle **Rapido / Profondo** (`2048/512/0.4` vs `4096/1024/0.6`) e fallback automatico a `/v1/chat/completions` su `404`/`405` per compatibilità LM Studio / vLLM; introdotto `build_compact_local_system_instruction` per ridurre il tempo di prompt-eval su CPU (`Ollama` e `Mesh LAN`) con cronologia ridotta a `6` turni in modalità `Rapido` e `2` nuovi unit test (`91` in `atlas-core`, `99` totali workspace).
-- **Fix UI Pulsante Fotocamera Chat (`ChatPanel.tsx`, `frontend/e2e/atlas.spec.ts`):** rimossa la classe collidente `studio-inline-btn` da `#btn-studio-vision-inline` (che applicava `align-self: flex-start` e `margin-top: 4px` schiacciando il pulsante rispetto a Microfono e Invia) e aggiunto un controllo E2E geometrico su altezza e allineamento verticale dei 3 pulsanti.
-- **Fix CI macOS & Isolamento E2E (`system.rs`, `vite.config.ts`, `playwright.config.ts`):** limitato l'import `std::path::Path` a `windows` e `linux` risolvendo l'errore `unused-imports` nel job `apple-check` su `macos-latest`; isolato `vite preview` / Playwright dal Web Bridge locale attivo (`preview: { proxy: {} }` + `ATLAS_E2E_PREVIEW=1`).
-
-## 3.75 Release `v5.5.0` — Fase 23: Qualità, Accessibilità WCAG AA, Avvio Rapido & Fix `apple-check` (22/12/2026)
-
-- **Accessibilità Modali (`DraggableModal.tsx`):** aggiunti `role="dialog"`, `aria-modal="true"`, `aria-labelledby` (via `useId()`), `tabIndex={-1}`, gestione focus iniziale, focus trap ciclico `Tab`/`Shift+Tab` e ripristino automatico del focus all'elemento chiamante alla chiusura su tutte le modali e i plugin dell'HUD (+ controllo E2E in `atlas.spec.ts`).
-- **Contrasto WCAG AA & Reduced Motion (`static/style.css`, `fluidOrbitRenderer.ts`):** corretti i contrasti in modalità Chiara (`default` `--cyan` `#0284c7` → `#0369a1` [`5.93:1`], `--blue` `#075985`; `quantum-green` `--cyan` `#059669` → `#047857` [`5.48:1`], `--blue` `#065f46`; `ultron-crimson` `--text-dim` `#6b7280` → `#4b5563` [`6.88:1`]); esteso `@media (prefers-reduced-motion: reduce)` globale e pausa automatica live del loop Canvas `Fluid Orbit 3C`.
-- **Avvio Rapido & Benchmark Live (`frontend/index.html`):** reso asincrono e non-bloccante il caricamento dei Google Fonts (`media="print" onload="this.media='all'"` + fallback `<noscript>`) con `<meta name="color-scheme" content="dark light">`; verificata risposta live **Ollama `qwen2.5:1.5b`** (`4.4s` a freddo / `~0.9s` eval caldo con `keep_alive`) e `adb devices` (nessun dispositivo USB collegato in questa sessione).
-- **Fix CI `apple-check` (`5af37e5`):** azzerati tutti i 4 warning iOS `aarch64-apple-ios` (`productivity.rs`, `device_control.rs`) e 2 lint `clippy` nei test `atlas-core` (`storage.rs`, `models.rs`), con tutti e 5/5 i job CI verdi su `main`.
-
-## 3.76 Release `v5.6.0` — Fase 24: Voce Locale 100% Offline (`Whisper` STT + `Piper` / `Kokoro` TTS) (22/12/2026)
-
-- **Modulo Rust `local_voice.rs` (`atlas-core`, `types.rs`, `lib.rs`):** aggiunto `LocalVoiceService` senza nuove dipendenze Cargo (config persistita in SQLite `kv_meta`), discovery binari/modelli in `<data_dir>/voice_bin/` e `<data_dir>/voice_models/` (`*.bin` Whisper, `*.onnx` Piper), `multipart/form-data` RFC 7578 puro per API Whisper HTTP (`/v1/audio/transcriptions` e `/inference`), CLI sicura `whisper-cli` e `piper` (via `stdin`, `CREATE_NO_WINDOW` su Windows), client HTTP **Kokoro-FastAPI** (`:8880`) con mappatura voci italiane (`if_sara` / `im_nicola`) e `2` nuovi unit test (`101` totali workspace).
-- **Fallback Automatico TTS & Fix `Content-Type` (`atlas-core/lib.rs`, `web_bridge.rs`):** `synthesize_tts` ora passa automaticamente a **Kokoro / Piper** se Gemini TTS fallisce (offline/senza chiave/`429`) mantenendo Web Speech come ultimo fallback; corretto inoltre `Content-Type: audio/wav` dinamico su `/api/tts` in `web_bridge.rs`.
-- **Trasporti & UI (`transport.ts`, `tauriTransport.ts`, `httpTransport.ts`, `browserPreviewTransport.ts`, `localVoice.ts`, `VoicesModal.tsx`, `style.css`):** esposti `get_local_voice_status`, `save_local_voice_config` e `transcribe_local_audio`, creato helper `transcribeWithLocalWhisper(blob, language)` e aggiunta la sezione **`VOCE 100% OFFLINE`** (pillole stato live, toggle fallback, engine/endpoint/modelli, verifica & salvataggio) in `VoicesModal` con test E2E in `atlas.spec.ts`.
-
-## 3.77 Release `v5.7.0` — Fase 25: Timeline Giornaliera, Trigger Multi-Condizione & Report PDF Ricchi (22/12/2026)
-
-- **Trigger Multi-Condizione (`types.rs`, `routines.rs`, `lib.rs`, `frontend/src/core/types.ts`, `routinesPlugin.tsx`):** esteso `RoutineTrigger` con `weather_condition`, `voice_phrase` e `require_all_conditions` (logica AND/OR su orario, geofence GPS, evento, meteo e frase vocale); aggiunti `weather_matches_condition()` e `find_due_routines_multi()` (con `evaluate_context_routines()` che interroga `MeteoService::cached_weather_if_fresh(&self.store, 3600)`), controlli UI `.routine-multi-cond-row` e nuovo unit test `test_trigger_multi_condizione_meteo_e_voce` (`94` test `atlas-core`, `102` totali workspace).
-- **Report PDF A4 Anti-XSS (`frontend/src/core/reportExport.ts`):** creata utility riutilizzabile di stampa/esportazione PDF impaginata con escape HTML completo e fallback iframe nascosto (`openPrintableReport`, `exportBriefingPdfReport`, `exportTimelinePdfReport`, `exportMeetingPdfReport`).
-- **Timeline Giornaliera Unificata & Pulsanti PDF (`proactivePlugin.tsx`, `knowledgePlugin.tsx`, `static/style.css`):** aggiunta la sezione `#daily-timeline-section` in **Briefing** (aggregazione di Briefing, Meteo, Focus attivo, Routine odierne e Alert proattivi con pulsante **`Esporta Timeline PDF`**), pulsante `PDF` nella card Briefing e pulsante `PDF` accanto a `Elimina` su ogni verbale riunione in **Hub Conoscenza**; stili `.timeline-*` e `.routine-multi-cond-row` adattivi a Tema Scuro/Chiaro.
-
-## 3.78 Fase 26 (`v6.0.0` in sviluppo su `main`) — Onboarding Guidato & Audit Sicurezza (22/12/2026)
-
-- **Audit Sicurezza & Hardening (`SECURITY_AUDIT.md`, `web_bridge.rs`, `mcp.rs`, `mesh_plugins.rs`, `device_control.rs`):** aggiunti header HTTP di sicurezza (`nosniff`, `DENY`, `no-referrer`), `DefaultBodyLimit::max(16 MiB)`, blocco `/api/mesh/exchange` non-loopback se `!lan_enabled` (cap `8 MiB`) e filtro `\\`/`\0` sugli asset statici; validatori `validate_mcp_endpoint()`/`validate_mcp_stdio_command()`; controlli `symlink_metadata`, `parent == dir`, limiti campi/azioni (`20`) / template (`4000`) e PIN minimo `6` caratteri in `mesh_plugins.rs`; estesa blacklist credenziali (`id_ecdsa`, `id_dsa`, `credentials.json`, `.npmrc`, `.pypirc`, `.netrc`, `cookies.sqlite`, `login data`, `service-account*.json`, `.aws`, `.kube`) in `device_control.rs`.
-- **Onboarding Guidato Primo Avvio (`OnboardingModal.tsx`, `App.tsx`, `HudControls.tsx`, `static/style.css`, `atlas.spec.ts`):** wizard in 4 passaggi (Tema Scuro/Chiaro/Auto, AI Locale/Cloud, stato Whisper/Kokoro/Piper, Meteo e Backup/ATLAS Mesh) mostrato al primo avvio senza chiavi (`atlas_onboarding_done`) e riapribile da `Sistema → Guida iniziale`, coperto da nuovi test Playwright E2E (`8/8` superati Desktop + Mobile).
+## 3. Ambiente, Comandi & Pipeline CI/CD
+
+### 3.1 Prerequisiti & Configurazione
+
+- **Node.js 22+** (`npm`) per `frontend/` e CLI Tauri.
+- **Rust (`rustup`)** + Visual Studio Build Tools C++ (Windows) / toolchain di sistema (Linux/macOS) per compilazioni native locali.
+- **Chiavi API & segreti:** gestiti solo tramite UI (`Sistema → Chiavi`, `Sistema → Backup`) in `atlas.db` e `vault.enc` (nessun file `.env` committato).
+- **Regola sulle build:** non generare pacchetti locali in `dists/`; le distribuzioni ufficiali vengono compilate da GitHub Actions su tag SemVer (`vX.Y.Z`, pushare **un solo tag per volta**).
+
+### 3.2 Comandi Principali
+
+- `npm --prefix frontend install` — installa le dipendenze frontend.
+- `npm run dev` / `npm run tauri:dev` — avvia Vite HMR o finestra nativa Tauri in sviluppo.
+- `npm run lint` — verifica TypeScript (`tsc --noEmit`).
+- `npm run build:ui:tauri` — compila il bundle React in `frontend/dist/`.
+- `npm run check:android` / `npm run check:ios` — verifica dry-run Android/Fire TV/Auto e iOS.
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` — analisi statica Rust zero-warning.
+- `cargo test --manifest-path src-tauri/Cargo.toml --workspace` — esegue tutti i `102` unit test Rust.
+- `npm run test:e2e` — esegue gli `8` test Playwright E2E (Desktop + Mobile Chromium).
+
+### 3.3 Esclusioni Git Obbligatorie
+
+`node_modules/`, `frontend/node_modules/`, `frontend/dist/`, `src-tauri/target/`, `src-tauri/gen/`, `src-tauri/android-keystore/`, `dist/`, `dists/`, `build_ipa/`, `build_vega_tmp/`, `logs/`, `.env`, `memoria_atlas.json*`, `atlas.db*`, `vault.enc`, `.atlas_device.key`, `*.atlasbak`, `*.jks`, `*.keystore`, `keystore.properties`.
+
+### 3.4 Pipeline GitHub Actions
+
+- **CI continua ([`tauri-check.yml`](.github/workflows/tauri-check.yml)):** 5 job paralleli su `main` (`frontend-check`, `e2e-ui-check`, `tauri-check (ubuntu-latest)`, `tauri-check (windows-latest)`, `apple-check` su `macos-latest` con `aarch64-apple-ios`).
+- **Release multipiattaforma ([`release.yml`](.github/workflows/release.yml)):** gate `lint`, `test-rust` e 5 job di compilazione (incluso `build-apple` unificato) su tag `v*.*.*` o `workflow_dispatch`:
+  - **Windows:** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS), `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX)
+  - **Linux:** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm`, `Atlas-Linux-vX.Y.Z-x86_64.AppImage`
+  - **macOS:** `Atlas-macOS-vX.Y.Z-arm64.dmg`
+  - **Android / Fire TV / Android Auto:** `Atlas-Android-FireTV-Auto-vX.Y.Z.apk` (firmato con GitHub Secrets)
+  - **Amazon Vega OS:** `Atlas-VegaOS-Kit-vX.Y.Z.tar.gz`
+  - **iOS:** PWA integrata + `Atlas-iOS-unsigned-vX.Y.Z.ipa` (sideloading gratuito)
 
 ---
 
-## 4. Prossimi Obiettivi Concordati
+## 4. Riepilogo Roadmap & Prossimi Passi
 
-- **Roadmap Upgrade "ATLAS System Agent" — Tutte le 5 Fasi Completate (`v3.3.0` → `v3.7.0`, + `v3.7.1` bugfix OAuth Android):**
-  - **Fase 1 (`v3.3.0`):** Consapevolezza Dispositivo, Hardware & Launcher App.
-  - **Fase 2 (`v3.4.0`):** Workspace Google & Microsoft Graph, SSO 1-Click, OneDrive E2EE & Passphrase Vault.
-  - **Fase 3 (`v3.5.0`):** Continuità Cross-Device Automatica, Auto-Sync E2EE, Handoff & Tombstones.
-  - **Fase 4 (`v3.6.0`):** Motore Proattivo, Abitudini Locali, Briefing Mattutino & Notifiche OS Native.
-  - **Fase 5 (`v3.7.0`):** Autostart Desktop, Overlay Rapido, Assistente Android, Quick Settings Tile & Android Auto Proattivo.
-- **Nuova Roadmap Evolutiva "ATLAS v4 — Controllo Dispositivo, Documenti Cloud & Domotica" (da `TODO.md`, 100% gratuita):**
-  - **Fase 6 (`v3.8.0` — Completata):** Scheduler Cloud Configurabile (frequenza, backup giornaliero, batteria/background, multi-provider `"auto"` + storico ultimi sync) & **Briefing 2.0** (classificazione locale email urgenti, mittenti prioritari, incrocio meteo × agenda, lettura vocale *"Ascolta Briefing"*, refresh periodico automatico + fix banner mobile).
-  - **Fase 7 (`v3.9.0` — Completata):** Controllo Multimediale, Luminosità, Blocco/Sospensione con conferma esplicita, Cattura & Analisi Screenshot Vision AI (`[AZIONE:SCREENSHOT]`) e Gestione File Locali Autorizzati con whitelist anti-traversal (`[AZIONE:FILE_*]`).
-  - **Fase 8 (`v3.10.0` — Completata):** Documenti Cloud al Volo su OneDrive (`Files.Read`) e Google Drive (`drive.file` Strada A / `drive.readonly` BYO) con estrazione `.docx`, `.pdf`, Google Docs/Sheets, riassunto AI, tab dedicato **Documenti**, salvataggio negli Appunti e tag `[AZIONE:CLOUD_CERCA]` / `[AZIONE:CLOUD_LEGGI]`.
-  - **Fase 9 (`v3.11.0` — Completata):** Integrazione Domotica (`Widget → Casa & Domotica`) con modulo `smarthome.rs` (+ parità Node/Express), **Home Assistant** REST API (token cifrato nel Vault) e connettori LAN locali gratuiti (**Shelly**, **Philips Hue Bridge**, **WLED**, **Tasmota**, **Webhook HTTP**), scene multi-step, dashboard per stanze, schedulazione periodica configurabile + tasto manuale **`Aggiorna`**, tag `[AZIONE:DOMOTICA]` / `[AZIONE:DOMOTICA_SCENA]` e conferma esplicita per dispositivi critici (`lock`/`alarm`/`unlock`/`disarm`).
-- **Nuova Roadmap Evolutiva (da `TODO.md`, 100% gratuita — Completata):**
-  - **Fase 10 — Restyling HUD, Continuità Trasparente & Fluidità Mobile (Completata — `TODO.md §2`):**
-    - Completati salvataggio automatico chat ogni `30s` e alla chiusura, auto-sync E2EE ad avvio e chiusura con continuità cross-device trasparente senza banner, eliminazione Topbar e toast menu `☰` con spostamento Notifiche/Widget negli angoli HUD + sottomenu `Sistema`, pop-up temporaneo `.briefing-toast` persistente nel menu Notifiche, rinominazioni (`Info`, `Workspace`, `Domotica`, `Backup`, `Attività`, workflow `Release ATLAS`), griglia 2×2 di tachimetri SVG in `Info` e ottimizzazioni fluidità mobile.
-  - **Fase 11 — Voce Hands-Free, Visione Live & Produttività Rapida (Completata):**
-    - Ascolto continuo e attivazione fluida a parola chiave (**Wake Word** `"Hey ATLAS"` con pausa automatica e auto-TTS), widget **Studio** con visione webcam/fotocamera/schermo (OCR, debug errori e tabelle), clipboard intelligente e generatore rapido di snippet/template salvati in SQLite.
-  - **Fase 12 — Routine Contestuali, Modalità Focus & Notifiche Intelligenti (Completata):**
-    - Pannello **Routine & Focus** con routine multi-step basate su orario, geofence GPS (`Haversine`) ed eventi, **Modalità Focus** (timer Pomodoro/Deep Work/custom, pill live HUD e report settimanale 7 giorni) e **Notifiche Intelligenti** (`Scudo Focus`, filtro parole chiave urgenti e riepilogo raggruppato Digest).
-  - **Fase 13 — Memoria Semantica Trasversale, Riunioni & Messaggistica (Completata):**
-    - Pannello **Hub Conoscenza** con ricerca trasversale su email, file locali, chat, appunti e riunioni (`query_semantic_memory`), dettatura/sintesi riunioni con esportazione azioni 1-click (`analyze_meeting_transcript`, `export_meeting_action`) e messaggistica **Telegram Bot API / WhatsApp** protetta da Vault e conferma esplicita.
-  - **Fase 14 — Manutenzione Proattiva PC, Rete/VPN, Monitoraggio Dev & Browser (Completata):**
-    - Pannello **Centro Ops** con scansione duplicati/file pesanti e pulizia confermata (`scan_pc_maintenance`, `delete_maintenance_file`), rilevamento interfacce VPN/processi pesanti (`get_network_security_snapshot`), controllo repository Git/script (`check_dev_target`), monitoraggio modifiche web e profili Bookmarklet moduli.
-- **Nuova Roadmap Evolutiva `v4.4+ → v5.0` (da `TODO.md §4`, 100% gratuita — Tutte le 5 Fasi Completate):**
-  - **Fase 15 (`v4.4.0` — Completata):** AI Locale Offline-First (**Ollama / LM Studio**) in `models.rs` + `ai.rs` con verifica in `ApiKeysModal`, streaming/fallback offline e **RAG locale** incrementale (`rag.rs` + `storage.rs`) su cartelle autorizzate con tab dedicato **RAG Documenti** nell'**Hub Conoscenza**.
-  - **Fase 16 (`v4.5.0` — Completata):** client nativo **Model Context Protocol** (`stdio` / HTTP SSE) in `mcp.rs` con pannello **Tool MCP** in **Centro Ops**, permessi granulari e loop agentico `Pianifica → Esegui → Verifica` (`ai.rs` + `ChatPanel.tsx`).
-  - **Fase 17 (`v4.6.0` — Completata):** TTS progressivo per frasi (`streamingTts.ts`) + interruzione **Barge-in** in modalità Live, `TextToSpeech` + `Briefing` + `Domotica` su Android Auto (`AtlasCarScreen.kt`), modalità Cinema 10-foot Fire TV (`tvNavigation.ts` / `mode-tv`) e `QuickOverlayModal` contestuale su clipboard/ultimi comandi.
-  - **Fase 18 (`v4.7.0` — Completata):** connettori **Standard Aperti** (`CalDAV/.ics`, `CardDAV/.vcf`, `RSS/Atom`, `IMAP/SMTP`) in `open_standards.rs` con tab dedicato in **Workspace** e domotica real-time (**Home Assistant WebSocket**, client **MQTT v3.1.1** e auto-discovery LAN **`mDNS`**) in `smarthome_realtime.rs`.
-  - **Fase 19 (`v5.0.0` — Completata):** **ATLAS Mesh** (sync P2P LAN cifrata AES-256-GCM + QR/PIN su `/api/mesh/exchange`), loader sicuro **plugin utente esterni JSON** su `PluginRegistry` + `UserPluginModal` e suite **Playwright E2E** (Desktop + Mobile Chromium) integrata in `tauri-check.yml`.
-- **Roadmap Integrata AI Locale / Ollama Multipiattaforma (`TODO.md §5`, `v5.1+`, 100% gratuita — Completata):**
-  - **Livello 1 (Desktop — Completato):** gestione guidata Ollama senza clonare i sorgenti (`integrations/ollama/install.{ps1,sh}`), rilevamento CLI/`:11434`, consiglio modello basato su RAM reale (`SistemaService`), avvio `ollama serve` e pull via HTTP dalla UI.
-  - **Livello 2 (Mobile / Tablet / TV in LAN via Web Bridge / ATLAS Mesh — Completato):** route `/api/local-ai/*` protette dal PIN Web Companion / `X-Atlas-Mesh-Pin` in `web_bridge.rs` abbinate ai peer **ATLAS Mesh** (senza aprire `:11434`), con discovery live e streaming SSE multi-nodo.
-  - **Livello 3 (Mobile 100% On-Device Offline fuori casa — Completato):** SLM `1B–1.5B` via bridge nativo OS (`AtlasAndroid` AICore/MediaPipe, `AtlasIos` CoreML/Foundation Models), feature flag opzionale `embedded-slm` con catalogo `Q4_K_M` on-demand solo con RAM ≥ 6 GB (`5.5 GiB`) e fallback deterministico offline su appunti/RAG/telemetria (`Cloud → Localhost → Nodo Mesh/LAN → SLM On-Device → Offline deterministico`).
-- **Nuova Roadmap Evolutiva `v5.2+` e Rifiniture (`TODO.md §6`, 100% gratuita):**
-  - **Fase 20 (`v5.2.0` — Completata):** pulizia file obsoleti/transitori (`samples/`, `debug.log`) e CSS/commenti legacy, azzeramento `cargo clippy --all-targets -- -D warnings` + gate CI, e parità **Amazon Vega OS / `atlas-ffi`** (`AtlasVegaTurboModule` + `VegaTransport`) per chat unificata, suggest città, AI Locale/Ollama Mesh LAN, pairing P2P Mesh e motore proattivo.
-  - **Fase 21 (`v5.3.0` — Completata):** auto-discovery `mDNS` in Wi-Fi dei nodi **ATLAS Mesh + Ollama LAN**, runtime SLM On-Device reale (`embedded-slm` Desktop + bridge `AtlasIos` / Android ML Kit GenAI) e badge diagnostico AI in chat/HUD.
-  - **Fase 22 (`v5.4.0` — Completata):** pillola Meteo HUD cached/offline con handoff iniziale verso `ProactiveService`, estensione suite **Playwright E2E** (`6` scenari Desktop/Mobile) e test di integrazione HTTP reali verso `web_bridge.rs`.
-- **Nuova Roadmap Evolutiva `v5.5+ → v6.0` (`TODO.md §7`, 100% gratuita):**
-  - **Fase 23 (`v5.5.0` — Completata e rilasciata, attesa device USB per test `adb`):** audit/fix contrasto WCAG AA, `prefers-reduced-motion` globale e Canvas, accessibilità modali (`role="dialog"`, focus trap & restore), Google Fonts non-bloccanti e benchmark live Ollama `qwen2.5:1.5b`.
-  - **Fase 24 (`v5.6.0` — Completata e rilasciata):** STT locale (`whisper.cpp` HTTP/CLI) e TTS locale (**Kokoro** HTTP / **Piper** CLI `.onnx`) in `local_voice.rs` con fallback automatico `Gemini → Kokoro/Piper → Web Speech` e pannello in `VoicesModal`.
-  - **Fase 25 (`v5.7.0` — Completata e rilasciata):** timeline giornaliera unificata (`#daily-timeline-section`), trigger multi-condizione AND/OR (`orario`, `geofence`, `evento`, `meteo`, `frase vocale`) e report PDF A4 anti-XSS (`reportExport.ts`).
-  - **Fase 26 (`v6.0.0` — Completata su `main`):** onboarding guidato al primo avvio (`OnboardingModal.tsx` + `Sistema → Guida iniziale`) e audit sicurezza/permessi con hardening (`SECURITY_AUDIT.md`, `web_bridge.rs`, `mcp.rs`, `mesh_plugins.rs`, `device_control.rs`).
-- **Supporto Browser & Web Companion (`axum` + `HttpTransport`):** è attivo il bridge HTTP/SSE locale in Rust (`src-tauri/src/web_bridge.rs`) sopra `atlas-core` abbinato a `HttpTransport` (`frontend/src/core/httpTransport.ts`) e al proxy `/api` su Vite dev (`localhost:5173`). Da `Sistema → Info` è possibile abilitare la modalità opt-in **Web Companion LAN** protetta da PIN/Token (`X-Atlas-Token` / schermata di sblocco in `main.tsx`). Fuori dai runtime nativi, se il bridge non è avviato, resta attivo il fallback automatico `BrowserPreviewTransport` in `localStorage`.
-- **File di tracciamento progetto:** gli avanzamenti tecnici, l'architettura e i changelog dettagliati sono tracciati in **`STATO.md`**, la panoramica pubblica e la guida rapida per sviluppatori in **`README.md`**, mentre **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix.
-- **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.7.0`).
-- **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
-  - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Android Auto e iOS (`check:android`, `check:ios`), `cargo clippy --all-targets -- -D warnings`, check `--features embedded-slm`, il job `apple-check` su `macos-latest` (`clippy` desktop + `aarch64-apple-ios`), tutti gli unit test Rust del workspace (`102` test totali: `94` in `atlas-core` + `3` in `atlas-ffi` + `5` in `atlas-tauri-lib` incluso test HTTP reale `web_bridge.rs`) su Linux/Windows e la suite **Playwright E2E** Desktop/Mobile Chromium.
-  - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) avvia il gate rapido `lint`, esegue in parallelo `test-rust` e i 5 job di compilazione (incluso `build-apple` unificato su `macos-latest` per macOS + iOS) e pubblica automaticamente nella GitHub Release:
-    - **Desktop Windows (Tauri 2):** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS) e `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX).
-    - **Desktop Linux (Tauri 2):** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm` e `Atlas-Linux-vX.Y.Z-x86_64.AppImage`.
-    - **Desktop macOS (Tauri 2):** `Atlas-macOS-vX.Y.Z-arm64.dmg`.
-    - **Mobile Android + Fire TV (Leanback) + Android Auto:** `Atlas-Android-FireTV-Auto-vX.Y.Z.apk` firmato con i GitHub Secrets.
-    - **Amazon Vega OS / Kepler (nuovi dispositivi Fire TV):** `Atlas-VegaOS-Kit-vX.Y.Z.tar.gz` (`libatlas_ffi.a` ARM64 + header C + bridge C++17 + bundle UI `frontend/dist`).
-    - **Mobile iOS (Tauri 2):** supporto **PWA** integrato + `Atlas-iOS-unsigned-vX.Y.Z.ipa` via `macos-latest` (`tauri ios init --ci` + `xcodebuild`, 100% gratuito senza account Apple Developer a pagamento).
+Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.md`](TODO.md)):
+
+| Blocco | Fasi | Versioni | Stato |
+| :--- | :--- | :--- | :--- |
+| System Agent Core | Fasi 1–5 | `v3.3.0 → v3.7.1` | Completato e rilasciato |
+| Controllo Dispositivo, Cloud Docs & Domotica | Fasi 6–9 | `v3.8.0 → v3.11.0` | Completato e rilasciato |
+| Restyling HUD, Voce Live, Focus, Hub & Ops | Fasi 10–14 | `v4.0.0 → v4.3.0` | Completato e rilasciato |
+| AI Locale/RAG, MCP, Voce Streaming, Standard Aperti, Mesh & E2E | Fasi 15–19 | `v4.4.0 → v5.0.1` | Completato e rilasciato |
+| Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
+| WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | `v5.5–v5.7` rilasciate · **`v6.0.0` pronto su `main`** |
+
+- **Prossimo passo:** tag e rilascio ufficiale di **`v6.0.0`** (ultima release taggata: `v5.7.0`).
+
+---
+
+## 5. Changelog Recente (`v5.5.0 → v6.0.0`)
+
+### Fase 26 (`v6.0.0` su `main`, pronto al rilascio) — Onboarding Guidato & Audit Sicurezza (22/12/2026)
+
+- **Audit Sicurezza & Hardening ([`SECURITY_AUDIT.md`](SECURITY_AUDIT.md)):**
+  - `web_bridge.rs`: header HTTP di sicurezza (`nosniff`, `DENY`, `no-referrer`), `DefaultBodyLimit::max(16 MiB)`, blocco `/api/mesh/exchange` non-loopback se `!lan_enabled` (cap `8 MiB`), filtro `\\`/`\0` sugli asset statici.
+  - `mcp.rs`: validatori `validate_mcp_endpoint()` e `validate_mcp_stdio_command()` su `upsert_server`, `http_exchange` e `stdio_exchange`.
+  - `mesh_plugins.rs`: verifica `symlink_metadata`, `parent == dir`, limiti campi/azioni (`20`) / template (`4000`) e PIN minimo `6` caratteri.
+  - `device_control.rs`: estesa blacklist credenziali (`id_ecdsa`, `id_dsa`, `credentials.json`, `.npmrc`, `.pypirc`, `.netrc`, `cookies.sqlite`, `login data`, `service-account*.json`, `.aws`, `.kube`).
+- **Onboarding Guidato (`OnboardingModal.tsx`, `App.tsx`, `HudControls.tsx`, `style.css`, `atlas.spec.ts`):** wizard in 4 passaggi (Tema Scuro/Chiaro/Auto, AI Locale/Cloud, stato Whisper/Kokoro/Piper, Meteo e Backup/ATLAS Mesh) mostrato al primo avvio senza chiavi (`atlas_onboarding_done`) e riapribile da `Sistema → Guida iniziale` (`8/8` Playwright E2E superati).
+- **Verifica Android reale (`adb`):** testata `v5.7.0` su **`V2550` (`10AG330GSL0021N`, Android 17 / SDK 37, `arm64-v8a`)**: aggiornamento in-place `5.6.0 → 5.7.0` (`versionCode=5007000`), cold launch `329 ms`, zero crash/errori logcat, permessi concessi (`POST_NOTIFICATIONS`, GPS, `RECORD_AUDIO`), `ACTION_ASSIST`, `AtlasQuickTileService` e `AtlasCarAppService` (`gearhead` presente) e verifica visiva HUD / `Fluid Orbit 3C`.
+
+### `v5.7.0` — Fase 25: Timeline Giornaliera, Trigger Multi-Condizione & Report PDF Ricchi (22/12/2026)
+
+- **Trigger Multi-Condizione (`types.rs`, `routines.rs`, `lib.rs`, `routinesPlugin.tsx`):** `weather_condition`, `voice_phrase`, `require_all_conditions` (AND/OR), `weather_matches_condition()`, `find_due_routines_multi()` con `cached_weather_if_fresh(&self.store, 3600)` e test `test_trigger_multi_condizione_meteo_e_voce` (`94` `atlas-core`, `102` totali).
+- **Report PDF A4 Anti-XSS (`frontend/src/core/reportExport.ts`):** esportazione impaginata con escape HTML completo e fallback iframe nascosto per Briefing, Timeline e Verbali riunioni.
+- **Timeline Giornaliera & Pulsanti PDF (`proactivePlugin.tsx`, `knowledgePlugin.tsx`, `style.css`):** sezione `#daily-timeline-section` in Briefing + pulsanti `PDF` su Briefing, Timeline e schede riunione.
+
+### `v5.6.0` — Fase 24: Voce Locale 100% Offline (`Whisper` STT + `Piper` / `Kokoro` TTS) (22/12/2026)
+
+- **Modulo Rust `local_voice.rs` (`atlas-core`, `types.rs`, `lib.rs`):** `LocalVoiceService` senza nuove dipendenze Cargo (config in `kv_meta`), discovery `<data_dir>/voice_bin/` e `voice_models/` (`*.bin`, `*.onnx`), `multipart/form-data` RFC 7578 puro per Whisper HTTP, CLI `whisper-cli`/`piper` (`stdin`, `CREATE_NO_WINDOW`), client Kokoro-FastAPI (`:8880`) con voci italiane (`if_sara`/`im_nicola`) e `2` nuovi unit test (`101` totali).
+- **Fallback TTS & UI (`lib.rs`, `web_bridge.rs`, `localVoice.ts`, `VoicesModal.tsx`):** fallback automatico `Gemini TTS → Kokoro/Piper → Web Speech`, `Content-Type: audio/wav` dinamico su `/api/tts` e pannello `VOCE 100% OFFLINE` in `VoicesModal`.
+
+### `v5.5.0` — Fase 23: Qualità, Accessibilità WCAG AA, Avvio Rapido & Fix `apple-check` (22/12/2026)
+
+- **Accessibilità Modali & Contrasto (`DraggableModal.tsx`, `style.css`, `fluidOrbitRenderer.ts`):** `role="dialog"`, `aria-modal`, `aria-labelledby`, focus trap e ripristino focus; contrasti Light Mode WCAG AA corretti (`#0369a1`, `#047857`, `#4b5563`); `prefers-reduced-motion` globale e pausa live Canvas.
+- **Avvio Rapido, Benchmark & CI (`frontend/index.html`, `5af37e5`):** Google Fonts asincroni non-bloccanti + `<meta name="color-scheme">`; verifica live Ollama `qwen2.5:1.5b` (`4.4s` freddo / `~0.9s` caldo); azzerati 4 warning iOS e 2 lint `clippy` (CI `5/5` verde).
+
+---
+
+## 6. Archivio Release Precedenti (`v1.0.0 → v5.4.5`)
+
+### 6.1 Era `v5.0.0 → v5.4.5` (AI Locale Multipiattaforma, FFI, SLM, Consolidamento)
+
+- **`v5.4.5` (21/12/2026):** streaming nativo Ollama `/api/chat` (`keep_alive: "20m"`, `num_ctx`/`num_predict` per Rapido/Profondo, fallback `/v1/chat/completions`), `build_compact_local_system_instruction`, fix allineamento `#btn-studio-vision-inline`, isolamento Playwright dal Web Bridge e fix `clippy` macOS (`system.rs`).
+- **`v5.4.4` (18/12/2026):** fix compilazione/warning `aarch64-apple-ios` (`productivity.rs`, `device_control.rs`, `system.rs`), job CI `apple-check`, caching release + gating pubblicazione in `release.yml` e `[profile.dev]` snello in `Cargo.toml`.
+- **`v5.4.3` (18/12/2026):** fix altezza `.font-sample` e `<select>` Light Mode in `style.css`, pulizia HTML5 (`frontend/index.html`), `@types/node` + `forceConsistentCasingInFileNames` e zero avvisi `markdownlint` / `cspell.json`.
+- **`v5.4.2` (18/12/2026):** rimozione duplicazioni in `opsPlugin.tsx`/`weatherPlugin.tsx`, abilitazione `noUnusedLocals`/`noUnusedParameters`/`noFallthroughCasesInSwitch`, rimozione `.unwrap()` in `weather.rs` e fallback `Response.error()` in `sw.js`.
+- **`v5.4.1` (18/12/2026):** fix `clippy::needless_return` cross-platform (Linux/macOS/Android) e pulizia compatibilità CSS cross-browser (`--cyan-soft`/`--cyan-border`).
+- **`v5.4.0` (18/12/2026 — Fase 22):** pillola Meteo HUD cached/offline con cache SQLite (`atlas_weather_cache_v1`) e handoff verso `ProactiveService` al boot; aggiunto `test_integrazione_http_reale_web_bridge` e 3° scenario Playwright Desktop+Mobile.
+- **`v5.3.0` (18/12/2026 — Fase 21):** auto-discovery `mDNS` Wi-Fi dei nodi Mesh/Ollama + responder UDP in `web_bridge.rs`, runner GGUF `embedded-slm` reale, bridge Swift `AtlasIosSlmBridge.swift` + Android ML Kit GenAI/MediaPipe e badge diagnostico stadio AI in chat (`96` test Rust).
+- **`v5.2.0` (18/12/2026 — Fase 20):** rimozione asset transitori (`samples/`, `debug.log`) e CSS orfani, zero-warning `cargo clippy --all-targets -- -D warnings` con gate CI, parità `atlas-ffi` / `AtlasVegaTurboModule` / `VegaTransport` (`3` test FFI).
+- **`v5.1.1` (17/12/2026):** fix `import java.io.File` in `MainActivity.kt` per build Kotlin Android.
+- **`v5.1.0` (17/12/2026):** meteo resiliente (HTTP/1.1, Nominatim, `wttr.in` fallback, scheduler su timestamp) e **Roadmap AI Locale / Ollama Multipiattaforma** completa: Livello 1 Desktop (`local_ai.rs`, `install.{ps1,sh}`), Livello 2 LAN via `/api/local-ai/*` con `X-Atlas-Mesh-Pin` e Livello 3 On-Device (`embedded-slm`, `AtlasAndroid`, `AtlasIos`, fallback deterministico offline).
+- **`v5.0.1` (16/12/2026):** consolidamento ambiente dev/E2E (`npm run test:e2e`, `npm run test:rust`), `.gitattributes` LF/CRLF, fix `release.yml` (pubblicazione `workflow_dispatch` e sync `vega-os/manifest.toml`) e rilascio cumulativo v5 con singolo tag.
+- **`v5.0.0` (16/12/2026 — Fase 19):** **ATLAS Mesh** P2P LAN cifrata (`/api/mesh/exchange`, AES-256-GCM + PIN 8 cifre/QR), loader sicuro plugin utente JSON (`<data_dir>/plugins/*.json`), suite **Playwright E2E** (`4/4` Desktop+Mobile) e uniformazione design system HUD / ottimizzazione **Gemini 3.x TTS** (cache WAV, cooldown `429`, `tts_client` HTTP/1.1).
+
+### 6.2 Era `v4.0.0 → v4.7.0` (Piattaforma Avanzata, Nucleo Fluid Orbit, Web Companion)
+
+- **`v4.7.0` (16/12/2026 — Fase 18):** connettori **Standard Aperti** puri (`CalDAV/.ics`, `CardDAV/.vcf`, `RSS/Atom`, `IMAP`/`SMTP`) e domotica real-time (`WebSocket HA`, client `MQTT v3.1.1`, auto-discovery `mDNS`).
+- **`v4.6.0` (16/12/2026 — Fase 17):** TTS streaming per frasi con "Barge-in" (`streamingTts.ts`), `QuickOverlayModal` contestuale (clipboard + ultimi comandi), vivavoce/Briefing/Domotica su Android Auto e modalità Cinema 10-foot Fire TV.
+- **`v4.5.0` (16/12/2026 — Fase 16):** client nativo **MCP** (`http_sse`/`stdio`, permessi `read_only`/`ask_write`/`trusted`) e motore agentico multi-step `Pianifica → Esegui → Verifica`.
+- **`v4.4.0` (16/12/2026 — Fase 15):** connettore **AI Locale Offline-First** (`Ollama`/`LM Studio`) e **RAG Locale** incrementale su cartelle autorizzate (SQLite FTS5 + embedding opzionali).
+- **Post-`v4.3.0` (16/12/2026):** ottimizzazione CI/CD (`build-apple` unificato, cache allineata a `main`, `actionlint`), fix `Fluid Orbit 3C` in Light Mode, `.mode-grid` mobile su 2 colonne e icone *Obsidian Orbit 3C Pro* con sfera trasparente.
+- **`v4.3.0` (16/12/2026):** nucleo Canvas 2D **Fluid Orbit 3C**, code-splitting `React.lazy` (`index` da `626 kB` a `198 kB`), voce `"Riavvia / Reset cache"` nella System Tray, pillola Focus anti-sovrapposizione e `README.md` pubblico.
+- **`v4.2.0` (15/12/2026):** finestra Desktop borderless (`decorations: false` + fascia trascinabile + controlli finestra) e modalità tema **`Auto`** sincronizzata su alba/tramonto reali Open-Meteo.
+- **`v4.1.0` – `v4.1.1` (15/12/2026):** **Web Companion HTTP/SSE** (`axum` + `HttpTransport`), sottomenu `Chat`, chat full-screen semitrasparente, nucleo gassoso, pulsante `Live` e menu dinamici.
+- **`v4.0.0` – `v4.0.7` (14–15/12/2026 — Fasi 10–14):** restyling senza topbar con sottomenu `Sistema` / tachimetri SVG `Info` / continuità trasparente / fluidità mobile (Fase 10), Wake Word & **Studio** (Fase 11), **Routine & Focus** (Fase 12), **Hub Conoscenza** & Telegram/WhatsApp (Fase 13), **Centro Ops** PC/VPN/Git/Browser (Fase 14), oltre a patch UI microfono, fix CI iOS Xcode 26, `BrowserPreviewTransport` e identità/icona ATLAS nei toast multipiattaforma.
+
+### 6.3 Era `v3.0.0 → v3.11.0` (Tauri 2 + Rust Core, System Agent, Domotica)
+
+- **Pulizia Legacy (09/12/2026):** rimossi definitivamente server Node.js/Express, Capacitor, `templates/`, `static/app.js` e `mobile_android/`; migrata build iOS a **Tauri 2 iOS** (`Atlas-iOS-unsigned-vX.Y.Z.ipa`).
+- **`v3.8.0` – `v3.11.0` (08–09/12/2026 — Fasi 6–9):** scheduler Cloud & Briefing 2.0 vocale + fix banner mobile (`v3.8.0`), controlli media/volume/luminosità/screenshot/file locali protetti (`v3.9.0`), documenti cloud Google Drive/OneDrive (`v3.10.0`) e **Domotica** Home Assistant + LAN (`v3.11.0`).
+- **`v3.3.0` – `v3.7.1` (07–08/12/2026 — Fasi 1–5 System Agent):** profilo dispositivo/launcher app (`v3.3.0`), Workspace Google & Microsoft Graph + OneDrive E2EE + passphrase nel Vault (`v3.4.0`), continuità cross-device con tombstones (`v3.5.0`), motore proattivo/abitudini/notifiche OS (`v3.6.0`), Autostart/Overlay `Ctrl+K`/Assistente Android/Quick Tile/Android Auto proattivo (`v3.7.0`) e fix OAuth nel browser di sistema Android (`v3.7.1`).
+- **`v3.0.0` – `v3.2.1` (02–07/12/2026):** architettura unificata **React 19 + Tauri 2 + `atlas-core` + `atlas-ffi`** + Fire TV / Android Auto / Vega OS (`v3.0.0`), fix bootstrap/GPS/cooldown (`v3.0.1`), icone adattive e bridge sensori Android (`v3.0.2`), **SQLite WAL + FTS5 + Vault AES-256-GCM + `.atlasbak` + Google Drive E2EE** (`v3.1.0`), stop TTS auto + icone outline + condivisione real-time DB (`v3.1.1`), appunti per-chat + `WindowInsetsCompat` + indicatore attesa (`v3.2.0`) e fix Tema Chiaro / altezza chat mobile (`v3.2.1`).
+
+### 6.4 Era Storica `v1.0.0 → v2.2.1` (Prototipi Python & Node.js Legacy)
+
+- **`v2.0.0` – `v2.2.1` (01–02/12/2026):** porting intermedio da Python/Flask a Node.js/Express TypeScript con `@google/genai`, cache CI/CD Actions, spegnimento/riavvio gestito e installer Windows (`.exe` NSIS, `.msi` WiX 5.0.2) e Linux (`.deb`, `.rpm`).
+- **`v1.0.0` – `v1.5.0` (27/11–01/12/2026):** primi prototipi **ATLAS HUD** (identità, nucleo Nebulosa, chat salvate, telemetria, meteo Open-Meteo, streaming SSE, modalità Rapido/Profondo, multi-provider AI, APK Capacitor firmato persistente e prime pipeline GitHub Actions multipiattaforma).
