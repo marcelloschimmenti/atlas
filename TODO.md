@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.2.0`** · **Roadmap `v6.1+`**: Fasi 27–28 rilasciate, **Fase 29 completata su `main`** (pronta per `v6.3.0`) · test `adb` superato su `V2550` / Android 17.  
+> **Stato attuale:** ultima release pubblicata **`v6.3.0`** · **Roadmap `v6.1+`**: completata (Fasi 27–29 rilasciate) · test `adb` superato su `V2550` / Android 17.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -29,7 +29,7 @@
 - [x] Esportazione automatica periodica `.atlasbak` su cartella locale scelta (disco esterno / NAS) (`StorageModal.tsx`: selettore `Disattivato`/`Ogni giorno`/`Ogni settimana`, `showDirectoryPicker` con fallback download, pulsante `Esegui backup locale ora` e timestamp ultimo backup).
 - [x] Indicatore live stato connessione **MQTT / WebSocket Home Assistant** con riconnessione e test manuale (`smarthomePlugin.tsx`: pillole live `HA WS` + `MQTT`, pulsanti `Riconnetti HA WS` e `Test MQTT`, classe `.onboarding-pill.is-err` WCAG AA).
 
-### Fase 29 (`v6.3.0` — completata su `main`, da rilasciare) — Mobile Widget, Efficienza RAM & CI Script Check
+### Fase 29 (`v6.3.0` — completata e rilasciata) — Mobile Widget, Efficienza RAM & CI Script Check
 
 - [x] Widget Home Android rapido (`AtlasHomeWidgetProvider.kt` + risorse XML `atlas_home_widget*.xml` in `src-tauri/android-firetv/`, registrato da `patch-android-manifest.mjs`, trigger `widget_briefing` / `widget_focus` / `widget_voice` gestiti in `App.tsx`, `updatePeriodMillis="0"`).
 - [x] Ottimizzazione impronta RAM su Android (`MainActivity.kt`: `onTrimMemory`, `onLowMemory` con `WebView.clearCache(false)` + notifica JS `window.__atlasMemoryPressure`, e `onDestroy` anti-leak).
