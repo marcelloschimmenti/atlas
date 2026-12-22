@@ -1,7 +1,7 @@
 # ==============================================================================
 # ATLAS CI - Verifica Frontend React 19 + Workspace Rust Tauri 2 & FFI
-# Esegue lint TypeScript, build Vite Tauri, dry-run Fire TV / Android Auto,
-# compilazione workspace Rust e unit test su Ubuntu e Windows.
+# Richiama gli script modulari in `scripts/check/` per mantenere identica la
+# logica di verifica tra sviluppo locale e pipeline GitHub Actions.
 # ==============================================================================
 
 name: Verifica React + Tauri 2
@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # === 1. Verifica Frontend React & Script Android/Fire TV ===
+  # === 1. Verifica Frontend React & Dry-Run Android / iOS ===
   frontend-check:
     runs-on: ubuntu-latest
     steps:
@@ -35,11 +35,8 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
-      - run: npm --prefix frontend ci --no-audit --no-fund
-      - run: npm run lint
-      - run: npm run build:ui:tauri
-      - run: node src-tauri/android-firetv/patch-android-manifest.mjs --check
-      - run: node src-tauri/ios-assistant/patch-ios-project.mjs --check
+      - name: Esegui verifiche frontend e dry-run mobile
+        run: bash scripts/check/frontend.sh
 
   # === 2. Verifica Compilazione Workspace Rust (atlas-tauri + atlas-core + atlas-ffi) ===
   tauri-check:
@@ -60,16 +57,11 @@ jobs:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-${{ matrix.os }}"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Dipendenze Linux WebKit/GTK/AppIndicator
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
-      - run: npm --prefix frontend ci --no-audit --no-fund
-      - run: npm run build:ui:tauri
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo check --manifest-path src-tauri/Cargo.toml -p atlas-core --features embedded-slm
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture
+      - name: Esegui clippy, feature embedded-slm e test workspace Rust
+        shell: bash
+        env:
+          ATLAS_INSTALL_LINUX_DEPS: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
+        run: bash scripts/check/rust.sh --with-frontend
 
   # === 3. Verifica Cross-Platform Apple (macOS + iOS staticlib clippy) ===
   apple-check:
@@ -89,10 +81,8 @@ jobs:
           workspaces: "src-tauri -> target"
           shared-key: "atlas-rust-macos-apple"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: npm --prefix frontend ci --no-audit --no-fund
-      - run: npm run build:ui:tauri
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios --lib -- -D warnings
+      - name: Esegui verifiche clippy macOS e iOS
+        run: bash scripts/check/apple.sh
 
   # === 4. Suite Test End-to-End UI (Playwright Desktop + Mobile) ===
   e2e-ui-check:
@@ -105,7 +95,7 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
-      - run: npm --prefix frontend ci --no-audit --no-fund
-      - run: npm run build:ui:tauri
-      - run: npx --prefix frontend playwright install chromium --with-deps
-      - run: npm --prefix frontend run test:e2e
+      - name: Esegui suite Playwright E2E (Desktop + Mobile)
+        env:
+          ATLAS_INSTALL_BROWSERS: "1"
+        run: bash scripts/check/e2e.sh

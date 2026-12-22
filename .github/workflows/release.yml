@@ -1,11 +1,9 @@
 # ============================================================================
 # ATLAS HUD - Pipeline CI/CD Multipiattaforma Tauri 2 + FFI (GitHub Actions)
-# Verifica TypeScript/Rust/Unit Test, quindi compila i pacchetti nativi per:
-#   - Windows (.exe NSIS / .msi WiX)
-#   - Linux (.deb / .rpm / .AppImage)
-#   - Apple macOS (.dmg) + iOS (.ipa non firmato per sideloading)
-#   - Android + Amazon Fire TV (Leanback) + Android Auto (.apk firmato)
-#   - Amazon Vega OS / Kepler Kit ARM64 (libatlas_ffi.a + bridge C++ + dist)
+# Orchestrazione snella basata sugli script condivisi in `scripts/`:
+#   - `scripts/check/`   : gate qualità frontend e unit test Rust
+#   - `scripts/build/`   : build nativi Windows, Linux, Apple, Android, Vega OS
+#   - `scripts/release/` : versioning, bozza release, upload retry, publish
 # ============================================================================
 
 name: Release ATLAS
@@ -26,7 +24,7 @@ permissions:
   actions: write
 
 jobs:
-  # === Job 1: Gate rapido Frontend (TypeScript, Build UI, Dry-Run Android) & Bozza Release ===
+  # === Job 1: Gate rapido Frontend & Bozza Release ===
   lint:
     name: Verifica Frontend & Prepara Release
     runs-on: ubuntu-latest
@@ -44,37 +42,16 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Verifica lint, build UI Tauri e dry-run Android / iOS
-        run: |
-          npm --prefix frontend ci --no-audit --no-fund
-          npm run lint
-          npm run build:ui:tauri
-          node src-tauri/android-firetv/patch-android-manifest.mjs --check
-          node src-tauri/ios-assistant/patch-ios-project.mjs --check
+        run: bash scripts/check/frontend.sh
 
       - name: Prepara bozza GitHub Release & libera quota artefatti
         id: release_prep
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          for artifact_id in $(gh api --paginate "repos/${GH_REPO}/actions/artifacts" --jq '.artifacts[] | select(.expired == false) | .id' 2>/dev/null || true); do
-            gh api -X DELETE "repos/${GH_REPO}/actions/artifacts/${artifact_id}" >/dev/null 2>&1 || true
-          done
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="v${{ github.event.inputs.version }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              gh release create "$TAG" --draft --target "${GITHUB_SHA}" --title "$TAG" --generate-notes
-            else
-              gh release create "$TAG" --draft --title "$TAG" --generate-notes
-            fi
-          fi
+          TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', github.event.inputs.version) || github.ref_name }}
+          TARGET_SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
+        run: bash scripts/release/prepare-release.sh
 
   # === Job 1b: Unit Test Workspace Rust (in parallelo alle build native) ===
   test-rust:
@@ -102,16 +79,10 @@ jobs:
           shared-key: "atlas-rust-ubuntu-latest"
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
-      - name: Dipendenze Linux per check workspace
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
-
       - name: Esegui unit test workspace Rust
-        run: |
-          npm --prefix frontend ci --no-audit --no-fund
-          npm run build:ui:tauri
-          cargo test --manifest-path src-tauri/Cargo.toml --workspace -- --nocapture
+        env:
+          ATLAS_INSTALL_LINUX_DEPS: "1"
+        run: bash scripts/check/rust.sh --with-frontend --skip-clippy --skip-slm
 
   # === Job 2: Build Windows Tauri 2 (.exe NSIS / .msi WiX) ===
   build-windows:
@@ -141,15 +112,10 @@ jobs:
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
-        shell: pwsh
-        run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $ver = "${{ github.event.inputs.version }}"
-          } else {
-            $ver = "${{ github.ref_name }}".TrimStart("v")
-          }
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='$ver';fs.writeFileSync(p,JSON.stringify(c,null,2));"
+        shell: bash
+        env:
+          REQ_VER: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version || github.ref_name }}
+        run: node scripts/release/set-version.mjs --version "$REQ_VER" --tauri-only --github-output
 
       - name: Compila installer nativi Windows Tauri 2
         shell: pwsh
@@ -159,34 +125,19 @@ jobs:
           ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
           ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
           ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
-        run: |
-          npm --prefix frontend ci --no-audit --no-fund
-          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles nsis,msi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $ver = "${{ steps.ver.outputs.version }}"
-          New-Item -ItemType Directory -Force -Path dists/windows | Out-Null
-          $exe = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter *.exe | Select-Object -First 1
-          $msi = Get-ChildItem -Path src-tauri/target/release/bundle/msi -Filter *.msi | Select-Object -First 1
-          if (-not $exe -or -not $msi) { throw "Installer Windows non trovati dopo tauri build." }
-          Copy-Item $exe.FullName "dists/windows/Atlas-Windows-v${ver}-Setup.exe" -Force
-          Copy-Item $msi.FullName "dists/windows/Atlas-Windows-v${ver}-Setup.msi" -Force
+        run: ./scripts/build/windows.ps1 -Version "${{ steps.ver.outputs.version }}"
 
       - name: Carica installer Windows su GitHub Release
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.lint.outputs.tag }}
           VER: ${{ steps.ver.outputs.version }}
         run: |
-          $exePath = "dists/windows/Atlas-Windows-v$($env:VER)-Setup.exe"
-          $msiPath = "dists/windows/Atlas-Windows-v$($env:VER)-Setup.msi"
-          for ($i = 1; $i -le 3; $i++) {
-            gh release upload $env:TAG $exePath $msiPath --clobber
-            if ($LASTEXITCODE -eq 0) { exit 0 }
-            if ($i -lt 3) { Start-Sleep -Seconds (5 * $i) }
-          }
-          exit 1
+          bash scripts/release/upload-assets.sh "$TAG" \
+            "dists/windows/Atlas-Windows-v${VER}-Setup.exe" \
+            "dists/windows/Atlas-Windows-v${VER}-Setup.msi"
 
   # === Job 3: Build Linux Tauri 2 (.deb / .rpm / .AppImage) ===
   build-linux:
@@ -214,39 +165,21 @@ jobs:
           shared-key: "atlas-rust-ubuntu-latest"
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
-      - name: Installa dipendenze Tauri & packaging Linux
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev rpm
-
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VER="${{ github.event.inputs.version }}"
-          else
-            VER="${GITHUB_REF_NAME#v}"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
+        env:
+          REQ_VER: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version || github.ref_name }}
+        run: node scripts/release/set-version.mjs --version "$REQ_VER" --tauri-only --github-output
 
       - name: Compila pacchetti nativi Linux Tauri 2
         env:
-          NO_STRIP: "true"
-          APPIMAGE_EXTRACT_AND_RUN: "1"
+          ATLAS_INSTALL_LINUX_DEPS: "1"
           ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
           ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
           ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
           ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
           ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
-        run: |
-          VER="${{ steps.ver.outputs.version }}"
-          npm --prefix frontend ci --no-audit --no-fund
-          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage
-          mkdir -p dists/linux
-          cp src-tauri/target/release/bundle/deb/*.deb "dists/linux/Atlas-Linux-v${VER}-amd64.deb"
-          cp src-tauri/target/release/bundle/rpm/*.rpm "dists/linux/Atlas-Linux-v${VER}-x86_64.rpm"
-          cp src-tauri/target/release/bundle/appimage/*.AppImage "dists/linux/Atlas-Linux-v${VER}-x86_64.AppImage"
+        run: bash scripts/build/linux.sh "${{ steps.ver.outputs.version }}"
 
       - name: Carica pacchetti Linux su GitHub Release
         env:
@@ -255,19 +188,12 @@ jobs:
           TAG: ${{ needs.lint.outputs.tag }}
           VER: ${{ steps.ver.outputs.version }}
         run: |
-          for attempt in 1 2 3; do
-            if gh release upload "$TAG" \
-              "dists/linux/Atlas-Linux-v${VER}-amd64.deb" \
-              "dists/linux/Atlas-Linux-v${VER}-x86_64.rpm" \
-              "dists/linux/Atlas-Linux-v${VER}-x86_64.AppImage" \
-              --clobber; then
-              exit 0
-            fi
-            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
-          done
-          exit 1
+          bash scripts/release/upload-assets.sh "$TAG" \
+            "dists/linux/Atlas-Linux-v${VER}-amd64.deb" \
+            "dists/linux/Atlas-Linux-v${VER}-x86_64.rpm" \
+            "dists/linux/Atlas-Linux-v${VER}-x86_64.AppImage"
 
-  # === Job 4: Build Apple Tauri 2 (macOS .dmg + iOS .ipa non firmato su un singolo runner) ===
+  # === Job 4: Build Apple Tauri 2 (macOS .dmg + iOS .ipa non firmato) ===
   build-apple:
     name: Build Apple Tauri 2 (macOS .dmg & iOS .ipa)
     needs: [lint]
@@ -297,109 +223,18 @@ jobs:
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VER="${{ github.event.inputs.version }}"
-          else
-            VER="${GITHUB_REF_NAME#v}"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
+        env:
+          REQ_VER: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version || github.ref_name }}
+        run: node scripts/release/set-version.mjs --version "$REQ_VER" --tauri-only --github-output
 
-      - name: Installa dipendenze frontend & compila immagine disco .dmg Tauri 2
+      - name: Compila macOS .dmg e iOS .ipa non firmato
         env:
           ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
           ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
           ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
           ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
           ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
-        run: |
-          VER="${{ steps.ver.outputs.version }}"
-          npm --prefix frontend ci --no-audit --no-fund
-          node frontend/node_modules/@tauri-apps/cli/tauri.js build --bundles dmg
-          mkdir -p dists/macos
-          cp src-tauri/target/release/bundle/dmg/*.dmg "dists/macos/Atlas-macOS-v${VER}-arm64.dmg"
-
-      - name: Inizializza Tauri iOS e compila archivio Xcode non firmato
-        env:
-          CI: "true"
-          APPLE_DEVELOPMENT_TEAM: "0000000000"
-          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
-          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
-          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
-          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
-          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
-        run: |
-          node frontend/node_modules/@tauri-apps/cli/tauri.js ios init --ci
-          node src-tauri/ios-assistant/patch-ios-project.mjs
-
-          XCODE_PROJ="$(find src-tauri/gen/apple -maxdepth 2 -name '*.xcodeproj' -type d | head -n 1)"
-          if [ -z "$XCODE_PROJ" ]; then
-            echo "::error::Progetto Xcode Tauri iOS non generato in src-tauri/gen/apple."
-            exit 1
-          fi
-
-          # Precompila direttamente la staticlib Rust per evitare `tauri ios xcode-script`
-          # (che richiede `cli-options-server.json` di `tauri ios build` con firma attiva)
-          export IPHONEOS_DEPLOYMENT_TARGET=14.0
-          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
-          cargo build --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios --release --lib
-          mkdir -p src-tauri/gen/apple/Externals/arm64/release
-          cp src-tauri/target/aarch64-apple-ios/release/libatlas_tauri_lib.a src-tauri/gen/apple/Externals/arm64/release/libapp.a
-
-          PBXPROJ="${XCODE_PROJ}/project.pbxproj"
-          PBXPROJ="$PBXPROJ" node <<'EOF'
-          const fs = require('fs');
-          const p = process.env.PBXPROJ;
-          if (!p) throw new Error('Variabile PBXPROJ non impostata');
-          let s = fs.readFileSync(p, 'utf8');
-          let replaced = 0;
-          s = s.replace(/(shellScript\s*=\s*")((?:\\.|[^"\\])*)(";)/g, (full, pre, body, post) => {
-            if (body.includes('xcode-script')) {
-              replaced++;
-              console.log('Build phase neutralizzata:', body.slice(0, 160));
-              return `${pre}echo Rust staticlib precompilata per iOS arm64;\\n${post}`;
-            }
-            return full;
-          });
-          if (replaced === 0) {
-            const allScripts = [...s.matchAll(/shellScript\s*=\s*"(?:\\.|[^"\\])*";/g)].map((m) => m[0]);
-            console.error('shellScript trovati in project.pbxproj:', allScripts);
-            throw new Error('Build phase xcode-script non trovata in project.pbxproj');
-          }
-          s = s.replace(/[ \t]*"[^"]*x86_64[^"]*libapp\.a",?\r?\n/g, '');
-          fs.writeFileSync(p, s);
-          EOF
-
-          SCHEME="$(xcodebuild -list -project "$XCODE_PROJ" | awk '/Schemes:/{f=1;next} f && NF{gsub(/^[ \t]+|[ \t]+$/,""); print; exit}')"
-          SCHEME="${SCHEME:-ATLAS_iOS}"
-          echo "Compilazione Xcode Tauri iOS: progetto=${XCODE_PROJ} scheme=${SCHEME}"
-
-          mkdir -p build_ipa
-          xcodebuild archive \
-            -project "$XCODE_PROJ" \
-            -scheme "$SCHEME" \
-            -configuration release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath build_ipa/Atlas.xcarchive \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER=""
-
-      - name: Impacchetta .ipa non firmato
-        run: |
-          VER="${{ steps.ver.outputs.version }}"
-          APP_BUNDLE="$(find build_ipa/Atlas.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -type d | head -n 1)"
-          if [ -z "$APP_BUNDLE" ]; then
-            echo "::error::Nessun bundle .app trovato in build_ipa/Atlas.xcarchive/Products/Applications."
-            exit 1
-          fi
-          mkdir -p dists/ios build_ipa/Payload
-          cp -R "$APP_BUNDLE" build_ipa/Payload/
-          (cd build_ipa && zip -r "../dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" Payload)
+        run: bash scripts/build/apple.sh "${{ steps.ver.outputs.version }}"
 
       - name: Carica artefatti macOS & iOS su GitHub Release
         env:
@@ -408,16 +243,9 @@ jobs:
           TAG: ${{ needs.lint.outputs.tag }}
           VER: ${{ steps.ver.outputs.version }}
         run: |
-          for attempt in 1 2 3; do
-            if gh release upload "$TAG" \
-              "dists/macos/Atlas-macOS-v${VER}-arm64.dmg" \
-              "dists/ios/Atlas-iOS-unsigned-v${VER}.ipa" \
-              --clobber; then
-              exit 0
-            fi
-            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
-          done
-          exit 1
+          bash scripts/release/upload-assets.sh "$TAG" \
+            "dists/macos/Atlas-macOS-v${VER}-arm64.dmg" \
+            "dists/ios/Atlas-iOS-unsigned-v${VER}.ipa"
 
   # === Job 5: Build Android + Amazon Fire TV (Leanback) + Android Auto (.apk firmato) ===
   build-android:
@@ -440,37 +268,6 @@ jobs:
         with:
           distribution: "temurin"
           java-version: "21"
-
-      - name: Setup Android SDK & NDK (riuso pacchetti preinstallati)
-        run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER="$(find "${SDK_DIR}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager non trovato in ${SDK_DIR}/cmdline-tools"
-            exit 1
-          fi
-          NDK_DIR="$(find "${SDK_DIR}/ndk" -maxdepth 1 -mindepth 1 -type d -name '27.*' 2>/dev/null | sort -V | tail -n 1)"
-          PKGS=()
-          if [ -z "$NDK_DIR" ]; then
-            PKGS+=("ndk;27.2.12479018")
-            NDK_DIR="${SDK_DIR}/ndk/27.2.12479018"
-          fi
-          if [ ! -d "${SDK_DIR}/platforms/android-35" ]; then
-            PKGS+=("platforms;android-35")
-          fi
-          if [ ! -d "${SDK_DIR}/build-tools/35.0.0" ]; then
-            PKGS+=("build-tools;35.0.0")
-          fi
-          if [ ${#PKGS[@]} -gt 0 ]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "${PKGS[@]}"
-          fi
-          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
-          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "${SDK_DIR}/platform-tools" >> "$GITHUB_PATH"
 
       - name: Setup Rust con target Android (aarch64 + armv7)
         uses: dtolnay/rust-toolchain@stable
@@ -496,16 +293,11 @@ jobs:
 
       - name: Determina versione SemVer e aggiorna manifest
         id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VER="${{ github.event.inputs.version }}"
-          else
-            VER="${GITHUB_REF_NAME#v}"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.version='${VER}';fs.writeFileSync(p,JSON.stringify(c,null,2));"
+        env:
+          REQ_VER: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version || github.ref_name }}
+        run: node scripts/release/set-version.mjs --version "$REQ_VER" --tauri-only --github-output
 
-      - name: Inizializza Tauri Android, applica patch Fire TV / Auto e compila APK firmato
+      - name: Setup SDK/NDK, patch Fire TV / Auto e compila APK firmato
         env:
           ATLAS_KEYSTORE_BASE64: ${{ secrets.ATLAS_KEYSTORE_BASE64 }}
           ATLAS_KEYSTORE_PASSWORD: ${{ secrets.ATLAS_KEYSTORE_PASSWORD }}
@@ -516,36 +308,7 @@ jobs:
           ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
           ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
           ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
-        run: |
-          VER="${{ steps.ver.outputs.version }}"
-          npm --prefix frontend ci --no-audit --no-fund
-          mkdir -p frontend/dist
-          node frontend/node_modules/@tauri-apps/cli/tauri.js android init --ci
-          node src-tauri/android-firetv/patch-android-manifest.mjs
-          node frontend/node_modules/@tauri-apps/cli/tauri.js android build --apk --ci --target aarch64 --target armv7
-
-          UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | head -n 1)"
-          if [ -z "$UNSIGNED_APK" ]; then
-            echo "::error::Nessun APK generato da Tauri Android build."
-            exit 1
-          fi
-
-          mkdir -p dists/android
-          if [ -n "$ATLAS_KEYSTORE_BASE64" ]; then
-            echo "$ATLAS_KEYSTORE_BASE64" | base64 -d > atlas-release.jks
-            "${ANDROID_HOME}/build-tools/35.0.0/zipalign" -f -p 4 "$UNSIGNED_APK" aligned.apk
-            "${ANDROID_HOME}/build-tools/35.0.0/apksigner" sign \
-              --ks atlas-release.jks \
-              --ks-pass "pass:${ATLAS_KEYSTORE_PASSWORD}" \
-              --ks-key-alias "${ATLAS_KEY_ALIAS}" \
-              --key-pass "pass:${ATLAS_KEY_PASSWORD}" \
-              --out "dists/android/Atlas-Android-FireTV-Auto-v${VER}.apk" \
-              aligned.apk
-            rm -f atlas-release.jks aligned.apk
-          else
-            echo "::error::Secret ATLAS_KEYSTORE_BASE64 non configurato."
-            exit 1
-          fi
+        run: bash scripts/build/android.sh "${{ steps.ver.outputs.version }}"
 
       - name: Carica APK Android / Fire TV / Auto su GitHub Release
         env:
@@ -554,15 +317,10 @@ jobs:
           TAG: ${{ needs.lint.outputs.tag }}
           VER: ${{ steps.ver.outputs.version }}
         run: |
-          for attempt in 1 2 3; do
-            if gh release upload "$TAG" "dists/android/Atlas-Android-FireTV-Auto-v${VER}.apk" --clobber; then
-              exit 0
-            fi
-            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
-          done
-          exit 1
+          bash scripts/release/upload-assets.sh "$TAG" \
+            "dists/android/Atlas-Android-FireTV-Auto-v${VER}.apk"
 
-  # === Job 6: Compilazione Kit Amazon Vega OS ARM64 (libatlas_ffi.a + C++ + UI dist) ===
+  # === Job 6: Kit Amazon Vega OS ARM64 (libatlas_ffi.a + C++ + UI dist) ===
   build-vega-core:
     name: Build Amazon Vega OS Kit (.tar.gz)
     needs: [lint]
@@ -590,45 +348,21 @@ jobs:
           shared-key: "atlas-rust-vega"
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
-      - name: Installa cross-compilatore ARM64
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-
       - name: Determina versione SemVer
         id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VER="${{ github.event.inputs.version }}"
-          else
-            VER="${GITHUB_REF_NAME#v}"
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
+        env:
+          REQ_VER: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version || github.ref_name }}
+        run: node scripts/release/set-version.mjs --version "$REQ_VER" --tauri-only --github-output
 
       - name: Compila libatlas_ffi.a ARM64 & impacchetta Kit Vega OS
         env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          ATLAS_INSTALL_VEGA_DEPS: "1"
           ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
           ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
           ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
           ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
           ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
-        run: |
-          VER="${{ steps.ver.outputs.version }}"
-          npm --prefix frontend ci --no-audit --no-fund
-          npm run build:ui:tauri
-          cargo build --manifest-path src-tauri/crates/atlas-ffi/Cargo.toml --release --target aarch64-unknown-linux-gnu
-
-          KIT_DIR="build_vega_tmp/Atlas-VegaOS-Kit-v${VER}"
-          mkdir -p "${KIT_DIR}/lib/aarch64-linux-gnu" "${KIT_DIR}/include" "${KIT_DIR}/ui" dists/vega
-          cp src-tauri/target/aarch64-unknown-linux-gnu/release/libatlas_ffi.a "${KIT_DIR}/lib/aarch64-linux-gnu/"
-          cp src-tauri/crates/atlas-ffi/include/atlas_ffi.h "${KIT_DIR}/include/"
-          cp -R integrations/vega-os/* "${KIT_DIR}/"
-          sed -i "s/^version = \".*\"/version = \"${VER}\"/" "${KIT_DIR}/manifest.toml"
-          cp -R frontend/dist/* "${KIT_DIR}/ui/"
-          tar -czf "dists/vega/Atlas-VegaOS-Kit-v${VER}.tar.gz" -C build_vega_tmp "Atlas-VegaOS-Kit-v${VER}"
+        run: bash scripts/build/vega.sh "${{ steps.ver.outputs.version }}"
 
       - name: Carica Kit Amazon Vega OS su GitHub Release
         env:
@@ -637,13 +371,8 @@ jobs:
           TAG: ${{ needs.lint.outputs.tag }}
           VER: ${{ steps.ver.outputs.version }}
         run: |
-          for attempt in 1 2 3; do
-            if gh release upload "$TAG" "dists/vega/Atlas-VegaOS-Kit-v${VER}.tar.gz" --clobber; then
-              exit 0
-            fi
-            [ "$attempt" -lt 3 ] && sleep $((5 * attempt))
-          done
-          exit 1
+          bash scripts/release/upload-assets.sh "$TAG" \
+            "dists/vega/Atlas-VegaOS-Kit-v${VER}.tar.gz"
 
   # === Job 7: Pubblicazione Finale GitHub Release ===
   release:
@@ -652,16 +381,12 @@ jobs:
     if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
       - name: Verifica asset & pubblica GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.lint.outputs.tag }}
-        run: |
-          ASSET_COUNT="$(gh release view "$TAG" --json assets --jq '.assets | length')"
-          echo "Asset presenti su ${TAG}: ${ASSET_COUNT}"
-          if [ "${ASSET_COUNT:-0}" -eq 0 ]; then
-            echo "::error::Nessun asset caricato sulla bozza release ${TAG}."
-            exit 1
-          fi
-          gh release edit "$TAG" --draft=false --latest
+        run: bash scripts/release/publish-release.sh "$TAG"

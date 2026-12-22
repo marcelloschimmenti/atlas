@@ -17,6 +17,17 @@
     "tauri:dev": "node frontend/node_modules/@tauri-apps/cli/tauri.js dev",
     "tauri:build": "node frontend/node_modules/@tauri-apps/cli/tauri.js build",
     "check:android": "node src-tauri/android-firetv/patch-android-manifest.mjs --check",
-    "check:ios": "node src-tauri/ios-assistant/patch-ios-project.mjs --check"
+    "check:ios": "node src-tauri/ios-assistant/patch-ios-project.mjs --check",
+    "start": "node scripts/start/dev.mjs",
+    "start:ui": "node scripts/start/dev.mjs --mode ui",
+    "start:preview": "node scripts/start/dev.mjs --mode preview",
+    "check:all": "node scripts/check/check-all.mjs --all",
+    "check:frontend": "node scripts/check/check-all.mjs --frontend",
+    "check:rust": "node scripts/check/check-all.mjs --rust",
+    "doctor": "node scripts/maintenance/doctor.mjs",
+    "clean": "node scripts/maintenance/clean.mjs",
+    "clean:all": "node scripts/maintenance/clean.mjs --all",
+    "version:set": "node scripts/release/set-version.mjs --all",
+    "adb": "node scripts/maintenance/android-adb.mjs"
   }
 }
