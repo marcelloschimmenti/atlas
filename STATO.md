@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Architettura Attuale (`v5.5.0`)
+## 1. Architettura Attuale (`v5.6.0`)
 
 Il progetto adotta un'architettura multipiattaforma unificata basata interamente su **Tauri 2 (Rust)** + **Frontend modulare React 19 / TypeScript / Vite** con un unico backend condiviso privo di limiti CORS su Desktop, Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser:
 
@@ -641,7 +641,7 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
 - **Avvio Rapido & Benchmark Live (`frontend/index.html`):** reso asincrono e non-bloccante il caricamento dei Google Fonts (`media="print" onload="this.media='all'"` + fallback `<noscript>`) con `<meta name="color-scheme" content="dark light">`; verificata risposta live **Ollama `qwen2.5:1.5b`** (`4.4s` a freddo / `~0.9s` eval caldo con `keep_alive`) e `adb devices` (nessun dispositivo USB collegato in questa sessione).
 - **Fix CI `apple-check` (`5af37e5`):** azzerati tutti i 4 warning iOS `aarch64-apple-ios` (`productivity.rs`, `device_control.rs`) e 2 lint `clippy` nei test `atlas-core` (`storage.rs`, `models.rs`), con tutti e 5/5 i job CI verdi su `main`.
 
-## 3.76 Fase 24 (`v5.6.0` in sviluppo su `main`) — Voce Locale 100% Offline (`Whisper` STT + `Piper` / `Kokoro` TTS) (22/12/2026)
+## 3.76 Release `v5.6.0` — Fase 24: Voce Locale 100% Offline (`Whisper` STT + `Piper` / `Kokoro` TTS) (22/12/2026)
 
 - **Modulo Rust `local_voice.rs` (`atlas-core`, `types.rs`, `lib.rs`):** aggiunto `LocalVoiceService` senza nuove dipendenze Cargo (config persistita in SQLite `kv_meta`), discovery binari/modelli in `<data_dir>/voice_bin/` e `<data_dir>/voice_models/` (`*.bin` Whisper, `*.onnx` Piper), `multipart/form-data` RFC 7578 puro per API Whisper HTTP (`/v1/audio/transcriptions` e `/inference`), CLI sicura `whisper-cli` e `piper` (via `stdin`, `CREATE_NO_WINDOW` su Windows), client HTTP **Kokoro-FastAPI** (`:8880`) con mappatura voci italiane (`if_sara` / `im_nicola`) e `2` nuovi unit test (`101` totali workspace).
 - **Fallback Automatico TTS & Fix `Content-Type` (`atlas-core/lib.rs`, `web_bridge.rs`):** `synthesize_tts` ora passa automaticamente a **Kokoro / Piper** se Gemini TTS fallisce (offline/senza chiave/`429`) mantenendo Web Speech come ultimo fallback; corretto inoltre `Content-Type: audio/wav` dinamico su `/api/tts` in `web_bridge.rs`.
@@ -689,13 +689,13 @@ Il progetto adotta un'architettura multipiattaforma unificata basata interamente
   - **Fase 22 (`v5.4.0` — Completata):** pillola Meteo HUD cached/offline con handoff iniziale verso `ProactiveService`, estensione suite **Playwright E2E** (`6` scenari Desktop/Mobile) e test di integrazione HTTP reali verso `web_bridge.rs`.
 - **Nuova Roadmap Evolutiva `v5.5+ → v6.0` (`TODO.md §7`, 100% gratuita):**
   - **Fase 23 (`v5.5.0` — Completata e rilasciata, attesa device USB per test `adb`):** audit/fix contrasto WCAG AA, `prefers-reduced-motion` globale e Canvas, accessibilità modali (`role="dialog"`, focus trap & restore), Google Fonts non-bloccanti e benchmark live Ollama `qwen2.5:1.5b`.
-  - **Fase 24 (`v5.6.0` — Completata su `main`):** STT locale (`whisper.cpp` HTTP/CLI) e TTS locale (**Kokoro** HTTP / **Piper** CLI `.onnx`) in `local_voice.rs` con fallback automatico `Gemini → Kokoro/Piper → Web Speech` e pannello in `VoicesModal`.
+  - **Fase 24 (`v5.6.0` — Completata e rilasciata):** STT locale (`whisper.cpp` HTTP/CLI) e TTS locale (**Kokoro** HTTP / **Piper** CLI `.onnx`) in `local_voice.rs` con fallback automatico `Gemini → Kokoro/Piper → Web Speech` e pannello in `VoicesModal`.
   - **Fase 25 (`v5.7.0` — Pianificata):** timeline giornaliera unificata, trigger multi-condizione e report PDF ricchi.
   - **Fase 26 (`v6.0.0` — Pianificata):** onboarding guidato al primo avvio e audit sicurezza/permessi (`web_bridge.rs`, `mcp.rs`, plugin utente).
 - **Supporto Browser & Web Companion (`axum` + `HttpTransport`):** è attivo il bridge HTTP/SSE locale in Rust (`src-tauri/src/web_bridge.rs`) sopra `atlas-core` abbinato a `HttpTransport` (`frontend/src/core/httpTransport.ts`) e al proxy `/api` su Vite dev (`localhost:5173`). Da `Sistema → Info` è possibile abilitare la modalità opt-in **Web Companion LAN** protetta da PIN/Token (`X-Atlas-Token` / schermata di sblocco in `main.tsx`). Fuori dai runtime nativi, se il bridge non è avviato, resta attivo il fallback automatico `BrowserPreviewTransport` in `localStorage`.
 - **File di tracciamento progetto:** gli avanzamenti tecnici, l'architettura e i changelog dettagliati sono tracciati in **`STATO.md`**, la panoramica pubblica e la guida rapida per sviluppatori in **`README.md`**, mentre **`TODO.md`** raccoglie gli spunti evolutivi e i bugfix.
 - **Regola sulle build:** non rigenerare pacchetti locali in `dists/` dopo le modifiche; le distribuzioni ufficiali per tutte le piattaforme vengono compilate automaticamente su GitHub Actions al push di un nuovo tag SemVer (`vX.Y.Z`).
-- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.5.0`).
+- **Versionamento Release (SemVer `MAJOR.MINOR.PATCH`):** ad ogni nuovo tag verrà determinato automaticamente l'incremento (`major`, `minor` o `patch`), chiedendo conferma all'utente in caso di dubbio (ultima release taggata: `v5.6.0`).
 - **Porting Multipiattaforma Tauri 2 + FFI (attivo su GitHub Actions):**
   - **Verifica continua (`main`):** ad ogni push o PR su `main`, [tauri-check.yml](.github/workflows/tauri-check.yml) verifica in parallelo TypeScript, build Vite Tauri, dry-run Fire TV/Android Auto e iOS (`check:android`, `check:ios`), `cargo clippy --all-targets -- -D warnings`, check `--features embedded-slm`, il job `apple-check` su `macos-latest` (`clippy` desktop + `aarch64-apple-ios`), tutti gli unit test Rust del workspace (`101` test totali: `93` in `atlas-core` + `3` in `atlas-ffi` + `5` in `atlas-tauri-lib` incluso test HTTP reale `web_bridge.rs`) su Linux/Windows e la suite **Playwright E2E** Desktop/Mobile Chromium.
   - **Release Cloud Multipiattaforma:** ad ogni tag `vX.Y.Z` (o avvio manuale `workflow_dispatch`), [release.yml](.github/workflows/release.yml) avvia il gate rapido `lint`, esegue in parallelo `test-rust` e i 5 job di compilazione (incluso `build-apple` unificato su `macos-latest` per macOS + iOS) e pubblica automaticamente nella GitHub Release:
