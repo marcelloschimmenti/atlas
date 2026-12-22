@@ -8551,3 +8551,172 @@ body.mode-light .weather-mini-tag.is-off {
   background: rgba(100, 116, 139, 0.14);
   color: #475569;
 }
+
+/* ========================================================================== */
+/* Onboarding Guidato Primo Avvio (Fase 26)                                   */
+/* ========================================================================== */
+.onboarding-panel {
+  max-width: 620px;
+  width: min(94vw, 620px);
+}
+
+.onboarding-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.onboarding-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.onboarding-step-pill.is-active {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(0, 212, 255, 0.1);
+}
+
+.onboarding-step-pill.is-done {
+  border-color: rgba(16, 185, 129, 0.55);
+  color: var(--text-main);
+}
+
+.onboarding-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.onboarding-body {
+  min-height: 170px;
+}
+
+.onboarding-section h3 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+  color: var(--text-main);
+}
+
+.onboarding-desc {
+  margin: 0 0 14px;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+
+.onboarding-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.onboarding-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.onboarding-card span {
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+
+.onboarding-card.is-selected {
+  border-color: var(--cyan);
+  background: rgba(0, 212, 255, 0.12);
+}
+
+.onboarding-inline-actions,
+.onboarding-status-row,
+.onboarding-city-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.onboarding-city-row .cfg-input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.onboarding-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.onboarding-pill.is-ok {
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #34d399;
+}
+
+.onboarding-feedback {
+  margin-top: 10px;
+  font-size: 0.82rem;
+  color: var(--cyan);
+}
+
+.onboarding-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.onboarding-nav-group {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.onboarding-primary-btn {
+  border-color: var(--cyan);
+  background: rgba(0, 212, 255, 0.16);
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+body.mode-light .onboarding-card,
+body.mode-light .onboarding-step-pill {
+  background: rgba(15, 23, 42, 0.03);
+}
+
+body.mode-light .onboarding-card.is-selected,
+body.mode-light .onboarding-step-pill.is-active,
+body.mode-light .onboarding-primary-btn {
+  background: rgba(3, 105, 161, 0.12);
+}
+
+body.mode-light .onboarding-pill.is-ok {
+  color: #047857;
+}

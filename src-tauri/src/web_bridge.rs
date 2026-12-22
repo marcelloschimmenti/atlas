@@ -10,8 +10,9 @@ use atlas_core::types::{
     ProactivePreferences, SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, WeatherData,
 };
 use atlas_core::AtlasCore;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -33,6 +34,8 @@ use tokio::sync::{mpsc, oneshot};
 pub const DEFAULT_WEB_BRIDGE_PORT: u16 = 47821;
 const META_KEY_WEB_BRIDGE: &str = "web_bridge_config";
 const TOKEN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const MAX_BRIDGE_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MESH_PACKET_BYTES: usize = 8 * 1024 * 1024;
 
 // ============================================================================
 // 2. Tipi Configurazione, Stato & Errori HTTP
@@ -535,6 +538,16 @@ impl WebBridgeManager {
 // 5. Router Axum, SSE Chat, TTS & Asset Statici
 // ============================================================================
 
+/** Applica header di sicurezza HTTP standard su tutte le risposte del bridge locale/LAN. */
+async fn apply_security_headers(req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
+    headers.entry(header::X_FRAME_OPTIONS).or_insert(HeaderValue::from_static("DENY"));
+    headers.entry(header::REFERRER_POLICY).or_insert(HeaderValue::from_static("no-referrer"));
+    resp
+}
+
 fn build_router(state: Arc<BridgeHttpState>) -> Router {
     Router::new()
         .route("/api/health", get(handle_health))
@@ -549,6 +562,8 @@ fn build_router(state: Arc<BridgeHttpState>) -> Router {
         .route("/api/local-ai/embeddings", post(handle_local_ai_embeddings))
         .route("/", get(handle_index_asset))
         .route("/{*path}", get(handle_static_asset))
+        .layer(DefaultBodyLimit::max(MAX_BRIDGE_BODY_BYTES))
+        .layer(middleware::from_fn(apply_security_headers))
         .with_state(state)
 }
 
@@ -571,12 +586,21 @@ async fn handle_health(
 
 async fn handle_mesh_exchange(
     State(state): State<Arc<BridgeHttpState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, RpcError> {
+    let is_loopback = is_direct_loopback(addr, &headers);
+    if !is_loopback && !state.manager.current_config().lan_enabled {
+        return Err(RpcError::forbidden("Scambio Mesh LAN disabilitato su questo nodo."));
+    }
     let incoming = body
         .get("packet")
         .and_then(|v| v.as_str())
         .ok_or_else(|| RpcError::bad_request("Pacchetto Mesh cifrato mancante."))?;
+    if incoming.len() > MAX_MESH_PACKET_BYTES {
+        return Err(RpcError::bad_request("Pacchetto Mesh troppo grande."));
+    }
     let (imp_facts, imp_chats) = state
         .core
         .import_mesh_packet(incoming, None)
@@ -866,7 +890,7 @@ fn resolve_asset_mime<'a>(path: &str, fallback: &'a str) -> &'a str {
 fn serve_embedded_asset(app: &AppHandle, req_path: &str) -> Response {
     let clean = req_path.trim_start_matches('/').split('?').next().unwrap_or("");
     let target = if clean.is_empty() { "index.html" } else { clean };
-    if target.contains("..") {
+    if target.contains("..") || target.contains('\\') || target.contains('\0') {
         return StatusCode::FORBIDDEN.into_response();
     }
 

@@ -131,5 +131,5 @@
 
 ### Fase 26 (`v6.0.0`) — Onboarding Guidato, Documentazione & Audit Sicurezza
 
-- [ ] Onboarding guidato al primo avvio (scelta AI Cloud/Locale, tema, microfono, meteo, backup/ATLAS Mesh).
-- [ ] Audit completo sicurezza e permessi su `web_bridge.rs`, client `mcp.rs`, plugin utente JSON e whitelist file locali.
+- [x] (Completato su `main` — Fase 26) Onboarding guidato al primo avvio (`OnboardingModal.tsx`, 4 passaggi: tema, AI Cloud/Locale, voce offline, meteo e backup/ATLAS Mesh, riapribile da `Sistema → Guida iniziale` con test E2E Desktop/Mobile).
+- [x] (Completato su `main` — Fase 26) Audit completo sicurezza e permessi su `web_bridge.rs`, `mcp.rs`, `mesh_plugins.rs` e `device_control.rs` con fix di hardening applicati e riepilogo in `SECURITY_AUDIT.md`.

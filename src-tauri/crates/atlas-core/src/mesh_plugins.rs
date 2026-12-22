@@ -32,6 +32,8 @@ const MESH_LAST_MSG_KEY: &str = "atlas_mesh_last_sync_msg_v1";
 const MESH_VAULT_PIN_PREFIX: &str = "mesh_peer_pin_";
 const USER_PLUGINS_DIR: &str = "plugins";
 const MAX_PLUGIN_BYTES: u64 = 128 * 1024;
+const MAX_PLUGIN_ITEMS: usize = 20;
+const MAX_PLUGIN_TEMPLATE_CHARS: usize = 4000;
 
 // ============================================================================
 // 2. Helper Puri Crittografia PIN, Validazione & Sanitizzazione Manifest
@@ -90,8 +92,21 @@ fn sanitize_manifest(mut manifest: UserPluginManifest, file_name: String) -> Atl
     }
     manifest.source_file = file_name;
 
+    if manifest.fields.len() > MAX_PLUGIN_ITEMS || manifest.actions.len() > MAX_PLUGIN_ITEMS {
+        return Err(AtlasError::Messaggio(format!(
+            "Il plugin '{}' supera il limite di {MAX_PLUGIN_ITEMS} campi/azioni consentiti.",
+            manifest.title
+        )));
+    }
+
     // Validazione sandbox dichiarativa: consenti solo `prompt` o URL `http(s)://` sicuri
     for act in &mut manifest.actions {
+        if act.template.chars().count() > MAX_PLUGIN_TEMPLATE_CHARS {
+            return Err(AtlasError::Messaggio(format!(
+                "Template azione troppo lungo nel plugin '{}' (max {MAX_PLUGIN_TEMPLATE_CHARS} caratteri).",
+                manifest.title
+            )));
+        }
         act.kind = if act.kind.trim().eq_ignore_ascii_case("url") {
             let tpl = act.template.trim();
             if !tpl.starts_with("http://") && !tpl.starts_with("https://") {
@@ -245,6 +260,11 @@ impl MeshService {
             if clean.is_empty() {
                 let _ = store.delete_secret(&secret_key_for_peer(&id));
             } else {
+                if clean.len() < 6 {
+                    return Err(AtlasError::Messaggio(
+                        "Il PIN ATLAS Mesh deve contenere almeno 6 caratteri.".into(),
+                    ));
+                }
                 store.save_secret(&secret_key_for_peer(&id), clean)?;
             }
         }
@@ -466,10 +486,10 @@ impl UserPluginLoader {
             if ext != "json" {
                 continue;
             }
-            let Ok(meta) = fs::metadata(&path) else {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if meta.len() > MAX_PLUGIN_BYTES {
+            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_PLUGIN_BYTES {
                 continue;
             }
             let Ok(raw) = fs::read_to_string(&path) else {
@@ -507,6 +527,11 @@ impl UserPluginLoader {
         let dir = plugins_dir_for_store(store);
         fs::create_dir_all(&dir)?;
         let target = dir.join(fname);
+        if target.parent() != Some(dir.as_path()) {
+            return Err(AtlasError::Messaggio(
+                "Percorso manifest plugin non valido.".into(),
+            ));
+        }
         fs::write(target, serde_json::to_string_pretty(&valid)?)?;
         Ok(self.list_plugins(store))
     }

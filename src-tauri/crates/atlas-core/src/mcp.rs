@@ -135,6 +135,37 @@ fn vault_key_for_server(server_id: &str) -> String {
     format!("{MCP_TOKEN_VAULT_PREFIX}{server_id}")
 }
 
+fn validate_mcp_endpoint(endpoint: &str) -> AtlasResult<()> {
+    let trimmed = endpoint.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err(AtlasError::Messaggio(
+            "L'endpoint MCP HTTP/SSE deve iniziare con http:// o https://".to_string(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(AtlasError::Messaggio(
+            "L'endpoint MCP contiene caratteri di controllo non validi.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_mcp_stdio_command(command: &str, args: &[String]) -> AtlasResult<()> {
+    let cmd = command.trim();
+    if cmd.is_empty() {
+        return Err(AtlasError::Messaggio(
+            "Specifica il comando eseguibile per il server MCP stdio.".to_string(),
+        ));
+    }
+    if cmd.chars().any(|c| c.is_control()) || args.iter().any(|a| a.contains('\0')) {
+        return Err(AtlasError::Messaggio(
+            "Il comando o gli argomenti MCP stdio contengono caratteri di controllo non validi."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn sanitize_server_id(raw_id: Option<&str>, name: &str) -> String {
     let base = raw_id
         .map(str::trim)
@@ -208,15 +239,9 @@ impl McpService {
         let endpoint = input.endpoint.trim().to_string();
         let command = input.command.trim().to_string();
         if transport == "http_sse" {
-            if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
-                return Err(AtlasError::Messaggio(
-                    "L'endpoint MCP HTTP/SSE deve iniziare con http:// o https://".to_string(),
-                ));
-            }
-        } else if command.is_empty() {
-            return Err(AtlasError::Messaggio(
-                "Specifica il comando eseguibile per il server MCP stdio.".to_string(),
-            ));
+            validate_mcp_endpoint(&endpoint)?;
+        } else {
+            validate_mcp_stdio_command(&command, &input.args)?;
         }
 
         let mut servers = self.list_servers(store);
@@ -594,6 +619,7 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
         method: &str,
         params: Value,
     ) -> AtlasResult<Value> {
+        validate_mcp_endpoint(endpoint)?;
         let mut session_id: Option<String> = None;
 
         // Handshake `initialize` (best-effort se il server richiede sessione MCP esplicita).
@@ -692,6 +718,7 @@ Per invocarne uno usa [AZIONE:MCP_CALL:{{\"server_id\":\"id\",\"tool\":\"nome_to
         let cmd_str = command.trim().to_string();
         let args_vec = args.to_vec();
         let method_str = method.to_string();
+        validate_mcp_stdio_command(&cmd_str, &args_vec)?;
 
         tokio::task::spawn_blocking(move || -> AtlasResult<Value> {
             let mut child = Command::new(&cmd_str)
@@ -864,5 +891,10 @@ mod tests {
             .await;
         assert!(!res.ok);
         assert!(res.requires_confirmation);
+
+        // Validazione sicurezza su caratteri di controllo e schemi URL non consentiti.
+        assert!(validate_mcp_endpoint("file:///etc/passwd").is_err());
+        assert!(validate_mcp_stdio_command("npx\nrm", &[]).is_err());
+        assert!(validate_mcp_stdio_command("npx", &["bad\0arg".into()]).is_err());
     }
 }

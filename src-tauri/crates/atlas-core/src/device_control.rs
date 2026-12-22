@@ -79,18 +79,31 @@ fn is_sensitive_filename(name: &str) -> bool {
             | ".atlas_device.key"
             | "id_rsa"
             | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
             | "keystore.properties"
+            | "credentials.json"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | "cookies.sqlite"
+            | "login data"
     ) || low.ends_with(".jks")
         || low.ends_with(".keystore")
         || low.ends_with(".pfx")
         || low.ends_with(".p12")
         || low.starts_with(".env.")
+        || (low.starts_with("service-account") && low.ends_with(".json"))
 }
 
 fn is_sensitive_path(path: &Path) -> bool {
     for comp in path.components() {
         let s = comp.as_os_str().to_string_lossy();
-        if s.eq_ignore_ascii_case(".ssh") || s.eq_ignore_ascii_case(".gnupg") {
+        if s.eq_ignore_ascii_case(".ssh")
+            || s.eq_ignore_ascii_case(".gnupg")
+            || s.eq_ignore_ascii_case(".aws")
+            || s.eq_ignore_ascii_case(".kube")
+        {
             return true;
         }
     }
@@ -1181,9 +1194,14 @@ mod tests {
         assert_eq!(found.files[0].name, "rapporto_trimestrale.md");
         assert!(found.files[0].readable_text);
 
-        // Il file `.env` non deve comparire nella ricerca né essere leggibile
+        // Il file `.env` e file credenziali sensibili non devono comparire nella ricerca né essere leggibili
+        fs::write(dir_a.join("credentials.json"), "{\"key\":\"secret\"}").unwrap();
         let env_found = svc.search_local_files(&store, ".env", 10);
         assert_eq!(env_found.total, 0);
+        let cred_found = svc.search_local_files(&store, "credentials", 10);
+        assert_eq!(cred_found.total, 0);
+        assert!(is_sensitive_filename("service-account-prod.json"));
+        assert!(is_sensitive_filename("id_ecdsa"));
 
         let read = svc
             .read_local_file(&store, &found.files[0].path, Some(1000))

@@ -79,6 +79,10 @@ const StorageModal = lazy(() =>
 const VoicesModal = lazy(() =>
   import("./modals/VoicesModal").then((m) => ({ default: m.VoicesModal })),
 );
+const OnboardingModal = lazy(() =>
+  import("./modals/OnboardingModal").then((m) => ({ default: m.OnboardingModal })),
+);
+const ONBOARDING_DONE_KEY = "atlas_onboarding_done";
 
 // ============================================================================
 // 1. Costanti & Helper Stato Iniziale
@@ -327,6 +331,7 @@ export function App() {
   const [chatsOpen, setChatsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [settingsInfoMsg, setSettingsInfoMsg] = useState("");
   const [ttsNotice, setTtsNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
   const [ttsSpeaking, setTtsSpeaking] = useState(false);
@@ -405,7 +410,7 @@ export function App() {
     [externalPluginsRev],
   );
   const anyModalOpen = Boolean(
-    activePluginModal || themesOpen || voicesOpen || chatsOpen || settingsOpen || storageOpen || quickOverlayOpen,
+    activePluginModal || themesOpen || voicesOpen || chatsOpen || settingsOpen || storageOpen || quickOverlayOpen || onboardingOpen,
   );
 
   // Registra una notifica client deduplicando quelle identiche consecutive
@@ -1143,8 +1148,16 @@ export function App() {
         updateOnlineIndicator(Boolean(imp.resolved?.ai_online));
 
         if (!hasKey) {
-          setSettingsInfoMsg("Configura almeno la chiave Google Gemini (o un altro provider) per iniziare.");
-          setSettingsOpen(true);
+          let done = false;
+          try {
+            done = window.localStorage.getItem(ONBOARDING_DONE_KEY) === "1";
+          } catch { }
+          if (!done) {
+            setOnboardingOpen(true);
+          } else {
+            setSettingsInfoMsg("Configura almeno la chiave Google Gemini (o un altro provider) per iniziare.");
+            setSettingsOpen(true);
+          }
         }
       } else {
         setAiControlsEnabled(false);
@@ -1948,6 +1961,7 @@ export function App() {
             setSettingsOpen(true);
           }}
           onOpenStorage={() => setStorageOpen(true)}
+          onOpenOnboarding={() => setOnboardingOpen(true)}
           onToggleTvMode={() => {
             const next = !tvMode;
             setTvMode(next);
@@ -2209,6 +2223,58 @@ export function App() {
               const syncedCatalog = imp.resolved?.models_catalog || null;
               await loadAiModels(activeUid, syncedCatalog, !syncedCatalog);
               await refreshNotifications();
+            }}
+          />
+        )}
+
+        {onboardingOpen && (
+          <OnboardingModal
+            isOpen={true}
+            currentMode={savedAppearance.modeId}
+            hasAiConfigured={aiControlsEnabled}
+            weatherCity={weather?.citta || ""}
+            onChangeMode={(mode) => {
+              const nextCfg: AppearanceConfig = { ...savedAppearance, modeId: mode };
+              setSavedAppearance(nextCfg);
+              applyAppearanceToDom(
+                nextCfg,
+                weather ? { sunrise: weather.sunrise, sunset: weather.sunset } : null,
+              );
+              void getTransport().saveSettings({ modo_tema: mode });
+            }}
+            onEnableLocalAi={async () => {
+              const imp = await getTransport().saveSettings({
+                local_ai_enabled: true,
+                local_ai_url: "http://localhost:11434",
+              });
+              const hasKey = Boolean(imp.resolved?.has_api_key) || Boolean(imp.resolved?.ai_online);
+              setAiControlsEnabled(hasKey);
+              const activeUid = imp.resolved?.ai_uid || selectedModelUid || DEFAULT_AI_UID;
+              await loadAiModels(activeUid, imp.resolved?.models_catalog || null, true);
+              updateOnlineIndicator(Boolean(imp.resolved?.ai_online));
+            }}
+            onSelectWeatherCity={async (city) => {
+              weatherModeRef.current = "manual";
+              await getTransport().saveSettings({ meteo: { modo: "manuale", citta: city, lat: null, lon: null, nome: city } });
+              await fetchWeather(`citta=${encodeURIComponent(city)}`);
+            }}
+            onOpenApiKeys={() => {
+              setSettingsInfoMsg("");
+              setSettingsOpen(true);
+            }}
+            onOpenVoices={() => setVoicesOpen(true)}
+            onOpenStorage={() => setStorageOpen(true)}
+            onComplete={() => {
+              try {
+                window.localStorage.setItem(ONBOARDING_DONE_KEY, "1");
+              } catch { }
+              setOnboardingOpen(false);
+            }}
+            onSkip={() => {
+              try {
+                window.localStorage.setItem(ONBOARDING_DONE_KEY, "1");
+              } catch { }
+              setOnboardingOpen(false);
             }}
           />
         )}

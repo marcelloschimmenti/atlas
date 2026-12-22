@@ -15,6 +15,12 @@ import { expect, test, type Page } from "@playwright/test";
 // 1. Helper Modali & Menu HUD
 // ============================================================================
 
+async function skipOnboardingForExistingSpecs(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("atlas_onboarding_done", "1");
+  });
+}
+
 async function dismissInitialSettingsOnCleanBoot(page: Page): Promise<void> {
   const modal = page.locator("#settings-modal");
   await expect(modal).toBeVisible({ timeout: 10_000 });
@@ -27,7 +33,22 @@ async function dismissInitialSettingsOnCleanBoot(page: Page): Promise<void> {
 // ============================================================================
 
 test.describe("ATLAS HUD E2E", () => {
+  test("onboarding guidato al primo avvio", async ({ page }) => {
+    await page.goto("/");
+    const onboarding = page.locator("#onboarding-modal");
+    await expect(onboarding).toBeVisible({ timeout: 10_000 });
+    await page.click("#btn-onboarding-next");
+    await expect(onboarding).toContainText("Configura il cervello AI");
+    await page.click("#btn-onboarding-next");
+    await expect(onboarding).toContainText("Whisper STT");
+    await page.click("#btn-onboarding-next");
+    await expect(page.locator("#onboarding-city-input")).toBeVisible();
+    await page.click("#btn-onboarding-finish");
+    await expect(onboarding).toHaveCount(0);
+  });
+
   test("avvio HUD, tema Chiaro/Scuro/Auto e layout mobile", async ({ page, isMobile }) => {
+    await skipOnboardingForExistingSpecs(page);
     await page.goto("/");
     await dismissInitialSettingsOnCleanBoot(page);
 
@@ -67,6 +88,7 @@ test.describe("ATLAS HUD E2E", () => {
   });
 
   test("configurazione AI Locale, invio chat, riduci/ripristina e modali Fasi 15-19", async ({ page }) => {
+    await skipOnboardingForExistingSpecs(page);
     await page.goto("/");
 
     // La modale Chiavi API si apre automaticamente al primo avvio senza chiavi
@@ -140,6 +162,7 @@ test.describe("ATLAS HUD E2E", () => {
   });
 
   test("flussi quotidiani: Meteo HUD, Notifiche, Voci, Studio e Backup", async ({ page }) => {
+    await skipOnboardingForExistingSpecs(page);
     await page.goto("/");
 
     const settingsModal = page.locator("#settings-modal");

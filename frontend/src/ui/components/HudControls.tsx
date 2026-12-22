@@ -96,6 +96,7 @@ export interface HudControlsProps {
   onOpenVoices: () => void;
   onOpenSettings: () => void;
   onOpenStorage: () => void;
+  onOpenOnboarding?: () => void;
   onToggleTvMode: () => void;
   onToggleAutostart?: () => void;
   onToggleHotkey?: () => void;
@@ -148,6 +149,7 @@ export const HudControls = memo(function HudControls({
   onOpenVoices,
   onOpenSettings,
   onOpenStorage,
+  onOpenOnboarding,
   onToggleTvMode,
   onToggleAutostart,
   onToggleHotkey,
@@ -603,6 +605,22 @@ export const HudControls = memo(function HudControls({
                     <span className="menu-icon"><IconDatabase /></span>
                     <span className="menu-label">Backup</span>
                   </button>
+                  {onOpenOnboarding && (
+                    <button
+                      type="button"
+                      className="top-menu-item"
+                      id="btn-open-onboarding"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu("none");
+                        setOpenSubmenu("none");
+                        onOpenOnboarding();
+                      }}
+                    >
+                      <span className="menu-icon"><IconSparkles /></span>
+                      <span className="menu-label">Guida iniziale</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="top-menu-item"
