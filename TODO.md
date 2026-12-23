@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.7.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–33 rilasciate, Fasi 34–35 in corso.  
+> **Stato attuale:** ultima release pubblicata **`v6.8.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–34 rilasciate, Fase 35 finale in corso.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -56,11 +56,11 @@
 - [x] **SwitchBot Open API v1.1:** firma HMAC-SHA256 Base64, sync `GET /v1.1/devices` e comandi `turnOn`/`turnOff`.
 - [x] **Deduplica automatica LAN ↔ Cloud / HA** (`deduplicate_smarthome_devices` in `smarthome.rs::get_state`, priorità `LAN/HA > Cloud ufficiale > BYO/Community`).
 
-### Fase 34 (`v6.8.0` — pianificata) — Supporto **Dispositivi Wearable** (Smartwatch & Fitness Band)
+### Fase 34 (`v6.8.0` — completata e rilasciata) — Supporto **Dispositivi Wearable** (Smartwatch & Fitness Band)
 
-- [ ] **Livello 1 — Universale (100% gratuito su qualsiasi band/orologio):** notifiche interattive con azioni rapide (`NotificationCompat.Action` Android / `UNNotificationCategory` iOS) per Briefing, Focus, fine ciclo elettrodomestici e conferme domotica (Garmin, Amazfit, Huawei, Xiaomi, Fitbit, Galaxy Watch, Apple Watch).
-- [ ] **Livello 2 — Wear OS & Health Connect (Android):** mini companion / **Tile Wear OS** (`Data Layer API`: Richiamo vocale, Avvia/Ferma Focus, Scene domotiche, Briefing sintetico) + integrazione opt-in read-only locale **Health Connect** (sonno, passi, recupero).
-- [ ] **Livello 3 — Apple Watch (watchOS, opzionale):** companion/complicazione leggera integrabile nel flusso `.ipa` gratuito + lettura opt-in locale **HealthKit** (su build macOS).
+- [x] **Livello 1 — Universale (attivo):** `showWearableNotification()` con `Notification.WearableExtender()` + 3 azioni rapide (`Briefing`, `Focus`, `Voce`, `PendingIntent.FLAG_IMMUTABLE`) in `MainActivity.kt` e pulsante **`Invia Test su Smartwatch`** in `systemPlugin.tsx`.
+- [x] **Rilevamento automatico & Health Connect probe:** `getWearableStatus()` (Wear OS / Galaxy Wearable / Health Connect Android 14+), pillola live `Wearable` in `Info → DIAGNOSTICA SERVIZI` e verifica automatica in `patch-android-manifest.mjs --check`.
+- [x] **Documentazione estensioni Wear OS / watchOS:** guida architetturale in `integrations/wearables/README.md` (Data Layer API, Health Connect opt-in, watchOS/HealthKit).
 
 ### Fase 35 (`v7.0.0` — pianificata) — Dashboard Consumi, Voce Casa 2.0 & Verifica Reale Android / Wearable
 

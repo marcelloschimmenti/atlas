@@ -978,6 +978,106 @@ class MainActivity : TauriActivity() {
         }
 
         /**
+         * Rileva lo stato di supporto wearable e Health Connect sul dispositivo Android (Fase 34).
+         * Usa `PackageManager` senza richiedere permessi invasivi o servizi in background.
+         *
+         * @return JSON `{ notifications_ready, wear_os_app, health_connect }`.
+         */
+        @JavascriptInterface
+        fun getWearableStatus(): String {
+            val pm = packageManager
+            fun hasPkg(pkg: String): Boolean = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, 0)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            val wearOsInstalled = hasPkg("com.google.android.wearable.app") ||
+                hasPkg("com.samsung.android.app.watchmanager")
+            val healthConnectInstalled = Build.VERSION.SDK_INT >= 34 ||
+                hasPkg("com.google.android.apps.healthdata")
+
+            return JSONObject()
+                .put("notifications_ready", hasPostNotificationPermission())
+                .put("wear_os_app", wearOsInstalled)
+                .put("health_connect", healthConnectInstalled)
+                .toString()
+        }
+
+        /**
+         * Invia una notifica arricchita per smartwatch e fitness band (Wear OS, Galaxy Watch,
+         * Garmin, Amazfit, Huawei, Xiaomi, Fitbit) con azioni rapide (`Briefing`, `Focus`, `Voce`).
+         *
+         * Sicurezza: tutti i `PendingIntent` usano `FLAG_UPDATE_CURRENT | FLAG_IMMUTABLE`.
+         *
+         * @param title Titolo breve della notifica.
+         * @param body Corpo sintetico ottimizzato per schermi piccoli.
+         * @param tag Chiave di deduplica / raggruppamento.
+         * @return `true` se la notifica è stata pubblicata con successo.
+         */
+        @JavascriptInterface
+        fun showWearableNotification(title: String, body: String, tag: String): Boolean {
+            if (!hasPostNotificationPermission()) return false
+            return try {
+                ensureNotificationChannel()
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return false
+
+                fun actionFor(reqCode: Int, label: String, trigger: String): Notification.Action {
+                    val intent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra("atlas_trigger", trigger)
+                    }
+                    val pi = PendingIntent.getActivity(
+                        this@MainActivity,
+                        reqCode,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    return Notification.Action.Builder(
+                        Icon.createWithResource(this@MainActivity, applicationInfo.icon),
+                        label,
+                        pi,
+                    ).build()
+                }
+
+                val briefingAction = actionFor(701, "Briefing", "widget_briefing")
+                val focusAction = actionFor(702, "Focus", "widget_focus")
+                val voiceAction = actionFor(703, "Voce", "widget_voice")
+
+                val wearableExt = Notification.WearableExtender()
+                    .addAction(briefingAction)
+                    .addAction(focusAction)
+                    .addAction(voiceAction)
+
+                val notif = Notification.Builder(this@MainActivity, "atlas_proactive")
+                    .setSmallIcon(applicationInfo.icon)
+                    .setContentTitle(title.ifBlank { "ATLAS" })
+                    .setContentText(body)
+                    .setStyle(Notification.BigTextStyle().bigText(body))
+                    .setAutoCancel(true)
+                    .addAction(briefingAction)
+                    .addAction(focusAction)
+                    .addAction(voiceAction)
+                    .extend(wearableExt)
+                    .build()
+
+                val safeTag = tag.ifBlank { "atlas_wearable" }
+                nm.notify(safeTag, safeTag.hashCode(), notif)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /**
          * Apre un URL esterno nel browser predefinito di sistema invece che nella WebView.
          *
          * Sicurezza: ammette esclusivamente gli schemi `https://` e `http://` per

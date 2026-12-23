@@ -498,10 +498,10 @@ function runSelfCheck() {
     }
   }
 
-  // Verifica gestione pressione RAM Android (Fase 29) in MainActivity.kt
-  for (const symbol of ["onTrimMemory", "onLowMemory", "onDestroy"]) {
+  // Verifica gestione pressione RAM Android (Fase 29) e notifiche wearable (Fase 34) in MainActivity.kt
+  for (const symbol of ["onTrimMemory", "onLowMemory", "onDestroy", "getWearableStatus", "showWearableNotification"]) {
     if (!mainActivitySource.includes(symbol)) {
-      throw new Error(`MainActivity.kt deve implementare '${symbol}' per ottimizzazione RAM.`);
+      throw new Error(`MainActivity.kt deve implementare '${symbol}'.`);
     }
   }
 

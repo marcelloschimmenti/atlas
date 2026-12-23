@@ -273,6 +273,8 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             openAssistantSettings?: () => boolean;
             getSystemIntegrationInfo?: () => string;
             hasCameraPermission?: () => boolean;
+            getWearableStatus?: () => string;
+            showWearableNotification?: (title: string, body: string, tag: string) => boolean;
           };
         }).AtlasAndroid
       : undefined;
@@ -699,7 +701,53 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 Camera Android: {androidBridge.hasCameraPermission() ? "Concessa" : "Da autorizzare"}
               </span>
             )}
+            {isAndroidNative && androidBridge?.getWearableStatus && (() => {
+              let wearOk = false;
+              let wearLabel = "Mirroring pronto";
+              try {
+                const ws = JSON.parse(androidBridge.getWearableStatus()) as {
+                  notifications_ready?: boolean;
+                  wear_os_app?: boolean;
+                  health_connect?: boolean;
+                };
+                wearOk = Boolean(ws.notifications_ready);
+                const extras = [
+                  ws.wear_os_app ? "Wear OS" : "",
+                  ws.health_connect ? "Health Connect" : "",
+                ].filter(Boolean);
+                wearLabel = extras.length > 0 ? extras.join(" · ") : ws.notifications_ready ? "Mirroring attivo" : "Notifiche OFF";
+              } catch {
+                // fallback silenzioso
+              }
+              return (
+                <span className={`onboarding-pill${wearOk ? " is-ok" : ""}`}>
+                  Wearable: {wearLabel}
+                </span>
+              );
+            })()}
           </div>
+          {isAndroidNative && androidBridge?.showWearableNotification && (
+            <div className="proactive-actions-inline" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => {
+                  const sent = androidBridge.showWearableNotification?.(
+                    "ATLAS Wearable",
+                    "Azioni rapide pronte al polso: Briefing, Focus e Voce.",
+                    "atlas_wearable_test",
+                  );
+                  setIntegrationFeedback(
+                    sent
+                      ? "Notifica wearable inviata: controlla il tuo smartwatch o fitness band."
+                      : "Concedi prima il permesso notifiche Android per inviare avvisi al polso.",
+                  );
+                }}
+              >
+                Invia Test su Smartwatch
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Sezione 2: Integrazione nativa OS (Desktop autostart/hotkey e Android Assistant/Tile) */}
