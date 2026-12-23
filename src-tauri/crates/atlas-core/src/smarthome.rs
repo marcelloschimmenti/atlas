@@ -1104,6 +1104,17 @@ pub fn format_smarthome_prompt_block(state: &SmartHomeState) -> String {
     let mut lines = Vec::new();
     lines.push("DOMOTICA & CASA SMART (stato attuale):".to_string());
     if !state.devices.is_empty() {
+        // Riepilogo energetico totale istantaneo per risposte naturali ("Quanti watt sta usando la casa?").
+        let total_watts: f64 = state
+            .devices
+            .iter()
+            .filter_map(|d| d.power_watts)
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .sum();
+        if total_watts > 0.0 {
+            lines.push(format!("- Consumo istantaneo totale rilevato: {total_watts:.1} W"));
+        }
+
         for dev in state.devices.iter().take(MAX_PROMPT_DEVICES) {
             let mut details = Vec::new();
             details.push(format!("stato={}", dev.state));
@@ -1115,6 +1126,14 @@ pub fn format_smarthome_prompt_block(state: &SmartHomeState) -> String {
             }
             if let Some(tt) = dev.target_temperature {
                 details.push(format!("target={tt:.1}°C"));
+            }
+            if let Some(pw) = dev.power_watts {
+                details.push(format!("potenza={pw:.1}W"));
+            }
+            if let Some(unit) = dev.unit.as_deref() {
+                if dev.protocol == "lg_thinq" && !unit.trim().is_empty() {
+                    details.push(format!("tempo_residuo={unit}"));
+                }
             }
             if dev.is_critical {
                 details.push("critico".to_string());

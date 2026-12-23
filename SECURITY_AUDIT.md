@@ -31,3 +31,17 @@ Tutti e 4 i moduli ad alta sensibilità sono stati verificati e rafforzati con c
 
 - In caso di esposizione su Wi-Fi pubbliche o condivise, mantenere **Web Companion LAN disattivato** e rigenerare il token/PIN dopo ogni pairing temporaneo.
 - Non registrare server MCP `stdio` provenienti da repository non attendibili e preferire la modalità permessi `read_only` o `ask_write`.
+
+---
+
+## 4. Estensione Audit `v7.0.0` — Connettori Domotica & Wearable (Fasi 30–35)
+
+Data verifica: **23 dicembre 2026**
+
+| Area | Controlli di sicurezza verificati |
+| :--- | :--- |
+| `smarthome_connectors.rs` | Tutti i campi `secret: true` (Shelly `auth_key`, LG ThinQ `PAT`, BTicino `client_secret`/`refresh_token`, Tuya `access_secret`/`local_keys_json`, SmartThings `PAT`, Vimar/AVE/Tapo password, SwitchBot `token`/`secret`) sono cifrati esclusivamente in `VaultSecrets.extra_tokens` (AES-256-GCM) con prefisso `smarthome_conn:` e **non lasciano mai il backend** (`value: ""`, solo flag booleano `saved`). |
+| Rate-limiting & quote | Ogni connettore applica un `rate_limit_ms` in memoria (es. `1100 ms` su Shelly Cloud, `2000 ms` su Tuya) per prevenire abusi o blocchi HTTP `429`. |
+| Firma crittografica | Tuya OpenAPI v2.0 e SwitchBot v1.1 usano una implementazione pura RFC 2104 `HMAC-SHA256` basata su `sha2` senza dipendenze esterne aggiuntive. |
+| Guardrail dispositivi critici | Serrature SmartThings (`lock`) e SwitchBot (`Smart Lock`) sono automaticamente marcate `is_critical = true`, imponendo conferma esplicita utente prima di ogni azione sensibile. |
+| Wearable & Health Connect | Tutte le azioni delle notifiche `WearableExtender` e del Widget Home Android usano `PendingIntent.FLAG_IMMUTABLE`; nessun dato sanitario (`Health Connect`/`HealthKit`) viene inviato a server esterni. |

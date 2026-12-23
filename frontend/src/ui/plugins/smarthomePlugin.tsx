@@ -27,6 +27,7 @@
  */
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useAtlasPluginData } from "../../core/atlasContext";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
 import type {
@@ -179,6 +180,7 @@ function describeRefreshSchedule(sec: number): string {
  * @returns Modale draggable articolata nei tab Stanze & Controlli, Scene e Dispositivi & Hub.
  */
 function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
+  const { askAtlasPrompt } = useAtlasPluginData();
   const [tab, setTab] = useState<"dashboard" | "scenes" | "setup">("dashboard");
   const [state, setState] = useState<SmartHomeState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -992,6 +994,62 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         {/* --- Tab 1: Dashboard Stanze & Controlli Adattivi per Tipologia --- */}
         {tab === "dashboard" && (
           <div className="smarthome-section">
+            {/* Mini-dashboard energetica & stato elettrodomestici (Fase 35, v7.0.0) */}
+            {(state?.devices.length ?? 0) > 0 && (() => {
+              const allDevs = state?.devices ?? [];
+              const activeCount = allDevs.filter((d) => isDeviceActive(d)).length;
+              const wattsByRoom = new Map<string, number>();
+              let totalWatts = 0;
+              for (const d of allDevs) {
+                if (typeof d.power_watts === "number" && Number.isFinite(d.power_watts) && d.power_watts >= 0) {
+                  totalWatts += d.power_watts;
+                  wattsByRoom.set(d.room, (wattsByRoom.get(d.room) ?? 0) + d.power_watts);
+                }
+              }
+              const topRooms = Array.from(wattsByRoom.entries())
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 4);
+              const thinqTimers = allDevs.filter(
+                (d) => d.protocol === "lg_thinq" && Boolean(d.unit),
+              );
+              return (
+                <div className="device-profile-card" id="smarthome-energy-dashboard">
+                  <div className="device-profile-head">
+                    <span className="storage-section-title">ENERGIA &amp; RIEPILOGO CASA</span>
+                    <button
+                      type="button"
+                      className="small-btn"
+                      onClick={() => {
+                        askAtlasPrompt(
+                          "Analizza lo stato attuale della casa smart, i consumi in watt per stanza e gli elettrodomestici attivi con eventuale tempo residuo.",
+                        );
+                        onClose();
+                      }}
+                    >
+                      Chiedi in Chat
+                    </button>
+                  </div>
+                  <div className="onboarding-status-row" style={{ marginTop: 6 }}>
+                    <span className="onboarding-pill is-ok">
+                      Attivi: {activeCount}/{allDevs.length}
+                    </span>
+                    <span className="onboarding-pill">
+                      Consumo live: {totalWatts > 0 ? `${totalWatts.toFixed(1)} W` : "0 W / nessun sensore"}
+                    </span>
+                    {topRooms.map(([room, w]) => (
+                      <span key={room} className="onboarding-pill">
+                        {room}: {w.toFixed(0)} W
+                      </span>
+                    ))}
+                    {thinqTimers.map((d) => (
+                      <span key={d.id} className="onboarding-pill is-ok">
+                        {d.name}: {d.unit}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
             {rooms.length > 1 && (
               <div className="smarthome-rooms-bar">
                 {rooms.map((r) => (

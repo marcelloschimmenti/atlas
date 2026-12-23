@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.8.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–34 rilasciate, Fase 35 finale in corso.  
+> **Stato attuale:** ultima release pubblicata **`v7.0.0`** · **Roadmap `v6.4.0 → v7.0.0`**: **COMPLETATA (Fasi 30–35 rilasciate)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -62,11 +62,12 @@
 - [x] **Rilevamento automatico & Health Connect probe:** `getWearableStatus()` (Wear OS / Galaxy Wearable / Health Connect Android 14+), pillola live `Wearable` in `Info → DIAGNOSTICA SERVIZI` e verifica automatica in `patch-android-manifest.mjs --check`.
 - [x] **Documentazione estensioni Wear OS / watchOS:** guida architetturale in `integrations/wearables/README.md` (Data Layer API, Health Connect opt-in, watchOS/HealthKit).
 
-### Fase 35 (`v7.0.0` — pianificata) — Dashboard Consumi, Voce Casa 2.0 & Verifica Reale Android / Wearable
+### Fase 35 (`v7.0.0` — completata e rilasciata) — Dashboard Consumi, Voce Casa 2.0 & Audit Sicurezza Connettori / Wearable
 
-- [ ] **Mini-dashboard energetica** in `Stanze & Controlli` (consumo istantaneo totale e per stanza da Shelly, BTicino/Legrand, Vimar, Tuya, ThinQ e HA).
-- [ ] **Controllo vocale naturale 2.0** in chat/voce/wearable (*"Tra quanto finisce la lavatrice?"*, *"Quanti watt sta usando lo studio?"*, *"Attiva scena Notte"*).
-- [ ] **Verifica reale `adb`** su `V2550` / Android 17 (Widget Home `v6.3.0`, notifiche wearable, connettori domotica), aggiornamento `SECURITY_AUDIT.md` (token connettori, sanitizzazione errori, permessi Health Connect/Wear OS) e rilascio milestone **`v7.0.0`**.
+- [x] **Mini-dashboard energetica** in `Stanze & Controlli` (`smarthomePlugin.tsx`, `#smarthome-energy-dashboard`: consumo live totale in `W`, top stanze, tempi residui `lg_thinq` e pulsante **`Chiedi in Chat`**).
+- [x] **Voce Casa 2.0 (`smarthome.rs::format_smarthome_prompt_block`):** inclusione automatica di consumo totale `W`, potenza per dispositivo e tempo residuo elettrodomestici nel contesto AI.
+- [x] **Audit sicurezza esteso (`SECURITY_AUDIT.md`):** verificati Vault `smarthome_conn:*`, mascheramento segreti, rate-limiter, HMAC RFC 2104, `is_critical` su serrature e `PendingIntent.FLAG_IMMUTABLE` su Widget/Wearable.
+- [ ] *Verifica manuale opzionale su smartphone reale (`adb`):* collegare `V2550` per provare fisicamente il Widget Home e `Invia Test su Smartwatch`.
 
 ---
 

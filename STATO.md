@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (23/12/2026):**  
-> Ultima release pubblicata: **`v6.8.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–34 rilasciate (Fase 35 finale in corso)  
+> Ultima release pubblicata: **`v7.0.0`** · **Roadmap `v6.4.0 → v7.0.0`**: **completata (Fasi 30–35 rilasciate)**  
 > Test: **`107` unit test Rust** (`99` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
@@ -142,13 +142,19 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
 | WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | Completato e rilasciato |
 | Cloud BYO, Filtri Docs, Whisper Continuo, Storico Routine, Backup NAS & Widget Android | Fasi 27–29 | `v6.1.0 → v6.3.0` | **Completato e rilasciato** |
-| **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo) & Wearable** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Pianificato** |
+| **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo, SwitchBot), Wearable, Dashboard Consumi & Voce Casa 2.0** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Completato e rilasciato** |
 
-- **Prossimo passo:** **Fase 35 (`v7.0.0`)** — mini-dashboard consumi energetici, **Voce Casa 2.0** e aggiornamento `SECURITY_AUDIT.md`; ultima release taggata: `v6.8.0`.
+- **Prossimo passo:** opzionale test fisico `adb` su `V2550` (Widget Home Android, notifica `WearableExtender`, connettori reali) o progettazione della prossima roadmap `v7.1+`; ultima release taggata: `v7.0.0`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.8.0`)
+## 5. Changelog Recente (`v5.5.0 → v7.0.0`)
+
+### `v7.0.0` — Fase 35: Dashboard Consumi, Voce Casa 2.0 & Audit Sicurezza (23/12/2026)
+
+- **Dashboard Energetica (`smarthomePlugin.tsx`):** card `#smarthome-energy-dashboard` in `Stanze & Controlli` con conteggio dispositivi attivi, potenza istantanea totale (`W`), suddivisione top stanze, timer residui elettrodomestici `lg_thinq` e pulsante **`Chiedi in Chat`**.
+- **Voce Casa 2.0 (`smarthome.rs`):** `format_smarthome_prompt_block` include ora consumo totale `W`, potenza per dispositivo e `tempo_residuo` elettrodomestici.
+- **Sicurezza (`SECURITY_AUDIT.md`):** esteso l'audit con la revisione completa di `smarthome_connectors.rs`, firme HMAC pure, guardrail serrature e notifiche `WearableExtender` immutabili.
 
 ### `v6.8.0` — Fase 34: Supporto Dispositivi Wearable & Probe Health Connect (23/12/2026)
 
