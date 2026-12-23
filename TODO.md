@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.5.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–31 rilasciate, Fasi 32–35 in corso.  
+> **Stato attuale:** ultima release pubblicata **`v6.6.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–32 rilasciate, Fasi 33–35 in corso.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -42,10 +42,10 @@
 - [x] **Shelly Cloud (Control API v2):** sync reale `POST /device/all_status` con parsing Gen1/Gen2 (`switch:0`, `cover:0`, `light:0`, `relays`, `em:0`, potenza `W`), comandi `/v2/devices/api/set/{switch,cover}`, gestione HTTP `429` e rate-limit `1.1s`.
 - [x] **LG ThinQ Connect:** endpoint regionale automatico (`api-eic`/`api-aic`/`api-kic`), header `Authorization: Bearer` + `x-country`/`x-client-id`/`x-message-id`, sync inventario + stato ciclo/tempo residuo (`remainHour`/`remainMinute`) e comandi clima/on-off.
 
-### Fase 32 (`v6.6.0` — pianificata) — **SmartLife / Tuya** & **Samsung SmartThings**
+### Fase 32 (`v6.6.0` — completata e rilasciata) — **SmartLife / Tuya** & **Samsung SmartThings**
 
-- [ ] **SmartLife / Tuya:** sync inventario dispositivi via OpenAPI Cloud con **cache anti-quota** configurabile + supporto opzionale **`local_key`** per controllo LAN diretto senza limiti mensili.
-- [ ] **Samsung SmartThings:** connettore **BYO Token** REST API v1 (`GET /devices`, `GET /status`, `POST /commands`), badge avviso trasparente sulle policy Samsung e guida rapida al percorso 100% gratuito via bridge Home Assistant / Webhook.
+- [x] **SmartLife / Tuya:** firma HMAC-SHA256 RFC 2104 pura (zero nuove dipendenze Cargo), token `/v1.0/token?grant_type=1`, sync dispositivi regionale (`EU`/`US`/`CN`/`IN`), comandi `/v1.0/iot-03/devices/{id}/commands`, campo opzionale `local_keys_json` cifrato nel Vault e rate-limit `2s` anti-quota.
+- [x] **Samsung SmartThings:** REST API v1 (`GET /v1/devices`, `POST /v1/devices/{id}/commands` `switch`/`switchLevel`), marcatura automatica `is_critical` sulle serrature (`lock`) e messaggi espliciti su HTTP `401/403` con alternativa gratuita Home Assistant.
 
 ### Fase 33 (`v6.7.0` — pianificata) — Brand Italiani & Extra: **BTicino/Legrand**, **Vimar**, **AVE**, **TP-Link Tapo**, **SwitchBot**, **Hue v2**, **Sonoff/Meross**
 

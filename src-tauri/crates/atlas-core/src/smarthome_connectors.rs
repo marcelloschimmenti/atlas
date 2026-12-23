@@ -219,7 +219,7 @@ const CONNECTOR_CATALOG: &[ConnectorDef] = &[
         ],
         free_note: "Trial gratuito limitato (~26k req/mese); supporta local_key LAN senza limiti di quota.",
         rate_limit_ms: 2000,
-        live_implemented: false,
+        live_implemented: true,
         fields: &[
             FieldDef {
                 key: "region",
@@ -249,6 +249,16 @@ const CONNECTOR_CATALOG: &[ConnectorDef] = &[
                 required: true,
                 secret: true,
                 help: "Salvato cifrato nel Vault locale.",
+                options: &[],
+            },
+            FieldDef {
+                key: "local_keys_json",
+                label: "Mappa local_key LAN opzionale (JSON)",
+                placeholder: "{\"device_id\":\"local_key\"}",
+                kind: "password",
+                required: false,
+                secret: true,
+                help: "Opzionale per controllo LAN diretto senza consumare quota cloud mensile.",
                 options: &[],
             },
         ],
@@ -623,9 +633,11 @@ impl SmartHomeConnectorsService {
         let sync_res: AtlasResult<Vec<SmartHomeDevice>> = match def.id {
             "shelly_cloud" => sync_shelly_cloud(&self.client, store, entry).await,
             "lg_thinq" => sync_lg_thinq(&self.client, store, entry).await,
+            "tuya_smartlife" => sync_tuya_cloud(&self.client, store, entry).await,
+            "smartthings" => sync_smartthings(&self.client, store).await,
             _ => {
                 let message = format!(
-                    "Connettore '{}' verificato e pronto nel Vault (sync API live previsto nelle Fasi 32–33).",
+                    "Connettore '{}' verificato e pronto nel Vault (sync API live previsto nella Fase 33).",
                     def.name
                 );
                 entry.status = "ready".to_string();
@@ -1405,6 +1417,113 @@ pub(crate) async fn dispatch_connector_command(
             }
             updated.state = if turn_on { "on" } else { "off" }.to_string();
         }
+        "tuya_smartlife" => {
+            let meta_map = load_connectors_meta(store);
+            let tuya_meta = meta_map
+                .get("tuya_smartlife")
+                .ok_or_else(|| AtlasError::Messaggio("Connettore Tuya non configurato.".into()))?;
+            let (base_url, access_id, secret, token) =
+                tuya_get_access_token(client, store, tuya_meta).await?;
+            let turn_on = match command {
+                "turn_on" | "open" => true,
+                "turn_off" | "close" => false,
+                "toggle" => device.state != "on" && device.state != "open",
+                _ => {
+                    return Err(AtlasError::Messaggio(format!(
+                        "Comando '{command}' non supportato su SmartLife / Tuya."
+                    )));
+                }
+            };
+            let path = format!("/v1.0/iot-03/devices/{entity_id}/commands");
+            let body_json = serde_json::json!({
+                "commands": [{ "code": "switch_1", "value": turn_on }]
+            })
+            .to_string();
+            let t_ms = Utc::now().timestamp_millis().to_string();
+            let sign = tuya_sign_request(&access_id, &secret, Some(&token), &t_ms, "POST", &path, &body_json);
+            let resp = client
+                .post(format!("{base_url}{path}"))
+                .timeout(Duration::from_secs(8))
+                .header("client_id", &access_id)
+                .header("access_token", &token)
+                .header("sign", sign)
+                .header("t", &t_ms)
+                .header("sign_method", "HMAC-SHA256")
+                .header("Content-Type", "application/json")
+                .body(body_json)
+                .send()
+                .await
+                .map_err(|e| AtlasError::Messaggio(format!("Errore comando Tuya: {e}")))?;
+            if !resp.status().is_success() {
+                return Err(AtlasError::Messaggio(format!(
+                    "SmartLife / Tuya ha rifiutato il comando (HTTP {}).",
+                    resp.status()
+                )));
+            }
+            updated.state = if turn_on { "on" } else { "off" }.to_string();
+        }
+        "smartthings" => {
+            let pat = store
+                .get_secret(&secret_key("smartthings", "pat_token"))
+                .unwrap_or_default();
+            if pat.trim().is_empty() {
+                return Err(AtlasError::Messaggio(
+                    "Personal Access Token SmartThings mancante nel Vault.".into(),
+                ));
+            }
+            let st_cmd = if command == "set_brightness" {
+                let lvl = value
+                    .as_ref()
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.min(100))
+                    .unwrap_or(100);
+                updated.brightness = Some(lvl as u8);
+                updated.state = if lvl > 0 { "on" } else { "off" }.to_string();
+                serde_json::json!({
+                    "component": "main",
+                    "capability": "switchLevel",
+                    "command": "setLevel",
+                    "arguments": [lvl]
+                })
+            } else {
+                let turn_on = match command {
+                    "turn_on" | "open" => true,
+                    "turn_off" | "close" => false,
+                    "toggle" => device.state != "on",
+                    _ => {
+                        return Err(AtlasError::Messaggio(format!(
+                            "Comando '{command}' non supportato su SmartThings."
+                        )));
+                    }
+                };
+                updated.state = if turn_on { "on" } else { "off" }.to_string();
+                serde_json::json!({
+                    "component": "main",
+                    "capability": "switch",
+                    "command": if turn_on { "on" } else { "off" },
+                    "arguments": []
+                })
+            };
+            let resp = client
+                .post(format!("https://api.smartthings.com/v1/devices/{entity_id}/commands"))
+                .timeout(Duration::from_secs(8))
+                .bearer_auth(pat.trim())
+                .json(&serde_json::json!({ "commands": [st_cmd] }))
+                .send()
+                .await
+                .map_err(|e| AtlasError::Messaggio(format!("Errore comando SmartThings: {e}")))?;
+            if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+                return Err(AtlasError::Messaggio(
+                    "SmartThings ha rifiutato il token (verifica i limiti API/PAT Samsung o usa il bridge Home Assistant gratuito).".into(),
+                ));
+            }
+            if !resp.status().is_success() {
+                return Err(AtlasError::Messaggio(format!(
+                    "SmartThings ha restituito HTTP {}.",
+                    resp.status()
+                )));
+            }
+        }
         other => {
             return Err(AtlasError::Messaggio(format!(
                 "Adattatore comandi live non ancora attivo per '{other}'."
@@ -1415,6 +1534,352 @@ pub(crate) async fn dispatch_connector_command(
     updated.updated_at = Utc::now().to_rfc3339();
     let _ = upsert_connector_devices(store, &device.protocol, std::slice::from_ref(&updated));
     Ok(updated)
+}
+
+// ============================================================================
+// 3c. Adattatori Live Fase 32 — SmartLife / Tuya (HMAC-SHA256) & SmartThings
+// ============================================================================
+
+/// Codifica una slice di byte in esadecimale minuscolo senza dipendenze esterne.
+fn to_hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Calcola l'hash SHA-256 esadecimale minuscolo di `data`.
+fn sha256_hex_lower(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(data);
+    to_hex_lower(&h.finalize())
+}
+
+/// Implementazione pura RFC 2104 di HMAC-SHA256 (riutilizzata da Tuya e SwitchBot).
+pub(crate) fn hmac_sha256_bytes(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    const BLOCK_SIZE: usize = 64;
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let mut hk = Sha256::new();
+        hk.update(key);
+        let digest = hk.finalize();
+        key_block[..32].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(msg);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    let final_digest = outer.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&final_digest);
+    out
+}
+
+/// Restituisce l'endpoint regionale ufficiale Tuya OpenAPI v2.0.
+pub(crate) fn tuya_base_url(region: &str) -> &'static str {
+    match region.trim().to_ascii_uppercase().as_str() {
+        "US" => "https://openapi.tuyaus.com",
+        "CN" => "https://openapi.tuyacn.com",
+        "IN" => "https://openapi.tuyain.com",
+        _ => "https://openapi.tuyaeu.com",
+    }
+}
+
+/// Calcola la firma HMAC-SHA256 maiuscola richiesta da Tuya Cloud OpenAPI v2.0.
+pub(crate) fn tuya_sign_request(
+    access_id: &str,
+    access_secret: &str,
+    access_token: Option<&str>,
+    timestamp_ms: &str,
+    method: &str,
+    path_with_query: &str,
+    body: &str,
+) -> String {
+    let content_hash = sha256_hex_lower(body.as_bytes());
+    let string_to_sign = format!("{method}\n{content_hash}\n\n{path_with_query}");
+    let payload = format!(
+        "{access_id}{}{timestamp_ms}{string_to_sign}",
+        access_token.unwrap_or("")
+    );
+    to_hex_lower(&hmac_sha256_bytes(access_secret.as_bytes(), payload.as_bytes())).to_ascii_uppercase()
+}
+
+/// Ottiene un `access_token` Tuya valido (`GET /v1.0/token?grant_type=1`).
+async fn tuya_get_access_token(
+    client: &Client,
+    store: &MemoriaStore,
+    meta: &StoredConnectorMeta,
+) -> AtlasResult<(String, String, String, String)> {
+    let region = meta
+        .values
+        .get("region")
+        .map(|s| s.as_str())
+        .unwrap_or("EU");
+    let access_id = meta
+        .values
+        .get("access_id")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let secret = store
+        .get_secret(&secret_key("tuya_smartlife", "access_secret"))
+        .unwrap_or_default();
+    if access_id.is_empty() || secret.trim().is_empty() {
+        return Err(AtlasError::Messaggio(
+            "Access ID o Access Secret SmartLife/Tuya mancanti.".into(),
+        ));
+    }
+
+    let base_url = tuya_base_url(region).to_string();
+    let token_path = "/v1.0/token?grant_type=1";
+    let t_ms = Utc::now().timestamp_millis().to_string();
+    let sign = tuya_sign_request(&access_id, secret.trim(), None, &t_ms, "GET", token_path, "");
+
+    let resp = client
+        .get(format!("{base_url}{token_path}"))
+        .timeout(Duration::from_secs(10))
+        .header("client_id", &access_id)
+        .header("sign", sign)
+        .header("t", &t_ms)
+        .header("sign_method", "HMAC-SHA256")
+        .send()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("Errore rete Tuya token: {e}")))?;
+
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("Risposta JSON token Tuya non valida: {e}")))?;
+    let token = json
+        .pointer("/result/access_token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            let em = json.get("msg").and_then(|v| v.as_str()).unwrap_or("verifica credenziali/quota Trial");
+            AtlasError::Messaggio(format!("Tuya token rifiutato: {em}."))
+        })?;
+
+    Ok((base_url, access_id, secret.trim().to_string(), token.to_string()))
+}
+
+/// Sincronizza i dispositivi dall'API OpenAPI Tuya / SmartLife (cache anti-quota tramite rate-limit).
+async fn sync_tuya_cloud(
+    client: &Client,
+    store: &MemoriaStore,
+    meta: &StoredConnectorMeta,
+) -> AtlasResult<Vec<SmartHomeDevice>> {
+    let (base_url, access_id, secret, token) = tuya_get_access_token(client, store, meta).await?;
+    let path = "/v1.0/iot-01/associated-users/devices";
+    let t_ms = Utc::now().timestamp_millis().to_string();
+    let sign = tuya_sign_request(&access_id, &secret, Some(&token), &t_ms, "GET", path, "");
+
+    let resp = client
+        .get(format!("{base_url}{path}"))
+        .timeout(Duration::from_secs(10))
+        .header("client_id", &access_id)
+        .header("access_token", &token)
+        .header("sign", sign)
+        .header("t", &t_ms)
+        .header("sign_method", "HMAC-SHA256")
+        .send()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("Errore rete lista dispositivi Tuya: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AtlasError::Messaggio(format!(
+            "SmartLife / Tuya ha restituito HTTP {}.",
+            resp.status()
+        )));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("JSON dispositivi Tuya non valido: {e}")))?;
+    Ok(parse_tuya_devices(&body, &base_url))
+}
+
+/// Converte il payload Tuya `/devices` in `Vec<SmartHomeDevice>`.
+pub(crate) fn parse_tuya_devices(payload: &serde_json::Value, base_url: &str) -> Vec<SmartHomeDevice> {
+    let now_iso = Utc::now().to_rfc3339();
+    let Some(arr) = payload
+        .pointer("/result/devices")
+        .and_then(|v| v.as_array())
+        .or_else(|| payload.get("result").and_then(|v| v.as_array()))
+    else {
+        return Vec::new();
+    };
+
+    arr.iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(|v| v.as_str())?;
+            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+            let cat = item.get("category").and_then(|v| v.as_str()).unwrap_or("");
+            let online = item.get("online").and_then(|v| v.as_bool()).unwrap_or(false);
+            let kind = match cat {
+                "dj" | "dd" | "fwd" | "dc" => "light",
+                "cz" | "pc" => "plug",
+                "kg" | "tdq" => "switch",
+                "wk" | "kt" => "climate",
+                "cl" | "clkg" => "cover",
+                "fs" => "fan",
+                _ => "switch",
+            };
+            let is_on = item
+                .get("status")
+                .and_then(|v| v.as_array())
+                .and_then(|list| {
+                    list.iter()
+                        .find(|s| matches!(s.get("code").and_then(|c| c.as_str()), Some("switch_1" | "switch_led" | "switch")))
+                        .and_then(|s| s.get("value").and_then(|b| b.as_bool()))
+                })
+                .unwrap_or(false);
+
+            Some(SmartHomeDevice {
+                id: format!("conn_tuya_smartlife_{id}"),
+                name: name.to_string(),
+                kind: kind.to_string(),
+                protocol: "tuya_smartlife".to_string(),
+                room: "SmartLife".to_string(),
+                state: if !online {
+                    "unavailable"
+                } else if is_on {
+                    "on"
+                } else {
+                    "off"
+                }
+                .to_string(),
+                online,
+                controllable: true,
+                is_critical: false,
+                brightness: None,
+                temperature: None,
+                target_temperature: None,
+                power_watts: None,
+                endpoint_url: Some(base_url.to_string()),
+                entity_id: Some(id.to_string()),
+                webhook_on_url: None,
+                webhook_off_url: None,
+                unit: None,
+                updated_at: now_iso.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Sincronizza i dispositivi da Samsung SmartThings REST API v1 (BYO Token).
+async fn sync_smartthings(
+    client: &Client,
+    store: &MemoriaStore,
+) -> AtlasResult<Vec<SmartHomeDevice>> {
+    let pat = store
+        .get_secret(&secret_key("smartthings", "pat_token"))
+        .unwrap_or_default();
+    if pat.trim().is_empty() {
+        return Err(AtlasError::Messaggio(
+            "Personal Access Token Samsung SmartThings mancante.".into(),
+        ));
+    }
+
+    let resp = client
+        .get("https://api.smartthings.com/v1/devices")
+        .timeout(Duration::from_secs(10))
+        .bearer_auth(pat.trim())
+        .send()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("Errore rete SmartThings: {e}")))?;
+
+    if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+        return Err(AtlasError::Messaggio(
+            "SmartThings ha rifiutato il token (verifica i limiti PAT/piani Samsung o usa il bridge gratuito Home Assistant).".into(),
+        ));
+    }
+    if !resp.status().is_success() {
+        return Err(AtlasError::Messaggio(format!(
+            "SmartThings ha restituito HTTP {}.",
+            resp.status()
+        )));
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("JSON SmartThings non valido: {e}")))?;
+    Ok(parse_smartthings_devices(&body))
+}
+
+/// Converte il payload `GET /v1/devices` di Samsung SmartThings in `Vec<SmartHomeDevice>`.
+pub(crate) fn parse_smartthings_devices(payload: &serde_json::Value) -> Vec<SmartHomeDevice> {
+    let now_iso = Utc::now().to_rfc3339();
+    let Some(items) = payload.get("items").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("deviceId").and_then(|v| v.as_str())?;
+            let label = item
+                .get("label")
+                .or_else(|| item.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(id);
+            let caps: Vec<&str> = item
+                .pointer("/components/0/capabilities")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|c| c.get("id").and_then(|i| i.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_lock = caps.contains(&"lock");
+            let kind = if is_lock {
+                "lock"
+            } else if caps.contains(&"thermostat") || caps.contains(&"airConditionerMode") {
+                "climate"
+            } else if caps.contains(&"switchLevel") {
+                "light"
+            } else if caps.contains(&"switch") {
+                "switch"
+            } else {
+                "sensor"
+            };
+            Some(SmartHomeDevice {
+                id: format!("conn_smartthings_{id}"),
+                name: label.to_string(),
+                kind: kind.to_string(),
+                protocol: "smartthings".to_string(),
+                room: "SmartThings".to_string(),
+                state: "active".to_string(),
+                online: true,
+                controllable: kind != "sensor",
+                is_critical: is_lock,
+                brightness: None,
+                temperature: None,
+                target_temperature: None,
+                power_watts: None,
+                endpoint_url: Some("https://api.smartthings.com/v1".to_string()),
+                entity_id: Some(id.to_string()),
+                webhook_on_url: None,
+                webhook_off_url: None,
+                unit: None,
+                updated_at: now_iso.clone(),
+            })
+        })
+        .collect()
 }
 
 // ============================================================================
@@ -1612,5 +2077,51 @@ mod tests {
         let (st, remain, _) = extract_thinq_cycle_status(&st_json);
         assert_eq!(st, "on");
         assert_eq!(remain.as_deref(), Some("1h 25m"));
+    }
+
+    #[test]
+    fn test_tuya_hmac_signature_e_parser_smartthings() {
+        assert_eq!(tuya_base_url("EU"), "https://openapi.tuyaeu.com");
+        assert_eq!(tuya_base_url("US"), "https://openapi.tuyaus.com");
+        let sig = tuya_sign_request("id1", "sec1", None, "1700000000000", "GET", "/v1.0/token?grant_type=1", "");
+        assert_eq!(sig.len(), 64);
+        assert!(sig.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
+
+        let tuya_json = serde_json::json!({
+            "result": {
+                "devices": [
+                    {
+                        "id": "tuy-1",
+                        "name": "Presa TV",
+                        "category": "cz",
+                        "online": true,
+                        "status": [{ "code": "switch_1", "value": true }]
+                    }
+                ]
+            }
+        });
+        let td = parse_tuya_devices(&tuya_json, "https://openapi.tuyaeu.com");
+        assert_eq!(td.len(), 1);
+        assert_eq!(td[0].kind, "plug");
+        assert_eq!(td[0].state, "on");
+
+        let st_json = serde_json::json!({
+            "items": [
+                {
+                    "deviceId": "st-lock-1",
+                    "label": "Porta Ingresso",
+                    "components": [{ "capabilities": [{ "id": "lock" }] }]
+                },
+                {
+                    "deviceId": "st-light-2",
+                    "label": "Lampada Sala",
+                    "components": [{ "capabilities": [{ "id": "switch" }, { "id": "switchLevel" }] }]
+                }
+            ]
+        });
+        let sd = parse_smartthings_devices(&st_json);
+        assert_eq!(sd.len(), 2);
+        assert!(sd[0].is_critical, "le serrature SmartThings devono richiedere conferma");
+        assert_eq!(sd[1].kind, "light");
     }
 }

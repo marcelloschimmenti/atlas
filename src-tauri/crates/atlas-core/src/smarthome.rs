@@ -406,7 +406,7 @@ impl SmartHomeService {
                 .await?
             }
             "shelly" => self.dispatch_shelly_command(&device, &norm_cmd, value.clone()).await?,
-            "shelly_cloud" | "lg_thinq" => {
+            "shelly_cloud" | "lg_thinq" | "tuya_smartlife" | "smartthings" => {
                 crate::smarthome_connectors::dispatch_connector_command(
                     &self.client,
                     store,

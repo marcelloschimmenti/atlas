@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (23/12/2026):**  
-> Ultima release pubblicata: **`v6.5.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–31 rilasciate (Fasi 32–35 in corso)  
-> Test: **`105` unit test Rust** (`97` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
+> Ultima release pubblicata: **`v6.6.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–32 rilasciate (Fasi 33–35 in corso)  
+> Test: **`106` unit test Rust** (`98` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
 
@@ -144,11 +144,17 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Cloud BYO, Filtri Docs, Whisper Continuo, Storico Routine, Backup NAS & Widget Android | Fasi 27–29 | `v6.1.0 → v6.3.0` | **Completato e rilasciato** |
 | **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo) & Wearable** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Pianificato** |
 
-- **Prossimo passo:** **Fase 32 (`v6.6.0`)** — adattatori live **SmartLife / Tuya** (anti-quota + `local_key`) e **Samsung SmartThings** (BYO Token); ultima release taggata: `v6.5.0`.
+- **Prossimo passo:** **Fase 33 (`v6.7.0`)** — brand italiani & extra (**BTicino/Legrand OAuth 2.0**, **Vimar**, **AVE**, **TP-Link Tapo**, **SwitchBot**); ultima release taggata: `v6.6.0`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.5.0`)
+## 5. Changelog Recente (`v5.5.0 → v6.6.0`)
+
+### `v6.6.0` — Fase 32: Connettori Live SmartLife / Tuya & Samsung SmartThings (23/12/2026)
+
+- **SmartLife / Tuya (`smarthome_connectors.rs`):** helper puro RFC 2104 `hmac_sha256_bytes`, firma Tuya OpenAPI v2.0, endpoint regionali, sync/comandi live, rate-limit `2s` e campo Vault opzionale `local_keys_json`.
+- **Samsung SmartThings:** REST API v1 (`GET /v1/devices`, `POST /v1/devices/{id}/commands`), `is_critical = true` automatico sulle serrature (`lock`) e avviso trasparente su HTTP `401/403`.
+- **Test:** aggiunto `test_tuya_hmac_signature_e_parser_smartthings` (`106` unit test Rust totali).
 
 ### `v6.5.0` — Fase 31: Connettori Live Shelly Cloud & LG ThinQ Connect (23/12/2026)
 
