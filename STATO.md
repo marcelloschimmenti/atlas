@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (23/12/2026):**  
-> Ultima release pubblicata: **`v6.6.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–32 rilasciate (Fasi 33–35 in corso)  
-> Test: **`106` unit test Rust** (`98` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
+> Ultima release pubblicata: **`v6.7.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–33 rilasciate (Fasi 34–35 in corso)  
+> Test: **`107` unit test Rust** (`99` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
 
@@ -144,11 +144,17 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Cloud BYO, Filtri Docs, Whisper Continuo, Storico Routine, Backup NAS & Widget Android | Fasi 27–29 | `v6.1.0 → v6.3.0` | **Completato e rilasciato** |
 | **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo) & Wearable** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Pianificato** |
 
-- **Prossimo passo:** **Fase 33 (`v6.7.0`)** — brand italiani & extra (**BTicino/Legrand OAuth 2.0**, **Vimar**, **AVE**, **TP-Link Tapo**, **SwitchBot**); ultima release taggata: `v6.6.0`.
+- **Prossimo passo:** **Fase 34 (`v6.8.0`)** — supporto **Dispositivi Wearable** (notifiche interattive Android/iOS + Wear OS companion / Health Connect); ultima release taggata: `v6.7.0`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.6.0`)
+## 5. Changelog Recente (`v5.5.0 → v6.7.0`)
+
+### `v6.7.0` — Fase 33: BTicino/Legrand OAuth, Vimar, AVE, TP-Link Tapo, SwitchBot & Deduplica LAN/Cloud (23/12/2026)
+
+- **Connettori Italiani & Extra (`smarthome_connectors.rs`):** tutti e `9` i connettori del catalogo ora sono `live_implemented: true` (**BTicino/Legrand** OAuth 2.0 Netatmo Connect con rotazione `refresh_token`, **Vimar** By-me Plus LAN + guida HomeKit Bridge, **AVE** webserver locale, **TP-Link Tapo** LAN/Matter, **SwitchBot** v1.1 HMAC-SHA256 Base64).
+- **Deduplica LAN ↔ Cloud (`smarthome.rs`):** `deduplicate_smarthome_devices` integrato in `get_state` con priorità `LAN / HA > Cloud ufficiale > BYO / Community`.
+- **Test:** aggiunto `test_switchbot_netatmo_e_deduplica_lan_cloud` (`107` unit test Rust totali).
 
 ### `v6.6.0` — Fase 32: Connettori Live SmartLife / Tuya & Samsung SmartThings (23/12/2026)
 

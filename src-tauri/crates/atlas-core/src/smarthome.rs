@@ -350,6 +350,7 @@ impl SmartHomeService {
                 .await;
         }
 
+        let mut devices = crate::smarthome_connectors::deduplicate_smarthome_devices(devices);
         devices.sort_by(|a, b| a.room.cmp(&b.room).then_with(|| a.name.cmp(&b.name)));
         let rooms = collect_sorted_rooms(&devices);
 
@@ -406,7 +407,7 @@ impl SmartHomeService {
                 .await?
             }
             "shelly" => self.dispatch_shelly_command(&device, &norm_cmd, value.clone()).await?,
-            "shelly_cloud" | "lg_thinq" | "tuya_smartlife" | "smartthings" => {
+            "shelly_cloud" | "lg_thinq" | "tuya_smartlife" | "smartthings" | "switchbot" => {
                 crate::smarthome_connectors::dispatch_connector_command(
                     &self.client,
                     store,

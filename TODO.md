@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.6.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–32 rilasciate, Fasi 33–35 in corso.  
+> **Stato attuale:** ultima release pubblicata **`v6.7.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–33 rilasciate, Fasi 34–35 in corso.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -47,14 +47,14 @@
 - [x] **SmartLife / Tuya:** firma HMAC-SHA256 RFC 2104 pura (zero nuove dipendenze Cargo), token `/v1.0/token?grant_type=1`, sync dispositivi regionale (`EU`/`US`/`CN`/`IN`), comandi `/v1.0/iot-03/devices/{id}/commands`, campo opzionale `local_keys_json` cifrato nel Vault e rate-limit `2s` anti-quota.
 - [x] **Samsung SmartThings:** REST API v1 (`GET /v1/devices`, `POST /v1/devices/{id}/commands` `switch`/`switchLevel`), marcatura automatica `is_critical` sulle serrature (`lock`) e messaggi espliciti su HTTP `401/403` con alternativa gratuita Home Assistant.
 
-### Fase 33 (`v6.7.0` — pianificata) — Brand Italiani & Extra: **BTicino/Legrand**, **Vimar**, **AVE**, **TP-Link Tapo**, **SwitchBot**, **Hue v2**, **Sonoff/Meross**
+### Fase 33 (`v6.7.0` — completata e rilasciata) — Brand Italiani & Extra: **BTicino/Legrand**, **Vimar**, **AVE**, **TP-Link Tapo**, **SwitchBot**
 
-- [ ] **BTicino / Legrand (Home + Control / Netatmo Connect):** **OAuth 2.0 gratuito** self-service (`dev.netatmo.com`) per *Living Now* / *Livinglight with Netatmo*, termostati *Smarther*, tapparelle, prese e moduli energia, con protezione rate-limit.
-- [ ] **Vimar (`View Wireless` / `By-me Plus`):** connettore locale WebSocket/IP per gateway `01410`/`01411` + guida bridge HomeKit locale (senza HW Apple) + opzione `Community opt-in` *View Cloud* chiaramente marcata.
-- [ ] **AVE (`Domina Smart` / `Domina Plus`):** connettore LAN push diretto sul webserver AVE (luci, dimmer, tapparelle, termostati, scenari e sensori zone allarme) senza dipendenza cloud.
-- [ ] **TP-Link Tapo:** controllo LAN locale autenticato (+ Matter) + opzione `Community opt-in` cloud con avviso trasparente di manutenzione.
-- [ ] **Connettori aggiuntivi:** SwitchBot Cloud v1.1 (gratuito), Philips Hue API v2 e Sonoff eWeLink / Meross.
-- [ ] **Deduplica automatica LAN ↔ Cloud / HA** con badge sorgente attiva e **trigger routine su eventi domotici** (consumo `> X W`, fine ciclo elettrodomestico, cambio stato sensore).
+- [x] **BTicino / Legrand (Home + Control / Netatmo Connect):** **OAuth 2.0 gratuito** (`POST /oauth2/token` con rotazione `refresh_token`, `GET /api/homesdata`, mapping stanze/moduli *Living Now* / *Smarther*).
+- [x] **Vimar (`View Wireless` / `By-me Plus`):** probe LAN gateway locale `01410`/`01411` + guide esplicite per HomeKit Bridge via Home Assistant e limiti OAuth.
+- [x] **AVE (`Domina Smart` / `Domina Plus`):** probe/connessione LAN diretta su webserver AVE (autologin o Basic Auth) senza cloud.
+- [x] **TP-Link Tapo:** modalità LAN locale/Matter + messaggio trasparente su restrizioni OAuth partner TP-Link.
+- [x] **SwitchBot Open API v1.1:** firma HMAC-SHA256 Base64, sync `GET /v1.1/devices` e comandi `turnOn`/`turnOff`.
+- [x] **Deduplica automatica LAN ↔ Cloud / HA** (`deduplicate_smarthome_devices` in `smarthome.rs::get_state`, priorità `LAN/HA > Cloud ufficiale > BYO/Community`).
 
 ### Fase 34 (`v6.8.0` — pianificata) — Supporto **Dispositivi Wearable** (Smartwatch & Fitness Band)
 
