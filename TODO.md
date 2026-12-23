@@ -67,7 +67,10 @@
 - [x] **Mini-dashboard energetica** in `Stanze & Controlli` (`smarthomePlugin.tsx`, `#smarthome-energy-dashboard`: consumo live totale in `W`, top stanze, tempi residui `lg_thinq` e pulsante **`Chiedi in Chat`**).
 - [x] **Voce Casa 2.0 (`smarthome.rs::format_smarthome_prompt_block`):** inclusione automatica di consumo totale `W`, potenza per dispositivo e tempo residuo elettrodomestici nel contesto AI.
 - [x] **Audit sicurezza esteso (`SECURITY_AUDIT.md`):** verificati Vault `smarthome_conn:*`, mascheramento segreti, rate-limiter, HMAC RFC 2104, `is_critical` su serrature e `PendingIntent.FLAG_IMMUTABLE` su Widget/Wearable.
-- [ ] *Verifica manuale opzionale su smartphone reale (`adb`):* collegare `V2550` per provare fisicamente il Widget Home e `Invia Test su Smartwatch`.
+- [x] **Verifica reale `adb` su smartphone & Fire TV (`v7.0.0`):**
+  - **`V2550` (`10AG330GSL0021N`, Android 17 / SDK 37, `arm64-v8a`):** aggiornamento in-place `6.3.0 → 7.0.0` (`versionCode=7000000`), cold launch `781 ms`, `TOTAL PSS 115.9 MB`, zero crash, `CAMERA: granted=true`, `AtlasHomeWidgetProvider`, `AtlasQuickTileService`, `AtlasCarAppService` e `ACTION_ASSIST` registrati.
+  - **Amazon Fire TV `AFTGAZL` (`192.168.1.24:5555`, Fire OS 7 / Android 9 / SDK 28, `armeabi-v7a`, UI `1920x1080`, `1975 MB` RAM):** prima installazione OK, `LEANBACK_LAUNCHER` e `AtlasHomeWidgetProvider` registrati, cold launch `2426 ms`, `TOTAL 187.4 MB`, zero crash ATLAS, tema **`Auto` (Chiaro)** WCAG AA, **`15°C Palermo`** e anello focus D-pad verificati visivamente.
+- [ ] *Miglioramenti opzionali emersi dal test Fire TV (`v7.0.1`):* intercettare `BACK` nativo Android per chiudere la modale attiva prima di uscire dall'app e raffinare il percorso `DPAD_LEFT` su `OnboardingModal` (e verificare `tile memory limits exceeded` di Chromium TV su 2 GB RAM).
 
 ---
 

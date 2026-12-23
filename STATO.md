@@ -5,7 +5,7 @@
 
 > **Stato rapido (23/12/2026):**  
 > Ultima release pubblicata: **`v7.0.0`** · **Roadmap `v6.4.0 → v7.0.0`**: **completata (Fasi 30–35 rilasciate)**  
-> Test: **`107` unit test Rust** (`99` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
+> Test: **`107` unit test Rust** (`99` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice
 
