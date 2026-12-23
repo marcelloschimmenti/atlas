@@ -1,20 +1,76 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.3.0`** · **Roadmap `v6.1+`**: completata (Fasi 27–29 rilasciate) · test `adb` superato su `V2550` / Android 17.  
+> **Stato attuale:** ultima release pubblicata **`v6.4.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fase 30 rilasciata, Fasi 31–35 in corso.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
 
-1. [Attività Aperte & Prossimi Passi](#1-attività-aperte--prossimi-passi)
-2. [Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)](#2-roadmap-v550--v600-fasi-2326)
-3. [AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)](#3-ai-locale-ffi--consolidamento-v510--v545-fasi-2022)
-4. [Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)](#4-piattaforma-avanzata-v440--v500-fasi-1519)
-5. [Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)](#5-funzionalità-core--restyling-v380--v43x-fasi-614)
-6. [Bugfix Risolti](#6-bugfix-risolti)
+1. [Nuova Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)](#1-nuova-roadmap-v640--v700-fasi-3035-connettori-domotica--wearable)
+2. [Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)](#2-roadmap-v610--v630-fasi-2729)
+3. [Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)](#3-roadmap-v550--v600-fasi-2326)
+4. [AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)](#4-ai-locale-ffi--consolidamento-v510--v545-fasi-2022)
+5. [Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)](#5-piattaforma-avanzata-v440--v500-fasi-1519)
+6. [Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)](#6-funzionalità-core--restyling-v380--v43x-fasi-614)
+7. [Bugfix Risolti](#7-bugfix-risolti)
 
 ---
 
-## 1. Nuova Roadmap Evolutiva `v6.1+` (100% gratuita)
+## 1. Nuova Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)
+
+> **Obiettivo in `Casa & Domotica → Dispositivi & Hub`:** mantenere invariate **`HUB HOME ASSISTANT, PHILIPS HUE & SCHEDULAZIONE`** e **`CLIENT MQTT LOCALE (v3.1.1 — LAN)`**, ed evolvere **`AGGIUNGI DISPOSITIVO LAN DIRETTO O ALIAS`** nel catalogo **`CONNETTORI & INTEGRAZIONI DOMOTICA`** (stile *Skill Alexa / Funziona con Google Nest*, credenziali nel Vault AES-256-GCM e badge trasparenti su API ufficiali, LAN locale o community opt-in), mantenendo l'inserimento manuale LAN/Webhook in una sezione avanzata collassabile.
+
+| Ecosistema | Badge sorgente UI | Autenticazione & modalità | Costo / Note verificate |
+| :--- | :--- | :--- | :--- |
+| **Shelly Cloud** | `API Ufficiale Cloud` | `Server URI` + `auth_key` (Control API v2) | **100% gratuito** (`1 req/s`, preferenza LAN/mDNS) |
+| **LG ThinQ** | `API Ufficiale Cloud` | `Personal Access Token` (`connect-pat.lgthinq.com`) + paese `IT` | **100% gratuito** (password LG diretta, non SSO social) |
+| **BTicino / Legrand** | `API Ufficiale OAuth` | **OAuth 2.0** *Netatmo Connect / Works with Legrand* (`dev.netatmo.com`) | **100% gratuito** (*Living Now*, *Livinglight*, *Smarther*, energia) |
+| **SwitchBot** | `API Ufficiale Cloud` | `Token` + `Secret` (v1.1) | **100% gratuito** |
+| **SmartLife / Tuya** | `Cloud Trial / LAN` | `Access ID` + `Access Secret` + `local_key` opzionale | **Trial ~26k req/mese**; controllo LAN senza limiti |
+| **Samsung SmartThings** | `BYO Token` | `PAT` / OAuth REST API v1 (`api.smartthings.com/v1`) | **Restrizioni Samsung**; fallback gratuito via Home Assistant |
+| **TP-Link Tapo** | `LAN Locale` / `Community Cloud opt-in` | Credenziali locali app Tapo (+ Matter) o bridge cloud non ufficiale | **100% gratuito** (OAuth ufficiale riservato a partner approvati) |
+| **Vimar** | `LAN Locale` / `Community Cloud opt-in` | WebSocket *By-me Plus* (`01410`/`01411`), bridge HomeKit locale o sync *View Cloud* non ufficiale | **100% gratuito** (no OAuth pubblico self-service) |
+| **AVE** | `LAN Locale` | WebSocket/HTTP diretto su webserver *Domina Smart / Plus* | **100% gratuito** (no OAuth pubblico self-service) |
+
+### Fase 30 (`v6.4.0` — completata e rilasciata) — Architettura "Skill Domotica" & Catalogo Connettori Unificato
+
+- [x] Nuovo modulo backend `smarthome_connectors.rs` in `atlas-core`: registro dei 9 connettori (`shelly_cloud`, `lg_thinq`, `bticino_legrand`, `tuya_smartlife`, `smartthings`, `vimar`, `ave_domina`, `tplink_tapo`, `switchbot`), credenziali cifrate solo nel **Vault AES-256-GCM** (`smarthome_conn:<id>:<field>`), rate-limiter in memoria e helper `upsert_connector_devices` / `remove_connector_devices`.
+- [x] Refactor della 3ª sezione in `smarthomePlugin.tsx` (`Dispositivi & Hub`): griglia card connettori con badge sorgente (`API Ufficiale Cloud`, `API Ufficiale OAuth`, `LAN Locale`, `Cloud Trial / LAN`, `BYO Token`, `Community opt-in`), editor guidato inline con link ufficiali e sezione collassabile **`Avanzate: Aggiungi dispositivo LAN manuale / Webhook / Alias`**.
+- [x] Sicurezza & unit test Rust: nessun segreto esposto al frontend (solo flag booleani `saved`), 2 nuovi test (`test_catalogo_connettori_e_sicurezza_vault`, `test_sync_rate_limit_e_disconnessione`) e bridge Tauri IPC / Web Bridge / 4 transport frontend.
+
+### Fase 31 (`v6.5.0` — pianificata) — Connettori Cloud Ufficiali Gratuiti: **Shelly Cloud** & **LG ThinQ**
+
+- [ ] **Shelly Cloud (Control API v2):** import automatico relè, luci, prese con potenza/energia (`W`/`kWh`), tapparelle e sensori; rate-limit `1 req/s` e switch automatico **LAN ↔ Cloud** (preferenza LAN/mDNS quando raggiungibile).
+- [ ] **LG ThinQ Connect:** stato/controllo elettrodomestici (lavatrice, asciugatrice, lavastoviglie, frigorifero, clima), tempo residuo ciclo e **notifiche proattive** in Briefing (es. *"Lavatrice terminata"*).
+
+### Fase 32 (`v6.6.0` — pianificata) — **SmartLife / Tuya** & **Samsung SmartThings**
+
+- [ ] **SmartLife / Tuya:** sync inventario dispositivi via OpenAPI Cloud con **cache anti-quota** configurabile + supporto opzionale **`local_key`** per controllo LAN diretto senza limiti mensili.
+- [ ] **Samsung SmartThings:** connettore **BYO Token** REST API v1 (`GET /devices`, `GET /status`, `POST /commands`), badge avviso trasparente sulle policy Samsung e guida rapida al percorso 100% gratuito via bridge Home Assistant / Webhook.
+
+### Fase 33 (`v6.7.0` — pianificata) — Brand Italiani & Extra: **BTicino/Legrand**, **Vimar**, **AVE**, **TP-Link Tapo**, **SwitchBot**, **Hue v2**, **Sonoff/Meross**
+
+- [ ] **BTicino / Legrand (Home + Control / Netatmo Connect):** **OAuth 2.0 gratuito** self-service (`dev.netatmo.com`) per *Living Now* / *Livinglight with Netatmo*, termostati *Smarther*, tapparelle, prese e moduli energia, con protezione rate-limit.
+- [ ] **Vimar (`View Wireless` / `By-me Plus`):** connettore locale WebSocket/IP per gateway `01410`/`01411` + guida bridge HomeKit locale (senza HW Apple) + opzione `Community opt-in` *View Cloud* chiaramente marcata.
+- [ ] **AVE (`Domina Smart` / `Domina Plus`):** connettore LAN push diretto sul webserver AVE (luci, dimmer, tapparelle, termostati, scenari e sensori zone allarme) senza dipendenza cloud.
+- [ ] **TP-Link Tapo:** controllo LAN locale autenticato (+ Matter) + opzione `Community opt-in` cloud con avviso trasparente di manutenzione.
+- [ ] **Connettori aggiuntivi:** SwitchBot Cloud v1.1 (gratuito), Philips Hue API v2 e Sonoff eWeLink / Meross.
+- [ ] **Deduplica automatica LAN ↔ Cloud / HA** con badge sorgente attiva e **trigger routine su eventi domotici** (consumo `> X W`, fine ciclo elettrodomestico, cambio stato sensore).
+
+### Fase 34 (`v6.8.0` — pianificata) — Supporto **Dispositivi Wearable** (Smartwatch & Fitness Band)
+
+- [ ] **Livello 1 — Universale (100% gratuito su qualsiasi band/orologio):** notifiche interattive con azioni rapide (`NotificationCompat.Action` Android / `UNNotificationCategory` iOS) per Briefing, Focus, fine ciclo elettrodomestici e conferme domotica (Garmin, Amazfit, Huawei, Xiaomi, Fitbit, Galaxy Watch, Apple Watch).
+- [ ] **Livello 2 — Wear OS & Health Connect (Android):** mini companion / **Tile Wear OS** (`Data Layer API`: Richiamo vocale, Avvia/Ferma Focus, Scene domotiche, Briefing sintetico) + integrazione opt-in read-only locale **Health Connect** (sonno, passi, recupero).
+- [ ] **Livello 3 — Apple Watch (watchOS, opzionale):** companion/complicazione leggera integrabile nel flusso `.ipa` gratuito + lettura opt-in locale **HealthKit** (su build macOS).
+
+### Fase 35 (`v7.0.0` — pianificata) — Dashboard Consumi, Voce Casa 2.0 & Verifica Reale Android / Wearable
+
+- [ ] **Mini-dashboard energetica** in `Stanze & Controlli` (consumo istantaneo totale e per stanza da Shelly, BTicino/Legrand, Vimar, Tuya, ThinQ e HA).
+- [ ] **Controllo vocale naturale 2.0** in chat/voce/wearable (*"Tra quanto finisce la lavatrice?"*, *"Quanti watt sta usando lo studio?"*, *"Attiva scena Notte"*).
+- [ ] **Verifica reale `adb`** su `V2550` / Android 17 (Widget Home `v6.3.0`, notifiche wearable, connettori domotica), aggiornamento `SECURITY_AUDIT.md` (token connettori, sanitizzazione errori, permessi Health Connect/Wear OS) e rilascio milestone **`v7.0.0`**.
+
+---
+
+## 2. Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)
 
 ### Fase 27 (`v6.1.0` — completata e rilasciata) — Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata
 
@@ -37,7 +93,7 @@
 
 ---
 
-## 2. Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)
+## 3. Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)
 
 ### Fase 26 (`v6.0.0`) — Onboarding Guidato, Documentazione & Audit Sicurezza
 
@@ -63,7 +119,7 @@
 
 ---
 
-## 3. AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)
+## 4. AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)
 
 ### Consolidamento & Patch Post-Release (`v5.4.1` – `v5.4.5`)
 
@@ -97,7 +153,7 @@
 
 ---
 
-## 4. Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)
+## 5. Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)
 
 ### Fase 19 (`v5.0.0`) — ATLAS Mesh (Sync P2P LAN), Plugin Utente & Test E2E UI
 
@@ -128,7 +184,7 @@
 
 ---
 
-## 5. Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)
+## 6. Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)
 
 ### Fase 14 — Centro Ops, Manutenzione PC & Rete
 
@@ -175,7 +231,7 @@
 
 ---
 
-## 6. Bugfix Risolti
+## 7. Bugfix Risolti
 
 - [x] (`v6.0.1`) **Bugfix Mobile Android (Fotocamera, Clipboard, Notifiche, Cloud Docs, Dettatura, Telegram/WhatsApp):**
   - Aggiunti permesso `CAMERA`, feature opzionali e `WebChromeClient` (`onPermissionRequest` + `onGeolocationPermissionsShowPrompt` con delega `onShowFileChooser`) in `patch-android-manifest.mjs` e `MainActivity.kt`.

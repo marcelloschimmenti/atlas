@@ -8946,3 +8946,121 @@ body.mode-light .routine-history-row {
   align-items: center;
   gap: 6px;
 }
+
+/* Catalogo Connettori & Integrazioni Domotica ("Skill", Fase 30) */
+.smarthome-connectors-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.smarthome-connector-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(6, 16, 30, 0.56);
+}
+
+.smarthome-connector-card.is-active {
+  border-color: rgba(16, 185, 129, 0.55);
+}
+
+.smarthome-connector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.smarthome-badge {
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--cyan);
+  white-space: nowrap;
+}
+
+.smarthome-badge.kind-official_cloud,
+.smarthome-badge.kind-official_oauth {
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #34d399;
+}
+
+.smarthome-badge.kind-lan_local {
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #38bdf8;
+}
+
+.smarthome-badge.kind-trial_cloud,
+.smarthome-badge.kind-byo_token,
+.smarthome-badge.kind-community_optin {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+}
+
+.smarthome-connector-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.smarthome-connector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.smarthome-connector-editor {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.smarthome-connector-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.74rem;
+  color: var(--text-dim);
+  line-height: 1.4;
+}
+
+.smarthome-connector-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.smarthome-manual-form {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+body.mode-light .smarthome-connector-card {
+  background: #ffffff;
+}
+
+body.mode-light .smarthome-badge.kind-official_cloud,
+body.mode-light .smarthome-badge.kind-official_oauth {
+  color: #047857;
+}
+
+body.mode-light .smarthome-badge.kind-lan_local {
+  color: #0369a1;
+}
+
+body.mode-light .smarthome-badge.kind-trial_cloud,
+body.mode-light .smarthome-badge.kind-byo_token,
+body.mode-light .smarthome-badge.kind-community_optin {
+  color: #b45309;
+}

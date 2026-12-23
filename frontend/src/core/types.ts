@@ -1631,6 +1631,73 @@ export interface HaRealtimeSyncResult {
 }
 
 // ============================================================================
+// 18b. Tipi Connettori & Integrazioni Domotica ("Skill" Cloud/OAuth/LAN, Fase 30)
+// ============================================================================
+
+/** Definizione dichiarativa di un campo nel modulo credenziali di un connettore domotico. */
+export interface SmartHomeConnectorField {
+  key: string;
+  label: string;
+  placeholder: string;
+  kind: "text" | "password" | "url" | "select" | string;
+  required: boolean;
+  secret: boolean;
+  help: string;
+  options: string[];
+  /** Valore corrente per campi non segreti (i segreti arrivano sempre vuoti). */
+  value: string;
+  /** `true` quando il segreto risulta già cifrato nel Vault locale. */
+  saved: boolean;
+}
+
+/** Scheda pubblica di un connettore nel catalogo "Skill Domotica" di ATLAS. */
+export interface SmartHomeConnectorInfo {
+  id: string;
+  name: string;
+  vendor: string;
+  badge: string;
+  badge_kind:
+    | "official_cloud"
+    | "official_oauth"
+    | "lan_local"
+    | "trial_cloud"
+    | "byo_token"
+    | "community_optin"
+    | string;
+  description: string;
+  docs_url: string;
+  setup_steps: string[];
+  free_note: string;
+  rate_limit_ms: number;
+  fields: SmartHomeConnectorField[];
+  enabled: boolean;
+  configured: boolean;
+  status: "disconnected" | "ready" | "connected" | "error" | string;
+  last_sync: string | null;
+  last_message: string;
+  device_count: number;
+  live_implemented: boolean;
+}
+
+/** Payload inviato al backend per salvare credenziali/stato di un connettore. */
+export interface SmartHomeConnectorConfigInput {
+  connector_id: string;
+  enabled: boolean;
+  values: Record<string, string>;
+}
+
+/** Esito di sincronizzazione su un singolo connettore domotico. */
+export interface SmartHomeConnectorSyncResult {
+  ok: boolean;
+  connector_id: string;
+  message: string;
+  imported_count: number;
+  updated_count: number;
+  devices: SmartHomeDevice[];
+  synced_at: string;
+}
+
+// ============================================================================
 // 19. Tipi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
 // ============================================================================
 

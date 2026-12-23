@@ -2700,6 +2700,51 @@ async fn sync_home_assistant_realtime(
     Ok(state.core.sync_home_assistant_realtime().await)
 }
 
+/// Restituisce il catalogo dei connettori domotici ("Skill" Cloud / OAuth / LAN, Fase 30).
+#[tauri::command]
+fn list_smarthome_connectors(
+    state: State<'_, AppState>,
+) -> Vec<atlas_core::types::SmartHomeConnectorInfo> {
+    state.core.list_smarthome_connectors()
+}
+
+/// Salva credenziali e stato di un connettore domotico cifrando i segreti nel Vault locale.
+#[tauri::command]
+fn configure_smarthome_connector(
+    state: State<'_, AppState>,
+    input: atlas_core::types::SmartHomeConnectorConfigInput,
+) -> Result<atlas_core::types::SmartHomeConnectorInfo, String> {
+    state
+        .core
+        .configure_smarthome_connector(input)
+        .map_err(|e| e.to_string())
+}
+
+/// Sincronizza i dispositivi di un connettore domotico rispettandone il rate-limit.
+#[tauri::command]
+async fn sync_smarthome_connector(
+    state: State<'_, AppState>,
+    connector_id: String,
+) -> Result<atlas_core::types::SmartHomeConnectorSyncResult, String> {
+    state
+        .core
+        .sync_smarthome_connector(&connector_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Disconnette un connettore domotico rimuovendo token cifrati e dispositivi importati.
+#[tauri::command]
+fn disconnect_smarthome_connector(
+    state: State<'_, AppState>,
+    connector_id: String,
+) -> Result<atlas_core::types::SmartHomeConnectorInfo, String> {
+    state
+        .core
+        .disconnect_smarthome_connector(&connector_id)
+        .map_err(|e| e.to_string())
+}
+
 // ============================================================================
 // 3.14 Comandi ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19)
 // ============================================================================
@@ -3050,6 +3095,10 @@ pub fn run() {
             publish_mqtt_message,
             discover_lan_devices,
             sync_home_assistant_realtime,
+            list_smarthome_connectors,
+            configure_smarthome_connector,
+            sync_smarthome_connector,
+            disconnect_smarthome_connector,
             get_mesh_info,
             regenerate_mesh_pin,
             discover_mesh_lan_candidates,

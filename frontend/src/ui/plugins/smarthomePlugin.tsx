@@ -32,6 +32,7 @@ import { getTransport } from "../../core/transport";
 import type {
   DiscoveredLanDevice,
   MqttConfig,
+  SmartHomeConnectorInfo,
   SmartHomeDevice,
   SmartHomeScene,
   SmartHomeSceneStep,
@@ -248,6 +249,13 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     lastAt: string | null;
   }>({ kind: "disabled", detail: "Disattivo", lastAt: null });
 
+  // Catalogo Connettori & Integrazioni Domotica ("Skill" Cloud / OAuth / LAN, Fase 30).
+  const [connectors, setConnectors] = useState<SmartHomeConnectorInfo[]>([]);
+  const [activeConnectorId, setActiveConnectorId] = useState<string | null>(null);
+  const [connectorDraft, setConnectorDraft] = useState<Record<string, string>>({});
+  const [connectorDraftEnabled, setConnectorDraftEnabled] = useState(true);
+  const [manualLanOpen, setManualLanOpen] = useState(false);
+
   /**
    * Aggiorna il banner di feedback inline nella parte superiore della modale.
    *
@@ -289,13 +297,15 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [data, mq] = await Promise.all([
+        const [data, mq, conns] = await Promise.all([
           getTransport().getSmartHomeState(),
           getTransport().getMqttConfig(),
+          getTransport().listSmartHomeConnectors().catch(() => [] as SmartHomeConnectorInfo[]),
         ]);
         setState(data);
         syncFormFromState(data);
         setMqttCfg(mq);
+        setConnectors(conns);
         setMqttEnabled(mq.enabled);
         setMqttHost(mq.broker_host || "127.0.0.1");
         setMqttPort(mq.broker_port || 1883);
@@ -624,6 +634,86 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
       setMqttLiveState({ kind: "error", detail: msg, lastAt: new Date().toISOString() });
       notify(`Test MQTT fallito: ${msg}`, "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Apre il pannello di configurazione guidata per un connettore del catalogo "Skill Domotica",
+   * precompilando solo i campi non segreti (i segreti già salvati nel Vault restano oscurati).
+   */
+  const openConnectorEditor = (conn: SmartHomeConnectorInfo) => {
+    const draft: Record<string, string> = {};
+    for (const f of conn.fields) {
+      draft[f.key] = f.secret ? "" : f.value || (f.kind === "select" ? f.options[0] || "" : "");
+    }
+    setConnectorDraft(draft);
+    setConnectorDraftEnabled(conn.configured ? conn.enabled : true);
+    setActiveConnectorId(conn.id);
+  };
+
+  /**
+   * Salva credenziali e stato di attivazione di un connettore nel backend/Vault locale.
+   */
+  const handleSaveConnector = async (e: FormEvent, conn: SmartHomeConnectorInfo) => {
+    e.preventDefault();
+    setBusyId(`conn_save_${conn.id}`);
+    try {
+      const updated = await getTransport().configureSmartHomeConnector({
+        connector_id: conn.id,
+        enabled: connectorDraftEnabled,
+        values: connectorDraft,
+      });
+      setConnectors((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      // Svuota subito i campi segreti dal form React dopo il salvataggio nel Vault.
+      setConnectorDraft((prev) => {
+        const next = { ...prev };
+        for (const f of conn.fields) {
+          if (f.secret) next[f.key] = "";
+        }
+        return next;
+      });
+      notify(updated.last_message || `Connettore '${updated.name}' aggiornato.`, "ok");
+    } catch (err) {
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+      notify(msg, "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Avvia una sincronizzazione manuale su un connettore configurato (rispettando il rate-limit).
+   */
+  const handleSyncConnector = async (conn: SmartHomeConnectorInfo) => {
+    setBusyId(`conn_sync_${conn.id}`);
+    try {
+      const res = await getTransport().syncSmartHomeConnector(conn.id);
+      notify(res.message, res.ok ? "ok" : "err");
+      await loadState(true);
+    } catch (err) {
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+      notify(msg, "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Disconnette un connettore rimuovendo segreti cifrati dal Vault e dispositivi importati.
+   */
+  const handleDisconnectConnector = async (conn: SmartHomeConnectorInfo) => {
+    setBusyId(`conn_disc_${conn.id}`);
+    try {
+      const updated = await getTransport().disconnectSmartHomeConnector(conn.id);
+      setConnectors((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      if (activeConnectorId === conn.id) setActiveConnectorId(null);
+      notify(`Connettore '${conn.name}' disconnesso e segreti rimossi dal Vault.`, "ok");
+      await loadState(true);
+    } catch (err) {
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+      notify(msg, "err");
     } finally {
       setBusyId("");
     }
@@ -1392,7 +1482,11 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                             setDevName(d.name);
                             setDevProtocol(d.protocol);
                             setDevEndpoint(d.endpoint_url);
-                            notify(`Campi precompilati per '${d.name}': premi Aggiungi Dispositivo.`, "info");
+                            notify(
+        `Campi precompilati per '${d.name}': apri la sezione Avanzate in basso e premi Aggiungi Dispositivo.`,
+        "info",
+      );
+      setManualLanOpen(true);
                           }
                         }}
                       >
@@ -1501,8 +1595,217 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               </div>
             </form>
 
-            <form className="storage-section" onSubmit={(e) => void handleAddDevice(e)}>
-              <span className="storage-section-title">AGGIUNGI DISPOSITIVO LAN DIRETTO O ALIAS</span>
+            {/* Sezione 3 rinnovata (Fase 30): Catalogo Connettori & Integrazioni Domotica */}
+            <section className="storage-section" id="smarthome-connectors-section">
+              <div className="device-profile-head">
+                <span className="storage-section-title">
+                  CONNETTORI &amp; INTEGRAZIONI DOMOTICA (CLOUD / OAUTH / LAN)
+                </span>
+                <span className="proactive-chip">
+                  {connectors.filter((c) => c.configured && c.enabled).length} attivi ·{" "}
+                  {connectors.length} disponibili
+                </span>
+              </div>
+              <p className="smarthome-dev-meta" style={{ margin: "2px 0 8px" }}>
+                Collega i tuoi ecosistemi smart home come Skill Alexa o Funziona con Google Nest:
+                le credenziali restano cifrate solo nel Vault AES-256-GCM locale.
+              </p>
+
+              <div className="smarthome-connectors-grid">
+                {connectors.map((conn) => {
+                  const isEditing = activeConnectorId === conn.id;
+                  const statusLabel = !conn.configured
+                    ? "Non collegato"
+                    : conn.status === "connected"
+                      ? `Connesso · ${conn.device_count} disp.`
+                      : conn.status === "error"
+                        ? "Errore"
+                        : conn.enabled
+                          ? "Pronto"
+                          : "Disattivo";
+                  return (
+                    <div
+                      key={conn.id}
+                      className={`smarthome-connector-card${conn.configured && conn.enabled ? " is-active" : ""}`}
+                    >
+                      <div className="smarthome-connector-head">
+                        <div>
+                          <div className="smarthome-dev-name">{conn.name}</div>
+                          <div className="smarthome-dev-meta">{conn.vendor}</div>
+                        </div>
+                        <span className={`smarthome-badge kind-${conn.badge_kind}`}>
+                          {conn.badge}
+                        </span>
+                      </div>
+
+                      <div className="smarthome-dev-meta">{conn.description}</div>
+                      <div className="smarthome-connector-status">
+                        <span
+                          className={`onboarding-pill${
+                            conn.status === "connected" || (conn.configured && conn.enabled)
+                              ? " is-ok"
+                              : conn.status === "error"
+                                ? " is-err"
+                                : ""
+                          }`}
+                        >
+                          {statusLabel}
+                        </span>
+                        {conn.last_sync && (
+                          <span className="smarthome-dev-meta">
+                            Sync: {formatSyncTime(conn.last_sync)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="smarthome-connector-actions">
+                        <button
+                          type="button"
+                          className="small-btn primary-mini"
+                          onClick={() =>
+                            isEditing ? setActiveConnectorId(null) : openConnectorEditor(conn)
+                          }
+                        >
+                          {isEditing ? "Chiudi" : conn.configured ? "Gestisci" : "Configura"}
+                        </button>
+                        {conn.configured && (
+                          <>
+                            <button
+                              type="button"
+                              className="small-btn"
+                              disabled={busyId === `conn_sync_${conn.id}`}
+                              onClick={() => void handleSyncConnector(conn)}
+                            >
+                              {busyId === `conn_sync_${conn.id}` ? "Sync..." : "Sincronizza"}
+                            </button>
+                            <button
+                              type="button"
+                              className="small-btn"
+                              disabled={busyId === `conn_disc_${conn.id}`}
+                              onClick={() => void handleDisconnectConnector(conn)}
+                            >
+                              Disconnetti
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      {isEditing && (
+                        <form
+                          className="smarthome-connector-editor"
+                          onSubmit={(e) => void handleSaveConnector(e, conn)}
+                        >
+                          <div className="smarthome-dev-meta">
+                            <strong>Nota gratuita:</strong> {conn.free_note}
+                          </div>
+                          {conn.setup_steps.length > 0 && (
+                            <ol className="smarthome-connector-steps">
+                              {conn.setup_steps.map((step, i) => (
+                                <li key={`${conn.id}-step-${i}`}>{step}</li>
+                              ))}
+                            </ol>
+                          )}
+                          <div className="smarthome-connector-fields">
+                            {conn.fields.map((field) => (
+                              <label key={`${conn.id}-${field.key}`} className="proactive-select-field">
+                                <span>
+                                  {field.label}
+                                  {field.required ? " *" : ""}
+                                  {field.secret && field.saved ? " (salvato nel Vault)" : ""}
+                                </span>
+                                {field.kind === "select" ? (
+                                  <select
+                                    className="storage-input"
+                                    value={connectorDraft[field.key] ?? field.value}
+                                    onChange={(e) =>
+                                      setConnectorDraft((prev) => ({
+                                        ...prev,
+                                        [field.key]: e.target.value,
+                                      }))
+                                    }
+                                  >
+                                    {field.options.map((opt) => (
+                                      <option key={opt} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <input
+                                    type={
+                                      field.secret
+                                        ? "password"
+                                        : field.kind === "url"
+                                          ? "url"
+                                          : "text"
+                                    }
+                                    className="storage-input"
+                                    placeholder={
+                                      field.secret && field.saved
+                                        ? "Lascia vuoto per mantenere il segreto salvato"
+                                        : field.placeholder
+                                    }
+                                    value={connectorDraft[field.key] ?? ""}
+                                    onChange={(e) =>
+                                      setConnectorDraft((prev) => ({
+                                        ...prev,
+                                        [field.key]: e.target.value,
+                                      }))
+                                    }
+                                    autoComplete="off"
+                                  />
+                                )}
+                                <small className="smarthome-dev-meta">{field.help}</small>
+                              </label>
+                            ))}
+                          </div>
+                          <label className="storage-check-label">
+                            <input
+                              type="checkbox"
+                              checked={connectorDraftEnabled}
+                              onChange={(e) => setConnectorDraftEnabled(e.target.checked)}
+                            />
+                            <span>Abilita connettore nella sincronizzazione domotica</span>
+                          </label>
+                          <div className="smarthome-form-row">
+                            <button
+                              type="submit"
+                              className="small-btn primary-mini"
+                              disabled={busyId === `conn_save_${conn.id}`}
+                            >
+                              {busyId === `conn_save_${conn.id}` ? "Salvataggio..." : "Salva nel Vault"}
+                            </button>
+                            <a
+                              href={conn.docs_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="small-btn"
+                            >
+                              Portale ufficiale ↗
+                            </a>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Sezione avanzata collassabile: preserva l'aggiunta manuale LAN / Webhook / Alias */}
+            <section className="storage-section">
+              <div className="device-profile-head">
+                <button
+                  type="button"
+                  className="small-btn"
+                  aria-expanded={manualLanOpen}
+                  onClick={() => setManualLanOpen((v) => !v)}
+                >
+                  {manualLanOpen ? "▾" : "▸"} Avanzate: Aggiungi dispositivo LAN manuale / Webhook / Alias
+                </button>
+              </div>
+              {manualLanOpen && (
+                <form className="smarthome-manual-form" onSubmit={(e) => void handleAddDevice(e)}>
               <div className="smarthome-form-row">
                 <input
                   type="text"
@@ -1602,7 +1905,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   Aggiungi Dispositivo
                 </button>
               </div>
-            </form>
+                </form>
+              )}
+            </section>
 
             {(state?.devices || []).filter((d) => d.protocol !== "home_assistant").length > 0 && (
               <section className="storage-section">

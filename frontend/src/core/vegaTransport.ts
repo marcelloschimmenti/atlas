@@ -56,6 +56,9 @@ import type {
   GoogleAuthStartResponse,
   HandoffActionResponse,
   HaRealtimeSyncResult,
+  SmartHomeConnectorConfigInput,
+  SmartHomeConnectorInfo,
+  SmartHomeConnectorSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
   LanDiscoveryResult,
@@ -1547,6 +1550,32 @@ export class VegaTransport implements AtlasTransport {
 
   async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
     return { ok: false, transport_used: "none", devices_count: 0, message: "Non attivo su TV." };
+  }
+
+  async listSmartHomeConnectors(): Promise<SmartHomeConnectorInfo[]> {
+    return [];
+  }
+
+  async configureSmartHomeConnector(
+    _input: SmartHomeConnectorConfigInput,
+  ): Promise<SmartHomeConnectorInfo> {
+    throw new Error("Configurazione connettori domotici non disponibile su Vega TV.");
+  }
+
+  async syncSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorSyncResult> {
+    return {
+      ok: false,
+      connector_id: connectorId,
+      message: "Sincronizzazione connettori non disponibile su Vega TV.",
+      imported_count: 0,
+      updated_count: 0,
+      devices: [],
+      synced_at: new Date().toISOString(),
+    };
+  }
+
+  async disconnectSmartHomeConnector(_connectorId: string): Promise<SmartHomeConnectorInfo> {
+    throw new Error("Disconnessione connettori domotici non disponibile su Vega TV.");
   }
 
   // ============================================================================

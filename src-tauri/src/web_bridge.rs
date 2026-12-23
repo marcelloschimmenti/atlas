@@ -1931,6 +1931,30 @@ async fn handle_rpc(
             to_val(core.publish_mqtt_message(&topic, &payload).await)?
         }
         "discover_lan_devices" => to_val(core.discover_lan_devices().await)?,
+        "list_smarthome_connectors" => to_val(core.list_smarthome_connectors())?,
+        "configure_smarthome_connector" => {
+            let input: atlas_core::types::SmartHomeConnectorConfigInput =
+                arg_json(&params, &["input"])?;
+            to_val(
+                core.configure_smarthome_connector(input)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "sync_smarthome_connector" => {
+            let id = arg_str(&params, &["connector_id", "connectorId"])?;
+            to_val(
+                core.sync_smarthome_connector(&id)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "disconnect_smarthome_connector" => {
+            let id = arg_str(&params, &["connector_id", "connectorId"])?;
+            to_val(
+                core.disconnect_smarthome_connector(&id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
         "sync_home_assistant_realtime" => to_val(core.sync_home_assistant_realtime().await)?,
 
         // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---

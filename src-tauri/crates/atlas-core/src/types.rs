@@ -2363,6 +2363,109 @@ pub struct HaRealtimeSyncResult {
 }
 
 // ============================================================================
+// 20b. Tipi Connettori & Integrazioni Domotica ("Skill" Cloud/OAuth/LAN, Fase 30)
+// ============================================================================
+
+/// Definizione dichiarativa di un singolo campo nel modulo di configurazione di un connettore.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeConnectorField {
+    /// Chiave interna del parametro (es. `auth_key`, `server_uri`, `pat_token`).
+    pub key: String,
+    /// Etichetta leggibile mostrata in UI.
+    pub label: String,
+    /// Testo segnaposto guida per l'utente.
+    pub placeholder: String,
+    /// Tipo controllo UI: `"text"`, `"password"`, `"url"` o `"select"`.
+    pub kind: String,
+    /// Indica se il campo è obbligatorio per attivare il connettore.
+    pub required: bool,
+    /// Indica se il valore è sensibile e va custodito esclusivamente nel Vault cifrato.
+    pub secret: bool,
+    /// Spiegazione breve su dove reperire il valore.
+    pub help: String,
+    /// Opzioni ammesse quando `kind == "select"`.
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// Valore corrente **solo per campi non segreti** (i campi `secret` arrivano sempre vuoti).
+    #[serde(default)]
+    pub value: String,
+    /// `true` quando il valore segreto risulta già salvato nel Vault cifrato locale.
+    #[serde(default)]
+    pub saved: bool,
+}
+
+/// Scheda pubblica completa di un connettore domotico nel catalogo "Skill" di ATLAS.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeConnectorInfo {
+    /// Identificativo univoco stabile (es. `shelly_cloud`, `lg_thinq`, `bticino_legrand`).
+    pub id: String,
+    /// Nome commerciale leggibile.
+    pub name: String,
+    /// Produttore / ecosistema di riferimento.
+    pub vendor: String,
+    /// Etichetta sintetica del badge sorgente (es. `"API Ufficiale Cloud"`, `"LAN Locale"`).
+    pub badge: String,
+    /// Categoria semantica badge: `official_cloud`, `official_oauth`, `lan_local`,
+    /// `trial_cloud`, `byo_token` o `community_optin`.
+    pub badge_kind: String,
+    /// Descrizione concisa dei dispositivi supportati.
+    pub description: String,
+    /// URL della documentazione ufficiale o portale credenziali.
+    pub docs_url: String,
+    /// Passaggi sintetici guidati per ottenere le credenziali.
+    #[serde(default)]
+    pub setup_steps: Vec<String>,
+    /// Nota trasparente su gratuità, quote o vincoli di partnership.
+    pub free_note: String,
+    /// Intervallo minimo tra chiamate di sincronizzazione (millisecondi).
+    pub rate_limit_ms: u64,
+    /// Schema e stato pubblico dei campi richiesti.
+    #[serde(default)]
+    pub fields: Vec<SmartHomeConnectorField>,
+    /// Indica se il connettore è abilitato dall'utente.
+    pub enabled: bool,
+    /// Indica se tutti i campi obbligatori risultano valorizzati/salvati nel Vault.
+    pub configured: bool,
+    /// Stato sintetico: `"disconnected"`, `"ready"`, `"connected"` o `"error"`.
+    pub status: String,
+    /// Timestamp ISO-8601 dell'ultima sincronizzazione tentata.
+    pub last_sync: Option<String>,
+    /// Ultimo messaggio informativo o di errore prodotto dal connettore.
+    pub last_message: String,
+    /// Numero di dispositivi attualmente importati e gestiti da questo connettore.
+    pub device_count: usize,
+    /// `true` quando l'integrazione di rete live del connettore è già attiva in questa versione.
+    pub live_implemented: bool,
+}
+
+/// Payload inviato dal frontend per salvare credenziali e stato di un connettore.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeConnectorConfigInput {
+    pub connector_id: String,
+    pub enabled: bool,
+    /// Mappa chiave → valore (i campi segreti lasciati vuoti preservano il segreto nel Vault).
+    #[serde(default)]
+    pub values: std::collections::HashMap<String, String>,
+}
+
+/// Esito di una sincronizzazione manuale o programmata su un singolo connettore.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeConnectorSyncResult {
+    pub ok: bool,
+    pub connector_id: String,
+    pub message: String,
+    pub imported_count: usize,
+    pub updated_count: usize,
+    #[serde(default)]
+    pub devices: Vec<SmartHomeDevice>,
+    pub synced_at: String,
+}
+
+// ============================================================================
 // 21. Tipi ATLAS Mesh P2P LAN e Plugin Utente Esterni (Fase 19)
 // ============================================================================
 

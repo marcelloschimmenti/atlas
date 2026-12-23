@@ -1227,7 +1227,7 @@ fn save_stored_config(store: &MemoriaStore, cfg: &SmartHomeStoredConfig) -> Atla
 }
 
 /// Carica l'elenco dei dispositivi locali personalizzati (lista vuota se assente o JSON non valido).
-fn load_custom_devices(store: &MemoriaStore) -> Vec<SmartHomeDevice> {
+pub(crate) fn load_custom_devices(store: &MemoriaStore) -> Vec<SmartHomeDevice> {
     store
         .get_meta_value(META_SMARTHOME_DEVICES)
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -1235,7 +1235,7 @@ fn load_custom_devices(store: &MemoriaStore) -> Vec<SmartHomeDevice> {
 }
 
 /// Salva l'elenco dei dispositivi locali personalizzati nei metadati di `MemoriaStore`.
-fn save_custom_devices(store: &MemoriaStore, list: &[SmartHomeDevice]) -> AtlasResult<()> {
+pub(crate) fn save_custom_devices(store: &MemoriaStore, list: &[SmartHomeDevice]) -> AtlasResult<()> {
     let raw = serde_json::to_string(list)?;
     store.set_meta_value(META_SMARTHOME_DEVICES, &raw)
 }

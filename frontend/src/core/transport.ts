@@ -57,6 +57,9 @@ import type {
   GoogleAuthStartResponse,
   HandoffActionResponse,
   HaRealtimeSyncResult,
+  SmartHomeConnectorConfigInput,
+  SmartHomeConnectorInfo,
+  SmartHomeConnectorSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
   LanDiscoveryResult,
@@ -604,6 +607,12 @@ export interface AtlasTransport {
   discoverLanDevices(): Promise<LanDiscoveryResult>;
   /** Sincronizza in tempo reale le entità di Home Assistant tramite WebSocket/fallback HTTP. */
   syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult>;
+
+  // --- Connettori & Integrazioni Domotica ("Skill" Cloud/OAuth/LAN, Fase 30) ---
+  listSmartHomeConnectors(): Promise<SmartHomeConnectorInfo[]>;
+  configureSmartHomeConnector(input: SmartHomeConnectorConfigInput): Promise<SmartHomeConnectorInfo>;
+  syncSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorSyncResult>;
+  disconnectSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorInfo>;
 
   // --- ATLAS Mesh P2P LAN & Plugin Utente Esterni (Fase 19) ---
   /** Restituisce PIN di pairing locale, payload QR e peer Mesh configurati. */

@@ -54,6 +54,9 @@ import type {
   GoogleAuthStartResponse,
   HandoffActionResponse,
   HaRealtimeSyncResult,
+  SmartHomeConnectorConfigInput,
+  SmartHomeConnectorInfo,
+  SmartHomeConnectorSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
   LanDiscoveryResult,
@@ -1225,6 +1228,24 @@ export class HttpTransport implements AtlasTransport {
 
   async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
     return this.rpc("sync_home_assistant_realtime");
+  }
+
+  async listSmartHomeConnectors(): Promise<SmartHomeConnectorInfo[]> {
+    return this.rpc("list_smarthome_connectors");
+  }
+
+  async configureSmartHomeConnector(
+    input: SmartHomeConnectorConfigInput,
+  ): Promise<SmartHomeConnectorInfo> {
+    return this.rpc("configure_smarthome_connector", { input });
+  }
+
+  async syncSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorSyncResult> {
+    return this.rpc("sync_smarthome_connector", { connector_id: connectorId });
+  }
+
+  async disconnectSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorInfo> {
+    return this.rpc("disconnect_smarthome_connector", { connector_id: connectorId });
   }
 
   // ============================================================================

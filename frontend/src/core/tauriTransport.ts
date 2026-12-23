@@ -57,6 +57,9 @@ import type {
   GoogleAuthStartResponse,
   HandoffActionResponse,
   HaRealtimeSyncResult,
+  SmartHomeConnectorConfigInput,
+  SmartHomeConnectorInfo,
+  SmartHomeConnectorSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
   LanDiscoveryResult,
@@ -1099,6 +1102,24 @@ export class TauriTransport implements AtlasTransport {
 
   async syncHomeAssistantRealtime(): Promise<HaRealtimeSyncResult> {
     return invoke("sync_home_assistant_realtime");
+  }
+
+  async listSmartHomeConnectors(): Promise<SmartHomeConnectorInfo[]> {
+    return invoke("list_smarthome_connectors");
+  }
+
+  async configureSmartHomeConnector(
+    input: SmartHomeConnectorConfigInput,
+  ): Promise<SmartHomeConnectorInfo> {
+    return invoke("configure_smarthome_connector", { input });
+  }
+
+  async syncSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorSyncResult> {
+    return invoke("sync_smarthome_connector", { connectorId });
+  }
+
+  async disconnectSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorInfo> {
+    return invoke("disconnect_smarthome_connector", { connectorId });
   }
 
   // ============================================================================

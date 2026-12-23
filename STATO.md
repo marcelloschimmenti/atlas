@@ -3,9 +3,9 @@
 > **Istruzione per Antigravity / collaboratori su un nuovo PC:**  
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
-> **Stato rapido (22/12/2026):**  
-> Ultima release pubblicata: **`v6.3.0`** · Roadmap `v6.1+`: **completata (Fasi 27–29 rilasciate)**  
-> Test: **`102` unit test Rust** (`94` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
+> **Stato rapido (23/12/2026):**  
+> Ultima release pubblicata: **`v6.4.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fase 30 rilasciata (Fasi 31–35 in corso)  
+> Test: **`104` unit test Rust** (`96` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
 
@@ -118,7 +118,7 @@ ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **Re
 
 ### 3.4 Pipeline GitHub Actions
 
-- **CI continua ([`tauri-check.yml`](.github/workflows/tauri-check.yml)):** 5 job paralleli su `main` (`frontend-check`, `e2e-ui-check`, `tauri-check (ubuntu-latest)`, `tauri-check (windows-latest)`, `apple-check` su `macos-latest` con `aarch64-apple-ios`).
+- **CI continua ([`tauri-check.yml`](.github/workflows/tauri-check.yml)):** 6 job paralleli su `main` (`scripts-check`, `frontend-check`, `e2e-ui-check`, `tauri-check (ubuntu-latest)`, `tauri-check (windows-latest)`, `apple-check` su `macos-latest` con `aarch64-apple-ios`).
 - **Release multipiattaforma ([`release.yml`](.github/workflows/release.yml)):** gate `lint`, `test-rust` e 5 job di compilazione (incluso `build-apple` unificato) su tag `v*.*.*` o `workflow_dispatch`:
   - **Windows:** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS), `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX)
   - **Linux:** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm`, `Atlas-Linux-vX.Y.Z-x86_64.AppImage`
@@ -140,13 +140,20 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Restyling HUD, Voce Live, Focus, Hub & Ops | Fasi 10–14 | `v4.0.0 → v4.3.0` | Completato e rilasciato |
 | AI Locale/RAG, MCP, Voce Streaming, Standard Aperti, Mesh & E2E | Fasi 15–19 | `v4.4.0 → v5.0.1` | Completato e rilasciato |
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
-| WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | **Completato e rilasciato** |
+| WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | Completato e rilasciato |
+| Cloud BYO, Filtri Docs, Whisper Continuo, Storico Routine, Backup NAS & Widget Android | Fasi 27–29 | `v6.1.0 → v6.3.0` | **Completato e rilasciato** |
+| **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo) & Wearable** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Pianificato** |
 
-- **Prossimo passo:** definire la prossima roadmap post-`v6.3.0` o verificare il Widget Home Android via `adb` su dispositivo reale; ultima release taggata: `v6.3.0`.
+- **Prossimo passo:** **Fase 31 (`v6.5.0`)** — adattatori live **Shelly Cloud** (API v2) e **LG ThinQ Connect** (`PAT`); ultima release taggata: `v6.4.0`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.3.0`)
+## 5. Changelog Recente (`v5.5.0 → v6.4.0`)
+
+### `v6.4.0` — Fase 30: Architettura "Skill Domotica" & Catalogo Connettori Unificato (23/12/2026)
+
+- **Backend (`smarthome_connectors.rs`, `types.rs`, `lib.rs`, `web_bridge.rs`):** catalogo unificato dei `9` ecosistemi (`shelly_cloud`, `lg_thinq`, `bticino_legrand`, `tuya_smartlife`, `smartthings`, `vimar`, `ave_domina`, `tplink_tapo`, `switchbot`), credenziali cifrate solo nel **Vault AES-256-GCM** (`smarthome_conn:<id>:<field>`), rate-limiter in memoria, helper condivisi `upsert_connector_devices` / `remove_connector_devices` e `2` nuovi unit test Rust (`104` totali).
+- **Frontend (`smarthomePlugin.tsx`, `style.css`, 4 transport):** sezioni `Hub Home Assistant / Hue` e `Client MQTT Locale` preservate intatte; `Aggiungi Dispositivo LAN Diretto o Alias` evoluta nel catalogo a card **`CONNETTORI & INTEGRAZIONI DOMOTICA`** con badge trasparenza WCAG AA, editor guidato inline e pannello collassabile **`Avanzate: Aggiungi dispositivo LAN manuale / Webhook / Alias`**.
 
 ### `v6.3.0` — Fase 29: Widget Home Android, Efficienza RAM & CI Script Check (22/12/2026)
 

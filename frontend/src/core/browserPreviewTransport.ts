@@ -52,6 +52,9 @@ import type {
   GoogleAuthStartResponse,
   HandoffActionResponse,
   HaRealtimeSyncResult,
+  SmartHomeConnectorConfigInput,
+  SmartHomeConnectorInfo,
+  SmartHomeConnectorSyncResult,
   ImageAnalysisResult,
   ImpostazioniComplete,
   LanDiscoveryResult,
@@ -2679,6 +2682,133 @@ export class BrowserPreviewTransport implements AtlasTransport {
       devices_count: 6,
       message: "Home Assistant WebSocket anteprima attivo (6 entità).",
     };
+  }
+
+  async listSmartHomeConnectors(): Promise<SmartHomeConnectorInfo[]> {
+    return [
+      {
+        id: "shelly_cloud",
+        name: "Shelly Cloud",
+        vendor: "Shelly (Allterco)",
+        badge: "API Ufficiale Cloud",
+        badge_kind: "official_cloud",
+        description: "Relè, luci, dimmer, tapparelle e misuratori energia (W/kWh) via Control API v2.",
+        docs_url: "https://control.shelly.cloud",
+        setup_steps: ["Accedi a control.shelly.cloud e copia Server URI e Auth Key."],
+        free_note: "100% gratuito (1 richiesta/sec).",
+        rate_limit_ms: 1100,
+        fields: [
+          {
+            key: "server_uri",
+            label: "Server URI Shelly",
+            placeholder: "https://shelly-xx-eu.shelly.cloud",
+            kind: "url",
+            required: true,
+            secret: false,
+            help: "Host assegnato al tuo account.",
+            options: [],
+            value: "",
+            saved: false,
+          },
+          {
+            key: "auth_key",
+            label: "Authorization Cloud Key",
+            placeholder: "Auth Key Shelly",
+            kind: "password",
+            required: true,
+            secret: true,
+            help: "Salvata cifrata nel Vault locale.",
+            options: [],
+            value: "",
+            saved: false,
+          },
+        ],
+        enabled: false,
+        configured: false,
+        status: "disconnected",
+        last_sync: null,
+        last_message: "",
+        device_count: 0,
+        live_implemented: false,
+      },
+      {
+        id: "lg_thinq",
+        name: "LG ThinQ",
+        vendor: "LG Electronics",
+        badge: "API Ufficiale Cloud",
+        badge_kind: "official_cloud",
+        description: "Lavatrice, asciugatrice, lavastoviglie, frigorifero e clima con stato ciclo.",
+        docs_url: "https://connect-pat.lgthinq.com",
+        setup_steps: ["Genera un Personal Access Token su connect-pat.lgthinq.com."],
+        free_note: "100% gratuito via ThinQ Connect.",
+        rate_limit_ms: 1500,
+        fields: [
+          {
+            key: "pat_token",
+            label: "Personal Access Token (PAT)",
+            placeholder: "Token LG ThinQ",
+            kind: "password",
+            required: true,
+            secret: true,
+            help: "Mostrato una sola volta da LG.",
+            options: [],
+            value: "",
+            saved: false,
+          },
+          {
+            key: "country_code",
+            label: "Codice Paese Account",
+            placeholder: "IT",
+            kind: "select",
+            required: true,
+            secret: false,
+            help: "Regione account LG.",
+            options: ["IT", "DE", "FR", "ES", "GB", "US"],
+            value: "IT",
+            saved: false,
+          },
+        ],
+        enabled: false,
+        configured: false,
+        status: "disconnected",
+        last_sync: null,
+        last_message: "",
+        device_count: 0,
+        live_implemented: false,
+      },
+    ];
+  }
+
+  async configureSmartHomeConnector(
+    input: SmartHomeConnectorConfigInput,
+  ): Promise<SmartHomeConnectorInfo> {
+    const list = await this.listSmartHomeConnectors();
+    const base = list.find((c) => c.id === input.connector_id) ?? list[0];
+    return {
+      ...base,
+      enabled: input.enabled,
+      configured: true,
+      status: input.enabled ? "ready" : "disconnected",
+      last_message: "Modalità anteprima browser: configurazione simulata.",
+    };
+  }
+
+  async syncSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorSyncResult> {
+    return {
+      ok: true,
+      connector_id: connectorId,
+      message: "Modalità anteprima browser: usa app nativa per sincronizzare i connettori.",
+      imported_count: 0,
+      updated_count: 0,
+      devices: [],
+      synced_at: new Date().toISOString(),
+    };
+  }
+
+  async disconnectSmartHomeConnector(connectorId: string): Promise<SmartHomeConnectorInfo> {
+    const list = await this.listSmartHomeConnectors();
+    const base = list.find((c) => c.id === connectorId) ?? list[0];
+    return { ...base, enabled: false, configured: false, status: "disconnected", device_count: 0 };
   }
 
   // ============================================================================

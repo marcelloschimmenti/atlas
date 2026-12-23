@@ -53,6 +53,7 @@ pub mod productivity;
 pub mod rag;
 pub mod routines;
 pub mod smarthome;
+pub mod smarthome_connectors;
 pub mod smarthome_realtime;
 pub mod storage;
 pub mod system;
@@ -77,6 +78,7 @@ use crate::productivity::{sanitize_image_base64, truncate_chars, ProductivitySer
 use crate::rag::RagService;
 use crate::routines::RoutinesFocusService;
 use crate::smarthome::SmartHomeService;
+use crate::smarthome_connectors::SmartHomeConnectorsService;
 use crate::smarthome_realtime::SmartHomeRealtimeService;
 use crate::storage::{
     chiave_valida, normalize_voice_id, ottieni_voci_disponibili, valida_nodo_meteo, MemoriaStore,
@@ -105,7 +107,8 @@ use crate::types::{
     QuickAskResponse, RagIndexResult, RagIndexStatus, RagSearchResult, RoutineRule,
     RoutineRunResult, RoutinesFocusOverview, SavedChatsResponse, ScreenshotResult,
     SelectVoiceResponse, SemanticQueryResult, SendMessageResult, SmartHomeCommandResult,
-    SmartHomeConfig, SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState,
+    SmartHomeConfig, SmartHomeConfigPatch, SmartHomeConnectorConfigInput, SmartHomeConnectorInfo,
+    SmartHomeConnectorSyncResult, SmartHomeDevice, SmartHomeScene, SmartHomeState,
     SnippetGenerateResult, SnippetTemplate, StorageStatus, StreamEvent, SystemStats,
     UserPluginManifest, VoicesPayload, WeatherData, WeatherSuggestion, WebPageWatch,
     WorkspaceActionResult, WorkspaceOverview, DEFAULT_GEMINI_MODEL,
@@ -156,6 +159,8 @@ pub struct AtlasCore {
     ops_automation: OpsAutomationService,
     /// Gestione dispositivi e scene domotiche (Home Assistant, Hue, Shelly, WLED, Tasmota, Webhook).
     smarthome: SmartHomeService,
+    /// Registro e orchestratore connettori domotica ("Skill" Cloud / OAuth / LAN, Fase 30).
+    smarthome_connectors: SmartHomeConnectorsService,
     /// Estensioni real-time domotica: WebSocket Home Assistant, MQTT leggero e discovery mDNS LAN.
     smarthome_rt: SmartHomeRealtimeService,
     /// Integrazioni standard aperti gratuiti: CalDAV/iCal, CardDAV, RSS/Atom, IMAP/SMTP.
@@ -195,6 +200,7 @@ impl AtlasCore {
             ai: AiService::new(client.clone()),
             cloud_sync: CloudSyncService::new(client.clone()),
             smarthome: SmartHomeService::new(client.clone()),
+            smarthome_connectors: SmartHomeConnectorsService::new(client.clone()),
             smarthome_rt: SmartHomeRealtimeService::new(client.clone()),
             open_standards: OpenStandardsService::new(client.clone()),
             knowledge_comms: KnowledgeCommsService::new(client.clone()),
@@ -2485,6 +2491,43 @@ impl AtlasCore {
         self.smarthome_rt
             .sync_home_assistant_realtime(&self.store)
             .await
+    }
+
+    // ========================================================================
+    // 5b. Facciata Connettori Domotica ("Skill" Cloud / OAuth / LAN, Fase 30)
+    // ========================================================================
+
+    /// Restituisce l'intero catalogo dei connettori domotici con stato e soli flag segreti.
+    pub fn list_smarthome_connectors(&self) -> Vec<SmartHomeConnectorInfo> {
+        self.smarthome_connectors.list_connectors(&self.store)
+    }
+
+    /// Salva credenziali e attivazione di un connettore domotico cifrando i segreti nel Vault.
+    pub fn configure_smarthome_connector(
+        &self,
+        input: SmartHomeConnectorConfigInput,
+    ) -> AtlasResult<SmartHomeConnectorInfo> {
+        self.smarthome_connectors
+            .configure_connector(&self.store, input)
+    }
+
+    /// Esegue la sincronizzazione manuale o periodica di un connettore domotico.
+    pub async fn sync_smarthome_connector(
+        &self,
+        connector_id: &str,
+    ) -> AtlasResult<SmartHomeConnectorSyncResult> {
+        self.smarthome_connectors
+            .sync_connector(&self.store, connector_id)
+            .await
+    }
+
+    /// Disconnette un connettore domotico rimuovendo segreti dal Vault e dispositivi importati.
+    pub fn disconnect_smarthome_connector(
+        &self,
+        connector_id: &str,
+    ) -> AtlasResult<SmartHomeConnectorInfo> {
+        self.smarthome_connectors
+            .disconnect_connector(&self.store, connector_id)
     }
 
     // ========================================================================
