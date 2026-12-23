@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v6.4.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fase 30 rilasciata, Fasi 31–35 in corso.  
+> **Stato attuale:** ultima release pubblicata **`v6.5.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–31 rilasciate, Fasi 32–35 in corso.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -37,10 +37,10 @@
 - [x] Refactor della 3ª sezione in `smarthomePlugin.tsx` (`Dispositivi & Hub`): griglia card connettori con badge sorgente (`API Ufficiale Cloud`, `API Ufficiale OAuth`, `LAN Locale`, `Cloud Trial / LAN`, `BYO Token`, `Community opt-in`), editor guidato inline con link ufficiali e sezione collassabile **`Avanzate: Aggiungi dispositivo LAN manuale / Webhook / Alias`**.
 - [x] Sicurezza & unit test Rust: nessun segreto esposto al frontend (solo flag booleani `saved`), 2 nuovi test (`test_catalogo_connettori_e_sicurezza_vault`, `test_sync_rate_limit_e_disconnessione`) e bridge Tauri IPC / Web Bridge / 4 transport frontend.
 
-### Fase 31 (`v6.5.0` — pianificata) — Connettori Cloud Ufficiali Gratuiti: **Shelly Cloud** & **LG ThinQ**
+### Fase 31 (`v6.5.0` — completata e rilasciata) — Connettori Cloud Ufficiali Gratuiti: **Shelly Cloud** & **LG ThinQ**
 
-- [ ] **Shelly Cloud (Control API v2):** import automatico relè, luci, prese con potenza/energia (`W`/`kWh`), tapparelle e sensori; rate-limit `1 req/s` e switch automatico **LAN ↔ Cloud** (preferenza LAN/mDNS quando raggiungibile).
-- [ ] **LG ThinQ Connect:** stato/controllo elettrodomestici (lavatrice, asciugatrice, lavastoviglie, frigorifero, clima), tempo residuo ciclo e **notifiche proattive** in Briefing (es. *"Lavatrice terminata"*).
+- [x] **Shelly Cloud (Control API v2):** sync reale `POST /device/all_status` con parsing Gen1/Gen2 (`switch:0`, `cover:0`, `light:0`, `relays`, `em:0`, potenza `W`), comandi `/v2/devices/api/set/{switch,cover}`, gestione HTTP `429` e rate-limit `1.1s`.
+- [x] **LG ThinQ Connect:** endpoint regionale automatico (`api-eic`/`api-aic`/`api-kic`), header `Authorization: Bearer` + `x-country`/`x-client-id`/`x-message-id`, sync inventario + stato ciclo/tempo residuo (`remainHour`/`remainMinute`) e comandi clima/on-off.
 
 ### Fase 32 (`v6.6.0` — pianificata) — **SmartLife / Tuya** & **Samsung SmartThings**
 

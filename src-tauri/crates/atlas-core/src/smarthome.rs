@@ -406,6 +406,16 @@ impl SmartHomeService {
                 .await?
             }
             "shelly" => self.dispatch_shelly_command(&device, &norm_cmd, value.clone()).await?,
+            "shelly_cloud" | "lg_thinq" => {
+                crate::smarthome_connectors::dispatch_connector_command(
+                    &self.client,
+                    store,
+                    &device,
+                    &norm_cmd,
+                    value.clone(),
+                )
+                .await?
+            }
             "hue" => {
                 let vault = store.get_vault_secrets();
                 self.dispatch_hue_command(

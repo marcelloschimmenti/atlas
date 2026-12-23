@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (23/12/2026):**  
-> Ultima release pubblicata: **`v6.4.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fase 30 rilasciata (Fasi 31–35 in corso)  
-> Test: **`104` unit test Rust** (`96` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
+> Ultima release pubblicata: **`v6.5.0`** · **Nuova Roadmap `v6.4.0 → v7.0.0`**: Fasi 30–31 rilasciate (Fasi 32–35 in corso)  
+> Test: **`105` unit test Rust** (`97` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` / Android 17**.
 
 ## Indice
 
@@ -144,11 +144,17 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Cloud BYO, Filtri Docs, Whisper Continuo, Storico Routine, Backup NAS & Widget Android | Fasi 27–29 | `v6.1.0 → v6.3.0` | **Completato e rilasciato** |
 | **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo) & Wearable** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Pianificato** |
 
-- **Prossimo passo:** **Fase 31 (`v6.5.0`)** — adattatori live **Shelly Cloud** (API v2) e **LG ThinQ Connect** (`PAT`); ultima release taggata: `v6.4.0`.
+- **Prossimo passo:** **Fase 32 (`v6.6.0`)** — adattatori live **SmartLife / Tuya** (anti-quota + `local_key`) e **Samsung SmartThings** (BYO Token); ultima release taggata: `v6.5.0`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v6.4.0`)
+## 5. Changelog Recente (`v5.5.0 → v6.5.0`)
+
+### `v6.5.0` — Fase 31: Connettori Live Shelly Cloud & LG ThinQ Connect (23/12/2026)
+
+- **Shelly Cloud (`smarthome_connectors.rs`, `smarthome.rs`):** sync reale Gen1/Gen2 con `POST /device/all_status` (relè, luci, tapparelle, sensori e potenza `W`), comandi `/v2/devices/api/set/{switch,cover}`, gestione `429` e pillola UI `API Live`.
+- **LG ThinQ Connect:** risoluzione regionale automatica (`api-eic`/`api-aic`/`api-kic`), inventario `GET /devices`, stato ciclo/tempo residuo (`GET /devices/{id}/state`, fino a 12 dispositivi) e comandi `POST /devices/{id}/control`.
+- **Test:** aggiunto `test_parse_shelly_cloud_e_lg_thinq` (`105` unit test Rust totali).
 
 ### `v6.4.0` — Fase 30: Architettura "Skill Domotica" & Catalogo Connettori Unificato (23/12/2026)
 

@@ -1651,6 +1651,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                         >
                           {statusLabel}
                         </span>
+                        {conn.live_implemented && (
+                          <span className="proactive-chip">API Live</span>
+                        )}
                         {conn.last_sync && (
                           <span className="smarthome-dev-meta">
                             Sync: {formatSyncTime(conn.last_sync)}
