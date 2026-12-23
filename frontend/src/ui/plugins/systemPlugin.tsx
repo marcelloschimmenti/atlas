@@ -708,11 +708,15 @@ function SystemModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 const ws = JSON.parse(androidBridge.getWearableStatus()) as {
                   notifications_ready?: boolean;
                   wear_os_app?: boolean;
+                  amazfit_zepp?: boolean;
+                  gadgetbridge?: boolean;
                   health_connect?: boolean;
                 };
                 wearOk = Boolean(ws.notifications_ready);
                 const extras = [
                   ws.wear_os_app ? "Wear OS" : "",
+                  ws.amazfit_zepp ? "Amazfit / Zepp" : "",
+                  ws.gadgetbridge ? "Gadgetbridge" : "",
                   ws.health_connect ? "Health Connect" : "",
                 ].filter(Boolean);
                 wearLabel = extras.length > 0 ? extras.join(" · ") : ws.notifications_ready ? "Mirroring attivo" : "Notifiche OFF";

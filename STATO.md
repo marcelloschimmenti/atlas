@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (23/12/2026):**  
-> Ultima release pubblicata: **`v7.0.1`** · **Roadmap `v6.4.0 → v7.0.0`**: **completata (Fasi 30–35 + patch Fire TV `v7.0.1`)**  
-> Test: **`107` unit test Rust** (`99` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
+> Ultima release pubblicata: **`v7.0.2`** · **Roadmap `v6.4.0 → v7.0.0`**: **completata** (`10` connettori domotica inclusi `EZVIZ` + supporto `Amazfit/Zepp` & `Gadgetbridge`)  
+> Test: **`108` unit test Rust** (`100` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice
 
@@ -148,7 +148,13 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v7.0.1`)
+## 5. Changelog Recente (`v5.5.0 → v7.0.2`)
+
+### `v7.0.2` — Chiarimento Tuya, Connettore **EZVIZ** & Supporto **Amazfit / Zepp** (23/12/2026)
+
+- **SmartLife / Tuya (`smarthome_connectors.rs`):** badge aggiornato a **`Gratuito (rinnovabile) / LAN`** con nota esplicita sulla differenza tra accordi partner Alexa/Google e `iot.tuya.com` (estensione gratuita *IoT Core* rinnovabile ogni 6 mesi + opzione `local_key` LAN).
+- **EZVIZ (`smarthome_connectors.rs`):** aggiunto come 10° connettore live (`open_platform` gratuita `POST /api/lapp/token/get` + `/device/list`, e modalità `rtsp_lan` locale) con unit test `test_parse_ezviz_devices` (`108` test Rust totali).
+- **Amazfit / Zepp OS & Gadgetbridge (`MainActivity.kt`, `systemPlugin.tsx`, `integrations/wearables/amazfit-zepp/README.md`):** rilevamento nativo `com.huami.watch.hmwatchmanager` e `nodomain.freeyourgadget.gadgetbridge` nella diagnostica `Wearable` + guida mini-app Zepp OS v3+ via Web Bridge LAN.
 
 ### `v7.0.1` — Patch Fire TV: Tasto `BACK`, Focus D-pad & Memoria Tile GPU (23/12/2026)
 

@@ -208,16 +208,16 @@ const CONNECTOR_CATALOG: &[ConnectorDef] = &[
         id: "tuya_smartlife",
         name: "SmartLife / Tuya",
         vendor: "Tuya Smart",
-        badge: "Cloud Trial / LAN",
-        badge_kind: "trial_cloud",
+        badge: "Gratuito (rinnovabile) / LAN",
+        badge_kind: "official_cloud",
         description: "Prese, lampadine, interruttori, termostati e tapparelle compatibili Tuya / SmartLife.",
         docs_url: "https://iot.tuya.com",
         setup_steps: &[
-            "Registrati su iot.tuya.com e crea un progetto Cloud Development (Trial gratuito).",
+            "Registrati su iot.tuya.com e crea un progetto Cloud Development (servizio IoT Core gratuito).",
             "Collega l'app SmartLife/Tuya in Devices → Link Tuya App Account.",
-            "Copia Access ID, Access Secret e scegli il data center (EU consigliato).",
+            "Copia Access ID, Access Secret e scegli il data center (EU). Se il piano scade, richiedi 'Extend Trial Period' gratuito (rinnovabile ogni 6 mesi) oppure usa local_key LAN.",
         ],
-        free_note: "Trial gratuito limitato (~26k req/mese); supporta local_key LAN senza limiti di quota.",
+        free_note: "Alexa e Google usano l'accordo commerciale partner Tuya; per app esterne il portale iot.tuya.com offre IoT Core gratuito rinnovabile ogni 6 mesi (oppure controllo local_key LAN senza cloud).",
         rate_limit_ms: 2000,
         live_implemented: true,
         fields: &[
@@ -478,6 +478,55 @@ const CONNECTOR_CATALOG: &[ConnectorDef] = &[
             },
         ],
     },
+    ConnectorDef {
+        id: "ezviz",
+        name: "EZVIZ",
+        vendor: "EZVIZ",
+        badge: "API Ufficiale / RTSP LAN",
+        badge_kind: "official_cloud",
+        description: "Telecamere Wi-Fi, videocitofoni, campane e prese smart via EZVIZ Open Platform o RTSP locale.",
+        docs_url: "https://open.ezvizlife.com",
+        setup_steps: &[
+            "Cloud Open Platform (anche telecamere a batteria): crea un'app gratuita su open.ezvizlife.com e copia AppKey e AppSecret.",
+            "In alternativa (LAN locale zero-latenza): abilita 'LAN Live View' nell'app EZVIZ, disattiva 'Image Encryption' e usa il codice di verifica a 6 lettere dell'etichetta.",
+            "Scegli la modalità 'open_platform' (default) oppure 'rtsp_lan'.",
+        ],
+        free_note: "100% gratuito sia via RTSP/ONVIF locale sia con account developer EZVIZ Open Platform.",
+        rate_limit_ms: 1200,
+        live_implemented: true,
+        fields: &[
+            FieldDef {
+                key: "mode",
+                label: "Modalità Connessione",
+                placeholder: "open_platform",
+                kind: "select",
+                required: true,
+                secret: false,
+                help: "Usa 'open_platform' per tutte le cam (incluse batteria) o 'rtsp_lan' in Wi-Fi locale.",
+                options: &["open_platform", "rtsp_lan"],
+            },
+            FieldDef {
+                key: "app_key",
+                label: "AppKey / IP Telecamera LAN",
+                placeholder: "AppKey EZVIZ oppure 192.168.1.80",
+                kind: "text",
+                required: true,
+                secret: false,
+                help: "AppKey per Open Platform, oppure indirizzo IP locale della camera in modalità RTSP.",
+                options: &[],
+            },
+            FieldDef {
+                key: "app_secret",
+                label: "AppSecret / Codice Verifica",
+                placeholder: "AppSecret EZVIZ o codice 6 lettere",
+                kind: "password",
+                required: true,
+                secret: true,
+                help: "Custodito cifrato esclusivamente nel Vault AES-256-GCM.",
+                options: &[],
+            },
+        ],
+    },
 ];
 
 /// Stato persistito non sensibile per un singolo connettore in `kv_meta`.
@@ -640,6 +689,7 @@ impl SmartHomeConnectorsService {
             "ave_domina" => sync_ave_domina_lan(&self.client, store, entry).await,
             "vimar" => sync_vimar(&self.client, entry).await,
             "tplink_tapo" => sync_tplink_tapo(&self.client, entry).await,
+            "ezviz" => sync_ezviz(&self.client, store, entry).await,
             _ => Err(AtlasError::Messaggio(format!(
                 "Connettore '{}' non supportato.",
                 def.name
@@ -2312,6 +2362,134 @@ async fn sync_tplink_tapo(
     }])
 }
 
+/// Sincronizza telecamere e dispositivi **EZVIZ** via Open Platform gratuita o endpoint RTSP LAN.
+async fn sync_ezviz(
+    client: &Client,
+    store: &MemoriaStore,
+    meta: &StoredConnectorMeta,
+) -> AtlasResult<Vec<SmartHomeDevice>> {
+    let mode = meta
+        .values
+        .get("mode")
+        .map(|s| s.as_str())
+        .unwrap_or("open_platform");
+    let app_key_or_ip = meta
+        .values
+        .get("app_key")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let app_secret = store
+        .get_secret(&secret_key("ezviz", "app_secret"))
+        .unwrap_or_default();
+    if app_key_or_ip.is_empty() || app_secret.trim().is_empty() {
+        return Err(AtlasError::Messaggio(
+            "AppKey/IP o AppSecret/Codice Verifica EZVIZ mancanti.".into(),
+        ));
+    }
+
+    if mode == "rtsp_lan" {
+        let host = app_key_or_ip
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/');
+        let rtsp_url = format!("rtsp://admin:<CODE>@{host}:554/ch1/main");
+        return Ok(vec![SmartHomeDevice {
+            id: format!("conn_ezviz_lan_{}", host.replace('.', "_")),
+            name: format!("EZVIZ Camera ({host})"),
+            kind: "sensor".to_string(),
+            protocol: "ezviz".to_string(),
+            room: "Sicurezza LAN".to_string(),
+            state: "active".to_string(),
+            online: true,
+            controllable: false,
+            is_critical: false,
+            endpoint_url: Some(rtsp_url),
+            entity_id: Some(host.to_string()),
+            unit: Some("RTSP".to_string()),
+            updated_at: Utc::now().to_rfc3339(),
+            ..Default::default()
+        }]);
+    }
+
+    // Autenticazione ufficiale EZVIZ Open Platform (`open.ezvizlife.com`).
+    let tok_resp = client
+        .post("https://open.ezvizlife.com/api/lapp/token/get")
+        .timeout(Duration::from_secs(10))
+        .form(&[
+            ("appKey", app_key_or_ip.as_str()),
+            ("appSecret", app_secret.trim()),
+        ])
+        .send()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("Errore rete EZVIZ Open Platform: {e}")))?;
+    let tok_json: serde_json::Value = tok_resp
+        .json()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("JSON token EZVIZ non valido: {e}")))?;
+    let access_token = tok_json
+        .pointer("/data/accessToken")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            let msg = tok_json
+                .get("msg")
+                .and_then(|v| v.as_str())
+                .unwrap_or("verifica AppKey e AppSecret su open.ezvizlife.com");
+            AtlasError::Messaggio(format!("EZVIZ token rifiutato: {msg}."))
+        })?;
+
+    let list_resp = client
+        .post("https://open.ezvizlife.com/api/lapp/device/list")
+        .timeout(Duration::from_secs(10))
+        .form(&[("accessToken", access_token), ("pageStart", "0"), ("pageSize", "50")])
+        .send()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("Errore lettura dispositivi EZVIZ: {e}")))?;
+    let list_json: serde_json::Value = list_resp
+        .json()
+        .await
+        .map_err(|e| AtlasError::Messaggio(format!("JSON lista dispositivi EZVIZ non valido: {e}")))?;
+    Ok(parse_ezviz_devices(&list_json))
+}
+
+/// Converte il payload `POST /api/lapp/device/list` di EZVIZ Open Platform in `Vec<SmartHomeDevice>`.
+pub(crate) fn parse_ezviz_devices(payload: &serde_json::Value) -> Vec<SmartHomeDevice> {
+    let now_iso = Utc::now().to_rfc3339();
+    let Some(arr) = payload.get("data").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let serial = item.get("deviceSerial").and_then(|v| v.as_str())?;
+            let name = item
+                .get("deviceName")
+                .and_then(|v| v.as_str())
+                .unwrap_or(serial);
+            let online = item.get("status").and_then(|v| v.as_i64()).unwrap_or(0) == 1;
+            let model = item
+                .get("deviceType")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Camera");
+            Some(SmartHomeDevice {
+                id: format!("conn_ezviz_{serial}"),
+                name: name.to_string(),
+                kind: "sensor".to_string(),
+                protocol: "ezviz".to_string(),
+                room: "Sicurezza EZVIZ".to_string(),
+                state: if online { "active" } else { "unavailable" }.to_string(),
+                online,
+                controllable: false,
+                is_critical: false,
+                endpoint_url: Some("https://open.ezvizlife.com".to_string()),
+                entity_id: Some(serial.to_string()),
+                unit: Some(model.to_string()),
+                updated_at: now_iso.clone(),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 /// Deduplica una lista aggregata di dispositivi domotici privilegiando sempre la sorgente
 /// più veloce e affidabile (`LAN / Home Assistant` > `Cloud ufficiale` > `BYO / Community`).
 pub(crate) fn deduplicate_smarthome_devices(devices: Vec<SmartHomeDevice>) -> Vec<SmartHomeDevice> {
@@ -2370,7 +2548,8 @@ mod tests {
         let svc = SmartHomeConnectorsService::new(Client::new());
 
         let list = svc.list_connectors(&store);
-        assert_eq!(list.len(), 9, "il catalogo deve esporre i 9 ecosistemi pianificati");
+        assert_eq!(list.len(), 10, "il catalogo deve esporre i 10 ecosistemi inclusi EZVIZ");
+        assert!(list.iter().any(|c| c.id == "ezviz"));
         assert!(list.iter().any(|c| c.id == "shelly_cloud"));
         assert!(list.iter().any(|c| c.id == "lg_thinq"));
         assert!(list.iter().any(|c| c.id == "bticino_legrand"));
@@ -2645,5 +2824,21 @@ mod tests {
         let dedup = deduplicate_smarthome_devices(vec![d_cloud, d_lan]);
         assert_eq!(dedup.len(), 1);
         assert_eq!(dedup[0].protocol, "shelly", "la sorgente LAN deve avere priorità sul Cloud");
+    }
+
+    #[test]
+    fn test_parse_ezviz_devices() {
+        let json = serde_json::json!({
+            "code": "200",
+            "data": [
+                { "deviceSerial": "G12345678", "deviceName": "Ingresso C6N", "deviceType": "CS-C6N", "status": 1 },
+                { "deviceSerial": "H98765432", "deviceName": "Giardino", "deviceType": "CS-EB3", "status": 0 }
+            ]
+        });
+        let devs = parse_ezviz_devices(&json);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0].name, "Ingresso C6N");
+        assert!(devs[0].online);
+        assert_eq!(devs[1].state, "unavailable");
     }
 }

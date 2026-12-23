@@ -25,7 +25,8 @@
 | **LG ThinQ** | `API Ufficiale Cloud` | `Personal Access Token` (`connect-pat.lgthinq.com`) + paese `IT` | **100% gratuito** (password LG diretta, non SSO social) |
 | **BTicino / Legrand** | `API Ufficiale OAuth` | **OAuth 2.0** *Netatmo Connect / Works with Legrand* (`dev.netatmo.com`) | **100% gratuito** (*Living Now*, *Livinglight*, *Smarther*, energia) |
 | **SwitchBot** | `API Ufficiale Cloud` | `Token` + `Secret` (v1.1) | **100% gratuito** |
-| **SmartLife / Tuya** | `Cloud Trial / LAN` | `Access ID` + `Access Secret` + `local_key` opzionale | **Trial ~26k req/mese**; controllo LAN senza limiti |
+| **SmartLife / Tuya** | `Gratuito (rinnovabile) / LAN` | `Access ID` + `Access Secret` + `local_key` opzionale | **Alexa/Google usano accordo partner**; su `iot.tuya.com` IoT Core gratuito rinnovabile ogni 6 mesi + LAN senza limiti |
+| **EZVIZ** | `API Ufficiale / RTSP LAN` | `AppKey` + `AppSecret` (`open.ezvizlife.com`) o IP + codice verifica (`RTSP`) | **100% gratuito** (telecamere, videocitofoni, prese) |
 | **Samsung SmartThings** | `BYO Token` | `PAT` / OAuth REST API v1 (`api.smartthings.com/v1`) | **Restrizioni Samsung**; fallback gratuito via Home Assistant |
 | **TP-Link Tapo** | `LAN Locale` / `Community Cloud opt-in` | Credenziali locali app Tapo (+ Matter) o bridge cloud non ufficiale | **100% gratuito** (OAuth ufficiale riservato a partner approvati) |
 | **Vimar** | `LAN Locale` / `Community Cloud opt-in` | WebSocket *By-me Plus* (`01410`/`01411`), bridge HomeKit locale o sync *View Cloud* non ufficiale | **100% gratuito** (no OAuth pubblico self-service) |
@@ -71,6 +72,9 @@
   - **`V2550` (`10AG330GSL0021N`, Android 17 / SDK 37, `arm64-v8a`):** aggiornamento in-place `6.3.0 → 7.0.0` (`versionCode=7000000`), cold launch `781 ms`, `TOTAL PSS 115.9 MB`, zero crash, `CAMERA: granted=true`, `AtlasHomeWidgetProvider`, `AtlasQuickTileService`, `AtlasCarAppService` e `ACTION_ASSIST` registrati.
   - **Amazon Fire TV `AFTGAZL` (`192.168.1.24:5555`, Fire OS 7 / Android 9 / SDK 28, `armeabi-v7a`, UI `1920x1080`, `1975 MB` RAM):** prima installazione OK, `LEANBACK_LAUNCHER` e `AtlasHomeWidgetProvider` registrati, cold launch `2426 ms`, `TOTAL 187.4 MB`, zero crash ATLAS, tema **`Auto` (Chiaro)** WCAG AA, **`15°C Palermo`** e anello focus D-pad verificati visivamente.
 - [x] **Patch Fire TV `v7.0.1`:** intercettato `BACK` nativo Android (`onBackPressed` + `window.__atlasHandleBack`) per chiudere la modale attiva prima di uscire dall'app, migliorata la navigazione spaziale D-pad per allineamento riga/colonna (`tvNavigation.ts`) e disabilitato `backdrop-filter: blur(...)` in modalità TV (`style.css`) contro `tile memory limits exceeded` su 2 GB RAM.
+- [x] **SmartLife / Tuya (verificato `v7.0.2`):** chiarita differenza tra accordo commerciale Alexa/Google e `iot.tuya.com` (*IoT Core* gratuito rinnovabile ogni 6 mesi via *Extend Trial Period* + controllo `local_key` LAN).
+- [x] **EZVIZ (`v7.0.2`):** aggiunto 10° connettore nel catalogo (`open.ezvizlife.com` API ufficiale gratuita + modalità `rtsp_lan` locale con test `test_parse_ezviz_devices`).
+- [x] **Amazfit / Zepp OS & Gadgetbridge (`v7.0.2`):** rilevamento nativo di `com.huami.watch.hmwatchmanager` e `nodomain.freeyourgadget.gadgetbridge` in `MainActivity.kt::getWearableStatus()`, pillola UI aggiornata in `systemPlugin.tsx` e guida in `integrations/wearables/amazfit-zepp/README.md`.
 
 ---
 

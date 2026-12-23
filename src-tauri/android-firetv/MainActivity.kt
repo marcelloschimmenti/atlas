@@ -1022,12 +1022,16 @@ class MainActivity : TauriActivity() {
             }
             val wearOsInstalled = hasPkg("com.google.android.wearable.app") ||
                 hasPkg("com.samsung.android.app.watchmanager")
+            val amazfitZeppInstalled = hasPkg("com.huami.watch.hmwatchmanager")
+            val gadgetbridgeInstalled = hasPkg("nodomain.freeyourgadget.gadgetbridge")
             val healthConnectInstalled = Build.VERSION.SDK_INT >= 34 ||
                 hasPkg("com.google.android.apps.healthdata")
 
             return JSONObject()
                 .put("notifications_ready", hasPostNotificationPermission())
                 .put("wear_os_app", wearOsInstalled)
+                .put("amazfit_zepp", amazfitZeppInstalled)
+                .put("gadgetbridge", gadgetbridgeInstalled)
                 .put("health_connect", healthConnectInstalled)
                 .toString()
         }
