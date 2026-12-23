@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.0.0`** · **Roadmap `v6.4.0 → v7.0.0`**: **COMPLETATA (Fasi 30–35 rilasciate)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.0.1`** · **Roadmap `v6.4.0 → v7.0.0`**: **COMPLETATA (Fasi 30–35 + patch Fire TV `v7.0.1`)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -70,7 +70,7 @@
 - [x] **Verifica reale `adb` su smartphone & Fire TV (`v7.0.0`):**
   - **`V2550` (`10AG330GSL0021N`, Android 17 / SDK 37, `arm64-v8a`):** aggiornamento in-place `6.3.0 → 7.0.0` (`versionCode=7000000`), cold launch `781 ms`, `TOTAL PSS 115.9 MB`, zero crash, `CAMERA: granted=true`, `AtlasHomeWidgetProvider`, `AtlasQuickTileService`, `AtlasCarAppService` e `ACTION_ASSIST` registrati.
   - **Amazon Fire TV `AFTGAZL` (`192.168.1.24:5555`, Fire OS 7 / Android 9 / SDK 28, `armeabi-v7a`, UI `1920x1080`, `1975 MB` RAM):** prima installazione OK, `LEANBACK_LAUNCHER` e `AtlasHomeWidgetProvider` registrati, cold launch `2426 ms`, `TOTAL 187.4 MB`, zero crash ATLAS, tema **`Auto` (Chiaro)** WCAG AA, **`15°C Palermo`** e anello focus D-pad verificati visivamente.
-- [ ] *Miglioramenti opzionali emersi dal test Fire TV (`v7.0.1`):* intercettare `BACK` nativo Android per chiudere la modale attiva prima di uscire dall'app e raffinare il percorso `DPAD_LEFT` su `OnboardingModal` (e verificare `tile memory limits exceeded` di Chromium TV su 2 GB RAM).
+- [x] **Patch Fire TV `v7.0.1`:** intercettato `BACK` nativo Android (`onBackPressed` + `window.__atlasHandleBack`) per chiudere la modale attiva prima di uscire dall'app, migliorata la navigazione spaziale D-pad per allineamento riga/colonna (`tvNavigation.ts`) e disabilitato `backdrop-filter: blur(...)` in modalità TV (`style.css`) contro `tile memory limits exceeded` su 2 GB RAM.
 
 ---
 

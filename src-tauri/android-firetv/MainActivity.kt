@@ -373,6 +373,29 @@ class MainActivity : TauriActivity() {
         super.onDestroy()
     }
 
+    /**
+     * Intercetta il tasto `BACK` di sistema su smartphone e telecomando Fire TV (v7.0.1):
+     * chiede prima al frontend React (`window.__atlasHandleBack()`) se esiste una modale
+     * aperta da chiudere; solo se nessuna modale è attiva delega l'uscita all'Activity.
+     */
+    @Deprecated("Usato per compatibilità uniforme API 24–37 incluse Fire TV / Fire OS 7.")
+    override fun onBackPressed() {
+        val web = attachedWebView
+        if (web == null) {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+            return
+        }
+        web.evaluateJavascript(
+            "Boolean(window.__atlasHandleBack && window.__atlasHandleBack())",
+        ) { raw ->
+            if (raw != "true") {
+                @Suppress("DEPRECATION")
+                super.onBackPressed()
+            }
+        }
+    }
+
     // ========================================================================
     // 2. Helper Riconoscimento Vocale & Eventi JS
     // ========================================================================

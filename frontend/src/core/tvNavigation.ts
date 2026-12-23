@@ -156,6 +156,8 @@ function findNextFocusable(current: HTMLElement | null, dir: Direction): HTMLEle
   const cx = cur.left + cur.width / 2;
   const cy = cur.top + cur.height / 2;
 
+  let bestAlignedEl: HTMLElement | null = null;
+  let bestAlignedScore = Number.POSITIVE_INFINITY;
   let bestEl: HTMLElement | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
 
@@ -176,14 +178,23 @@ function findNextFocusable(current: HTMLElement | null, dir: Direction): HTMLEle
 
     const primary = dir === "left" || dir === "right" ? Math.abs(dx) : Math.abs(dy);
     const ortho = dir === "left" || dir === "right" ? Math.abs(dy) : Math.abs(dx);
-    // Penalizza lo scostamento ortogonale (×2.2) per mantenere la navigazione naturale per righe/colonne.
+    // Verifica sovrapposizione reale sulla stessa riga (left/right) o colonna (up/down).
+    const isAligned =
+      dir === "left" || dir === "right"
+        ? Math.min(cur.bottom, r.bottom) - Math.max(cur.top, r.top) > 6
+        : Math.min(cur.right, r.right) - Math.max(cur.left, r.left) > 6;
+    // Penalizza lo scostamento ortogonale (×2.2) e privilegia candidati realmente allineati.
     const score = primary + ortho * 2.2;
+    if (isAligned && score < bestAlignedScore) {
+      bestAlignedScore = score;
+      bestAlignedEl = cand;
+    }
     if (score < bestScore) {
       bestScore = score;
       bestEl = cand;
     }
   }
-  return bestEl;
+  return bestAlignedEl ?? bestEl;
 }
 
 /**

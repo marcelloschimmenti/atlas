@@ -494,6 +494,58 @@ export function App() {
     () => pluginRegistry.getBySlot("modal"),
     [externalPluginsRev],
   );
+  // Chiude la modale più in alto su pressione `BACK` nativo Android / telecomando Fire TV (v7.0.1).
+  useEffect(() => {
+    const win = window as unknown as { __atlasHandleBack?: () => boolean };
+    win.__atlasHandleBack = () => {
+      if (onboardingOpen) {
+        setOnboardingOpen(false);
+        return true;
+      }
+      if (quickOverlayOpen) {
+        setQuickOverlayOpen(false);
+        return true;
+      }
+      if (activePluginModal) {
+        setActivePluginModal(null);
+        return true;
+      }
+      if (storageOpen) {
+        setStorageOpen(false);
+        return true;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return true;
+      }
+      if (chatsOpen) {
+        setChatsOpen(false);
+        return true;
+      }
+      if (voicesOpen) {
+        setVoicesOpen(false);
+        return true;
+      }
+      if (themesOpen) {
+        setThemesOpen(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__atlasHandleBack;
+    };
+  }, [
+    onboardingOpen,
+    quickOverlayOpen,
+    activePluginModal,
+    storageOpen,
+    settingsOpen,
+    chatsOpen,
+    voicesOpen,
+    themesOpen,
+  ]);
+
   // True quando una qualsiasi modale è visibile (usato per mettere in pausa il loop Canvas 2D).
   const anyModalOpen = Boolean(
     activePluginModal || themesOpen || voicesOpen || chatsOpen || settingsOpen || storageOpen || quickOverlayOpen || onboardingOpen,

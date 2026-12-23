@@ -9064,3 +9064,15 @@ body.mode-light .smarthome-badge.kind-byo_token,
 body.mode-light .smarthome-badge.kind-community_optin {
   color: #b45309;
 }
+
+/* Ottimizzazione tile GPU/RAM su Fire TV / Android TV (2 GB RAM, v7.0.1):
+   evita backdrop-filter blur multipass che saturano i tile Chromium TV. */
+body.mode-tv .modal-backdrop,
+body.mode-tv .modal-card,
+body.mode-tv .hud-btn,
+body.mode-tv .hud-pill,
+body.tv-mode .modal-backdrop,
+body.tv-mode .modal-card {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}

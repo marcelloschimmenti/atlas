@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (23/12/2026):**  
-> Ultima release pubblicata: **`v7.0.0`** · **Roadmap `v6.4.0 → v7.0.0`**: **completata (Fasi 30–35 rilasciate)**  
+> Ultima release pubblicata: **`v7.0.1`** · **Roadmap `v6.4.0 → v7.0.0`**: **completata (Fasi 30–35 + patch Fire TV `v7.0.1`)**  
 > Test: **`107` unit test Rust** (`99` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice
@@ -144,11 +144,17 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Cloud BYO, Filtri Docs, Whisper Continuo, Storico Routine, Backup NAS & Widget Android | Fasi 27–29 | `v6.1.0 → v6.3.0` | **Completato e rilasciato** |
 | **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo, SwitchBot), Wearable, Dashboard Consumi & Voce Casa 2.0** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Completato e rilasciato** |
 
-- **Prossimo passo:** opzionale test fisico `adb` su `V2550` (Widget Home Android, notifica `WearableExtender`, connettori reali) o progettazione della prossima roadmap `v7.1+`; ultima release taggata: `v7.0.0`.
+- **Prossimo passo:** verificare `v7.0.1` via `adb` sulla Fire TV `AFTGAZL` (tasto `BACK` su modale + `DPAD_LEFT` da `Avanti` a `Salta`); ultima release taggata: `v7.0.1`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v7.0.0`)
+## 5. Changelog Recente (`v5.5.0 → v7.0.1`)
+
+### `v7.0.1` — Patch Fire TV: Tasto `BACK`, Focus D-pad & Memoria Tile GPU (23/12/2026)
+
+- **Tasto `BACK` nativo (`MainActivity.kt`, `App.tsx`):** `onBackPressed()` interroga `window.__atlasHandleBack()` e chiude la modale in primo piano prima di uscire dall'app.
+- **Navigazione D-pad (`tvNavigation.ts`):** `findNextFocusable` privilegia ora i candidati che condividono la stessa riga/colonna (`overlap > 6px`), così `DPAD_LEFT` da `Avanti` passa direttamente a `Salta`.
+- **Memoria GPU TV (`style.css`):** disabilitato `backdrop-filter: blur(...)` in `body.mode-tv` / `body.tv-mode` per ridurre la pressione sui tile Chromium su Fire TV 2 GB RAM.
 
 ### `v7.0.0` — Fase 35: Dashboard Consumi, Voce Casa 2.0 & Audit Sicurezza (23/12/2026)
 

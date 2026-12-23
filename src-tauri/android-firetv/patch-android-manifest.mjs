@@ -498,8 +498,8 @@ function runSelfCheck() {
     }
   }
 
-  // Verifica gestione pressione RAM Android (Fase 29) e notifiche wearable (Fase 34) in MainActivity.kt
-  for (const symbol of ["onTrimMemory", "onLowMemory", "onDestroy", "getWearableStatus", "showWearableNotification"]) {
+  // Verifica gestione pressione RAM Android (Fase 29), notifiche wearable (Fase 34) e BACK Fire TV (v7.0.1) in MainActivity.kt
+  for (const symbol of ["onTrimMemory", "onLowMemory", "onDestroy", "onBackPressed", "getWearableStatus", "showWearableNotification"]) {
     if (!mainActivitySource.includes(symbol)) {
       throw new Error(`MainActivity.kt deve implementare '${symbol}'.`);
     }
