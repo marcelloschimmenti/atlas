@@ -51,6 +51,8 @@ const META_SMARTHOME_CONFIG: &str = "smarthome_config_v1";
 const META_SMARTHOME_DEVICES: &str = "smarthome_custom_devices_v1";
 /// Chiave metadati per l'elenco delle scene/routine multi-step definite dall'utente.
 const META_SMARTHOME_SCENES: &str = "smarthome_scenes_v1";
+/// Chiave metadati per gli override persistenti di nome e stanza (rinomina a prova di re-sync).
+const META_SMARTHOME_ALIASES: &str = "smarthome_device_aliases_v1";
 /// Numero massimo di dispositivi inclusi nel blocco system prompt AI per contenere i token.
 const MAX_PROMPT_DEVICES: usize = 24;
 /// Timeout HTTP in secondi per le richieste verso Home Assistant e dispositivi LAN locali.
@@ -59,6 +61,24 @@ const HTTP_TIMEOUT_SECS: u64 = 6;
 // ============================================================================
 // 2. Strutture Interne Persistenti
 // ============================================================================
+
+/// Override personalizzato di nome e stanza per un dispositivo domotico (manuale, connettore o HA).
+///
+/// Salvato separatamente in `META_SMARTHOME_ALIASES` così da sopravvivere automaticamente a
+/// ogni successiva risincronizzazione dei connettori cloud o di Home Assistant.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct DeviceAliasOverride {
+    /// Nome personalizzato scelto dall'utente.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Stanza personalizzata scelta dall'utente.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    /// Tipologia personalizzata scelta dall'utente (`light`, `switch`, `plug`, `cover`, `climate`, ecc.).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
 
 /// Configurazione domotica serializzata in chiaro nei metadati di `MemoriaStore`.
 ///
@@ -227,10 +247,60 @@ impl SmartHomeService {
             let trimmed = u.trim().to_string();
             device.webhook_off_url = if trimmed.is_empty() { None } else { Some(trimmed) };
         }
+        if let Some(ref m) = device.model {
+            let trimmed = m.trim().to_string();
+            device.model = if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
 
         let mut list = load_custom_devices(store);
+        let is_connector_device = device.id.starts_with("conn_")
+            || matches!(
+                device.protocol.as_str(),
+                "shelly_cloud"
+                    | "lg_thinq"
+                    | "tuya_smartlife"
+                    | "smartthings"
+                    | "bticino_legrand"
+                    | "vimar"
+                    | "ave_domina"
+                    | "tplink_tapo"
+                    | "switchbot"
+                    | "ezviz"
+            );
+
+        // Registra sempre l'override persistente per i dispositivi di connettori o Home Assistant,
+        // in modo che le future sincronizzazioni preservino nome e stanza scelti dall'utente.
+        if is_connector_device || device.protocol == "home_assistant" {
+            let mut aliases = load_device_aliases(store);
+            aliases.insert(
+                device.id.clone(),
+                DeviceAliasOverride {
+                    name: Some(device.name.clone()),
+                    room: Some(device.room.clone()),
+                    kind: Some(device.kind.clone()),
+                },
+            );
+            save_device_aliases(store, &aliases)?;
+        }
+
         if let Some(existing) = list.iter_mut().find(|d| d.id == device.id) {
-            *existing = device.clone();
+            // Preserva attributi live (temperatura, potenza, luminosità, stato) se non ridefiniti.
+            let mut merged = existing.clone();
+            merged.name = device.name.clone();
+            merged.room = device.room.clone();
+            merged.kind = device.kind.clone();
+            merged.is_critical = device.is_critical || is_critical_kind(&merged.kind);
+            merged.controllable = merged.kind != "sensor";
+            if device.protocol != merged.protocol {
+                merged.protocol = device.protocol.clone();
+            }
+            if !is_connector_device {
+                merged = device.clone();
+            } else {
+                merged.updated_at = device.updated_at.clone();
+            }
+            *existing = merged.clone();
+            device = merged;
         } else {
             list.push(device.clone());
         }
@@ -249,11 +319,17 @@ impl SmartHomeService {
         let mut list = load_custom_devices(store);
         let before = list.len();
         list.retain(|d| d.id != target);
+        // Rimuove anche l'eventuale alias persistito per mantenere puliti i metadati.
+        let mut aliases = load_device_aliases(store);
+        let alias_removed = aliases.remove(target).is_some();
+        if alias_removed {
+            let _ = save_device_aliases(store, &aliases);
+        }
         if list.len() != before {
             save_custom_devices(store, &list)?;
             return Ok(true);
         }
-        Ok(false)
+        Ok(alias_removed)
     }
 
     /// Crea o aggiorna una scena/routine domotica multi-step.
@@ -350,6 +426,16 @@ impl SmartHomeService {
                 .await;
         }
 
+        // Refresh best-effort di Shelly Cloud (stato, temperatura e potenza W live, con throttle 5s).
+        crate::smarthome_connectors::refresh_enabled_shelly_cloud(
+            &self.client,
+            store,
+            &mut devices,
+        )
+        .await;
+
+        // Applica gli alias personalizzati (nome/stanza) prima di deduplica e ordinamento stanze.
+        apply_device_aliases(store, &mut devices);
         let mut devices = crate::smarthome_connectors::deduplicate_smarthome_devices(devices);
         devices.sort_by(|a, b| a.room.cmp(&b.room).then_with(|| a.name.cmp(&b.name)));
         let rooms = collect_sorted_rooms(&devices);
@@ -955,6 +1041,7 @@ impl SmartHomeService {
                     is_critical: false,
                     brightness: bri,
                     temperature: None,
+                    device_temperature: None,
                     target_temperature: None,
                     power_watts: None,
                     endpoint_url: Some(base.clone()),
@@ -962,6 +1049,7 @@ impl SmartHomeService {
                     webhook_on_url: None,
                     webhook_off_url: None,
                     unit: None,
+                    model: Some("Philips Hue".to_string()),
                     updated_at: now_iso(),
                 });
             }
@@ -1079,6 +1167,7 @@ pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
             is_critical,
             brightness,
             temperature,
+            device_temperature: None,
             target_temperature,
             power_watts,
             endpoint_url: None,
@@ -1086,6 +1175,7 @@ pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
             webhook_on_url: None,
             webhook_off_url: None,
             unit,
+            model: None,
             updated_at: item
                 .get("last_updated")
                 .and_then(|v| v.as_str())
@@ -1122,7 +1212,10 @@ pub fn format_smarthome_prompt_block(state: &SmartHomeState) -> String {
                 details.push(format!("lum={bri}%"));
             }
             if let Some(t) = dev.temperature {
-                details.push(format!("temp={t:.1}°C"));
+                details.push(format!("temp_amb={t:.1}°C"));
+            }
+            if let Some(dt) = dev.device_temperature {
+                details.push(format!("temp_disp={dt:.1}°C"));
             }
             if let Some(tt) = dev.target_temperature {
                 details.push(format!("target={tt:.1}°C"));
@@ -1270,6 +1363,55 @@ pub(crate) fn save_custom_devices(store: &MemoriaStore, list: &[SmartHomeDevice]
     store.set_meta_value(META_SMARTHOME_DEVICES, &raw)
 }
 
+/// Carica la mappa degli alias personalizzati (`device_id -> { name, room }`).
+pub(crate) fn load_device_aliases(
+    store: &MemoriaStore,
+) -> std::collections::HashMap<String, DeviceAliasOverride> {
+    store
+        .get_meta_value(META_SMARTHOME_ALIASES)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Persiste la mappa degli alias personalizzati in `MemoriaStore`.
+pub(crate) fn save_device_aliases(
+    store: &MemoriaStore,
+    aliases: &std::collections::HashMap<String, DeviceAliasOverride>,
+) -> AtlasResult<()> {
+    let raw = serde_json::to_string(aliases)?;
+    store.set_meta_value(META_SMARTHOME_ALIASES, &raw)
+}
+
+/// Applica eventuali override di nome e stanza salvati dall'utente ai dispositivi caricati.
+pub(crate) fn apply_device_aliases(store: &MemoriaStore, devices: &mut [SmartHomeDevice]) {
+    let aliases = load_device_aliases(store);
+    if aliases.is_empty() {
+        return;
+    }
+    for dev in devices.iter_mut() {
+        if let Some(ov) = aliases.get(&dev.id) {
+            if let Some(ref custom_name) = ov.name {
+                if !custom_name.trim().is_empty() {
+                    dev.name = custom_name.trim().to_string();
+                }
+            }
+            if let Some(ref custom_room) = ov.room {
+                if !custom_room.trim().is_empty() {
+                    dev.room = custom_room.trim().to_string();
+                }
+            }
+            if let Some(ref custom_kind) = ov.kind {
+                if !custom_kind.trim().is_empty() {
+                    let norm_kind = normalize_device_kind(custom_kind);
+                    dev.kind = norm_kind.clone();
+                    dev.is_critical = dev.is_critical || is_critical_kind(&norm_kind);
+                    dev.controllable = norm_kind != "sensor";
+                }
+            }
+        }
+    }
+}
+
 /// Carica tutte le scene/routine domotiche salvate.
 fn load_scenes(store: &MemoriaStore) -> Vec<SmartHomeScene> {
     store
@@ -1340,6 +1482,16 @@ fn normalize_protocol(raw: &str) -> String {
     match raw.trim().to_lowercase().as_str() {
         "home_assistant" | "ha" => "home_assistant",
         "shelly" => "shelly",
+        "shelly_cloud" => "shelly_cloud",
+        "lg_thinq" => "lg_thinq",
+        "tuya_smartlife" => "tuya_smartlife",
+        "smartthings" => "smartthings",
+        "bticino_legrand" => "bticino_legrand",
+        "vimar" => "vimar",
+        "ave_domina" => "ave_domina",
+        "tplink_tapo" => "tplink_tapo",
+        "switchbot" => "switchbot",
+        "ezviz" => "ezviz",
         "hue" => "hue",
         "wled" => "wled",
         "tasmota" => "tasmota",
@@ -1758,5 +1910,55 @@ mod tests {
         assert!(prompt.contains("Basculante Garage"));
         assert!(prompt.contains("critico"));
         assert!(prompt.contains("Buonanotte"));
+    }
+
+    #[test]
+    fn test_rinomina_e_stanza_dispositivo_persistono_su_resync() {
+        let dir = std::env::temp_dir().join(format!(
+            "atlas_sh_rename_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = MemoriaStore::new(&dir);
+        let svc = SmartHomeService::new(Client::new());
+
+        // Simula dispositivo importato dal connettore Shelly Cloud.
+        let initial = SmartHomeDevice {
+            id: "conn_shelly_cloud_8caab542be81".to_string(),
+            name: "Shelly 8caab542be81".to_string(),
+            kind: "plug".to_string(),
+            protocol: "shelly_cloud".to_string(),
+            room: "Shelly Cloud".to_string(),
+            state: "off".to_string(),
+            online: true,
+            controllable: true,
+            power_watts: Some(18.5),
+            ..Default::default()
+        };
+        save_custom_devices(&store, &[initial.clone()]).unwrap();
+
+        // L'utente rinomina il dispositivo e cambia stanza: il protocollo `shelly_cloud`
+        // e le metriche live (`power_watts`) devono rimanere intatti.
+        let mut renamed = initial.clone();
+        renamed.name = "Presa Caldaia".to_string();
+        renamed.room = "Cucina".to_string();
+        renamed.kind = "light".to_string();
+        let saved = svc.upsert_device(&store, renamed).unwrap();
+        assert_eq!(saved.protocol, "shelly_cloud");
+        assert_eq!(saved.name, "Presa Caldaia");
+        assert_eq!(saved.room, "Cucina");
+        assert_eq!(saved.kind, "light");
+        assert_eq!(saved.power_watts, Some(18.5));
+
+        // Simula una nuova sync cloud con il nome tecnico originale: l'alias deve prevalere!
+        let _ = crate::smarthome_connectors::upsert_connector_devices(
+            &store,
+            "shelly_cloud",
+            &[initial],
+        )
+        .unwrap();
+        let stored_after = load_custom_devices(&store);
+        assert_eq!(stored_after[0].name, "Presa Caldaia");
+        assert_eq!(stored_after[0].room, "Cucina");
+        assert_eq!(stored_after[0].kind, "light");
     }
 }

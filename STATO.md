@@ -3,9 +3,9 @@
 > **Istruzione per Antigravity / collaboratori su un nuovo PC:**  
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
-> **Stato rapido (23/12/2026):**  
-> Ultima release pubblicata: **`v7.0.2`** · **Roadmap `v6.4.0 → v7.0.0`**: **completata** (`10` connettori domotica inclusi `EZVIZ` + supporto `Amazfit/Zepp` & `Gadgetbridge`)  
-> Test: **`108` unit test Rust** (`100` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
+> **Stato rapido (25/12/2026):**  
+> Ultima release pubblicata: **`v7.1.0`** · **Roadmap `v6.4.0 → v7.0.0`**: **completata** + aggiornamento domotica **`v7.1.0`** (rinomina/stanza/tipologia persistenti, sync cross-platform dispositivi e segreti domotica, potenza live Shelly + refresh forzato, rilevamento marca/modello `Shelly Gen1/Gen2/Gen3/Gen4` via API v2, separazione `Temp. amb.` vs `Temp. disp.`, fix header obbligatori e diagnostica **LG ThinQ Connect**).  
+> Test: **`110` unit test Rust** (`102` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice
 

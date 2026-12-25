@@ -1740,17 +1740,51 @@ impl MemoriaStore {
             "deleted_facts": self.load_tombstone_map(META_DELETED_FACTS),
         });
 
+        // Include tutti i dati non sensibili di domotica/connettori/alias per sync multipiattaforma
+        // (Google Drive E2EE, OneDrive E2EE, ATLAS Mesh LAN e backup locale `.atlasbak`).
+        let mut sh_obj = serde_json::Map::new();
+        for (field, key) in [
+            ("config", "smarthome_config_v1"),
+            ("devices", "smarthome_custom_devices_v1"),
+            ("scenes", "smarthome_scenes_v1"),
+            ("aliases", "smarthome_device_aliases_v1"),
+            ("connectors_meta", "smarthome_connectors_meta_v1"),
+            ("mqtt_config", "mqtt_config_v1"),
+        ] {
+            if let Some(raw) = self.get_meta_value(key) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    sh_obj.insert(field.to_string(), val);
+                }
+            }
+        }
+        if !sh_obj.is_empty() {
+            payload["smarthome"] = Value::Object(sh_obj);
+        }
+
         if let Some(sess) = active_session {
             payload["active_session"] = serde_json::to_value(sess)?;
         }
 
         if include_keys {
             let secrets = self.vault.load_secrets();
+            // Esporta i soli segreti domotici (connettori + MQTT) dentro `extra_tokens`
+            // esclusivamente quando `include_keys == true` (protetto da passphrase E2EE >= 8 char).
+            let mut sh_extra = serde_json::Map::new();
+            for (k, v) in &secrets.extra_tokens {
+                if (k.starts_with("smarthome_conn:") || k == "mqtt_password")
+                    && !v.trim().is_empty()
+                {
+                    sh_extra.insert(k.clone(), Value::String(v.clone()));
+                }
+            }
             payload["chiavi"] = json!({
                 "gemini_api_key": secrets.gemini_api_key,
                 "groq_api_key": secrets.groq_api_key,
                 "openai_api_key": secrets.openai_api_key,
                 "anthropic_api_key": secrets.anthropic_api_key,
+                "home_assistant_token": secrets.home_assistant_token,
+                "hue_api_key": secrets.hue_api_key,
+                "smarthome_extra_tokens": sh_extra,
             });
         }
 
@@ -1962,7 +1996,7 @@ impl MemoriaStore {
                 .sort_by(|a, b| b.aggiornata_il.cmp(&a.aggiornata_il));
         }
 
-        // Applicazione selettiva delle chiavi API eventualmente incluse nello snapshot cifrato.
+        // Applicazione selettiva delle chiavi API e dei segreti domotici cifrati nello snapshot.
         if let Some(kobj) = incoming_keys {
             let apply_key = |field: &str, target: &mut String, count: &mut usize| {
                 if let Some(val) = kobj.get(field).and_then(|v| v.as_str()) {
@@ -1977,6 +2011,49 @@ impl MemoriaStore {
             apply_key("groq_api_key", &mut mem.impostazioni.groq_api_key, &mut keys_imported);
             apply_key("openai_api_key", &mut mem.impostazioni.openai_api_key, &mut keys_imported);
             apply_key("anthropic_api_key", &mut mem.impostazioni.anthropic_api_key, &mut keys_imported);
+
+            // Ripristina/fonde i token domotici (Home Assistant, Hue, MQTT e connettori `smarthome_conn:*`).
+            let mut secrets = self.vault.load_secrets();
+            let mut vault_changed = false;
+            for (field, dest) in [
+                ("home_assistant_token", &mut secrets.home_assistant_token),
+                ("hue_api_key", &mut secrets.hue_api_key),
+            ] {
+                if let Some(val) = kobj.get(field).and_then(|v| v.as_str()) {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() && (norm_mode == "replace" || dest.trim() != trimmed) {
+                        *dest = trimmed.to_string();
+                        keys_imported += 1;
+                        vault_changed = true;
+                    }
+                }
+            }
+            if let Some(extra_obj) = kobj.get("smarthome_extra_tokens").and_then(|v| v.as_object()) {
+                for (k, v) in extra_obj {
+                    if !(k.starts_with("smarthome_conn:") || k == "mqtt_password") {
+                        continue;
+                    }
+                    if let Some(raw_val) = v.as_str() {
+                        let trimmed = raw_val.trim();
+                        if !trimmed.is_empty() {
+                            let same = secrets.extra_tokens.get(k).map(|s| s.trim()) == Some(trimmed);
+                            if norm_mode == "replace" || !same {
+                                secrets.extra_tokens.insert(k.clone(), trimmed.to_string());
+                                keys_imported += 1;
+                                vault_changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if vault_changed {
+                let _ = self.vault.save_secrets(&secrets);
+            }
+        }
+
+        // Ripristina/fonde tutti i dispositivi domotici gestiti, scene, alias e metadati connettori.
+        if let Some(sh_obj) = payload.get("smarthome").and_then(|v| v.as_object()) {
+            self.merge_smarthome_backup_section(sh_obj, norm_mode);
         }
 
         self.salva(mem);
@@ -1991,6 +2068,156 @@ impl MemoriaStore {
             },
             incoming_session,
         ))
+    }
+
+    /// Ripristina o esegue il merge della sezione `smarthome` proveniente da backup `.atlasbak`,
+    /// Cloud Sync E2EE (Google Drive / OneDrive) oppure ATLAS Mesh P2P LAN.
+    ///
+    /// - **`replace`:** sovrascrive integralmente configurazioni, dispositivi, scene, alias e connettori.
+    /// - **`merge`:** fonde dispositivi e scene per `id` (vince `updated_at` più recente), unisce
+    ///   gli alias personalizzati (nome/stanza), aggiorna `connectors_meta` scegliendo l'elemento più
+    ///   recente (`last_sync`) e applica `config` / `mqtt_config` se assenti o vuoti localmente.
+    fn merge_smarthome_backup_section(
+        &self,
+        sh_obj: &serde_json::Map<String, Value>,
+        norm_mode: &str,
+    ) {
+        if norm_mode == "replace" {
+            for (field, key) in [
+                ("config", "smarthome_config_v1"),
+                ("devices", "smarthome_custom_devices_v1"),
+                ("scenes", "smarthome_scenes_v1"),
+                ("aliases", "smarthome_device_aliases_v1"),
+                ("connectors_meta", "smarthome_connectors_meta_v1"),
+                ("mqtt_config", "mqtt_config_v1"),
+            ] {
+                if let Some(val) = sh_obj.get(field) {
+                    if let Ok(raw) = serde_json::to_string(val) {
+                        let _ = self.set_meta_value(key, &raw);
+                    }
+                }
+            }
+            return;
+        }
+
+        // 1. Dispositivi: merge per `id` privilegiando `updated_at` più recente.
+        if let Some(inc_arr) = sh_obj.get("devices").and_then(|v| v.as_array()) {
+            let mut local: Vec<Value> = self
+                .get_meta_value("smarthome_custom_devices_v1")
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            for inc in inc_arr {
+                let Some(id) = inc.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if let Some(pos) = local
+                    .iter()
+                    .position(|x| x.get("id").and_then(|v| v.as_str()) == Some(id))
+                {
+                    let inc_ts = inc.get("updated_at").and_then(|v| v.as_str()).unwrap_or("");
+                    let loc_ts = local[pos]
+                        .get("updated_at")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if inc_ts >= loc_ts {
+                        local[pos] = inc.clone();
+                    }
+                } else {
+                    local.push(inc.clone());
+                }
+            }
+            if let Ok(raw) = serde_json::to_string(&local) {
+                let _ = self.set_meta_value("smarthome_custom_devices_v1", &raw);
+            }
+        }
+
+        // 2. Scene multi-step: merge per `id` privilegiando `updated_at` più recente.
+        if let Some(inc_arr) = sh_obj.get("scenes").and_then(|v| v.as_array()) {
+            let mut local: Vec<Value> = self
+                .get_meta_value("smarthome_scenes_v1")
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            for inc in inc_arr {
+                let Some(id) = inc.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if let Some(pos) = local
+                    .iter()
+                    .position(|x| x.get("id").and_then(|v| v.as_str()) == Some(id))
+                {
+                    let inc_ts = inc.get("updated_at").and_then(|v| v.as_str()).unwrap_or("");
+                    let loc_ts = local[pos]
+                        .get("updated_at")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if inc_ts >= loc_ts {
+                        local[pos] = inc.clone();
+                    }
+                } else {
+                    local.push(inc.clone());
+                }
+            }
+            if let Ok(raw) = serde_json::to_string(&local) {
+                let _ = self.set_meta_value("smarthome_scenes_v1", &raw);
+            }
+        }
+
+        // 3. Alias (nome e stanza personalizzati): merge per `device_id`.
+        if let Some(inc_map) = sh_obj.get("aliases").and_then(|v| v.as_object()) {
+            let mut local: serde_json::Map<String, Value> = self
+                .get_meta_value("smarthome_device_aliases_v1")
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            for (k, v) in inc_map {
+                local.insert(k.clone(), v.clone());
+            }
+            if let Ok(raw) = serde_json::to_string(&local) {
+                let _ = self.set_meta_value("smarthome_device_aliases_v1", &raw);
+            }
+        }
+
+        // 4. Metadati connettori (non segreti): merge per `connector_id` privilegiando `last_sync` più recente.
+        if let Some(inc_map) = sh_obj.get("connectors_meta").and_then(|v| v.as_object()) {
+            let mut local: serde_json::Map<String, Value> = self
+                .get_meta_value("smarthome_connectors_meta_v1")
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            for (cid, inc_val) in inc_map {
+                match local.get(cid) {
+                    None => {
+                        local.insert(cid.clone(), inc_val.clone());
+                    }
+                    Some(loc_val) => {
+                        let inc_sync = inc_val.get("last_sync").and_then(|v| v.as_str()).unwrap_or("");
+                        let loc_sync = loc_val.get("last_sync").and_then(|v| v.as_str()).unwrap_or("");
+                        let loc_enabled = loc_val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let inc_enabled = inc_val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                        if inc_sync > loc_sync || (!loc_enabled && inc_enabled) {
+                            local.insert(cid.clone(), inc_val.clone());
+                        }
+                    }
+                }
+            }
+            if let Ok(raw) = serde_json::to_string(&local) {
+                let _ = self.set_meta_value("smarthome_connectors_meta_v1", &raw);
+            }
+        }
+
+        // 5. Configurazione hub HA/Hue e MQTT locale: applica se localmente assenti.
+        for (field, key) in [
+            ("config", "smarthome_config_v1"),
+            ("mqtt_config", "mqtt_config_v1"),
+        ] {
+            if let Some(inc_val) = sh_obj.get(field) {
+                if self.get_meta_value(key).is_none() {
+                    if let Ok(raw) = serde_json::to_string(inc_val) {
+                        let _ = self.set_meta_value(key, &raw);
+                    }
+                }
+            }
+        }
     }
 
     /// Restituisce l'UUID persistente univoco di questo dispositivo (`kv_meta["device_id"]`),
@@ -2700,6 +2927,90 @@ mod tests {
         assert_eq!(view_a.conversazione.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Verifica sync multipiattaforma (backup / Cloud E2EE / Mesh) di dispositivi domotici,
+    /// alias rinominati, scene, metadati connettori e sicurezza dei segreti `smarthome_conn:*`.
+    #[test]
+    fn test_sync_cross_platform_dispositivi_alias_e_segreti() {
+        let dir_pc = temp_test_dir();
+        let dir_phone = temp_test_dir();
+        let pc = MemoriaStore::new(&dir_pc);
+        let phone = MemoriaStore::new(&dir_phone);
+
+        pc.set_meta_value(
+            "smarthome_custom_devices_v1",
+            &json!([{
+                "id": "conn_shelly_cloud_8caab542be81",
+                "name": "Presa Caldaia",
+                "kind": "plug",
+                "protocol": "shelly_cloud",
+                "room": "Cucina",
+                "state": "on",
+                "online": true,
+                "controllable": true,
+                "is_critical": false,
+                "updated_at": "2026-12-25T11:50:00Z"
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        pc.set_meta_value(
+            "smarthome_device_aliases_v1",
+            &json!({
+                "conn_shelly_cloud_8caab542be81": { "name": "Presa Caldaia", "room": "Cucina" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        pc.set_meta_value(
+            "smarthome_connectors_meta_v1",
+            &json!({
+                "shelly_cloud": {
+                    "enabled": true,
+                    "values": { "server_uri": "https://shelly-12-eu.shelly.cloud" },
+                    "status": "connected",
+                    "last_sync": "2026-12-25T11:50:00Z",
+                    "last_message": "OK"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        pc.save_secret("smarthome_conn:shelly_cloud:auth_key", "SECRET_SHELLY_TOKEN")
+            .unwrap();
+
+        // 1. Export SENZA chiavi (es. Mesh senza chiavi): dispositivi e alias arrivano,
+        //    ma il segreto del Vault NON deve essere esportato.
+        let exp_no_keys = pc.export_backup(Some("PassphraseSync1"), false).unwrap();
+        phone
+            .import_backup(&exp_no_keys.content, Some("PassphraseSync1"), "merge")
+            .unwrap();
+        assert!(phone
+            .get_meta_value("smarthome_custom_devices_v1")
+            .unwrap()
+            .contains("Presa Caldaia"));
+        assert!(phone
+            .get_meta_value("smarthome_device_aliases_v1")
+            .unwrap()
+            .contains("Cucina"));
+        assert!(phone
+            .get_secret("smarthome_conn:shelly_cloud:auth_key")
+            .is_none());
+
+        // 2. Export CON chiavi (Cloud E2EE protetto da passphrase): anche il token arriva nel Vault!
+        let exp_with_keys = pc.export_backup(Some("PassphraseSync1"), true).unwrap();
+        let res = phone
+            .import_backup(&exp_with_keys.content, Some("PassphraseSync1"), "merge")
+            .unwrap();
+        assert!(res.keys_imported >= 1);
+        assert_eq!(
+            phone.get_secret("smarthome_conn:shelly_cloud:auth_key").as_deref(),
+            Some("SECRET_SHELLY_TOKEN")
+        );
+
+        let _ = fs::remove_dir_all(&dir_pc);
+        let _ = fs::remove_dir_all(&dir_phone);
     }
 
     /// Verifica generazione `device_id`, export/import `active_session` e ciclo completo di handoff cross-device.

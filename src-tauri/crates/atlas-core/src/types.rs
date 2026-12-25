@@ -1225,8 +1225,12 @@ pub struct SmartHomeDevice {
     pub is_critical: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brightness: Option<u8>,
+    /// Temperatura ambientale (sensore dedicato / termostato) in °C.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    /// Temperatura interna del dispositivo/chip (es. termistore PCB Shelly, protezione a 95°C) in °C.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_temperature: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_temperature: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1241,6 +1245,9 @@ pub struct SmartHomeDevice {
     pub webhook_off_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// Marca e modello leggibili del dispositivo rilevati dal connettore (es. `"Shelly 1PM Gen3"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub updated_at: String,
 }
 

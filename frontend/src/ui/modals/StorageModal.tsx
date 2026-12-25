@@ -1291,7 +1291,7 @@ export function StorageModal({
                   disabled={!canCloudIncludeKeys}
                   onChange={(e) => setCloudIncludeKeys(e.target.checked)}
                 />
-                <span>Sincronizza anche chiavi API cifrate (richiede passphrase ≥ 8 caratteri)</span>
+                <span>Sincronizza anche chiavi API e token domotica cifrati (richiede passphrase ≥ 8 caratteri)</span>
               </label>
 
               <div className="cloud-autosync-box">
@@ -1642,7 +1642,7 @@ export function StorageModal({
                 disabled={!canIncludeKeys}
                 onChange={(e) => setIncludeKeys(e.target.checked)}
               />
-              <span>Includi chiavi API (richiede passphrase ≥ 8 caratteri)</span>
+              <span>Includi chiavi API e token domotica (richiede passphrase ≥ 8 caratteri)</span>
             </label>
             <button type="button" className="small-btn primary-mini" disabled={exporting} onClick={handleExport}>
               {exporting ? "Esporto..." : "Esporta .atlasbak"}

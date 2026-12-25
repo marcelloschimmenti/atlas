@@ -70,6 +70,16 @@ const KIND_LABELS: Record<string, string> = {
 const PROTOCOL_LABELS: Record<string, string> = {
   home_assistant: "Home Assistant",
   shelly: "Shelly LAN",
+  shelly_cloud: "Shelly Cloud",
+  lg_thinq: "LG ThinQ",
+  tuya_smartlife: "SmartLife / Tuya",
+  smartthings: "SmartThings",
+  bticino_legrand: "BTicino / Legrand",
+  vimar: "Vimar",
+  ave_domina: "AVE",
+  tplink_tapo: "TP-Link Tapo",
+  switchbot: "SwitchBot",
+  ezviz: "EZVIZ",
   hue: "Philips Hue",
   wled: "WLED",
   tasmota: "Tasmota",
@@ -258,6 +268,12 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [connectorDraftEnabled, setConnectorDraftEnabled] = useState(true);
   const [manualLanOpen, setManualLanOpen] = useState(false);
 
+  // Stato editor inline per rinominare dispositivi, cambiare stanza e/o tipologia.
+  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [editDevName, setEditDevName] = useState("");
+  const [editDevRoom, setEditDevRoom] = useState("");
+  const [editDevKind, setEditDevKind] = useState("switch");
+
   /**
    * Aggiorna il banner di feedback inline nella parte superiore della modale.
    *
@@ -432,6 +448,10 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       const res = await getTransport().runSmartHomeCommand(dev.id, command, value, true);
       notify(res.message, res.ok ? "ok" : "err");
       await loadState(true);
+      // Secondo refresh differito per consolidare eventuali letture di potenza cloud post-commutazione.
+      window.setTimeout(() => {
+        void loadState(true);
+      }, 2500);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "err");
     } finally {
@@ -475,6 +495,10 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       const res = await getTransport().runSmartHomeScene(scene.id, true);
       notify(res.message, res.ok ? "ok" : "err");
       await loadState(true);
+      // Secondo refresh differito per riallineare potenza e stati di tutti i dispositivi della scena.
+      window.setTimeout(() => {
+        void loadState(true);
+      }, 2500);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "err");
     } finally {
@@ -756,6 +780,63 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       await loadState(false);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Apre l'editor inline di rinomina, cambio stanza e tipologia per un qualsiasi dispositivo.
+   */
+  const startRenameDevice = (dev: SmartHomeDevice) => {
+    setEditingDeviceId(dev.id);
+    setEditDevName(dev.name);
+    setEditDevRoom(dev.room);
+    setEditDevKind(dev.kind || "switch");
+  };
+
+  /**
+   * Annulla la modifica inline senza alterare lo stato.
+   */
+  const cancelRenameDevice = () => {
+    setEditingDeviceId(null);
+    setEditDevName("");
+    setEditDevRoom("");
+    setEditDevKind("switch");
+  };
+
+  /**
+   * Salva il nuovo nome, stanza e tipologia tramite `upsertSmartHomeDevice`.
+   * Il backend conserva automaticamente l'override negli alias persistenti così sopravvive
+   * alle risincronizzazioni periodiche dei connettori cloud e di Home Assistant.
+   */
+  const handleSaveRenameDevice = async (dev: SmartHomeDevice) => {
+    const cleanName = editDevName.trim();
+    if (!cleanName) {
+      notify("Inserisci un nome valido per il dispositivo.", "err");
+      return;
+    }
+    const cleanRoom = editDevRoom.trim() || dev.room || "Casa";
+    const cleanKind = editDevKind.trim() || dev.kind || "switch";
+    setBusyId(`rename_${dev.id}`);
+    try {
+      await getTransport().upsertSmartHomeDevice({
+        ...dev,
+        name: cleanName,
+        room: cleanRoom,
+        kind: cleanKind,
+        controllable: cleanKind !== "sensor",
+        is_critical: dev.is_critical || cleanKind === "lock" || cleanKind === "alarm",
+      });
+      cancelRenameDevice();
+      notify(
+        `Dispositivo aggiornato: "${cleanName}" (${cleanRoom} · ${KIND_LABELS[cleanKind] || cleanKind}).`,
+        "ok",
+      );
+      await loadState(true);
+    } catch (err) {
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+      notify(msg, "err");
     } finally {
       setBusyId("");
     }
@@ -1091,30 +1172,129 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       className={`smarthome-card ${active ? "active" : ""} ${dev.is_critical ? "critical" : ""}`}
                     >
                       <div className="smarthome-card-top">
-                        <div>
+                        <div style={{ minWidth: 0, flex: 1 }}>
                           <div className="smarthome-dev-name">{dev.name}</div>
                           <div className="smarthome-dev-meta">
                             {dev.room} · {KIND_LABELS[dev.kind] || dev.kind} ·{" "}
-                            {PROTOCOL_LABELS[dev.protocol] || dev.protocol}
+                            {dev.model?.trim() || PROTOCOL_LABELS[dev.protocol] || dev.protocol}
                           </div>
                         </div>
-                        <span className={`smarthome-state-badge ${active ? "on" : ""}`}>
-                          {formatStateLabel(dev)}
-                        </span>
+                        <div className="smarthome-card-head-right">
+                          <button
+                            type="button"
+                            className="smarthome-rename-btn"
+                            title="Rinomina dispositivo o cambia stanza"
+                            aria-label={`Rinomina ${dev.name}`}
+                            onClick={() =>
+                              editingDeviceId === dev.id
+                                ? cancelRenameDevice()
+                                : startRenameDevice(dev)
+                            }
+                          >
+                            ✎
+                          </button>
+                          <span className={`smarthome-state-badge ${active ? "on" : ""}`}>
+                            {formatStateLabel(dev)}
+                          </span>
+                        </div>
                       </div>
 
+                      {editingDeviceId === dev.id && (
+                        <form
+                          className="smarthome-rename-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSaveRenameDevice(dev);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            className="storage-input"
+                            placeholder="Nuovo nome dispositivo"
+                            value={editDevName}
+                            autoFocus
+                            onChange={(e) => setEditDevName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") cancelRenameDevice();
+                            }}
+                          />
+                          <input
+                            type="text"
+                            className="storage-input"
+                            placeholder="Stanza (es. Soggiorno, Studio)"
+                            value={editDevRoom}
+                            onChange={(e) => setEditDevRoom(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") cancelRenameDevice();
+                            }}
+                          />
+                          <select
+                            className="storage-input"
+                            aria-label="Tipologia dispositivo"
+                            value={editDevKind}
+                            onChange={(e) => setEditDevKind(e.target.value)}
+                          >
+                            <option value="light">Luce</option>
+                            <option value="switch">Interruttore</option>
+                            <option value="plug">Presa</option>
+                            <option value="climate">Clima</option>
+                            <option value="cover">Tapparella</option>
+                            <option value="fan">Ventola</option>
+                            <option value="lock">Serratura (Critico)</option>
+                            <option value="alarm">Allarme (Critico)</option>
+                            <option value="sensor">Sensore</option>
+                            <option value="media">Media</option>
+                          </select>
+                          <div className="smarthome-rename-actions">
+                            <button
+                              type="submit"
+                              className="small-btn primary-mini"
+                              disabled={busyId === `rename_${dev.id}`}
+                            >
+                              {busyId === `rename_${dev.id}` ? "Salvo..." : "Salva"}
+                            </button>
+                            <button
+                              type="button"
+                              className="small-btn"
+                              onClick={cancelRenameDevice}
+                            >
+                              Annulla
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
                       {(typeof dev.temperature === "number" ||
+                        typeof dev.device_temperature === "number" ||
                         typeof dev.target_temperature === "number" ||
                         typeof dev.power_watts === "number") && (
                         <div className="smarthome-metrics">
                           {typeof dev.temperature === "number" && (
-                            <span>Temp: {dev.temperature.toFixed(1)}°C</span>
+                            <span title="Temperatura ambientale rilevata da sensore esterno o termostato">
+                              Temp. amb.: {dev.temperature.toFixed(1)}°C
+                            </span>
+                          )}
+                          {typeof dev.device_temperature === "number" && (
+                            <span
+                              className={
+                                dev.device_temperature >= 75 ? "smarthome-metric-warn" : undefined
+                              }
+                              title="Temperatura interna della scheda/chip del dispositivo (protezione termica hardware a 95°C)"
+                            >
+                              Temp. disp.: {dev.device_temperature.toFixed(1)}°C
+                            </span>
                           )}
                           {typeof dev.target_temperature === "number" && (
                             <span>Target: {dev.target_temperature.toFixed(1)}°C</span>
                           )}
                           {typeof dev.power_watts === "number" && (
-                            <span>Potenza: {Math.round(dev.power_watts)} W</span>
+                            <span>
+                              Potenza:{" "}
+                              {dev.power_watts >= 10
+                                ? Math.round(dev.power_watts)
+                                : Number(dev.power_watts.toFixed(1))}{" "}
+                              W
+                            </span>
                           )}
                         </div>
                       )}
@@ -1700,10 +1880,10 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       <div className="smarthome-connector-status">
                         <span
                           className={`onboarding-pill${
-                            conn.status === "connected" || (conn.configured && conn.enabled)
-                              ? " is-ok"
-                              : conn.status === "error"
-                                ? " is-err"
+                            conn.status === "error"
+                              ? " is-err"
+                              : conn.status === "connected" || (conn.configured && conn.enabled)
+                                ? " is-ok"
                                 : ""
                           }`}
                         >
@@ -1718,6 +1898,15 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                           </span>
                         )}
                       </div>
+
+                      {conn.last_message && (conn.status === "error" || isEditing) && (
+                        <div
+                          className="smarthome-dev-meta"
+                          style={conn.status === "error" ? { color: "#f87171" } : undefined}
+                        >
+                          {conn.last_message}
+                        </div>
+                      )}
 
                       <div className="smarthome-connector-actions">
                         <button
@@ -1978,19 +2167,96 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                     .filter((d) => d.protocol !== "home_assistant")
                     .map((d) => (
                       <div key={d.id} className="smarthome-scene-card">
-                        <div>
+                        <div style={{ minWidth: 0, flex: 1 }}>
                           <div className="smarthome-dev-name">{d.name}</div>
                           <div className="smarthome-dev-meta">
-                            {d.room} · {d.protocol} · {d.endpoint_url || d.entity_id || d.id}
+                            {d.room} · {d.model?.trim() || PROTOCOL_LABELS[d.protocol] || d.protocol} · {d.endpoint_url || d.entity_id || d.id}
                           </div>
+                          {editingDeviceId === d.id && (
+                            <form
+                              className="smarthome-rename-form"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleSaveRenameDevice(d);
+                              }}
+                            >
+                              <input
+                                type="text"
+                                className="storage-input"
+                                placeholder="Nuovo nome dispositivo"
+                                value={editDevName}
+                                autoFocus
+                                onChange={(e) => setEditDevName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") cancelRenameDevice();
+                                }}
+                              />
+                              <input
+                                type="text"
+                                className="storage-input"
+                                placeholder="Stanza"
+                                value={editDevRoom}
+                                onChange={(e) => setEditDevRoom(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") cancelRenameDevice();
+                                }}
+                              />
+                              <select
+                                className="storage-input"
+                                aria-label="Tipologia dispositivo"
+                                value={editDevKind}
+                                onChange={(e) => setEditDevKind(e.target.value)}
+                              >
+                                <option value="light">Luce</option>
+                                <option value="switch">Interruttore</option>
+                                <option value="plug">Presa</option>
+                                <option value="climate">Clima</option>
+                                <option value="cover">Tapparella</option>
+                                <option value="fan">Ventola</option>
+                                <option value="lock">Serratura (Critico)</option>
+                                <option value="alarm">Allarme (Critico)</option>
+                                <option value="sensor">Sensore</option>
+                                <option value="media">Media</option>
+                              </select>
+                              <div className="smarthome-rename-actions">
+                                <button
+                                  type="submit"
+                                  className="small-btn primary-mini"
+                                  disabled={busyId === `rename_${d.id}`}
+                                >
+                                  Salva
+                                </button>
+                                <button
+                                  type="button"
+                                  className="small-btn"
+                                  onClick={cancelRenameDevice}
+                                >
+                                  Annulla
+                                </button>
+                              </div>
+                            </form>
+                          )}
                         </div>
-                        <button
-                          type="button"
-                          className="small-btn"
-                          onClick={() => void handleDeleteDevice(d.id)}
-                        >
-                          Rimuovi
-                        </button>
+                        <div className="smarthome-connector-actions">
+                          <button
+                            type="button"
+                            className="small-btn"
+                            onClick={() =>
+                              editingDeviceId === d.id
+                                ? cancelRenameDevice()
+                                : startRenameDevice(d)
+                            }
+                          >
+                            Rinomina
+                          </button>
+                          <button
+                            type="button"
+                            className="small-btn"
+                            onClick={() => void handleDeleteDevice(d.id)}
+                          >
+                            Rimuovi
+                          </button>
+                        </div>
                       </div>
                     ))}
                 </div>

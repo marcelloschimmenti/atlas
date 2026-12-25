@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.0.1`** · **Roadmap `v6.4.0 → v7.0.0`**: **COMPLETATA (Fasi 30–35 + patch Fire TV `v7.0.1`)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.1.0`** · **Roadmap `v6.4.0 → v7.0.0`**: **COMPLETATA (Fasi 30–35 + `v7.0.1`, `v7.0.2`, `v7.1.0`)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -75,6 +75,13 @@
 - [x] **SmartLife / Tuya (verificato `v7.0.2`):** chiarita differenza tra accordo commerciale Alexa/Google e `iot.tuya.com` (*IoT Core* gratuito rinnovabile ogni 6 mesi via *Extend Trial Period* + controllo `local_key` LAN).
 - [x] **EZVIZ (`v7.0.2`):** aggiunto 10° connettore nel catalogo (`open.ezvizlife.com` API ufficiale gratuita + modalità `rtsp_lan` locale con test `test_parse_ezviz_devices`).
 - [x] **Amazfit / Zepp OS & Gadgetbridge (`v7.0.2`):** rilevamento nativo di `com.huami.watch.hmwatchmanager` e `nodomain.freeyourgadget.gadgetbridge` in `MainActivity.kt::getWearableStatus()`, pillola UI aggiornata in `systemPlugin.tsx` e guida in `integrations/wearables/amazfit-zepp/README.md`.
+- [x] **Consolidamento Domotica Live (`v7.1.0`):**
+  - Rinomina, cambio stanza e tipologia persistenti a prova di re-sync (`smarthome_device_aliases_v1`), input inline compatti in `style.css` e preservazione di tutti i 10 protocolli connettore in `normalize_protocol()`.
+  - Sincronizzazione cross-platform di dispositivi, scene, alias, config e metadati connettori (`.atlasbak`, Google Drive E2EE, OneDrive E2EE, ATLAS Mesh) con segreti domotica (`ha_token`, `hue_api_key`, `mqtt_password`, `smarthome_conn:*`) opzionali e protetti da passphrase (`StorageModal.tsx`, `storage.rs`, test `test_sync_cross_platform_dispositivi_alias_e_segreti`).
+  - **Shelly Cloud live:** estrazione potenza Gen1/Gen2/Gen3 (`switch:0..3`, `pm1:0`, `em1:0`, `em:0`, `cover:0`, `light:0`, `meters[]`, `emeters[]`), azzeramento immediato su spegnimento, refresh forzato post-comando rispettando `1.15s` anti-429 e secondo refresh silenzioso UI (`2.5s`).
+  - **Marca/modello (`model`)** per tutti i connettori (`shelly_model_label` Gen1/Plus/Pro/Gen3/Gen4 + enrichment cached/persistito via `POST /v2/devices/api/get`).
+  - **Temperatura ambientale vs interna dispositivo (`device_temperature`):** `Temp. amb.:` (`temperature`, `temp_amb=` AI) vs `Temp. disp.:` (`device_temperature`, `temp_disp=` AI, avviso ambra ≥ 75°C).
+  - **LG ThinQ Connect:** header obbligatori (`x-api-key` pubblica ufficiale `pythinqconnect`, `x-service-phase: OP`, `x-client-id` UUID v4 persistito, `x-message-id` Base64URL 22 char), dettagli errore HTTP reali, fix badge `Errore` rosso (`is-err`) e visualizzazione `last_message` nella card connettore.
 
 ---
 

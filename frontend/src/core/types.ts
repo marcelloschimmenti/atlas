@@ -813,7 +813,10 @@ export interface SmartHomeDevice {
   controllable: boolean;
   is_critical: boolean;
   brightness?: number | null;
+  /** Temperatura ambientale rilevata da un sensore o termostato (°C). */
   temperature?: number | null;
+  /** Temperatura interna del dispositivo/chip (es. PCB Shelly, protezione a 95°C). */
+  device_temperature?: number | null;
   target_temperature?: number | null;
   power_watts?: number | null;
   endpoint_url?: string | null;
@@ -821,6 +824,8 @@ export interface SmartHomeDevice {
   webhook_on_url?: string | null;
   webhook_off_url?: string | null;
   unit?: string | null;
+  /** Marca e modello leggibili rilevati dal connettore (es. "Shelly 1PM Gen3"). */
+  model?: string | null;
   updated_at: string;
 }
 

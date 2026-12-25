@@ -942,6 +942,7 @@ pub(crate) fn upsert_connector_devices(
 ) -> AtlasResult<(usize, usize)> {
     let prefix = connector_device_prefix(connector_id);
     let mut existing = load_custom_devices(store);
+    let aliases = crate::smarthome::load_device_aliases(store);
     let mut imported = 0usize;
     let mut updated = 0usize;
 
@@ -950,7 +951,33 @@ pub(crate) fn upsert_connector_devices(
         if !normalized.id.starts_with(&prefix) {
             normalized.id = format!("{prefix}{}", normalized.id);
         }
+        // Preserva nome e stanza personalizzati dall'utente se già registrati come alias.
+        if let Some(ov) = aliases.get(&normalized.id) {
+            if let Some(ref custom_name) = ov.name {
+                if !custom_name.trim().is_empty() {
+                    normalized.name = custom_name.trim().to_string();
+                }
+            }
+            if let Some(ref custom_room) = ov.room {
+                if !custom_room.trim().is_empty() {
+                    normalized.room = custom_room.trim().to_string();
+                }
+            }
+            if let Some(ref custom_kind) = ov.kind {
+                if !custom_kind.trim().is_empty() {
+                    let k = custom_kind.trim().to_lowercase();
+                    normalized.is_critical =
+                        normalized.is_critical || k == "lock" || k == "alarm";
+                    normalized.controllable = k != "sensor";
+                    normalized.kind = k;
+                }
+            }
+        }
         if let Some(slot) = existing.iter_mut().find(|x| x.id == normalized.id) {
+            // Preserva marca/modello già rilevati se la sincronizzazione corrente non li restituisce.
+            if normalized.model.is_none() && slot.model.is_some() {
+                normalized.model = slot.model.clone();
+            }
             *slot = normalized;
             updated += 1;
         } else {
@@ -1047,7 +1074,564 @@ async fn sync_shelly_cloud(
         .json()
         .await
         .map_err(|e| AtlasError::Messaggio(format!("Risposta JSON Shelly non valida: {e}")))?;
-    Ok(parse_shelly_cloud_devices(&body, &server_uri))
+    let mut devices = parse_shelly_cloud_devices(&body, &server_uri);
+    enrich_shelly_models_via_v2(client, store, &server_uri, auth_key.trim(), &mut devices).await;
+    Ok(devices)
+}
+
+/// Voce di cache `(label marca/modello opzionale, istante di lettura)` per singolo `device_id` Shelly.
+type ShellyModelCacheMap = HashMap<String, (Option<String>, Instant)>;
+
+/// Cache in memoria per evitare chiamate ripetitive a `/v2/devices/api/get` ad ogni ciclo
+/// di polling (limite gratuito Shelly 1 req/s).
+static SHELLY_MODEL_CACHE: std::sync::OnceLock<Mutex<ShellyModelCacheMap>> =
+    std::sync::OnceLock::new();
+
+/// Mappa codici SKU Shelly (`SHSW-*`, `SNSW-*`, `S3SW-*`, `S4SW-*`, `SPSW-*`, ecc.)
+/// e nomi app (`shelly1pmg3`, `shellyplus1pm`, ...) in etichette leggibili `Marca + Modello`.
+///
+/// Se né `code` né `dev_type` rientrano nella tabella nota, restituisce comunque un'etichetta
+/// informativa `"Shelly <codice>"` (con suffisso generazione quando disponibile) anziché il
+/// generico `"Shelly Cloud"`.
+pub(crate) fn shelly_model_label(code: &str, dev_type: &str, gen: &str) -> Option<String> {
+    let normalize_gen = |g: &str| -> Option<&'static str> {
+        match g.trim().to_ascii_uppercase().as_str() {
+            "1" | "G1" | "GEN1" => Some("Gen1"),
+            "2" | "G2" | "GEN2" => Some("Gen2"),
+            "3" | "G3" | "GEN3" => Some("Gen3"),
+            "4" | "G4" | "GEN4" => Some("Gen4"),
+            _ => None,
+        }
+    };
+
+    let lookup = |raw: &str| -> Option<&'static str> {
+        let up = raw.trim().to_ascii_uppercase();
+        if up.is_empty() {
+            return None;
+        }
+        match up.as_str() {
+            // --- Gen 1 ---
+            "SHSW-1" => Some("Shelly 1 (Gen1)"),
+            "SHSW-L" => Some("Shelly 1L (Gen1)"),
+            "SHSW-PM" => Some("Shelly 1PM (Gen1)"),
+            "SHSW-21" => Some("Shelly 2 (Gen1)"),
+            "SHSW-25" => Some("Shelly 2.5 (Gen1)"),
+            "SHSW-44" => Some("Shelly 4Pro (Gen1)"),
+            "SHPLG-1" | "SHPLG2-1" => Some("Shelly Plug (Gen1)"),
+            "SHPLG-S" => Some("Shelly Plug S (Gen1)"),
+            "SHPLG-U1" => Some("Shelly Plug US (Gen1)"),
+            "SHDM-1" | "SHDM-2" => Some("Shelly Dimmer 2 (Gen1)"),
+            "SHRGBW2" => Some("Shelly RGBW2"),
+            "SHEM" => Some("Shelly EM (Gen1)"),
+            "SHEM-3" => Some("Shelly 3EM (Gen1)"),
+            "SHHT-1" => Some("Shelly H&T (Gen1)"),
+            "SHDW-1" | "SHDW-2" => Some("Shelly Door/Window (Gen1)"),
+            "SHWT-1" => Some("Shelly Flood (Gen1)"),
+            "SHMOS-01" | "SHMOS-02" => Some("Shelly Motion (Gen1)"),
+            "SHBDUO-1" => Some("Shelly Duo"),
+            "SHBLB-1" | "SHCB-1" => Some("Shelly Bulb"),
+            "SHIX3-1" => Some("Shelly i3 (Gen1)"),
+            "SHBTN-1" | "SHBTN-2" => Some("Shelly Button1"),
+
+            // --- Plus Series (Gen 2) ---
+            "SNSW-001X16EU" | "SNSW-001X15UL" => Some("Shelly Plus 1"),
+            "SNSW-001P16EU" | "SNSW-001P15UL" => Some("Shelly Plus 1PM"),
+            "SNSW-001X8EU" => Some("Shelly Plus 1 Mini"),
+            "SNSW-001P8EU" => Some("Shelly Plus 1PM Mini"),
+            "SNSW-002P16EU" | "SNSW-102P16EU" => Some("Shelly Plus 2PM"),
+            "SNSW-001X15UL-PM" => Some("Shelly Plus 1PM UL"),
+            "SNPM-001PCEU16" => Some("Shelly Plus PM Mini"),
+            "SNPL-00112EU" | "SNPL-00110IT" | "SNPL-00112UK" => Some("Shelly Plus Plug S"),
+            "SNPL-00116US" => Some("Shelly Plus Plug US"),
+            "SNHT-001" | "SNSN-0013A" => Some("Shelly Plus H&T"),
+            "SNSN-0024X" => Some("Shelly Plus i4"),
+            "SNSN-0043X" => Some("Shelly Plus i4 DC"),
+            "SNDM-00100WW" => Some("Shelly Plus Dimmer 0-10V"),
+            "SNDC-0D4P10WW" => Some("Shelly Plus RGBW PM"),
+
+            // --- Pro Series (DIN-rail Gen 2 / Gen 3) ---
+            "SPSW-001XE16EU" | "SPSW-201XE16EU" => Some("Shelly Pro 1"),
+            "SPSW-001PE16EU" | "SPSW-201PE16EU" => Some("Shelly Pro 1PM"),
+            "SPSW-002XE16EU" | "SPSW-202XE16EU" => Some("Shelly Pro 2"),
+            "SPSW-002PE16EU" | "SPSW-202PE16EU" => Some("Shelly Pro 2PM"),
+            "SPSW-003XE16EU" => Some("Shelly Pro 3"),
+            "SPSW-004PE16EU" | "SPSW-104PE16EU" => Some("Shelly Pro 4PM"),
+            "SPEM-003CEBEU" | "SPEM-003CEBEU63" => Some("Shelly Pro 3EM"),
+            "SPEM-002CEBEU50" => Some("Shelly Pro EM-50"),
+            "SPDM-001PE01EU" => Some("Shelly Pro Dimmer 1PM"),
+            "SPDM-002PE01EU" => Some("Shelly Pro Dimmer 2PM"),
+            "SPDC-001XE16EU" => Some("Shelly Pro Dual Cover PM"),
+
+            // --- Gen 3 ---
+            "S3SW-001X16EU" | "S3SW-001X15UL" => Some("Shelly 1 Gen3"),
+            "S3SW-001P16EU" | "S3SW-001P15UL" => Some("Shelly 1PM Gen3"),
+            "S3SW-001X8EU" => Some("Shelly 1 Mini Gen3"),
+            "S3SW-001P8EU" => Some("Shelly 1PM Mini Gen3"),
+            "S3SW-002P16EU" => Some("Shelly 2PM Gen3"),
+            "S3PM-001PCEU16" => Some("Shelly PM Mini Gen3"),
+            "S3PL-00112EU" | "S3PL-20112EU" => Some("Shelly Plug S Gen3"),
+            "S3SN-0024X" => Some("Shelly i4 Gen3"),
+            "S3DM-0A101WWL" => Some("Shelly Dimmer 0/1-10V PM Gen3"),
+            "S3HT-001" | "S3SN-0U12A" => Some("Shelly H&T Gen3"),
+            "S3EM-002CXCEU" => Some("Shelly EM Gen3"),
+            "S3EM-003CXCEU" => Some("Shelly 3EM-63 Gen3"),
+
+            // --- Gen 4 ---
+            "S4SW-001X16EU" => Some("Shelly 1 Gen4"),
+            "S4SW-001P16EU" => Some("Shelly 1PM Gen4"),
+            "S4SW-001X8EU" => Some("Shelly 1 Mini Gen4"),
+            "S4SW-001P8EU" => Some("Shelly 1PM Mini Gen4"),
+            "S4SW-002P16EU" => Some("Shelly 2PM Gen4"),
+            "S4PM-001PCEU16" => Some("Shelly PM Mini Gen4"),
+
+            // --- Nomi app/modello eventualmente restituiti dal campo `code` v2 ---
+            "SHELLY1" => Some("Shelly 1 (Gen1)"),
+            "SHELLY1PM" => Some("Shelly 1PM (Gen1)"),
+            "SHELLY25" | "SHELLY2.5" => Some("Shelly 2.5 (Gen1)"),
+            "SHELLYPLUGS" => Some("Shelly Plug S (Gen1)"),
+            "SHELLYPLUS1" => Some("Shelly Plus 1"),
+            "SHELLYPLUS1PM" => Some("Shelly Plus 1PM"),
+            "SHELLYPLUS2PM" => Some("Shelly Plus 2PM"),
+            "SHELLYPLUSPLUGS" => Some("Shelly Plus Plug S"),
+            "SHELLY1G3" => Some("Shelly 1 Gen3"),
+            "SHELLY1PMG3" => Some("Shelly 1PM Gen3"),
+            "SHELLY1MINIG3" => Some("Shelly 1 Mini Gen3"),
+            "SHELLY1PMMINIG3" => Some("Shelly 1PM Mini Gen3"),
+            "SHELLY2PMG3" => Some("Shelly 2PM Gen3"),
+            "SHELLYPMMINIG3" => Some("Shelly PM Mini Gen3"),
+            "SHELLYPLUGSG3" => Some("Shelly Plug S Gen3"),
+            "SHELLY1PMG4" => Some("Shelly 1PM Gen4"),
+            "SHELLY1PMMINIG4" => Some("Shelly 1PM Mini Gen4"),
+            "SHELLY2PMG4" => Some("Shelly 2PM Gen4"),
+            _ => None,
+        }
+    };
+
+    if let Some(hit) = lookup(code).or_else(|| lookup(dev_type)) {
+        return Some(hit.to_string());
+    }
+
+    // Scarta classificazioni generiche (`switch`, `cover`, `light`, `relay`, `sensor`) se
+    // non è disponibile uno SKU più specifico.
+    let is_generic = |s: &str| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "" | "switch" | "relay" | "cover" | "roller" | "light" | "plug" | "sensor" | "device" | "gateway"
+        )
+    };
+    let best = if !is_generic(code) {
+        code.trim()
+    } else if !is_generic(dev_type) {
+        dev_type.trim()
+    } else {
+        ""
+    };
+
+    if !best.is_empty() {
+        let base = if best.to_ascii_lowercase().starts_with("shelly") {
+            best.to_string()
+        } else {
+            format!("Shelly {best}")
+        };
+        if let Some(g) = normalize_gen(gen) {
+            if !base.to_ascii_lowercase().contains(&g.to_ascii_lowercase()) {
+                return Some(format!("{base} ({g})"));
+            }
+        }
+        return Some(base);
+    }
+
+    normalize_gen(gen).map(|g| format!("Shelly {g}"))
+}
+
+/// Estrae una mappa `device_id -> "Marca Modello"` dalla risposta JSON dell'endpoint
+/// Shelly Cloud v2 (`POST /v2/devices/api/get`).
+pub(crate) fn parse_shelly_v2_models(payload: &serde_json::Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(items) = payload.as_array() else {
+        return out;
+    };
+    for item in items {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let code = item.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        let dev_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let gen_buf;
+        let gen = match item.get("gen") {
+            Some(serde_json::Value::String(s)) => s.as_str(),
+            Some(serde_json::Value::Number(n)) => {
+                gen_buf = n.to_string();
+                gen_buf.as_str()
+            }
+            _ => "",
+        };
+        if let Some(label) = shelly_model_label(code, dev_type, gen) {
+            out.insert(id.to_string(), label);
+        }
+    }
+    out
+}
+
+/// Arricchisce i dispositivi Shelly privi di `model` interrogando **una sola volta**
+/// l'endpoint moderno `POST /v2/devices/api/get` (rispettando `1.15s` di pausa anti-429
+/// dopo `/device/all_status`) e memorizzando i risultati in cache e in SQLite.
+async fn enrich_shelly_models_via_v2(
+    client: &Client,
+    store: &MemoriaStore,
+    server_uri: &str,
+    auth_key: &str,
+    devices: &mut [SmartHomeDevice],
+) {
+    if devices.is_empty() {
+        return;
+    }
+
+    // Precarica in cache eventuali modelli già salvati in SQLite (persistiti tra riavvii).
+    let stored = load_custom_devices(store);
+    let cache = SHELLY_MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut missing_ids: Vec<String> = Vec::new();
+    {
+        let Ok(mut guard) = cache.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        for s in &stored {
+            if let (Some(eid), Some(model)) = (s.entity_id.as_deref(), s.model.as_deref()) {
+                if s.protocol == "shelly_cloud" && !model.trim().is_empty() {
+                    guard
+                        .entry(eid.to_string())
+                        .or_insert_with(|| (Some(model.trim().to_string()), now));
+                }
+            }
+        }
+
+        for dev in devices.iter_mut() {
+            let Some(eid) = dev.entity_id.as_deref() else {
+                continue;
+            };
+            if let Some(ref m) = dev.model {
+                if !m.trim().is_empty() {
+                    guard.insert(eid.to_string(), (Some(m.clone()), now));
+                    continue;
+                }
+            }
+            if let Some((cached, fetched_at)) = guard.get(eid) {
+                if let Some(ref m) = cached {
+                    dev.model = Some(m.clone());
+                    continue;
+                }
+                // Evita di martellare l'endpoint v2 se il modello non era disponibile da meno di 1h.
+                if now.duration_since(*fetched_at) < Duration::from_secs(3600) {
+                    continue;
+                }
+            }
+            missing_ids.push(eid.to_string());
+        }
+    }
+
+    if missing_ids.is_empty() {
+        return;
+    }
+
+    // Rispetta il limite gratuito Shelly Cloud (1 richiesta/sec) dopo `/device/all_status`.
+    tokio::time::sleep(Duration::from_millis(1150)).await;
+    let body = serde_json::json!({
+        "ids": missing_ids,
+        "select": ["status"]
+    });
+    let Ok(resp) = client
+        .post(format!("{server_uri}/v2/devices/api/get"))
+        .timeout(Duration::from_secs(10))
+        .query(&[("auth_key", auth_key)])
+        .json(&body)
+        .send()
+        .await
+    else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(json) = resp.json::<serde_json::Value>().await else {
+        return;
+    };
+    let resolved = parse_shelly_v2_models(&json);
+    let now = Instant::now();
+    if let Ok(mut guard) = cache.lock() {
+        for eid in &missing_ids {
+            let label = resolved.get(eid).cloned();
+            guard.insert(eid.clone(), (label, now));
+        }
+    }
+    for dev in devices.iter_mut() {
+        if dev.model.is_none() {
+            if let Some(eid) = dev.entity_id.as_deref() {
+                if let Some(label) = resolved.get(eid) {
+                    dev.model = Some(label.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Estrae la potenza istantanea (in Watt) da qualsiasi struttura Shelly Gen1/Gen2/Gen3,
+/// sommando i canali multipli (`switch:0`/`switch:1`, `meters`, `emeters`) quando presenti.
+fn extract_shelly_power_watts(entry: &serde_json::Value) -> Option<f64> {
+    // 1. Somma `apower` dai canali `switch:N` (Gen2 / Gen3: 1PM, 2PM, Plus 1PM, Plug S).
+    let mut sw_sum = 0.0f64;
+    let mut sw_found = false;
+    for ch in 0..4 {
+        let key = format!("switch:{ch}");
+        if let Some(p) = entry
+            .get(&key)
+            .and_then(|s| s.get("apower"))
+            .and_then(|v| v.as_f64())
+        {
+            sw_sum += p;
+            sw_found = true;
+        }
+    }
+    if sw_found {
+        return Some(sw_sum);
+    }
+
+    // 2. Moduli di misura dedicati Gen2/Gen3 (`pm1:0`, `em1:0`, `em:0`, `cover:0`, `light:0`).
+    for (section, field) in [
+        ("pm1:0", "apower"),
+        ("em1:0", "act_power"),
+        ("em:0", "total_act_power"),
+        ("cover:0", "apower"),
+        ("light:0", "apower"),
+    ] {
+        if let Some(p) = entry
+            .get(section)
+            .and_then(|s| s.get(field))
+            .and_then(|v| v.as_f64())
+        {
+            return Some(p);
+        }
+    }
+
+    // 3. Moduli Gen1 (`meters[]` / `emeters[]`, somma multi-canale).
+    for arr_key in ["meters", "emeters"] {
+        if let Some(arr) = entry.get(arr_key).and_then(|v| v.as_array()) {
+            let mut sum = 0.0f64;
+            let mut found = false;
+            for item in arr {
+                if let Some(p) = item.get("power").and_then(|v| v.as_f64()) {
+                    sum += p;
+                    found = true;
+                }
+            }
+            if found {
+                return Some(sum);
+            }
+        }
+    }
+
+    // 4. Fallback campo piatto `power` eventualmente presente in risposte custom.
+    entry.get("power").and_then(|v| v.as_f64())
+}
+
+/// Estrae separatamente la **temperatura ambientale** (sensore esterno/dedicato o H&T)
+/// e la **temperatura interna del dispositivo/chip** (termistore PCB di sicurezza Shelly)
+/// da qualsiasi struttura JSON Shelly (Gen1, Gen2 Plus/Pro e Gen3/Mini).
+///
+/// Ritorna `(ambient_temp_c, device_temp_c)`:
+/// - **`ambient_temp_c` (`temperature`):** sonde esterne Gen1 (`ext_temperature.<idx>.tC`),
+///   componenti sensore dedicati Gen2/Gen3 (`temperature:0..3.tC`, es. Shelly H&T Gen3 o
+///   Plus Add-on) e sensori standalone Gen1 (`tmp.value` oppure `tmp.tC` su dispositivi privi
+///   di relè/luci/tapparelle).
+/// - **`device_temp_c` (`device_temperature`):** termistore interno degli attuatori/misuratori
+///   (`tmp.tC` sui relè Gen1, `<comp>.temperature.tC` su `switch:0..3`, `pm1:0..1`, `cover:0..1`,
+///   `light:0..1`, `em1:0..1`, `em:0`, oppure `sys.temperature.tC`).
+fn extract_shelly_temperatures(entry: &serde_json::Value) -> (Option<f64>, Option<f64>) {
+    // Helper locale per accettare solo valori finiti (scarta NaN/Inf).
+    let valid_c = |v: f64| if v.is_finite() { Some(v) } else { None };
+
+    // Un dispositivo Gen1 è considerato attuatore se espone canali relè, luci o tapparelle:
+    // in quel caso `tmp.tC` rappresenta il calore interno del chip e non la stanza.
+    let is_gen1_actuator = entry.get("relays").is_some()
+        || entry.get("lights").is_some()
+        || entry.get("rollers").is_some();
+
+    let mut ambient_temp: Option<f64> = None;
+    let mut device_temp: Option<f64> = None;
+
+    // 1. Sonde esterne ambientali Gen1 (add-on DS18B20 in `ext_temperature.<indice>.tC`).
+    if let Some(ext_map) = entry.get("ext_temperature").and_then(|v| v.as_object()) {
+        for slot in ext_map.values() {
+            if let Some(tc) = slot.get("tC").and_then(|v| v.as_f64()).and_then(valid_c) {
+                ambient_temp = Some(tc);
+                break;
+            }
+        }
+    }
+
+    // 2. Componenti sensore ambientali dedicati Gen2/Gen3 (`temperature:0..3`, es. H&T Gen3 / Add-on).
+    if ambient_temp.is_none() {
+        for ch in 0..4 {
+            let key = format!("temperature:{ch}");
+            if let Some(tc) = entry
+                .get(&key)
+                .and_then(|t| t.get("tC"))
+                .and_then(|v| v.as_f64())
+                .and_then(valid_c)
+            {
+                ambient_temp = Some(tc);
+                break;
+            }
+        }
+    }
+
+    // 3. Blocco Gen1 `tmp`: `tmp.value` (sensori H&T/Flood/DW) -> ambientale;
+    //    `tmp.tC` -> interno chip per attuatori, ambientale per sensori standalone.
+    if let Some(tmp) = entry.get("tmp") {
+        let is_valid = tmp
+            .get("is_valid")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if is_valid {
+            if ambient_temp.is_none() {
+                let units = tmp
+                    .get("units")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("C");
+                if let Some(val) = tmp.get("value").and_then(|v| v.as_f64()).and_then(valid_c) {
+                    let celsius = if units.eq_ignore_ascii_case("F") {
+                        (val - 32.0) * 5.0 / 9.0
+                    } else {
+                        val
+                    };
+                    ambient_temp = Some(celsius);
+                }
+            }
+            if let Some(tc) = tmp.get("tC").and_then(|v| v.as_f64()).and_then(valid_c) {
+                if is_gen1_actuator {
+                    device_temp = Some(tc);
+                } else if ambient_temp.is_none() {
+                    ambient_temp = Some(tc);
+                }
+            }
+        }
+    }
+
+    // 4. Temperatura interna dei componenti attuatore/misura Gen2/Gen3 (`<comp>.temperature.tC`).
+    if device_temp.is_none() {
+        for key in [
+            "switch:0", "switch:1", "switch:2", "switch:3",
+            "pm1:0", "pm1:1",
+            "cover:0", "cover:1",
+            "light:0", "light:1",
+            "em1:0", "em1:1",
+            "em:0",
+        ] {
+            if let Some(tc) = entry
+                .get(key)
+                .and_then(|s| s.get("temperature"))
+                .and_then(|t| t.get("tC"))
+                .and_then(|v| v.as_f64())
+                .and_then(valid_c)
+            {
+                device_temp = Some(tc);
+                break;
+            }
+        }
+    }
+
+    // 5. Fallback di sistema (`sys.temperature.tC`, `temperature.tC`, `temperature` numerico).
+    if device_temp.is_none() {
+        device_temp = entry
+            .pointer("/sys/temperature/tC")
+            .or_else(|| entry.pointer("/temperature/tC"))
+            .or_else(|| entry.get("temperature"))
+            .and_then(|v| v.as_f64())
+            .and_then(valid_c);
+    }
+
+    (ambient_temp, device_temp)
+}
+
+/// Timestamp dell'ultimo refresh automatico/forzato di Shelly Cloud (guardia anti-429).
+static SHELLY_LAST_REFRESH: std::sync::OnceLock<Mutex<Option<Instant>>> = std::sync::OnceLock::new();
+
+/// Azzera il throttle di auto-refresh Shelly Cloud affinché il prossimo `get_state`
+/// rilegga immediatamente dal server stato, temperatura e potenza reali.
+pub(crate) fn reset_shelly_refresh_throttle() {
+    if let Some(lock) = SHELLY_LAST_REFRESH.get() {
+        if let Ok(mut guard) = lock.lock() {
+            *guard = None;
+        }
+    }
+}
+
+/// Aggiorna in modo best-effort stato, temperatura e potenza live dei dispositivi Shelly Cloud
+/// abilitati durante il polling periodico `SmartHomeService::get_state`.
+///
+/// Rispetta sempre un intervallo minimo di `1.1s` (rate-limit Shelly API v2).
+pub(crate) async fn refresh_enabled_shelly_cloud(
+    client: &Client,
+    store: &MemoriaStore,
+    devices: &mut Vec<SmartHomeDevice>,
+) {
+    let meta_map = load_connectors_meta(store);
+    let Some(shelly_meta) = meta_map.get("shelly_cloud") else {
+        return;
+    };
+    if !shelly_meta.enabled {
+        return;
+    }
+
+    let lock = SHELLY_LAST_REFRESH.get_or_init(|| Mutex::new(None));
+    {
+        let Ok(mut guard) = lock.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(prev) = *guard {
+            // Rispetta sempre il limite Shelly API v2 (1 req/s) senza ritardare i comandi manuali.
+            if now.duration_since(prev) < Duration::from_millis(1150) {
+                return;
+            }
+        }
+        *guard = Some(now);
+    }
+
+    if let Ok(fresh) = sync_shelly_cloud(client, store, shelly_meta).await {
+        if !fresh.is_empty() {
+            let _ = upsert_connector_devices(store, "shelly_cloud", &fresh);
+            // Aggiorna anche la lista in memoria appena passata da `get_state`.
+            let aliases = crate::smarthome::load_device_aliases(store);
+            for mut f in fresh {
+                if let Some(ov) = aliases.get(&f.id) {
+                    if let Some(ref custom_name) = ov.name {
+                        if !custom_name.trim().is_empty() {
+                            f.name = custom_name.trim().to_string();
+                        }
+                    }
+                    if let Some(ref custom_room) = ov.room {
+                        if !custom_room.trim().is_empty() {
+                            f.room = custom_room.trim().to_string();
+                        }
+                    }
+                    if let Some(ref custom_kind) = ov.kind {
+                        if !custom_kind.trim().is_empty() {
+                            let k = custom_kind.trim().to_lowercase();
+                            f.is_critical = f.is_critical || k == "lock" || k == "alarm";
+                            f.controllable = k != "sensor";
+                            f.kind = k;
+                        }
+                    }
+                }
+                if let Some(slot) = devices.iter_mut().find(|d| d.id == f.id) {
+                    *slot = f;
+                } else {
+                    devices.push(f);
+                }
+            }
+        }
+    }
 }
 
 /// Converte il payload JSON Shelly Cloud (`device/all_status` o batch v2) in `Vec<SmartHomeDevice>`.
@@ -1076,50 +1660,52 @@ pub(crate) fn parse_shelly_cloud_devices(
             .and_then(|d| d.get("code"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let dev_type = entry
+            .get("_dev_info")
+            .and_then(|d| d.get("type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let gen_buf;
+        let gen = match entry.pointer("/_dev_info/gen") {
+            Some(serde_json::Value::String(s)) => s.as_str(),
+            Some(serde_json::Value::Number(n)) => {
+                gen_buf = n.to_string();
+                gen_buf.as_str()
+            }
+            _ => "",
+        };
+        let model = shelly_model_label(code, dev_type, gen);
+
+        let detected_power = extract_shelly_power_watts(entry);
 
         // Rileva relè/switch Gen2 (`switch:0`) o Gen1 (`relays[0]`), tapparella (`cover:0` / `rollers[0]`) o luce (`light:0` / `lights[0]`).
         let (kind, state, power_watts, brightness, controllable) =
             if let Some(sw) = entry.get("switch:0") {
                 let is_on = sw.get("output").and_then(|v| v.as_bool()).unwrap_or(false);
-                let pw = sw.get("apower").and_then(|v| v.as_f64());
-                ("switch", if is_on { "on" } else { "off" }, pw, None, true)
+                ("switch", if is_on { "on" } else { "off" }, detected_power, None, true)
             } else if let Some(cov) = entry.get("cover:0") {
                 let st = cov.get("state").and_then(|v| v.as_str()).unwrap_or("stopped");
                 let pos = cov.get("current_pos").and_then(|v| v.as_u64()).map(|n| n.min(100) as u8);
                 let norm = if st == "open" || pos.unwrap_or(0) > 0 { "open" } else { "closed" };
-                ("cover", norm, cov.get("apower").and_then(|v| v.as_f64()), pos, true)
+                ("cover", norm, detected_power, pos, true)
             } else if let Some(lt) = entry.get("light:0") {
                 let is_on = lt.get("output").and_then(|v| v.as_bool()).unwrap_or(false);
                 let br = lt.get("brightness").and_then(|v| v.as_u64()).map(|n| n.min(100) as u8);
-                ("light", if is_on { "on" } else { "off" }, lt.get("apower").and_then(|v| v.as_f64()), br, true)
+                ("light", if is_on { "on" } else { "off" }, detected_power, br, true)
             } else if let Some(rel) = entry.get("relays").and_then(|r| r.get(0)) {
                 let is_on = rel.get("ison").and_then(|v| v.as_bool()).unwrap_or(false);
-                let pw = entry
-                    .get("meters")
-                    .and_then(|m| m.get(0))
-                    .and_then(|m| m.get("power"))
-                    .and_then(|v| v.as_f64());
-                ("plug", if is_on { "on" } else { "off" }, pw, None, true)
+                ("plug", if is_on { "on" } else { "off" }, detected_power, None, true)
             } else if let Some(lt) = entry.get("lights").and_then(|r| r.get(0)) {
                 let is_on = lt.get("ison").and_then(|v| v.as_bool()).unwrap_or(false);
                 let br = lt.get("brightness").and_then(|v| v.as_u64()).map(|n| n.min(100) as u8);
-                ("light", if is_on { "on" } else { "off" }, None, br, true)
+                ("light", if is_on { "on" } else { "off" }, detected_power, br, true)
             } else {
-                let pw = entry
-                    .get("em:0")
-                    .and_then(|e| e.get("total_act_power"))
-                    .and_then(|v| v.as_f64())
-                    .or_else(|| {
-                        entry
-                            .get("emeters")
-                            .and_then(|m| m.get(0))
-                            .and_then(|m| m.get("power"))
-                            .and_then(|v| v.as_f64())
-                    });
-                ("sensor", if online { "active" } else { "unavailable" }, pw, None, false)
+                ("sensor", if online { "active" } else { "unavailable" }, detected_power, None, false)
             };
 
-        let friendly_name = if code.is_empty() {
+        let friendly_name = if let Some(ref m) = model {
+            format!("{m} ({})", &dev_id[..dev_id.len().min(6)])
+        } else if code.is_empty() {
             format!("Shelly {dev_id}")
         } else {
             format!("Shelly {code} ({})", &dev_id[..dev_id.len().min(6)])
@@ -1130,6 +1716,7 @@ pub(crate) fn parse_shelly_cloud_devices(
             None
         };
 
+        let (ambient_temp, device_temp) = extract_shelly_temperatures(entry);
         out.push(SmartHomeDevice {
             id: format!("conn_shelly_cloud_{dev_id}"),
             name: friendly_name,
@@ -1141,10 +1728,8 @@ pub(crate) fn parse_shelly_cloud_devices(
             controllable,
             is_critical: false,
             brightness,
-            temperature: entry
-                .get("tmp")
-                .and_then(|t| t.get("tC"))
-                .and_then(|v| v.as_f64()),
+            temperature: ambient_temp,
+            device_temperature: device_temp,
             target_temperature: None,
             power_watts,
             endpoint_url: Some(server_uri.to_string()),
@@ -1152,10 +1737,82 @@ pub(crate) fn parse_shelly_cloud_devices(
             webhook_on_url: None,
             webhook_off_url: None,
             unit,
+            model,
             updated_at: now_iso.clone(),
         });
     }
     out
+}
+
+/// Chiave gateway pubblica ufficiale dell'API **LG ThinQ Connect** (la stessa inclusa
+/// nell'SDK open-source ufficiale `thinq-connect/pythinqconnect`). Non è un segreto utente:
+/// l'autenticazione dell'account avviene esclusivamente tramite il Personal Access Token (PAT)
+/// custodito nel Vault locale AES-256-GCM.
+const LG_THINQ_PUBLIC_API_KEY: &str = "v6GFvkweNo7DK7yD3ylIZ9w52aKBU0eJ7wLXkSR3";
+/// Chiave metadati in `MemoriaStore` per il `client_id` UUID v4 persistito per LG ThinQ.
+const META_LG_CLIENT_ID: &str = "lg_thinq_client_id_v1";
+
+/// Restituisce (o genera e persiste) il `client_id` UUID v4 univoco dell'installazione
+/// richiesto dall'header `x-client-id` di LG ThinQ Connect.
+fn get_or_create_lg_client_id(store: &MemoriaStore) -> String {
+    if let Some(existing) = store.get_meta_value(META_LG_CLIENT_ID) {
+        let clean = existing.trim();
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+    }
+    let generated = format!("atlas-{}", uuid::Uuid::new_v4());
+    let _ = store.set_meta_value(META_LG_CLIENT_ID, &generated);
+    generated
+}
+
+/// Genera un `x-message-id` univoco da 22 caratteri in formato Base64 URL-safe senza padding,
+/// conforme alle specifiche ufficiali di `pythinqconnect`.
+pub(crate) fn generate_lg_message_id() -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    URL_SAFE_NO_PAD.encode(uuid::Uuid::new_v4().as_bytes())
+}
+
+/// Applica tutti gli header obbligatori dell'API ufficiale LG ThinQ Connect ad una richiesta.
+fn apply_lg_thinq_headers(
+    req: reqwest::RequestBuilder,
+    pat: &str,
+    country: &str,
+    client_id: &str,
+) -> reqwest::RequestBuilder {
+    req.bearer_auth(pat.trim())
+        .header("x-api-key", LG_THINQ_PUBLIC_API_KEY)
+        .header("x-service-phase", "OP")
+        .header("x-country", country)
+        .header("x-client-id", client_id)
+        .header("x-message-id", generate_lg_message_id())
+}
+
+/// Estrae un dettaglio leggibile dal corpo di errore JSON/testo di LG ThinQ Connect.
+fn extract_lg_error_detail(body_text: &str) -> String {
+    let trimmed = body_text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        let code = val
+            .pointer("/error/code")
+            .or_else(|| val.get("code"))
+            .and_then(|v| v.as_str().map(str::to_string).or_else(|| Some(v.to_string())));
+        let msg = val
+            .pointer("/error/message")
+            .or_else(|| val.get("message"))
+            .and_then(|v| v.as_str());
+        if let (Some(c), Some(m)) = (code.as_deref(), msg) {
+            return format!(" [{c}: {m}]");
+        }
+        if let Some(m) = msg {
+            return format!(" [{m}]");
+        }
+    }
+    let short: String = trimmed.chars().take(180).collect();
+    format!(" [{short}]")
 }
 
 /// Scarica elenco e stato ciclo degli elettrodomestici dall'API ufficiale LG ThinQ Connect.
@@ -1178,22 +1835,25 @@ async fn sync_lg_thinq(
     }
 
     let base_url = lg_thinq_base_url(&country);
-    let msg_id = format!("atlas-{}", Utc::now().timestamp_millis());
-    let resp = client
-        .get(format!("{base_url}/devices"))
-        .timeout(Duration::from_secs(10))
-        .bearer_auth(pat.trim())
-        .header("x-country", &country)
-        .header("x-client-id", "atlas-hud-desktop")
-        .header("x-message-id", &msg_id)
-        .send()
-        .await
-        .map_err(|e| AtlasError::Messaggio(format!("Errore rete LG ThinQ: {e}")))?;
+    let client_id = get_or_create_lg_client_id(store);
+    let resp = apply_lg_thinq_headers(
+        client
+            .get(format!("{base_url}/devices"))
+            .timeout(Duration::from_secs(10)),
+        &pat,
+        &country,
+        &client_id,
+    )
+    .send()
+    .await
+    .map_err(|e| AtlasError::Messaggio(format!("Errore rete LG ThinQ: {e}")))?;
 
     let status = resp.status();
     if !status.is_success() {
+        let body_text = resp.text().await.unwrap_or_default();
+        let detail = extract_lg_error_detail(&body_text);
         return Err(AtlasError::Messaggio(format!(
-            "LG ThinQ ha restituito HTTP {status}: verifica PAT e codice paese ({country})."
+            "LG ThinQ ha restituito HTTP {status}{detail}: verifica PAT e codice paese ({country}, es. IT per account europei)."
         )));
     }
     let body: serde_json::Value = resp
@@ -1205,16 +1865,16 @@ async fn sync_lg_thinq(
     // Recupera stato ciclo/tempo residuo per i primi 12 elettrodomestici senza rallentare la sync.
     for dev in devices.iter_mut().take(12) {
         if let Some(eid) = dev.entity_id.clone() {
-            let st_msg = format!("atlas-st-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
-            if let Ok(st_resp) = client
-                .get(format!("{base_url}/devices/{eid}/state"))
-                .timeout(Duration::from_secs(6))
-                .bearer_auth(pat.trim())
-                .header("x-country", &country)
-                .header("x-client-id", "atlas-hud-desktop")
-                .header("x-message-id", &st_msg)
-                .send()
-                .await
+            if let Ok(st_resp) = apply_lg_thinq_headers(
+                client
+                    .get(format!("{base_url}/devices/{eid}/state"))
+                    .timeout(Duration::from_secs(6)),
+                &pat,
+                &country,
+                &client_id,
+            )
+            .send()
+            .await
             {
                 if st_resp.status().is_success() {
                     if let Ok(st_json) = st_resp.json::<serde_json::Value>().await {
@@ -1266,6 +1926,18 @@ pub(crate) fn parse_lg_thinq_devices(
                 "DEVICE_AIR_PURIFIER" | "DEVICE_DEHUMIDIFIER" => ("fan", true),
                 _ => ("switch", false),
             };
+            let model_raw = info
+                .get("modelName")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let model = model_raw.map(|m| {
+                if m.to_ascii_uppercase().starts_with("LG") {
+                    m.to_string()
+                } else {
+                    format!("LG {m}")
+                }
+            });
             Some(SmartHomeDevice {
                 id: format!("conn_lg_thinq_{dev_id}"),
                 name: alias.to_string(),
@@ -1278,6 +1950,7 @@ pub(crate) fn parse_lg_thinq_devices(
                 is_critical: false,
                 brightness: None,
                 temperature: None,
+                device_temperature: None,
                 target_temperature: None,
                 power_watts: None,
                 endpoint_url: Some(base_url.to_string()),
@@ -1285,6 +1958,7 @@ pub(crate) fn parse_lg_thinq_devices(
                 webhook_on_url: None,
                 webhook_off_url: None,
                 unit: None,
+                model,
                 updated_at: now_iso.clone(),
             })
         })
@@ -1406,6 +2080,41 @@ pub(crate) async fn dispatch_connector_command(
                 "off"
             }
             .to_string();
+            // Allinea subito i watt a 0 allo spegnimento per evitare letture stantie pre-comando.
+            if !turn_on && updated.power_watts.is_some() {
+                updated.power_watts = Some(0.0);
+            }
+            // Forza la rilettura live post-comando (attesa 1.2s per rispettare il rate-limit 1 req/s
+            // e dare tempo allo Shelly di pubblicare la nuova potenza sul cloud).
+            reset_shelly_refresh_throttle();
+            if let Some(shelly_meta) = meta_map.get("shelly_cloud") {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                if let Ok(fresh_list) = sync_shelly_cloud(client, store, shelly_meta).await {
+                    if let Some(fresh_dev) = fresh_list
+                        .iter()
+                        .find(|d| d.entity_id.as_deref() == Some(entity_id))
+                    {
+                        updated.state = fresh_dev.state.clone();
+                        updated.online = fresh_dev.online;
+                        if fresh_dev.power_watts.is_some() {
+                            updated.power_watts = fresh_dev.power_watts;
+                        }
+                        if fresh_dev.temperature.is_some() {
+                            updated.temperature = fresh_dev.temperature;
+                        }
+                        if fresh_dev.device_temperature.is_some() {
+                            updated.device_temperature = fresh_dev.device_temperature;
+                        }
+                        if fresh_dev.brightness.is_some() {
+                            updated.brightness = fresh_dev.brightness;
+                        }
+                        if fresh_dev.model.is_some() {
+                            updated.model = fresh_dev.model.clone();
+                        }
+                    }
+                    let _ = upsert_connector_devices(store, "shelly_cloud", &fresh_list);
+                }
+            }
         }
         "lg_thinq" => {
             let meta_map = load_connectors_meta(store);
@@ -1438,22 +2147,25 @@ pub(crate) async fn dispatch_connector_command(
                     "airConOperationMode": if turn_on { "POWER_ON" } else { "POWER_OFF" }
                 }
             });
-            let msg_id = format!("atlas-cmd-{}", Utc::now().timestamp_millis());
-            let resp = client
-                .post(format!("{base_url}/devices/{entity_id}/control"))
-                .timeout(Duration::from_secs(8))
-                .bearer_auth(pat.trim())
-                .header("x-country", &country)
-                .header("x-client-id", "atlas-hud-desktop")
-                .header("x-message-id", &msg_id)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| AtlasError::Messaggio(format!("Errore comando LG ThinQ: {e}")))?;
+            let client_id = get_or_create_lg_client_id(store);
+            let resp = apply_lg_thinq_headers(
+                client
+                    .post(format!("{base_url}/devices/{entity_id}/control"))
+                    .timeout(Duration::from_secs(8))
+                    .json(&payload),
+                &pat,
+                &country,
+                &client_id,
+            )
+            .send()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("Errore comando LG ThinQ: {e}")))?;
             if !resp.status().is_success() {
+                let status = resp.status();
+                let body_text = resp.text().await.unwrap_or_default();
+                let detail = extract_lg_error_detail(&body_text);
                 return Err(AtlasError::Messaggio(format!(
-                    "LG ThinQ ha rifiutato il comando (HTTP {}).",
-                    resp.status()
+                    "LG ThinQ ha rifiutato il comando (HTTP {status}{detail})."
                 )));
             }
             updated.state = if turn_on { "on" } else { "off" }.to_string();
@@ -1836,6 +2548,13 @@ pub(crate) fn parse_tuya_devices(payload: &serde_json::Value, base_url: &str) ->
                 })
                 .unwrap_or(false);
 
+            let model = item
+                .get("product_name")
+                .or_else(|| item.get("model"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|m| m.to_string());
             Some(SmartHomeDevice {
                 id: format!("conn_tuya_smartlife_{id}"),
                 name: name.to_string(),
@@ -1855,6 +2574,7 @@ pub(crate) fn parse_tuya_devices(payload: &serde_json::Value, base_url: &str) ->
                 is_critical: false,
                 brightness: None,
                 temperature: None,
+                device_temperature: None,
                 target_temperature: None,
                 power_watts: None,
                 endpoint_url: Some(base_url.to_string()),
@@ -1862,6 +2582,7 @@ pub(crate) fn parse_tuya_devices(payload: &serde_json::Value, base_url: &str) ->
                 webhook_on_url: None,
                 webhook_off_url: None,
                 unit: None,
+                model,
                 updated_at: now_iso.clone(),
             })
         })
@@ -1946,6 +2667,23 @@ pub(crate) fn parse_smartthings_devices(payload: &serde_json::Value) -> Vec<Smar
             } else {
                 "sensor"
             };
+            let mfg = item
+                .get("manufacturerName")
+                .or_else(|| item.get("deviceManufacturerCode"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mdl = item
+                .pointer("/ocf/modelNumber")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let model = match (mfg, mdl) {
+                (Some(a), Some(b)) => Some(format!("{a} {b}")),
+                (Some(a), None) => Some(a.to_string()),
+                (None, Some(b)) => Some(b.to_string()),
+                (None, None) => None,
+            };
             Some(SmartHomeDevice {
                 id: format!("conn_smartthings_{id}"),
                 name: label.to_string(),
@@ -1958,6 +2696,7 @@ pub(crate) fn parse_smartthings_devices(payload: &serde_json::Value) -> Vec<Smar
                 is_critical: is_lock,
                 brightness: None,
                 temperature: None,
+                device_temperature: None,
                 target_temperature: None,
                 power_watts: None,
                 endpoint_url: Some("https://api.smartthings.com/v1".to_string()),
@@ -1965,6 +2704,7 @@ pub(crate) fn parse_smartthings_devices(payload: &serde_json::Value) -> Vec<Smar
                 webhook_on_url: None,
                 webhook_off_url: None,
                 unit: None,
+                model,
                 updated_at: now_iso.clone(),
             })
         })
@@ -2048,6 +2788,11 @@ pub(crate) fn parse_switchbot_devices(payload: &serde_json::Value) -> Vec<SmartH
                 "Meter" | "MeterPlus" | "WoIOSensor" => ("sensor", false, false),
                 _ => ("switch", true, false),
             };
+            let model = if dtype.trim().is_empty() {
+                Some("SwitchBot".to_string())
+            } else {
+                Some(format!("SwitchBot {}", dtype.trim()))
+            };
             Some(SmartHomeDevice {
                 id: format!("conn_switchbot_{id}"),
                 name: name.to_string(),
@@ -2060,6 +2805,7 @@ pub(crate) fn parse_switchbot_devices(payload: &serde_json::Value) -> Vec<SmartH
                 is_critical,
                 brightness: None,
                 temperature: None,
+                device_temperature: None,
                 target_temperature: None,
                 power_watts: None,
                 endpoint_url: Some("https://api.switch-bot.com/v1.1".to_string()),
@@ -2067,6 +2813,7 @@ pub(crate) fn parse_switchbot_devices(payload: &serde_json::Value) -> Vec<SmartH
                 webhook_on_url: None,
                 webhook_off_url: None,
                 unit: None,
+                model,
                 updated_at: now_iso.clone(),
             })
         })
@@ -2194,6 +2941,11 @@ pub(crate) fn parse_netatmo_homesdata(payload: &serde_json::Value) -> Vec<SmartH
                     "OTH" | "BNS" | "NRV" | "NATherm1" => "climate",
                     _ => "switch",
                 };
+                let model = if mtype.trim().is_empty() {
+                    Some("BTicino/Legrand".to_string())
+                } else {
+                    Some(format!("BTicino/Legrand {}", mtype.trim()))
+                };
                 out.push(SmartHomeDevice {
                     id: format!("conn_bticino_legrand_{id}"),
                     name: name.to_string(),
@@ -2206,6 +2958,7 @@ pub(crate) fn parse_netatmo_homesdata(payload: &serde_json::Value) -> Vec<SmartH
                     is_critical: false,
                     brightness: None,
                     temperature: None,
+                    device_temperature: None,
                     target_temperature: None,
                     power_watts: None,
                     endpoint_url: Some("https://api.netatmo.com/api".to_string()),
@@ -2213,6 +2966,7 @@ pub(crate) fn parse_netatmo_homesdata(payload: &serde_json::Value) -> Vec<SmartH
                     webhook_on_url: None,
                     webhook_off_url: None,
                     unit: None,
+                    model,
                     updated_at: now_iso.clone(),
                 });
             }
@@ -2483,6 +3237,7 @@ pub(crate) fn parse_ezviz_devices(payload: &serde_json::Value) -> Vec<SmartHomeD
                 endpoint_url: Some("https://open.ezvizlife.com".to_string()),
                 entity_id: Some(serial.to_string()),
                 unit: Some(model.to_string()),
+                model: Some(format!("EZVIZ {model}")),
                 updated_at: now_iso.clone(),
                 ..Default::default()
             })
@@ -2678,12 +3433,14 @@ mod tests {
             "data": {
                 "devices_status": {
                     "abc123def": {
-                        "_dev_info": { "online": true, "code": "SHSW-PM" },
-                        "switch:0": { "output": true, "apower": 42.5 }
+                        "_dev_info": { "online": true, "code": "S3SW-001P16EU", "gen": "G3" },
+                        "switch:0": { "output": true, "apower": 42.5, "temperature": { "tC": 36.4, "tF": 97.5 } }
                     },
                     "cov456": {
                         "_dev_info": { "online": true, "code": "SHSW-25" },
-                        "cover:0": { "state": "open", "current_pos": 80 }
+                        "relays": [{ "ison": false }],
+                        "cover:0": { "state": "open", "current_pos": 80 },
+                        "tmp": { "tC": 29.2, "is_valid": true }
                     }
                 }
             }
@@ -2693,6 +3450,62 @@ mod tests {
         let sw = sh_devs.iter().find(|d| d.entity_id.as_deref() == Some("abc123def")).unwrap();
         assert_eq!(sw.state, "on");
         assert_eq!(sw.power_watts, Some(42.5));
+        assert_eq!(sw.model.as_deref(), Some("Shelly 1PM Gen3"));
+        assert_eq!(sw.temperature, None, "switch:0.temperature.tC è temperatura interna, non ambientale");
+        assert_eq!(sw.device_temperature, Some(36.4), "temperatura interna Gen2/Gen3 da switch:0.temperature.tC");
+        let cov = sh_devs.iter().find(|d| d.entity_id.as_deref() == Some("cov456")).unwrap();
+        assert_eq!(cov.model.as_deref(), Some("Shelly 2.5 (Gen1)"));
+        assert_eq!(cov.temperature, None, "tmp.tC su attuatore Gen1 è temperatura interna, non ambientale");
+        assert_eq!(cov.device_temperature, Some(29.2), "temperatura interna Gen1 da tmp.tC");
+
+        // Verifica anche formati Shelly PM Mini (`pm1:0`), sensore ambientale `temperature:0`, `tmp.is_valid: false` e multi-canale.
+        let shelly_pm_json = serde_json::json!({
+            "data": {
+                "devices_status": {
+                    "pmmini1": {
+                        "_dev_info": { "online": true },
+                        "switch:0": { "output": true },
+                        "pm1:0": { "apower": 12.3, "temperature": { "tC": 31.8 } }
+                    },
+                    "dual2pm": {
+                        "_dev_info": { "online": true },
+                        "switch:0": { "output": true, "apower": 10.0, "temperature": { "tC": 41.4 } },
+                        "switch:1": { "output": true, "apower": 5.5 },
+                        "temperature:0": { "tC": 22.5 }
+                    },
+                    "invalidtmp": {
+                        "_dev_info": { "online": true },
+                        "relays": [{ "ison": false }],
+                        "tmp": { "tC": 99.0, "is_valid": false }
+                    }
+                }
+            }
+        });
+        let pm_devs = parse_shelly_cloud_devices(&shelly_pm_json, "https://shelly-12-eu.shelly.cloud");
+        let pm = pm_devs.iter().find(|d| d.entity_id.as_deref() == Some("pmmini1")).unwrap();
+        assert_eq!(pm.power_watts, Some(12.3));
+        assert_eq!(pm.device_temperature, Some(31.8), "temperatura interna da pm1:0.temperature.tC");
+        assert_eq!(pm.temperature, None);
+        let dual = pm_devs.iter().find(|d| d.entity_id.as_deref() == Some("dual2pm")).unwrap();
+        assert_eq!(dual.power_watts, Some(15.5));
+        assert_eq!(dual.temperature, Some(22.5), "temperatura ambientale da sensore dedicato temperature:0.tC");
+        assert_eq!(dual.device_temperature, Some(41.4), "temperatura interna chip da switch:0.temperature.tC");
+        let inv = pm_devs.iter().find(|d| d.entity_id.as_deref() == Some("invalidtmp")).unwrap();
+        assert_eq!(inv.temperature, None, "tmp.is_valid=false deve essere ignorato");
+        assert_eq!(inv.device_temperature, None, "tmp.is_valid=false deve essere ignorato");
+
+        // Verifica mappatura modelli Shelly Cloud API v2 (`code` + `type` + `gen`).
+        assert_eq!(shelly_model_label("SNSW-001P16EU", "switch", "2").as_deref(), Some("Shelly Plus 1PM"));
+        assert_eq!(shelly_model_label("S3SW-001P8EU", "switch", "G3").as_deref(), Some("Shelly 1PM Mini Gen3"));
+        assert_eq!(shelly_model_label("SHSW-PM", "", "1").as_deref(), Some("Shelly 1PM (Gen1)"));
+        assert_eq!(shelly_model_label("S4SW-002P16EU", "", "4").as_deref(), Some("Shelly 2PM Gen4"));
+        assert_eq!(shelly_model_label("UNKNOWN-X99", "switch", "G3").as_deref(), Some("Shelly UNKNOWN-X99 (Gen3)"));
+        let v2_models = parse_shelly_v2_models(&serde_json::json!([
+            { "id": "cc8da25a2640", "code": "S3SW-001P16EU", "type": "switch", "gen": "G3" },
+            { "id": "8caab542be81", "code": "SHSW-PM", "type": "relay", "gen": 1 }
+        ]));
+        assert_eq!(v2_models.get("cc8da25a2640").map(String::as_str), Some("Shelly 1PM Gen3"));
+        assert_eq!(v2_models.get("8caab542be81").map(String::as_str), Some("Shelly 1PM (Gen1)"));
 
         assert_eq!(lg_thinq_base_url("IT"), "https://api-eic.lgthinq.com");
         assert_eq!(lg_thinq_base_url("US"), "https://api-aic.lgthinq.com");
@@ -2724,6 +3537,15 @@ mod tests {
         let (st, remain, _) = extract_thinq_cycle_status(&st_json);
         assert_eq!(st, "on");
         assert_eq!(remain.as_deref(), Some("1h 25m"));
+
+        // Verifica generazione header obbligatori LG ThinQ Connect (`x-message-id` 22 char + `client_id` persistente).
+        let mid = generate_lg_message_id();
+        assert_eq!(mid.len(), 22, "x-message-id UUID base64url no-pad deve essere lungo 22 caratteri");
+        assert_eq!(extract_lg_error_detail(r#"{"error":{"code":"1307","message":"Invalid country"}}"#), " [1307: Invalid country]");
+        let st_lg = temp_store("lg_cid");
+        let cid1 = get_or_create_lg_client_id(&st_lg);
+        let cid2 = get_or_create_lg_client_id(&st_lg);
+        assert_eq!(cid1, cid2, "x-client-id deve restare stabile tra chiamate successive");
     }
 
     #[test]
