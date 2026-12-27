@@ -1490,6 +1490,15 @@ pub struct RoutineTrigger {
     /// Se `true`, tutte le condizioni valorizzate devono risultare vere (AND); altrimenti OR.
     #[serde(default)]
     pub require_all_conditions: bool,
+    /// Condizione domotica opzionale (Fase 38): `power_gt` | `temp_amb_gt` | `temp_amb_lt` | `temp_disp_gt` | `cycle_done`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smarthome_metric: Option<String>,
+    /// Soglia numerica associata a `smarthome_metric` (W oppure °C).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smarthome_threshold: Option<f64>,
+    /// ID dispositivo opzionale cui applicare la condizione domotica (`None` = qualsiasi / totale).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smarthome_device_id: Option<String>,
 }
 
 /// Singola azione eseguita in sequenza da una routine contestuale.

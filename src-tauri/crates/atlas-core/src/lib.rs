@@ -1292,12 +1292,39 @@ impl AtlasCore {
         let sh_cfg = self.smarthome.get_config(&self.store);
         if sh_cfg.enabled || !sh_cfg.ha_url.trim().is_empty() || !sh_cfg.hue_bridge_ip.trim().is_empty()
         {
+            // Riepilogo sincrono rapido consumi/oggi dall'ultimo ledger energetico (Fase 38).
+            let sh_sub = self
+                .store
+                .get_meta_value("smarthome_energy_ledger_v1")
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .and_then(|v| {
+                    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+                    let wh = v
+                        .pointer(&format!("/daily/{today}/wh"))
+                        .and_then(|x| x.as_f64())
+                        .unwrap_or(0.0);
+                    let peak = v
+                        .pointer(&format!("/daily/{today}/peak_watts"))
+                        .and_then(|x| x.as_f64())
+                        .unwrap_or(0.0);
+                    if wh > 0.0 || peak > 0.0 {
+                        Some(format!(
+                            "Oggi: {:.2} kWh · Picco: {:.0} W (soglia {} W)",
+                            wh / 1000.0,
+                            peak,
+                            sh_cfg.power_limit_watts
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| "Controlla luci, prese o avvia scene di casa in sicurezza".to_string());
             cards.push(CarCardItem {
                 id: "domotica-guida".to_string(),
                 titolo: "Domotica Casa".to_string(),
-                sottotitolo: "Controlla luci, prese o avvia scene di casa in sicurezza".to_string(),
+                sottotitolo: sh_sub,
                 prompt: Some(
-                    "Qual è lo stato attuale dei miei dispositivi domestici e delle scene?"
+                    "Qual è lo stato attuale dei miei dispositivi domestici, dei consumi kWh e delle scene?"
                         .to_string(),
                 ),
             });

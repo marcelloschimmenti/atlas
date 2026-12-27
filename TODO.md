@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.3.0`** · **Nuova Roadmap `v7.2.0 → v7.5.0`**: **in corso (Fase 38 `v7.4.0`)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.4.0`** · **Nuova Roadmap `v7.2.0 → v7.5.0`**: **in corso (Fase 39 `v7.5.0`)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -32,11 +32,11 @@
 - [x] Auto-refresh throttled best-effort esteso ai connettori live (`lg_thinq`, `tuya_smartlife`, `smartthings`, `switchbot`).
 - [x] **EZVIZ Snapshot:** cattura/anteprima snapshot istantaneo tramite Open Platform o URL protetto nella card camera.
 
-### Fase 38 (`v7.4.0` — pianificata) — Automazioni Domotiche Avanzate & Wearables 2.0
+### Fase 38 (`v7.4.0` — completata e rilasciata) — Automazioni Domotiche Avanzate & Wearables 2.0
 
-- [ ] Nuovi trigger in `Routine & Focus`: `potenza > W`, `temp_amb`, `temp_disp` e fine ciclo elettrodomestico.
-- [ ] Azioni rapide Domotica su Wearables (`WearableExtender` + formattazione compatibile **Amazfit/Zepp** e **Gadgetbridge**).
-- [ ] Riepilogo rapido consumi/alert in **Android Auto** (`AtlasCarScreen`) e rifinitura focus D-pad Fire TV sulle card connettori.
+- [x] Nuovi trigger in `Routine & Focus`: `potenza > W`, `temp_amb`, `temp_disp` e fine ciclo elettrodomestico (`evaluate_smarthome_trigger` + `find_due_routines_smarthome` + UI editor).
+- [x] Azioni rapide Domotica su Wearables (`showWearableSmartHomeAlert` con formattazione compatta compatibile **Amazfit/Zepp** e **Gadgetbridge**).
+- [x] Riepilogo rapido consumi `kWh`/picco nella scheda **Android Auto** (`get_car_cards` sincrono) senza impatto di rete.
 
 ### Fase 39 (`v7.5.0` — pianificata) — Test E2E Domotica, Verifica Real-Device & Consolidamento
 

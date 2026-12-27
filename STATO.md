@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v7.3.0`** · **Nuova Roadmap `v7.2.0 → v7.5.0`**: **Fasi 36–37 completate** (`kWh` + grafico SVG 7gg + guardrail/alert, **LG ThinQ** `set_temperature`/fine ciclo, **Shelly LAN-First** via mDNS, auto-refresh throttled connettori live, **EZVIZ Snapshot** HTTPS).  
-> Test: **`111` unit test Rust** (`103` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
+> Ultima release pubblicata: **`v7.4.0`** · **Nuova Roadmap `v7.2.0 → v7.5.0`**: **Fasi 36–38 completate** (`kWh` + grafico SVG 7gg + guardrail/alert, **LG ThinQ** avanzato, **Shelly LAN-First**, **EZVIZ Snapshot**, trigger routine domotica `W`/`temp_amb`/`temp_disp`/`cycle_done`, alert Wearables compatti e card **Android Auto** `kWh`).  
+> Test: **`112` unit test Rust** (`104` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`8/8` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice
 

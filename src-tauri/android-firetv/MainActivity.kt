@@ -1105,6 +1105,18 @@ class MainActivity : TauriActivity() {
         }
 
         /**
+         * Invia un alert domotico compatto ottimizzato per smartwatch Wear OS,
+         * Amazfit/Zepp e Gadgetbridge (testo breve, leggibile anche su schermi piccoli,
+         * con azioni rapide immutabili `Briefing`, `Focus`, `Voce`).
+         */
+        @JavascriptInterface
+        fun showWearableSmartHomeAlert(title: String, body: String, tag: String): Boolean {
+            val shortTitle = title.ifBlank { "ATLAS Casa" }.take(40)
+            val shortBody = body.ifBlank { "Controlla lo stato della casa smart." }.take(160)
+            return showWearableNotification(shortTitle, shortBody, tag.ifBlank { "atlas_home_alert" })
+        }
+
+        /**
          * Apre un URL esterno nel browser predefinito di sistema invece che nella WebView.
          *
          * Sicurezza: ammette esclusivamente gli schemi `https://` e `http://` per

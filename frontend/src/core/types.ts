@@ -1008,6 +1008,12 @@ export interface RoutineTrigger {
   weather_condition?: string | null;
   voice_phrase?: string | null;
   require_all_conditions?: boolean;
+  /** Condizione domotica opzionale (Fase 38): power_gt | temp_amb_gt | temp_amb_lt | temp_disp_gt | cycle_done. */
+  smarthome_metric?: string | null;
+  /** Soglia numerica (W o °C) associata a `smarthome_metric`. */
+  smarthome_threshold?: number | null;
+  /** ID dispositivo opzionale cui applicare il trigger domotico. */
+  smarthome_device_id?: string | null;
 }
 
 export type RoutineActionKind =

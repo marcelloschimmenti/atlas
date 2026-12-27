@@ -231,6 +231,11 @@ function appendExtraTriggerSummary(base: string, rule: RoutineRule): string {
   if (voice) {
     parts.push(`Voce: "${voice}"`);
   }
+  const shMetric = (rule.trigger.smarthome_metric || "").trim();
+  if (shMetric && shMetric !== "none") {
+    const thr = rule.trigger.smarthome_threshold != null ? ` ${rule.trigger.smarthome_threshold}` : "";
+    parts.push(`Casa: ${shMetric}${thr}`);
+  }
   // Esplicita l'operatore booleano solo quando esistono almeno due condizioni combinate.
   if (parts.length > 1) {
     parts.push(rule.trigger.require_all_conditions ? "(AND)" : "(OR)");
@@ -315,6 +320,9 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [editWeatherCond, setEditWeatherCond] = useState("any");
   const [editVoicePhrase, setEditVoicePhrase] = useState("");
   const [editRequireAll, setEditRequireAll] = useState(true);
+  const [editShMetric, setEditShMetric] = useState("none");
+  const [editShThreshold, setEditShThreshold] = useState("");
+  const [editShDeviceId, setEditShDeviceId] = useState("");
   const [editActions, setEditActions] = useState<RoutineAction[]>([]);
 
   // --- Stato Controlli Focus ---
@@ -597,6 +605,11 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setEditWeatherCond(rule.trigger.weather_condition || "any");
       setEditVoicePhrase(rule.trigger.voice_phrase || "");
       setEditRequireAll(Boolean(rule.trigger.require_all_conditions));
+      setEditShMetric(rule.trigger.smarthome_metric || "none");
+      setEditShThreshold(
+        rule.trigger.smarthome_threshold != null ? String(rule.trigger.smarthome_threshold) : "",
+      );
+      setEditShDeviceId(rule.trigger.smarthome_device_id || "");
       setEditActions(rule.actions.length > 0 ? [...rule.actions] : []);
     } else {
       setEditId("");
@@ -614,6 +627,9 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setEditWeatherCond("any");
       setEditVoicePhrase("");
       setEditRequireAll(true);
+      setEditShMetric("none");
+      setEditShThreshold("");
+      setEditShDeviceId("");
       setEditActions([{ kind: "set_focus", target: "deep_work", value: "25" }]);
     }
     setEditorOpen(true);
@@ -660,6 +676,12 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         weather_condition: editWeatherCond !== "any" ? editWeatherCond : null,
         voice_phrase: editVoicePhrase.trim() || null,
         require_all_conditions: editRequireAll,
+        smarthome_metric: editShMetric !== "none" ? editShMetric : null,
+        smarthome_threshold:
+          editShMetric !== "none" && editShThreshold.trim() !== ""
+            ? Number(editShThreshold)
+            : null,
+        smarthome_device_id: editShMetric !== "none" ? editShDeviceId.trim() || null : null,
       },
       // Rimuove eventuali righe di azione aggiunte ma lasciate senza target.
       actions: editActions.filter((a) => a.target.trim().length > 0),
@@ -963,6 +985,40 @@ function RoutinesModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   value={editVoicePhrase}
                   onChange={(e) => setEditVoicePhrase(e.target.value)}
                 />
+                <div className="smarthome-form-row">
+                  <select
+                    className="studio-input"
+                    aria-label="Condizione domotica trigger"
+                    value={editShMetric}
+                    onChange={(e) => setEditShMetric(e.target.value)}
+                  >
+                    <option value="none">Condizione domotica: nessuna</option>
+                    <option value="power_gt">Potenza &gt; soglia (W)</option>
+                    <option value="temp_amb_gt">Temp. amb. &gt; soglia (°C)</option>
+                    <option value="temp_amb_lt">Temp. amb. &lt; soglia (°C)</option>
+                    <option value="temp_disp_gt">Temp. chip &gt; soglia (°C)</option>
+                    <option value="cycle_done">Fine ciclo elettrodomestico (LG ThinQ)</option>
+                  </select>
+                  {editShMetric !== "none" && editShMetric !== "cycle_done" && (
+                    <input
+                      type="number"
+                      className="studio-input"
+                      placeholder="Soglia (W o °C)"
+                      value={editShThreshold}
+                      onChange={(e) => setEditShThreshold(e.target.value)}
+                      style={{ maxWidth: 130 }}
+                    />
+                  )}
+                  {editShMetric !== "none" && (
+                    <input
+                      type="text"
+                      className="studio-input"
+                      placeholder="ID dispositivo (opz.)"
+                      value={editShDeviceId}
+                      onChange={(e) => setEditShDeviceId(e.target.value)}
+                    />
+                  )}
+                </div>
                 <label className="wakeword-toggle-row">
                   <input
                     type="checkbox"

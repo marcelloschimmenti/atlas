@@ -550,6 +550,30 @@ impl RoutinesFocusService {
         self.find_due_routines_at(store, Local::now(), lat, lon, event_kind)
     }
 
+    /// Valuta le routine con trigger domotico (`smarthome_metric`: potenza `W`, temperatura
+    /// ambientale `temp_amb`, temperatura chip `temp_disp` o fine ciclo elettrodomestico)
+    /// applicando un cooldown minimo di `15 min` anti-spam.
+    pub fn find_due_routines_smarthome(
+        &self,
+        store: &MemoriaStore,
+        sh_state: &crate::types::SmartHomeState,
+    ) -> Vec<RoutineRule> {
+        let now = Local::now();
+        self.list_routines(store)
+            .into_iter()
+            .filter(|rule| {
+                if !rule.enabled {
+                    return false;
+                }
+                let elapsed = minutes_since_rfc3339(rule.last_triggered_at.as_deref(), now);
+                if elapsed.map(|m| m < 15).unwrap_or(false) {
+                    return false;
+                }
+                evaluate_smarthome_trigger(&rule.trigger, sh_state)
+            })
+            .collect()
+    }
+
     // ------------------------------------------------------------------------
     // Gestione Modalità Focus & Storico
     // ------------------------------------------------------------------------
@@ -993,6 +1017,80 @@ impl RoutinesFocusService {
 // 4. Unit Test Offline
 // ============================================================================
 
+/// Valuta una condizione domotica (`power_gt`, `temp_amb_gt`, `temp_amb_lt`, `temp_disp_gt`,
+/// `cycle_done`) sullo stato attuale della casa smart (Fase 38).
+pub fn evaluate_smarthome_trigger(
+    trig: &crate::types::RoutineTrigger,
+    state: &crate::types::SmartHomeState,
+) -> bool {
+    let Some(metric) = trig
+        .smarthome_metric
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+    else {
+        return false;
+    };
+    let target_id = trig
+        .smarthome_device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let threshold = trig.smarthome_threshold.unwrap_or(0.0);
+
+    match metric.to_ascii_lowercase().as_str() {
+        "power_gt" => {
+            if let Some(id) = target_id {
+                state
+                    .devices
+                    .iter()
+                    .find(|d| d.id == id)
+                    .and_then(|d| d.power_watts)
+                    .is_some_and(|w| w > threshold)
+            } else {
+                let total: f64 = state
+                    .devices
+                    .iter()
+                    .filter_map(|d| d.power_watts)
+                    .filter(|w| w.is_finite() && *w >= 0.0)
+                    .sum();
+                total > threshold
+            }
+        }
+        "temp_amb_gt" => state
+            .devices
+            .iter()
+            .filter(|d| target_id.is_none_or(|id| d.id == id))
+            .filter_map(|d| d.temperature)
+            .any(|t| t > threshold),
+        "temp_amb_lt" => state
+            .devices
+            .iter()
+            .filter(|d| target_id.is_none_or(|id| d.id == id))
+            .filter_map(|d| d.temperature)
+            .any(|t| t < threshold),
+        "temp_disp_gt" => state
+            .devices
+            .iter()
+            .filter(|d| target_id.is_none_or(|id| d.id == id))
+            .filter_map(|d| d.device_temperature)
+            .any(|t| t > threshold),
+        "cycle_done" => {
+            let alert_hit = state.energy.active_alerts.iter().any(|a| {
+                a.id.starts_with("lg_done_")
+                    && target_id.is_none_or(|id| a.id.ends_with(id))
+            });
+            let dev_hit = state
+                .devices
+                .iter()
+                .filter(|d| target_id.is_none_or(|id| d.id == id))
+                .any(|d| d.protocol == "lg_thinq" && d.state == "done");
+            alert_hit || dev_hit
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1249,5 +1347,57 @@ mod tests {
         assert!(hit.iter().any(|r| r.id == "rain_morning"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_routine_trigger_domotica_energia_e_temperatura() {
+        let state = crate::types::SmartHomeState {
+            devices: vec![
+                crate::types::SmartHomeDevice {
+                    id: "sh_forno".into(),
+                    name: "Forno".into(),
+                    power_watts: Some(2650.0),
+                    temperature: Some(21.0),
+                    device_temperature: Some(78.5),
+                    ..Default::default()
+                },
+                crate::types::SmartHomeDevice {
+                    id: "conn_lg_thinq_w1".into(),
+                    name: "Lavatrice".into(),
+                    protocol: "lg_thinq".into(),
+                    state: "done".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let p_trig = crate::types::RoutineTrigger {
+            smarthome_metric: Some("power_gt".into()),
+            smarthome_threshold: Some(2500.0),
+            ..Default::default()
+        };
+        assert!(evaluate_smarthome_trigger(&p_trig, &state));
+
+        let td_trig = crate::types::RoutineTrigger {
+            smarthome_metric: Some("temp_disp_gt".into()),
+            smarthome_threshold: Some(75.0),
+            ..Default::default()
+        };
+        assert!(evaluate_smarthome_trigger(&td_trig, &state));
+
+        let cyc_trig = crate::types::RoutineTrigger {
+            smarthome_metric: Some("cycle_done".into()),
+            smarthome_device_id: Some("conn_lg_thinq_w1".into()),
+            ..Default::default()
+        };
+        assert!(evaluate_smarthome_trigger(&cyc_trig, &state));
+
+        let ta_miss = crate::types::RoutineTrigger {
+            smarthome_metric: Some("temp_amb_gt".into()),
+            smarthome_threshold: Some(30.0),
+            ..Default::default()
+        };
+        assert!(!evaluate_smarthome_trigger(&ta_miss, &state));
     }
 }
