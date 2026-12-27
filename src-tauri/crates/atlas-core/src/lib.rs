@@ -1492,6 +1492,22 @@ impl AtlasCore {
         (imp.hotkey_attiva, imp.hotkey_combo)
     }
 
+    /// Aggiorna stato di attivazione e combinazione della scorciatoia globale su SQLite.
+    ///
+    /// Chiamato dal menu System Tray Desktop quando l'utente abilita/disabilita
+    /// la scorciatoia direttamente fuori dalla WebView.
+    pub fn set_hotkey_config(&self, enabled: bool, combo: &str) {
+        let clean = if combo.trim().is_empty() {
+            crate::types::DEFAULT_HOTKEY_COMBO
+        } else {
+            combo.trim()
+        };
+        let _ = self.store.aggiorna_impostazioni(&serde_json::json!({
+            "hotkey_attiva": enabled,
+            "hotkey_combo": clean,
+        }));
+    }
+
     /// Azzera la cache dei modelli e lo stato offline per un riavvio logico pulito.
     pub async fn reset_caches(&self) {
         self.modelli.reset_cache().await;

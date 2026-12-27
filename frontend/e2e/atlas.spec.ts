@@ -83,9 +83,16 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(page.locator(".orb-canvas")).toBeVisible();
     await expect(page.locator("#chat-input")).toBeVisible();
 
+    // Pulsante Modalità TV spostato in alto a sinistra accanto a Live; sottomenu Sistema snellito.
+    await expect(page.locator(".hud-left-sub-row #btn-toggle-tv-mode")).toBeVisible();
+
     // Apertura Aspetto da Menu Widget -> Sistema -> Aspetto.
     await page.click("#btn-widgets-menu");
     await page.click("#btn-system-submenu");
+    await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Modalità TV");
+    await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Richiamo rapido");
+    await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Avvio automatico PC");
+    await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Scorciatoia globale");
     await page.click("#btn-open-themes");
     await expect(page.locator("#theme-modal")).toBeVisible();
     // Controllo accessibilità ARIA sul dialog modale.

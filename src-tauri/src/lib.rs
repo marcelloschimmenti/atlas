@@ -54,10 +54,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(desktop)]
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{IconMenuItem, Menu, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     WindowEvent,
 };
+
+#[cfg(desktop)]
+mod tray_icons;
 
 #[cfg(desktop)]
 mod web_bridge;
@@ -588,11 +591,59 @@ fn apply_global_shortcut(app: &AppHandle, enabled: bool, raw_combo: &str) -> Sho
     }
 }
 
-/// Crea e configura l'icona persistente nella system tray con menu contestuale.
+/// Riferimenti agli elementi toggle del menu System Tray aggiornabili da tray o da IPC.
+#[cfg(desktop)]
+struct TrayMenuState {
+    autostart_item: IconMenuItem<tauri::Wry>,
+    hotkey_item: IconMenuItem<tauri::Wry>,
+}
+
+/// Formatta l'etichetta della voce tray per l'avvio automatico del PC.
+#[cfg(desktop)]
+fn tray_autostart_label(enabled: bool) -> &'static str {
+    if enabled {
+        "Avvio automatico PC (ON)"
+    } else {
+        "Avvio automatico PC (OFF)"
+    }
+}
+
+/// Formatta l'etichetta della voce tray per la scorciatoia globale da tastiera.
+#[cfg(desktop)]
+fn tray_hotkey_label(enabled: bool) -> &'static str {
+    if enabled {
+        "Scorciatoia globale (ON)"
+    } else {
+        "Scorciatoia globale (OFF)"
+    }
+}
+
+/// Aggiorna etichette e icone delle voci toggle nel menu System Tray (sicuro se non inizializzato).
+#[cfg(desktop)]
+pub(crate) fn refresh_tray_desktop_items(app: &AppHandle, autostart_on: bool, hotkey_on: bool) {
+    if let Some(tray_state) = app.try_state::<TrayMenuState>() {
+        let _ = tray_state
+            .autostart_item
+            .set_text(tray_autostart_label(autostart_on));
+        let _ = tray_state
+            .autostart_item
+            .set_icon(Some(tray_icons::autostart_icon(autostart_on)));
+        let _ = tray_state
+            .hotkey_item
+            .set_text(tray_hotkey_label(hotkey_on));
+        let _ = tray_state
+            .hotkey_item
+            .set_icon(Some(tray_icons::hotkey_icon(hotkey_on)));
+    }
+}
+
+/// Crea e configura l'icona persistente nella system tray con menu contestuale dotato di icone.
 ///
 /// ### Azioni del menu
 /// - `tray_overlay`: mostra la finestra principale e apre l'overlay di richiamo rapido.
 /// - `tray_toggle`: mostra/nasconde la finestra principale.
+/// - `tray_autostart`: attiva/disattiva l'avvio automatico del PC al login utente.
+/// - `tray_hotkey`: attiva/disattiva la scorciatoia globale da tastiera salvandola su SQLite.
 /// - `tray_restart`: salva la chat corrente, azzera le cache di `AtlasCore`, riavvia
 ///   il `WebBridgeManager` ed emette `atlas://cache-reset` verso la WebView.
 /// - `tray_quit`: nasconde subito la finestra, imposta `quitting = true`, esegue
@@ -600,12 +651,79 @@ fn apply_global_shortcut(app: &AppHandle, enabled: bool, raw_combo: &str) -> Sho
 ///
 /// Il click sinistro sull'icona della tray riporta direttamente in primo piano ATLAS.
 #[cfg(desktop)]
-fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
-    let overlay_item = MenuItem::with_id(app, "tray_overlay", "Richiamo Rapido (Overlay)", true, None::<&str>)?;
-    let toggle_item = MenuItem::with_id(app, "tray_toggle", "Mostra / Nascondi ATLAS", true, None::<&str>)?;
-    let restart_item = MenuItem::with_id(app, "tray_restart", "Riavvia / Reset cache", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "tray_quit", "Esci da ATLAS", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&overlay_item, &toggle_item, &restart_item, &quit_item])?;
+fn setup_tray_icon(app: &tauri::App, initial_hotkey_on: bool) -> tauri::Result<()> {
+    let initial_autostart_on = read_autostart_enabled();
+
+    let overlay_item = IconMenuItem::with_id(
+        app,
+        "tray_overlay",
+        "Richiamo Rapido (Overlay)",
+        true,
+        Some(tray_icons::overlay_icon()),
+        None::<&str>,
+    )?;
+    let toggle_item = IconMenuItem::with_id(
+        app,
+        "tray_toggle",
+        "Mostra / Nascondi ATLAS",
+        true,
+        Some(tray_icons::toggle_window_icon()),
+        None::<&str>,
+    )?;
+    let sep_desktop = PredefinedMenuItem::separator(app)?;
+    let autostart_item = IconMenuItem::with_id(
+        app,
+        "tray_autostart",
+        tray_autostart_label(initial_autostart_on),
+        true,
+        Some(tray_icons::autostart_icon(initial_autostart_on)),
+        None::<&str>,
+    )?;
+    let hotkey_item = IconMenuItem::with_id(
+        app,
+        "tray_hotkey",
+        tray_hotkey_label(initial_hotkey_on),
+        true,
+        Some(tray_icons::hotkey_icon(initial_hotkey_on)),
+        None::<&str>,
+    )?;
+    let sep_actions = PredefinedMenuItem::separator(app)?;
+    let restart_item = IconMenuItem::with_id(
+        app,
+        "tray_restart",
+        "Riavvia / Reset cache",
+        true,
+        Some(tray_icons::restart_icon()),
+        None::<&str>,
+    )?;
+    let quit_item = IconMenuItem::with_id(
+        app,
+        "tray_quit",
+        "Esci da ATLAS",
+        true,
+        Some(tray_icons::quit_icon()),
+        None::<&str>,
+    )?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &overlay_item,
+            &toggle_item,
+            &sep_desktop,
+            &autostart_item,
+            &hotkey_item,
+            &sep_actions,
+            &restart_item,
+            &quit_item,
+        ],
+    )?;
+
+    // Espone gli handle dei due toggle così anche i comandi IPC possono sincronizzarne icona e testo.
+    app.manage(TrayMenuState {
+        autostart_item,
+        hotkey_item,
+    });
 
     let mut builder = TrayIconBuilder::with_id("atlas-tray")
         .menu(&menu)
@@ -615,6 +733,42 @@ fn setup_tray_icon(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray_overlay" => open_quick_overlay(app, "tray"),
             "tray_toggle" => toggle_main_window(app, "tray_toggle"),
+            "tray_autostart" => {
+                let next = !read_autostart_enabled();
+                let res = apply_autostart(next);
+                let hotkey_now = app
+                    .try_state::<AppState>()
+                    .map(|st| st.core.hotkey_config().0)
+                    .unwrap_or(false);
+                refresh_tray_desktop_items(app, res.enabled, hotkey_now);
+                let _ = app.emit(
+                    "atlas://desktop-prefs-changed",
+                    serde_json::json!({
+                        "autostart_enabled": res.enabled,
+                        "hotkey_enabled": hotkey_now,
+                    }),
+                );
+            }
+            "tray_hotkey" => {
+                let Some(state) = app.try_state::<AppState>() else {
+                    return;
+                };
+                let (cur_enabled, combo) = state.core.hotkey_config();
+                let next = !cur_enabled;
+                let res = apply_global_shortcut(app, next, &combo);
+                let actual_enabled = res.enabled;
+                state.core.set_hotkey_config(actual_enabled, &res.shortcut);
+                let autostart_now = read_autostart_enabled();
+                refresh_tray_desktop_items(app, autostart_now, actual_enabled);
+                let _ = app.emit(
+                    "atlas://desktop-prefs-changed",
+                    serde_json::json!({
+                        "autostart_enabled": autostart_now,
+                        "hotkey_enabled": actual_enabled,
+                        "hotkey_combo": res.shortcut,
+                    }),
+                );
+            }
             "tray_restart" => {
                 let app_handle = app.clone();
                 let core_opt = app.try_state::<AppState>().map(|st| st.core.clone());
@@ -744,7 +898,7 @@ pub fn run() {
                     let _ = bridge.start_or_restart(bridge_app).await;
                 });
 
-                setup_tray_icon(app)?;
+                setup_tray_icon(app, hotkey_attiva)?;
                 apply_desktop_window_theme(app.handle(), false, Some("#04090f"));
                 #[cfg(target_os = "windows")]
                 ensure_windows_toast_aumid(app.handle());

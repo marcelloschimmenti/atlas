@@ -54,12 +54,10 @@ import {
   IconDatabase,
   IconInfo,
   IconKey,
-  IconKeyboard,
   IconLive,
   IconMic,
   IconNotes,
   IconPalette,
-  IconRefresh,
   IconSettings,
   IconSparkles,
   IconTimer,
@@ -102,13 +100,9 @@ export interface HudControlsProps {
   menuPlugins: AtlasPluginDefinition[];
   /** Stato della modalità navigazione TV D-pad. */
   tvMode: boolean;
-  /** `true` quando ATLAS gira in shell desktop nativa Tauri (abilita controlli finestra/autostart/hotkey). */
+  /** `true` quando ATLAS gira in shell desktop nativa Tauri (abilita controlli finestra e drag strip). */
   isDesktopNative?: boolean;
-  /** Stato corrente dell'avvio automatico all'accensione del PC. */
-  autostartEnabled?: boolean;
-  /** Stato corrente della scorciatoia globale da tastiera Desktop. */
-  hotkeyEnabled?: boolean;
-  /** Stato live della sessione Focus (timer `MM:SS` mostrato sotto il pulsante Live). */
+  /** Stato live della sessione Focus (timer `MM:SS` mostrato sotto la riga Live/TV). */
   focusState?: FocusSessionState | null;
   /** Riepilogo notifiche filtrate quando lo Scudo Focus è attivo. */
   notifDigest?: NotificationDigestSummary | null;
@@ -152,8 +146,6 @@ export interface HudControlsProps {
   onDismissBriefingToast: () => void;
   /** Apre la modale di un plugin tramite identificativo (`"weather"`, `"proactive"`, `"routines"`, `"system"`, ...). */
   onOpenPlugin: (pluginId: string) => void;
-  /** Apre l'overlay rapido (`Ctrl+K`). */
-  onOpenQuickOverlay?: () => void;
   /** Apre la modale Aspetto (tema, colore, font). */
   onOpenThemes: () => void;
   /** Apre la modale Voci TTS & Wake Word. */
@@ -164,12 +156,8 @@ export interface HudControlsProps {
   onOpenStorage: () => void;
   /** Riapre la procedura guidata iniziale (Onboarding). */
   onOpenOnboarding?: () => void;
-  /** Attiva/disattiva la modalità TV D-pad. */
+  /** Attiva/disattiva la modalità TV D-pad tramite il pulsante dedicato in alto a sinistra. */
   onToggleTvMode: () => void;
-  /** Attiva/disattiva l'avvio automatico desktop. */
-  onToggleAutostart?: () => void;
-  /** Attiva/disattiva la scorciatoia globale desktop. */
-  onToggleHotkey?: () => void;
   /** `true` quando il rilevamento vocale continuo Wake Word ("Hey ATLAS") è abilitato. */
   wakeWordEnabled?: boolean;
   /** Stato runtime del motore Wake Word mostrato nel tooltip. */
@@ -199,8 +187,6 @@ export const HudControls = memo(function HudControls({
   menuPlugins,
   tvMode,
   isDesktopNative = false,
-  autostartEnabled = false,
-  hotkeyEnabled = false,
   focusState = null,
   notifDigest = null,
   models,
@@ -223,15 +209,12 @@ export const HudControls = memo(function HudControls({
   onDismissProactiveAlert,
   onDismissBriefingToast,
   onOpenPlugin,
-  onOpenQuickOverlay,
   onOpenThemes,
   onOpenVoices,
   onOpenSettings,
   onOpenStorage,
   onOpenOnboarding,
   onToggleTvMode,
-  onToggleAutostart,
-  onToggleHotkey,
   wakeWordEnabled = false,
   wakeWordStatus = "idle",
   onToggleWakeWord,
@@ -631,7 +614,7 @@ export const HudControls = memo(function HudControls({
                 </div>
               )}
 
-              {/* Flyout laterale Sistema: Info, Aspetto, Voci, Chiavi, Backup, Onboarding, TV, Hotkey/Autostart */}
+              {/* Flyout laterale Sistema: sole voci multipiattaforma (opzioni Desktop spostate nel System Tray) */}
               {openSubmenu === "system" && (
                 <div
                   className="top-menu-dropdown widget-submenu-flyout"
@@ -724,75 +707,6 @@ export const HudControls = memo(function HudControls({
                     >
                       <span className="menu-icon"><IconSparkles /></span>
                       <span className="menu-label">Guida iniziale</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="top-menu-item"
-                    id="btn-toggle-tv-mode"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenu("none");
-                      setOpenSubmenu("none");
-                      onToggleTvMode();
-                    }}
-                  >
-                    <span className="menu-icon"><IconTv /></span>
-                    <span className="menu-label">Modalità TV ({tvMode ? "ON" : "OFF"})</span>
-                  </button>
-                  {onOpenQuickOverlay && (
-                    <button
-                      type="button"
-                      className="top-menu-item"
-                      id="btn-open-quick-overlay"
-                      role="menuitem"
-                      title="Apri il pannello rapido ATLAS (Ctrl+K)"
-                      onClick={() => {
-                        setOpenMenu("none");
-                        setOpenSubmenu("none");
-                        onOpenQuickOverlay();
-                      }}
-                    >
-                      <span className="menu-icon"><IconSparkles /></span>
-                      <span className="menu-label">Richiamo rapido (Ctrl+K)</span>
-                    </button>
-                  )}
-                  {isDesktopNative && onToggleAutostart && (
-                    <button
-                      type="button"
-                      className="top-menu-item"
-                      id="btn-toggle-autostart"
-                      role="menuitem"
-                      title="Avvia ATLAS automaticamente in background all'accensione del PC"
-                      onClick={() => {
-                        setOpenMenu("none");
-                        setOpenSubmenu("none");
-                        onToggleAutostart();
-                      }}
-                    >
-                      <span className="menu-icon"><IconRefresh /></span>
-                      <span className="menu-label">
-                        Avvio automatico PC ({autostartEnabled ? "ON" : "OFF"})
-                      </span>
-                    </button>
-                  )}
-                  {isDesktopNative && onToggleHotkey && (
-                    <button
-                      type="button"
-                      className="top-menu-item"
-                      id="btn-toggle-hotkey"
-                      role="menuitem"
-                      title="Attiva o disattiva la scorciatoia globale da tastiera (Ctrl+Shift+Spazio)"
-                      onClick={() => {
-                        setOpenMenu("none");
-                        setOpenSubmenu("none");
-                        onToggleHotkey();
-                      }}
-                    >
-                      <span className="menu-icon"><IconKeyboard /></span>
-                      <span className="menu-label">
-                        Scorciatoia globale ({hotkeyEnabled ? "ON" : "OFF"})
-                      </span>
                     </button>
                   )}
                 </div>
@@ -1189,41 +1103,57 @@ export const HudControls = memo(function HudControls({
         )}
       </div>
 
-      {/* Pila in alto a sinistra sotto Widget e Notifiche: Live + eventuale pillola Focus */}
-      {(onToggleWakeWord || focusState?.active) && (
-        <div className="hud-left-sub">
+      {/* Pila in alto a sinistra sotto Widget e Notifiche: riga Live + TV (solo icone) ed eventuale pillola Focus */}
+      <div className="hud-left-sub">
+        <div className="hud-left-sub-row">
           {onToggleWakeWord && (
             <button
               type="button"
               className={`hud-live-btn${wakeWordEnabled ? " active" : ""}`}
               id="btn-wakeword-toggle"
               aria-pressed={wakeWordEnabled}
+              aria-label="Live"
               title={
                 wakeWordEnabled
-                  ? `Modalità Live ("Hey ATLAS") attiva (${wakeWordStatus}) — clicca per disattivare`
-                  : 'Attiva modalità vocale Live ("Hey ATLAS")'
+                  ? `Live ("Hey ATLAS") attiva (${wakeWordStatus}) — clicca per disattivare`
+                  : 'Live — attiva modalità vocale continua ("Hey ATLAS")'
               }
               onClick={onToggleWakeWord}
             >
               <IconLive />
-              <span>Live</span>
             </button>
           )}
 
-          {focusState?.active && (
-            <button
-              type="button"
-              className="hud-focus-pill"
-              id="btn-hud-focus-pill"
-              title={`Focus attivo: ${focusState.label} — clicca per gestire`}
-              onClick={() => onOpenPlugin("routines")}
-            >
-              <IconTimer />
-              <span>FOCUS {focusClock}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className={`hud-live-btn hud-tv-btn${tvMode ? " active" : ""}`}
+            id="btn-toggle-tv-mode"
+            aria-pressed={tvMode}
+            aria-label="TV"
+            title={
+              tvMode
+                ? "TV — modalità D-pad / Fire TV attiva (clicca per disattivare)"
+                : "TV — attiva modalità D-pad / telecomando"
+            }
+            onClick={onToggleTvMode}
+          >
+            <IconTv />
+          </button>
         </div>
-      )}
+
+        {focusState?.active && (
+          <button
+            type="button"
+            className="hud-focus-pill"
+            id="btn-hud-focus-pill"
+            title={`Focus attivo: ${focusState.label} — clicca per gestire`}
+            onClick={() => onOpenPlugin("routines")}
+          >
+            <IconTimer />
+            <span>FOCUS {focusClock}</span>
+          </button>
+        )}
+      </div>
 
       {/* Indicatore Meteo in alto a destra, sotto i controlli finestra (live / cache offline / offline) */}
       {(() => {

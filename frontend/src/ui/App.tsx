@@ -2064,11 +2064,32 @@ export function App() {
         .catch(() => {});
     }
 
+    let unlistenDesktopPrefs: (() => void) | null = null;
+    if (getTransport().listenDesktopPrefsChanged) {
+      void getTransport()
+        .listenDesktopPrefsChanged?.((payload) => {
+          if (typeof payload.autostart_enabled === "boolean") {
+            setAutostartEnabled(payload.autostart_enabled);
+          }
+          if (typeof payload.hotkey_enabled === "boolean") {
+            setHotkeyEnabled(payload.hotkey_enabled);
+          }
+          if (payload.hotkey_combo) {
+            setHotkeyCombo(payload.hotkey_combo);
+          }
+        })
+        .then((fn) => {
+          unlistenDesktopPrefs = fn;
+        })
+        .catch(() => {});
+    }
+
     return () => {
       delete win.__atlasSystemTrigger;
       window.removeEventListener("keydown", onKeyDown);
       unlistenOverlay?.();
       unlistenCacheReset?.();
+      unlistenDesktopPrefs?.();
     };
   }, [openQuickOverlay, loadAiModels, refreshNotifications, refreshStats]);
 
@@ -2089,8 +2110,6 @@ export function App() {
           menuPlugins={menuPlugins}
           tvMode={tvMode}
           isDesktopNative={isDesktopNative}
-          autostartEnabled={autostartEnabled}
-          hotkeyEnabled={hotkeyEnabled}
           focusState={routinesOverview?.focus ?? null}
           notifDigest={routinesOverview?.notif_digest ?? null}
           models={models}
@@ -2152,7 +2171,6 @@ export function App() {
           }}
           onDismissBriefingToast={() => setBriefingToast(null)}
           onOpenPlugin={(id) => setActivePluginModal(id)}
-          onOpenQuickOverlay={() => openQuickOverlay("menu")}
           onOpenThemes={() => setThemesOpen(true)}
           onOpenVoices={() => setVoicesOpen(true)}
           onOpenSettings={() => {
@@ -2166,8 +2184,6 @@ export function App() {
             setTvMode(next);
             applyTvMode(next);
           }}
-          onToggleAutostart={toggleAutostart}
-          onToggleHotkey={toggleHotkey}
           wakeWordEnabled={wakeWordCfg.enabled}
           wakeWordStatus={wakeWordStatus}
           onToggleWakeWord={() => {

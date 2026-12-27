@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v9.0.0`** · **Pulizia release GitHub completata** (eliminate **27** release intermedie; mantenute **12** milestone storiche; **tutti i tag Git preservati**). · **Fase 53 (`v9.0.0`) completata**: persistenza `kv_meta` per endpoint **`Fronius`/`Shelly Pro 3EM`**, coordinate **`OSRM`** Casa↔Lavoro e percorso **`Obsidian`** Vault; stato e peer **`Tailscale`** (`#ops-tailscale-card`); builder payload **`LG webOS SSAP`**; timeout CI **`apple-check`** alzato a `45` min.  
+> Ultima release pubblicata: **`v9.0.1`** · **Fase 54 (`v9.0.1`)**: sottomenu `Sistema` snellito (spostati `Avvio automatico PC` e `Scorciatoia globale` nel System Tray con **icone SDF 24×24** su tutte le voci e sync bidirezionale); pulsante **`TV`** spostato accanto a **`Live`** in alto a sinistra (entrambi **solo-icona `36×36`/`34×34`** con tooltip). · **CI `v9.0.0`**: entrambe le pipeline verdi (`Release ATLAS` + `Verifica React + Tauri 2`, incluso `apple-check`).  
 > Test: **`135` unit test Rust** (`126` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice

@@ -351,7 +351,7 @@ body {
   margin-right: 0;
 }
 
-/* Pila verticale sinistra sotto Widget & Notifiche (Live + Focus) */
+/* Pila verticale sinistra sotto Widget & Notifiche (riga Live + TV, poi pillola Focus) */
 .hud-left-sub {
   position: fixed;
   top: calc(56px + env(safe-area-inset-top, 0px));
@@ -360,6 +360,15 @@ body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+
+/* Riga orizzontale superiore della pila sinistra: pulsanti compatti Live e Modalità TV */
+.hud-left-sub-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
   gap: 8px;
   pointer-events: none;
 }

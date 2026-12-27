@@ -357,18 +357,18 @@ body.mode-light .smarthome-err-inline {
 /* 17. Fase 11: Studio Produttività, Wake Word & Visione                      */
 /* ========================================================================== */
 
-/* Pulsante vocale Live ("Hey ATLAS") dentro la pila sinistra sotto Widget e Notifiche */
+/* Pulsanti solo-icona Live ("Hey ATLAS") e TV (D-pad) allineati ai 36×36 superiori */
 .hud-live-btn {
   position: static;
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-width: 80px;
+  width: 36px;
+  min-width: 36px;
   min-height: 36px;
   height: 36px;
-  padding: 0 12px;
+  padding: 0;
   border-radius: 10px;
   background: var(--bg-panel);
   border: 1px solid var(--cyan-dim);
@@ -409,6 +409,11 @@ body.mode-light .smarthome-err-inline {
 .hud-live-btn.active .ui-ico {
   opacity: 1;
   animation: hudLivePulse 1.8s ease-in-out infinite;
+}
+
+/* Il pulsante Modalità TV mantiene stato attivo statico senza pulsazione vocale */
+.hud-live-btn.hud-tv-btn.active .ui-ico {
+  animation: none;
 }
 
 @keyframes hudLivePulse {

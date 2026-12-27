@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v9.0.0`** · **Roadmap `v7.9.0 → v9.0.0` (Fasi 43–53)**: **TUTTE COMPLETATE (11/11)** · **Pulizia GitHub Releases:** 27 release intermedie rimosse, 12 milestone mantenute (`v8.8.0`, `v8.0.0`, `v7.8.0`, `v7.0.0`, `v6.3.0`, `v5.7.0`, `v5.0.1`, `v4.3.0`, `v3.11.0`, `v3.0.0`, `v2.2.1`, `v1.5.0`), tutti i tag Git preservati.  
+> **Stato attuale:** ultima release pubblicata **`v9.0.1`** · **Roadmap `v7.9.0 → v9.0.1` (Fasi 43–54)**: **TUTTE COMPLETATE (12/12)** · **Pulizia GitHub Releases:** 27 release intermedie rimosse, 12 milestone mantenute, tutti i tag Git preservati.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -30,6 +30,7 @@
 - [x] **Fase 51 (`v8.7.0`):** 5 mini-UI complete (`OSRM`, `Fronius`/`3EM`, `Kodi`/`Jellyfin`, `Paperless-ngx`, chiavi Vault `Mistral`/`GitHub Models`) + parità su tutti i 5 transport.
 - [x] **Fase 52 (`v8.8.0`):** Pulizie opzionali — discovery live `/models` `Mistral`/`GitHub Models`, modulo `ai/web_search.rs` e diagnostica `console.debug` su `probeHttpBridge` (`132/132` Rust).
 - [x] **Fase 53 (`v9.0.0`):** Persistenza `kv_meta` endpoint **`Fronius`/`Shelly Pro 3EM`**, coordinate **`OSRM`** Casa↔Lavoro e percorso **`Obsidian`** Vault; pannello **`Tailscale`** (`#ops-tailscale-card`, `tailscale status --json`); payload **`LG webOS SSAP`**; parità IPC/Web/5-transport; timeout CI **`apple-check`** `30 → 45` min; pulizia 27 release GitHub intermedie preservando tutti i tag Git (`135/135` Rust).
+- [x] **Fase 54 (`v9.0.1`):** Sottomenu `Sistema` snellito (`Avvio automatico PC` e `Scorciatoia globale` spostati nel System Tray con icone SDF 24×24 su tutte le voci e sync bidirezionale); pulsanti **`Live`** e **`TV`** solo-icona (`36×36`/`34×34`) in alto a sinistra con tooltip (`135/135` Rust, `14/14` E2E).
 
 ---
 

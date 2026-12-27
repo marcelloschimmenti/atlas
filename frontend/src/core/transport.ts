@@ -760,6 +760,10 @@ export interface AtlasTransport {
   listenQuickOverlay?(cb: (source: string) => void): Promise<() => void>;
   /** Sottoscrive la richiesta di reset cache emessa dalla tray nativa; restituisce `unlisten`. */
   listenCacheReset?(cb: (source: string) => void): Promise<() => void>;
+  /** Sottoscrive gli aggiornamenti di autostart/scorciatoia emessi dal menu System Tray Desktop. */
+  listenDesktopPrefsChanged?(
+    cb: (payload: { autostart_enabled?: boolean; hotkey_enabled?: boolean; hotkey_combo?: string }) => void,
+  ): Promise<() => void>;
 }
 
 // ============================================================================

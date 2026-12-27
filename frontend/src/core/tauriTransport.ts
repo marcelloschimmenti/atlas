@@ -1128,6 +1128,23 @@ export class TauriTransport implements AtlasTransport {
     return unlisten;
   }
 
+  /**
+   * Sottoscrive l'evento nativo `atlas://desktop-prefs-changed` (emesso dal menu System Tray
+   * quando l'utente modifica avvio automatico o scorciatoia globale).
+   */
+  async listenDesktopPrefsChanged(
+    cb: (payload: { autostart_enabled?: boolean; hotkey_enabled?: boolean; hotkey_combo?: string }) => void,
+  ): Promise<() => void> {
+    const unlisten = await listen<{
+      autostart_enabled?: boolean;
+      hotkey_enabled?: boolean;
+      hotkey_combo?: string;
+    }>("atlas://desktop-prefs-changed", (evt) => {
+      cb(evt.payload || {});
+    });
+    return unlisten;
+  }
+
   // ============================================================================
   // 3. AI Locale Offline-First & RAG Documenti Locali (Fase 15)
   // ============================================================================

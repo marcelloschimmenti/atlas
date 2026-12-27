@@ -794,13 +794,16 @@ body.mode-light .weather-suggestions {
     gap: 6px;
   }
 
+  .hud-left-sub-row {
+    gap: 6px;
+  }
+
   .hud-live-btn {
-    min-width: 74px;
+    width: 34px;
+    min-width: 34px;
     min-height: 34px;
     height: 34px;
-    padding: 0 10px;
-    gap: 5px;
-    font-size: 0.78rem;
+    padding: 0;
   }
 
   .hud-left-sub .hud-focus-pill {

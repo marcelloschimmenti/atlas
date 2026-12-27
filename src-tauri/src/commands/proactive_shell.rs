@@ -331,7 +331,9 @@ pub fn set_global_shortcut(
     #[cfg(desktop)]
     {
         let combo = shortcut.unwrap_or_else(|| DEFAULT_HOTKEY_COMBO.to_string());
-        Ok(apply_global_shortcut(&app, enabled, &combo))
+        let res = apply_global_shortcut(&app, enabled, &combo);
+        refresh_tray_desktop_items(&app, read_autostart_enabled(), res.enabled);
+        Ok(res)
     }
     #[cfg(not(desktop))]
     {
@@ -370,14 +372,20 @@ pub fn get_autostart_status() -> Result<AutostartStatus, String> {
 
 /// Attiva o disattiva l'avvio automatico di ATLAS al login dell'utente su desktop.
 #[tauri::command]
-pub fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> {
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<AutostartStatus, String> {
     #[cfg(desktop)]
     {
-        Ok(apply_autostart(enabled))
+        let res = apply_autostart(enabled);
+        let hotkey_now = app
+            .try_state::<AppState>()
+            .map(|st| st.core.hotkey_config().0)
+            .unwrap_or(false);
+        refresh_tray_desktop_items(&app, res.enabled, hotkey_now);
+        Ok(res)
     }
     #[cfg(not(desktop))]
     {
-        let _ = enabled;
+        let _ = (app, enabled);
         Ok(AutostartStatus {
             ok: false,
             enabled: false,
