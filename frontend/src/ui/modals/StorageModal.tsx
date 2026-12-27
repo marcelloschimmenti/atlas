@@ -814,6 +814,40 @@ export function StorageModal({
   };
 
   /**
+   * Aggiorna lo stato del toggle `cloudIncludeKeys` e, se una passphrase E2EE è
+   * già custodita nel Vault locale, persiste subito la scelta tramite
+   * `setCloudIncludeKeys` così che resti attiva anche dopo la chiusura della
+   * modale e durante i cicli di auto-sync cross-device.
+   *
+   * Effetti collaterali:
+   *   - Aggiorna immediatamente lo stato locale ottimistico e, in caso di errore
+   *     IPC/Vault, esegue rollback ripristinando il valore precedente.
+   *   - Mostra un feedback esplicito di conferma o errore nel banner cloud.
+   *
+   * @param checked Nuovo stato del flag di inclusione segreti nel sync E2EE.
+   */
+  const handleToggleCloudIncludeKeys = async (checked: boolean) => {
+    setCloudIncludeKeys(checked);
+    if (!cloudStatus?.has_saved_passphrase) return;
+    try {
+      const next = await getTransport().setCloudIncludeKeys(checked);
+      setCloudStatus(next);
+      setCloudFeedback(
+        "ok",
+        checked
+          ? "Sincronizzazione cifrata di chiavi API, PAT, Client ID/Secret e token domotica attivata."
+          : "Sincronizzazione automatica dei segreti disattivata.",
+      );
+    } catch (err) {
+      setCloudIncludeKeys(!checked);
+      setCloudFeedback(
+        "err",
+        extractErrorMessage(err, "Errore salvataggio preferenza inclusione chiavi."),
+      );
+    }
+  };
+
+  /**
    * Rimuove la passphrase E2EE memorizzata nel Vault locale e disattiva
    * l'inclusione automatica delle chiavi API nel sync cloud.
    */
@@ -1290,9 +1324,9 @@ export function StorageModal({
                   type="checkbox"
                   checked={canCloudIncludeKeys && cloudIncludeKeys}
                   disabled={!canCloudIncludeKeys}
-                  onChange={(e) => setCloudIncludeKeys(e.target.checked)}
+                  onChange={(e) => void handleToggleCloudIncludeKeys(e.target.checked)}
                 />
-                <span>Sincronizza anche chiavi API e token domotica cifrati (richiede passphrase ≥ 8 caratteri)</span>
+                <span>Sincronizza anche chiavi API, PAT, Client ID/Secret e token domotica cifrati (passphrase ≥ 8 caratteri)</span>
               </label>
 
               <div className="cloud-autosync-box">

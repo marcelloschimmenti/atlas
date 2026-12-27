@@ -370,6 +370,10 @@ export class TauriTransport implements AtlasTransport {
     return invoke("save_cloud_passphrase", { passphrase, includeKeys });
   }
 
+  async setCloudIncludeKeys(includeKeys: boolean): Promise<CloudSyncStatus> {
+    return invoke("set_cloud_include_keys", { includeKeys });
+  }
+
   async getContinuityState(): Promise<ContinuityState> {
     return invoke("get_continuity_state");
   }

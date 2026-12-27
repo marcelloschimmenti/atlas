@@ -967,6 +967,7 @@ pub fn run() {
             commands::core_cloud::disconnect_google,
             commands::core_cloud::disconnect_cloud,
             commands::core_cloud::save_cloud_passphrase,
+            commands::core_cloud::set_cloud_include_keys,
             commands::core_cloud::sync_google_drive,
             commands::core_cloud::sync_cloud,
             commands::core_cloud::get_continuity_state,

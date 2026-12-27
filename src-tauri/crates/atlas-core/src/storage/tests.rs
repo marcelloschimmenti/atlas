@@ -544,3 +544,130 @@ fn test_salva_chat_attiva_idempotente() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Verifica export/import E2EE di PAT, Client ID/Secret (OAuth BYO e connettori domotica) e chiavi AI extra,
+/// assicurando che refresh token, passphrase cloud e PIN Mesh restino sempre strettamente locali.
+#[test]
+fn test_backup_sync_pat_client_id_secret_e_guardie() {
+    let dir_pc = temp_test_dir();
+    let dir_phone = temp_test_dir();
+    let dir_builtin = temp_test_dir();
+    let pc = MemoriaStore::new(&dir_pc);
+    let phone = MemoriaStore::new(&dir_phone);
+    let phone_builtin = MemoriaStore::new(&dir_builtin);
+
+    // Popola sul PC credenziali OAuth BYO, refresh token (da NON esportare), passphrase (da NON esportare),
+    // PAT domotica, Client ID/Secret BTicino/Tuya, OpenRouter/GitHub Models PAT e PIN Mesh locale.
+    pc.update_vault_secrets(|s| {
+        s.google_client_id = "123456-byo.apps.googleusercontent.com".to_string();
+        s.google_client_secret = "GOCSPX-byo-secret".to_string();
+        s.google_refresh_token = "1//local-only-google-rt".to_string();
+        s.microsoft_client_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string();
+        s.microsoft_refresh_token = "ms-local-only-rt".to_string();
+        s.cloud_sync_passphrase = "PassphraseLocaleSoloPC".to_string();
+        s.extra_tokens
+            .insert("smarthome_conn:lg_thinq:pat_token".into(), "LG_PAT_999".into());
+        s.extra_tokens
+            .insert("smarthome_conn:bticino_legrand:client_secret".into(), "NETATMO_SEC".into());
+        s.extra_tokens
+            .insert("openrouter_api_key".into(), "sk-or-v1-test".into());
+        s.extra_tokens
+            .insert("github_models_api_key".into(), "ghp_test_pat".into());
+        s.extra_tokens
+            .insert("mesh_pin:peer-1".into(), "123456".into());
+    })
+    .unwrap();
+
+    pc.set_meta_value(
+        "smarthome_connectors_meta_v1",
+        &json!({
+            "bticino_legrand": {
+                "enabled": true,
+                "values": { "client_id": "NETATMO_CID_V2" },
+                "status": "ready",
+                "updated_at": "2026-12-27T16:00:00Z",
+                "last_sync": "2026-12-27T10:00:00Z"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Su telefono esiste una vecchia configurazione BTicino con client_id V1 (stesso last_sync).
+    phone
+        .set_meta_value(
+            "smarthome_connectors_meta_v1",
+            &json!({
+                "bticino_legrand": {
+                    "enabled": true,
+                    "values": { "client_id": "NETATMO_CID_V1" },
+                    "status": "ready",
+                    "updated_at": "2026-12-27T12:00:00Z",
+                    "last_sync": "2026-12-27T10:00:00Z"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    // 1. Backup non cifrato senza chiavi: non deve esportare alcun segreto.
+    let plain = pc.export_backup(None, false).unwrap();
+    assert!(!plain.content.contains("GOCSPX-byo-secret"));
+    assert!(!plain.content.contains("LG_PAT_999"));
+    assert!(!plain.content.contains("ghp_test_pat"));
+
+    // 2. Conteggio segreti sincronizzabili include PAT, Client ID/Secret e chiavi AI extra (mai RT/PIN).
+    assert_eq!(pc.count_syncable_secrets(), 7);
+
+    // 3. Export E2EE con chiavi -> import su smartphone privo di token OAuth Google/MS.
+    let enc = pc.export_backup(Some("PassphraseRobusta1"), true).unwrap();
+    assert!(crate::vault::backup_envelope_includes_keys(&enc.content));
+    let imp = phone
+        .import_backup(&enc.content, Some("PassphraseRobusta1"), "merge")
+        .unwrap();
+    assert!(imp.keys_imported >= 7);
+
+    let ph_sec = phone.get_vault_secrets();
+    assert_eq!(ph_sec.google_client_id, "123456-byo.apps.googleusercontent.com");
+    assert_eq!(ph_sec.google_client_secret, "GOCSPX-byo-secret");
+    assert_eq!(ph_sec.microsoft_client_id, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    assert!(ph_sec.google_refresh_token.is_empty(), "refresh token Google mai esportato");
+    assert!(ph_sec.microsoft_refresh_token.is_empty(), "refresh token MS mai esportato");
+    assert!(ph_sec.cloud_sync_passphrase.is_empty(), "passphrase cloud mai esportata");
+    assert_eq!(phone.get_secret("smarthome_conn:lg_thinq:pat_token").as_deref(), Some("LG_PAT_999"));
+    assert_eq!(
+        phone.get_secret("smarthome_conn:bticino_legrand:client_secret").as_deref(),
+        Some("NETATMO_SEC")
+    );
+    assert_eq!(phone.get_secret("openrouter_api_key").as_deref(), Some("sk-or-v1-test"));
+    assert_eq!(phone.get_secret("github_models_api_key").as_deref(), Some("ghp_test_pat"));
+    assert!(phone.get_secret("mesh_pin:peer-1").is_none(), "PIN Mesh locale mai esportato");
+
+    // Il merge dei metadati connettore deve aver recepito `NETATMO_CID_V2` grazie a `updated_at`.
+    let meta_after = phone.get_meta_value("smarthome_connectors_meta_v1").unwrap();
+    assert!(meta_after.contains("NETATMO_CID_V2"));
+
+    // 4. Guardia anti-rottura: un dispositivo già connesso con Client ID Google built-in
+    //    (refresh token valorizzato + client_id vuoto) non viene sovrascritto dal merge.
+    phone_builtin
+        .update_vault_secrets(|s| {
+            s.google_refresh_token = "1//builtin-active-session".to_string();
+        })
+        .unwrap();
+    phone_builtin
+        .import_backup(&enc.content, Some("PassphraseRobusta1"), "merge")
+        .unwrap();
+    let bi_sec = phone_builtin.get_vault_secrets();
+    assert!(bi_sec.google_client_id.is_empty());
+    assert_eq!(bi_sec.google_refresh_token, "1//builtin-active-session");
+    // I PAT domotici e il Client ID Microsoft (non connesso localmente) vengono comunque importati.
+    assert_eq!(bi_sec.microsoft_client_id, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    assert_eq!(
+        phone_builtin.get_secret("smarthome_conn:lg_thinq:pat_token").as_deref(),
+        Some("LG_PAT_999")
+    );
+
+    let _ = fs::remove_dir_all(&dir_pc);
+    let _ = fs::remove_dir_all(&dir_phone);
+    let _ = fs::remove_dir_all(&dir_builtin);
+}

@@ -596,6 +596,10 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("save_cloud_passphrase", { passphrase, includeKeys });
   }
 
+  async setCloudIncludeKeys(includeKeys: boolean): Promise<CloudSyncStatus> {
+    return this.rpc("set_cloud_include_keys", { includeKeys });
+  }
+
   async getContinuityState(): Promise<ContinuityState> {
     return this.rpc("get_continuity_state");
   }

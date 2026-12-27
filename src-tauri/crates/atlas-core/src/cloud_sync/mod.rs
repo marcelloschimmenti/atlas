@@ -61,7 +61,7 @@ use crate::types::{
     ActiveSessionSnapshot, AtlasError, AtlasResult, AutoSyncResponse, CloudSyncActionResponse,
     CloudSyncStatus, ContinuityState, GoogleAuthStartResponse, SyncHistoryEntry,
 };
-use crate::vault::VaultSecrets;
+use crate::vault::{backup_envelope_includes_keys, VaultSecrets};
 
 // ============================================================================
 // 1. Costanti Endpoint OAuth / Drive / OneDrive & Risoluzione Built-in
@@ -955,6 +955,33 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         }
         let _ = store.delete_meta_value(META_LAST_AUTO_SYNC_ERROR);
         Ok(self.get_continuity_state(store, device_kind, device_label))
+    }
+
+    /// Aggiorna nel Vault il solo flag `cloud_sync_include_keys` senza toccare né rimuovere
+    /// la passphrase E2EE già salvata localmente.
+    ///
+    /// - **Parametri**:
+    ///   - `store`: archivio persistente locale (`atlas.db` + `vault.enc`).
+    ///   - `include_keys`: `true` per includere chiavi API, PAT, Client ID/Secret e token domotica
+    ///     nei backup e nell'auto-sync E2EE; `false` per esportare i soli dati non sensibili.
+    /// - **Ritorno**: stato cloud aggiornato con `saved_include_keys` allineato.
+    /// - **Errori**: fallisce se nel Vault non è ancora custodita una passphrase valida (≥ 8 caratteri).
+    /// - **Effetti collaterali**: aggiorna atomicamente `vault.enc` lasciando invariata `cloud_sync_passphrase`.
+    pub fn set_sync_include_keys(
+        &self,
+        store: &MemoriaStore,
+        include_keys: bool,
+    ) -> AtlasResult<CloudSyncStatus> {
+        let current = store.get_vault_secrets();
+        if current.cloud_sync_passphrase.trim().len() < 8 {
+            return Err(AtlasError::Messaggio(
+                "Salva prima una passphrase E2EE di almeno 8 caratteri nel Vault locale.".to_string(),
+            ));
+        }
+        store.update_vault_secrets(|s| {
+            s.cloud_sync_include_keys = include_keys;
+        })?;
+        Ok(self.get_status(store))
     }
 
     /// Salva o dimentica (se vuota) nel Vault cifrato locale la passphrase E2EE per l'auto-sync cloud.
@@ -2307,6 +2334,10 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
         };
 
         let had_remote = remote_raw.is_some();
+        let remote_had_keys = remote_raw
+            .as_deref()
+            .map(backup_envelope_includes_keys)
+            .unwrap_or(false);
         let mut remote_session: Option<ActiveSessionSnapshot> = None;
         let mut handoff_detected = false;
         if let Some(raw) = remote_raw {
@@ -2353,8 +2384,19 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
                 } else {
                     local_session.as_ref()
                 };
-                let exported =
-                    store.export_backup_with_session(clean_pass, include_keys, session_to_upload)?;
+                // Guardia anti-wipe chiavi/PAT/Client ID&Secret: su sync bidirezionale, se lo
+                // snapshot remoto contiene già segreti cifrati E2EE e disponiamo della passphrase,
+                // li manteniamo inclusi nell'upload invece di azzerarli per dimenticanza del flag locale.
+                let preserved_remote_keys = norm_action == "sync"
+                    && remote_had_keys
+                    && !include_keys
+                    && clean_pass.map(|p| p.chars().count()).unwrap_or(0) >= 8;
+                let effective_include_keys = include_keys || preserved_remote_keys;
+                let exported = store.export_backup_with_session(
+                    clean_pass,
+                    effective_include_keys,
+                    session_to_upload,
+                )?;
                 if is_ms {
                     self.upload_onedrive_file(&access_token, &exported.content)
                         .await?;
@@ -2372,14 +2414,19 @@ fn read_daily_backup_hour(store: &MemoriaStore) -> Option<u8> {
                 let cloud_facts = mem_after.fatti.len();
                 let cloud_active_msgs = session_to_upload.map(|s| s.conversazione.len()).unwrap_or(0);
                 let cloud_keys = if exported.includes_keys {
-                    store.storage_status().protected_keys_count
+                    store.count_syncable_secrets()
                 } else {
                     0
                 };
                 let kb = (exported.content.len() as f64) / 1024.0;
                 let enc = if exported.encrypted { "E2EE" } else { "non cifrato" };
+                let preserved_note = if preserved_remote_keys {
+                    " · Chiavi E2EE preservate dal cloud"
+                } else {
+                    ""
+                };
                 let inventory = format!(
-                    "Sul cloud: {cloud_chats} chat, {cloud_facts} appunti, {cloud_active_msgs} msg attivi, {cloud_keys} chiavi"
+                    "Sul cloud: {cloud_chats} chat, {cloud_facts} appunti, {cloud_active_msgs} msg attivi, {cloud_keys} chiavi{preserved_note}"
                 );
 
                 if norm_action == "push" {

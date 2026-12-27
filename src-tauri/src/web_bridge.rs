@@ -1300,6 +1300,13 @@ async fn handle_rpc(
                     .map_err(|e| RpcError::bad_request(e.to_string()))?,
             )?
         }
+        "set_cloud_include_keys" => {
+            let keys = arg_bool(&params, &["includeKeys", "include_keys"]).unwrap_or(false);
+            to_val(
+                core.set_cloud_include_keys(keys)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
         "get_continuity_state" => to_val(core.get_continuity_state())?,
         "configure_auto_sync" => {
             let enabled = arg_bool(&params, &["enabled"]).unwrap_or(false);

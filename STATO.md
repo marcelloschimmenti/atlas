@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v9.1.0`** · **Fase 55 (`v9.1.0`)**: **Voce 100% Offline guidata** (percorsi reali `voice_models_dir`/`voice_bin_dir`, pulsante `Apri cartella`, download 1-clic modelli Hugging Face in griglia 2 colonne, installazione 1-clic binari `whisper-cli`/`piper` via `tar.exe` + fallback PowerShell, configurazione `kokoro_voice`/`kokoro_speed` + script opzionali `integrations/kokoro/`, dropdown `Modello Piper (.onnx)`, toggle a sinistra per URL esterni `Kokoro`/`Whisper`); **nuova gerarchia menu** (`Chat` / `Strumenti` / `Sistema → Info, Configurazione, Impostazioni` a flyout cascata); **badge notifiche tema chiaro** ad alto contrasto (`#ffffff`); **stile etichette form uniformato** globalmente (`var(--font-body)`, `0.84rem`, `color: var(--text)`).  
-> Test: **`137` unit test Rust** (`128` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v9.1.1`** · **Patch `v9.1.1`**: **fix sincronizzazione Cloud Sync E2EE (Google Drive / OneDrive) di PAT e Client ID/Secret** — export/import protetto delle credenziali app OAuth BYO (`google_client_id`, `google_client_secret`, `microsoft_client_id`, mai `refresh_token`) e delle chiavi AI extra (`openrouter_api_key`, `mistral_api_key`, `github_models_api_key` PAT) con guardia anti-rottura sessioni built-in; timestamp `updated_at` e merge completo dei `values` in `connectors_meta`; persistenza immediata del toggle `set_cloud_include_keys` nel Vault; guardia anti-wipe su sync bidirezionale e conteggio reale `count_syncable_secrets()`.  
+> Test: **`139` unit test Rust** (`130` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 
@@ -152,7 +152,15 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.8.0`)
+## 5. Changelog Recente (`v5.5.0 → v9.1.1`)
+
+### `v9.1.1` — Patch Cloud Sync E2EE: PAT, Client ID/Secret & Guardia Anti-Wipe (27/12/2026)
+
+- **Export/import credenziali BYO & AI extra (`vault.rs`, `storage/mod.rs`):** aggiunte le allowlist condivise `is_syncable_smarthome_token()`, `is_syncable_extra_ai_token()` e `is_syncable_extra_token()`. Quando `include_keys == true` (passphrase E2EE ≥ 8 caratteri), il payload `chiavi` include ora anche `google_client_id`, `google_client_secret`, `microsoft_client_id` e `extra_ai_tokens` (`openrouter_api_key`, `mistral_api_key`, `github_models_api_key` PAT). `refresh_token` OAuth, `cloud_sync_passphrase` e `mesh_pin:*` restano sempre esclusi; in `merge` un account Google/Microsoft connesso localmente con Client ID built-in non viene mai sovrascritto.
+- **Merge connettori domotica affidabile (`smarthome_connectors/mod.rs`, `storage/mod.rs`):** introdotto `updated_at` su `StoredConnectorMeta` (aggiornato in `configure_connector`). `merge_smarthome_backup_section` confronta ora `max(updated_at, last_sync)` e integra eventuali chiavi `values` non segrete mancanti o vuote (es. `client_id`, `access_id`, `server_uri`, `country_code`).
+- **Persistenza toggle `set_cloud_include_keys` (`cloud_sync/mod.rs`, `lib.rs`, `core_cloud.rs`, `web_bridge.rs`, 5 transport, `StorageModal.tsx`):** spuntare/deselezionare l'inclusione di chiavi/PAT/Client ID&Secret aggiorna subito `cloud_sync_include_keys` in `vault.enc` preservando intatta la passphrase salvata (rollback automatico su errore).
+- **Guardia anti-wipe & conteggio reale (`cloud_sync/mod.rs`, `vault.rs`):** `backup_envelope_includes_keys()` rileva in modo rapido se lo snapshot remoto contiene già segreti cifrati E2EE e li preserva durante un `sync` bidirezionale se la passphrase è disponibile; il riepilogo upload usa `count_syncable_secrets()`.
+- **Test aggiunti:** `test_backup_sync_pat_client_id_secret_e_guardie` (`storage/tests.rs`) e `test_set_sync_include_keys_preserva_passphrase` (`cloud_sync/tests.rs`) → **`139/139` test Rust**, **`14/14` E2E**, `clippy` 0 warning.
 
 ### `v8.8.0` — Fase 52: Discovery `/models` `Mistral`/`GitHub Models`, `ai/web_search.rs` & Diagnostica HTTP (27/12/2026)
 

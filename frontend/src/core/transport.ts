@@ -290,6 +290,8 @@ export interface AtlasTransport {
     passphrase: string | null,
     includeKeys: boolean,
   ): Promise<CloudSyncStatus>;
+  /** Aggiorna nel Vault cifrato locale il solo flag `includeKeys` preservando la passphrase salvata. */
+  setCloudIncludeKeys(includeKeys: boolean): Promise<CloudSyncStatus>;
   /** Recupera lo stato di continuità multi-dispositivo (auto-sync, storico e handoff pendente). */
   getContinuityState(): Promise<ContinuityState>;
   /** Aggiorna abilitazione, provider preferito e opzioni della sincronizzazione automatica. */

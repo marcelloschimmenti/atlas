@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v9.1.0`** · **Roadmap `v7.9.0 → v9.1.0` (Fasi 43–55)**: **TUTTE COMPLETATE (13/13)** · **Pulizia GitHub Releases:** 27 release intermedie rimosse, 12 milestone mantenute, tutti i tag Git preservati.  
+> **Stato attuale:** ultima release pubblicata **`v9.1.1`** · **Roadmap `v7.9.0 → v9.1.1` (Fasi 43–55 + Patch Cloud Sync E2EE)**: **TUTTE COMPLETATE** · **Pulizia GitHub Releases:** 27 release intermedie rimosse, 12 milestone mantenute, tutti i tag Git preservati.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -32,6 +32,7 @@
 - [x] **Fase 53 (`v9.0.0`):** Persistenza `kv_meta` endpoint **`Fronius`/`Shelly Pro 3EM`**, coordinate **`OSRM`** Casa↔Lavoro e percorso **`Obsidian`** Vault; pannello **`Tailscale`** (`#ops-tailscale-card`, `tailscale status --json`); payload **`LG webOS SSAP`**; parità IPC/Web/5-transport; timeout CI **`apple-check`** `30 → 45` min; pulizia 27 release GitHub intermedie preservando tutti i tag Git (`135/135` Rust).
 - [x] **Fase 54 (`v9.0.1`):** Sottomenu `Sistema` snellito (`Avvio automatico PC` e `Scorciatoia globale` spostati nel System Tray con icone SDF 24×24 su tutte le voci e sync bidirezionale); pulsanti **`Live`** e **`TV`** solo-icona (`36×36`/`34×34`) in alto a sinistra con tooltip (`135/135` Rust, `14/14` E2E).
 - [x] **Fase 55 (`v9.1.0`):** Voce 100% offline guidata (`voice_models_dir`/`voice_bin_dir` + `Apri cartella`, download 1-clic modelli Whisper/Piper in griglia 2 colonne, installazione 1-clic binari `whisper-cli`/`piper` via `tar.exe` + fallback PowerShell, `kokoro_voice`/`kokoro_speed` + script `integrations/kokoro/`, dropdown `Modello Piper (.onnx)`, toggle a sinistra URL esterni `Kokoro`/`Whisper`); menu riorganizzato (`Chat` / `Strumenti` / `Sistema → Info, Configurazione, Impostazioni` a flyout cascata); contrasto badge notifiche tema chiaro; stile globale etichette form uniformato (`137/137` Rust, `14/14` E2E).
+- [x] **Patch `v9.1.1`:** Sync Cloud E2EE (Google Drive / OneDrive) di PAT e Client ID/Secret (OAuth BYO + connettori domotica + chiavi AI extra), `updated_at` in `connectors_meta`, comando `set_cloud_include_keys` persistito nel Vault, guardia anti-wipe e `count_syncable_secrets()` (`139/139` Rust, `14/14` E2E).
 
 ---
 

@@ -295,3 +295,41 @@ fn test_scheduler_config_e_sync_history() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Verifica che `set_sync_include_keys` aggiorni il flag senza cancellare la passphrase E2EE salvata.
+#[test]
+fn test_set_sync_include_keys_preserva_passphrase() {
+    let dir = temp_cloud_dir();
+    let store = MemoriaStore::new(&dir);
+    let svc = CloudSyncService::new(reqwest::Client::new());
+
+    assert!(svc.set_sync_include_keys(&store, true).is_err());
+
+    let saved = svc
+        .save_sync_passphrase(&store, Some("PassphraseCloud99"), false)
+        .expect("salvataggio passphrase valido");
+    assert!(saved.has_saved_passphrase);
+    assert!(!saved.saved_include_keys);
+
+    let enabled = svc
+        .set_sync_include_keys(&store, true)
+        .expect("abilita include_keys");
+    assert!(enabled.has_saved_passphrase);
+    assert!(enabled.saved_include_keys);
+    assert_eq!(
+        store.get_vault_secrets().cloud_sync_passphrase,
+        "PassphraseCloud99"
+    );
+
+    let disabled = svc
+        .set_sync_include_keys(&store, false)
+        .expect("disabilita include_keys");
+    assert!(disabled.has_saved_passphrase);
+    assert!(!disabled.saved_include_keys);
+    assert_eq!(
+        store.get_vault_secrets().cloud_sync_passphrase,
+        "PassphraseCloud99"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1147,6 +1147,10 @@ export class BrowserPreviewTransport implements AtlasTransport {
     return this.getCloudSyncStatus();
   }
 
+  async setCloudIncludeKeys(): Promise<CloudSyncStatus> {
+    return this.getCloudSyncStatus();
+  }
+
   async getContinuityState(): Promise<ContinuityState> {
     const state = loadState();
     return {

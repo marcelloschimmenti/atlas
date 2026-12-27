@@ -88,3 +88,16 @@ Data verifica: **27 dicembre 2026**
 | `SearXNG`, `OSRM`, `Fronius`, `Shelly 3EM`, `Paperless-ngx`, `Kodi`, `Jellyfin` | Tutti gli URL base passano da `validate_http_url()`; `parse_searxng_results()` scarta qualsiasi risultato non `http://`/`https://`; eventuali token (`paperless_api_token_v1`, `jellyfin_api_key_v1`) restano nel Vault. |
 | Scanner QR (`qrScanner.ts`) | Usa esclusivamente l'API nativa browser `BarcodeDetector` a zero dipendenze esterne; decodifica passiva senza esecuzione automatica di URL (solo compilazione del campo Matter `MT:...` con validazione Verhoeff/Base38 lato Rust). |
 | Provider AI aggiuntivi (`Mistral`, `GitHub Models`) | Chiavi separate nel Vault (`mistral_api_key`, `github_models_api_key`) senza mai passare da file `.env`; failover automatico su `429`/quota confinato ai soli provider già configurati dall'utente. |
+
+---
+
+## 8. Estensione Audit `v9.1.1` — Sincronizzazione E2EE PAT & Client ID/Secret
+
+Data verifica: **27 dicembre 2026**
+
+| Area | Controlli di sicurezza verificati |
+| :--- | :--- |
+| Allowlist export `extra_tokens` (`vault.rs`, `storage/mod.rs`) | Solo chiavi approvate da `is_syncable_smarthome_token()` (`smarthome_conn:*`, `mqtt_password`) e `is_syncable_extra_ai_token()` (`openrouter_api_key`, `mistral_api_key`, `github_models_api_key`) vengono incluse in `.atlasbak` quando `include_keys == true` e protette da passphrase E2EE ≥ 8 caratteri (`PBKDF2-HMAC-SHA256` 210.000 iterazioni + `AES-256-GCM`). |
+| Esclusione segreti di sessione/pairing | `google_refresh_token`, `microsoft_refresh_token`, `cloud_sync_passphrase` e `mesh_pin:*` restano strettamente locali al dispositivo e non vengono mai esportati. |
+| Guardia anti-rottura OAuth built-in (`storage/mod.rs`) | In modalità `merge`, eventuali `google_client_id` / `google_client_secret` / `microsoft_client_id` remoti non sovrascrivono un account già autenticato localmente con Client ID built-in (`refresh_token` attivo e `client_id` locale vuoto). |
+| Guardia anti-wipe (`cloud_sync/mod.rs`, `vault.rs`) | `backup_envelope_includes_keys()` impedisce che un secondo dispositivo con il toggle locale disattivo azzeri gli snapshot cloud E2EE già contenenti segreti durante un `sync` bidirezionale (mantenendo sempre la cifratura con passphrase ≥ 8 caratteri). |

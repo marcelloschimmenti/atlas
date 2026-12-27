@@ -543,6 +543,8 @@ pub(super) struct StoredConnectorMeta {
     values: HashMap<String, String>,
     status: String,
     last_sync: Option<String>,
+    /// Timestamp UTC RFC 3339 dell'ultima modifica di configurazione (usato dal merge Cloud Sync).
+    updated_at: Option<String>,
     last_message: String,
 }
 
@@ -627,6 +629,7 @@ impl SmartHomeConnectorsService {
         }
 
         entry.enabled = input.enabled;
+        entry.updated_at = Some(Utc::now().to_rfc3339());
         entry.status = if configured {
             if entry.enabled {
                 "ready".to_string()

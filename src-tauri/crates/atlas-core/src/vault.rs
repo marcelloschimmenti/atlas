@@ -154,6 +154,36 @@ pub struct VaultSecrets {
     pub extra_tokens: std::collections::HashMap<String, String>,
 }
 
+/// Restituisce `true` se una chiave di `extra_tokens` appartiene ai segreti AI extra sincronizzabili
+/// (`openrouter_api_key`, `mistral_api_key`, `github_models_api_key` PAT), escludendo sempre
+/// token di pairing o segreti strettamente locali al dispositivo.
+///
+/// - **Parametri**: `key` — nome della chiave dentro `VaultSecrets.extra_tokens`.
+/// - **Ritorno**: `true` solo per chiavi presenti nell'allowlist esplicita AI extra.
+pub fn is_syncable_extra_ai_token(key: &str) -> bool {
+    matches!(
+        key,
+        "openrouter_api_key" | "mistral_api_key" | "github_models_api_key"
+    )
+}
+
+/// Restituisce `true` se una chiave di `extra_tokens` appartiene ai segreti domotici sincronizzabili
+/// (`smarthome_conn:*` — inclusi PAT LG ThinQ/SmartThings e Client Secret BTicino/Tuya/EZVIZ — e `mqtt_password`).
+///
+/// - **Parametri**: `key` — nome della chiave dentro `VaultSecrets.extra_tokens`.
+/// - **Ritorno**: `true` solo per prefisso `smarthome_conn:` o chiave esatta `mqtt_password`.
+pub fn is_syncable_smarthome_token(key: &str) -> bool {
+    key.starts_with("smarthome_conn:") || key == "mqtt_password"
+}
+
+/// Restituisce `true` se una chiave di `extra_tokens` può essere inclusa nei backup E2EE (`include_keys == true`).
+///
+/// Combina le allowlist domotica e AI extra garantendo che nessun segreto locale (es. `mesh_pin:*`)
+/// venga mai esportato verso Google Drive, OneDrive o archivi `.atlasbak`.
+pub fn is_syncable_extra_token(key: &str) -> bool {
+    is_syncable_smarthome_token(key) || is_syncable_extra_ai_token(key)
+}
+
 impl VaultSecrets {
     /// Estrae e ripulisce (`trim`) le sole chiavi API AI presenti nella struct `Impostazioni`.
     ///
@@ -199,6 +229,30 @@ impl VaultSecrets {
             !t.is_empty() && !t.starts_with("INCOLLA_QUI")
         })
         .count()
+    }
+
+    /// Conta tutti i segreti sincronizzabili nei backup E2EE (`include_keys == true`):
+    /// 4 chiavi AI principali, hub HA/Hue, credenziali OAuth BYO (Client ID/Secret, mai refresh token),
+    /// chiavi AI extra (OpenRouter/Mistral/GitHub Models PAT) e token connettori domotica/MQTT.
+    pub fn count_syncable_secrets(&self) -> usize {
+        let mut count = self.count_configured_keys();
+        for v in [
+            &self.home_assistant_token,
+            &self.hue_api_key,
+            &self.google_client_id,
+            &self.google_client_secret,
+            &self.microsoft_client_id,
+        ] {
+            if !v.trim().is_empty() {
+                count += 1;
+            }
+        }
+        count
+            + self
+                .extra_tokens
+                .iter()
+                .filter(|(k, v)| is_syncable_extra_token(k) && !v.trim().is_empty())
+                .count()
     }
 }
 
@@ -674,6 +728,21 @@ pub fn seal_backup_payload(
     };
 
     Ok(serde_json::to_string_pretty(&envelope)?)
+}
+
+/// Controllo rapido del solo flag `includes_keys` sulla busta `.atlasbak` senza rieseguire PBKDF2.
+///
+/// Utilizzato dal Cloud Sync bidirezionale come guardia anti-wipe per evitare che un secondo
+/// dispositivo con il toggle disattivo sovrascriva un archivio cloud già contenente segreti E2EE.
+pub fn backup_envelope_includes_keys(raw_json: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(raw_json.trim()) else {
+        return false;
+    };
+    val.get("format").and_then(|v| v.as_str()) == Some("atlas-backup")
+        && val
+            .get("includes_keys")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
 }
 
 /// Apre, valida e (se necessario) decifra una busta `.atlasbak` oppure un export JSON legacy.

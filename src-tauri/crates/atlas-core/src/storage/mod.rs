@@ -60,7 +60,10 @@ use crate::types::{
     OpenSavedChatResponse, SavedChatsResponse, SessionHandoffCandidate, StorageStatus, VoiceItem,
     DEFAULT_CITTA_METEO, DEFAULT_GEMINI_MODEL, DEFAULT_HOTKEY_COMBO, DEFAULT_VOCE_ATLAS,
 };
-use crate::vault::{open_backup_payload, seal_backup_payload, SecretVault, VaultSecrets};
+use crate::vault::{
+    is_syncable_extra_ai_token, is_syncable_smarthome_token, open_backup_payload,
+    seal_backup_payload, SecretVault, VaultSecrets,
+};
 use chrono::{Local, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -1722,10 +1725,17 @@ impl MemoriaStore {
     /// Esporta `.atlasbak` includendo uno snapshot `active_session` esplicito (anti-clobbering).
     ///
     /// - **Parametri**:
-    ///   - `passphrase`: se valorizzata abilita cifratura E2EE PBKDF2 + AES-256-GCM.
-    ///   - `include_keys`: se `true` inserisce nel payload le 4 chiavi API (mai i token OAuth o la passphrase cloud).
+    ///   - `passphrase`: se valorizzata abilita cifratura E2EE PBKDF2-HMAC-SHA256 + AES-256-GCM.
+    ///   - `include_keys`: se `true` inserisce in `payload["chiavi"]` le 4 chiavi AI principali,
+    ///     i token hub HA/Hue, le credenziali app OAuth BYO (`google_client_id`, `google_client_secret`,
+    ///     `microsoft_client_id`), i token connettori domotica/MQTT (`smarthome_extra_tokens`) e le
+    ///     chiavi AI extra (`extra_ai_tokens`: OpenRouter, Mistral, GitHub Models PAT).
+    ///     I `refresh_token` OAuth, la `cloud_sync_passphrase` e i PIN Mesh (`mesh_pin:*`) restano
+    ///     **sempre** esclusi per motivi di sicurezza.
     ///   - `active_session`: snapshot esplicito scelto dal chiamante (es. quello remoto se più recente).
     /// - **Contenuto tombstones**: allega sempre `deleted_chats` e `deleted_facts` per propagare le cancellazioni.
+    /// - **Contenuto domotica**: allega sempre la sezione non sensibile `smarthome` (config, dispositivi,
+    ///   scene, alias, `connectors_meta` con `updated_at` e `mqtt_config`).
     pub fn export_backup_with_session(
         &self,
         passphrase: Option<&str>,
@@ -1771,14 +1781,20 @@ impl MemoriaStore {
 
         if include_keys {
             let secrets = self.vault.load_secrets();
-            // Esporta i soli segreti domotici (connettori + MQTT) dentro `extra_tokens`
-            // esclusivamente quando `include_keys == true` (protetto da passphrase E2EE >= 8 char).
+            // Esporta i soli segreti domotici (connettori + MQTT) e le chiavi AI extra
+            // (OpenRouter, Mistral, GitHub Models PAT) esclusivamente con `include_keys == true`
+            // (protetto da passphrase E2EE >= 8 caratteri). I refresh token OAuth, i PIN Mesh
+            // e la passphrase cloud restano SEMPRE strettamente locali al dispositivo.
             let mut sh_extra = serde_json::Map::new();
+            let mut ai_extra = serde_json::Map::new();
             for (k, v) in &secrets.extra_tokens {
-                if (k.starts_with("smarthome_conn:") || k == "mqtt_password")
-                    && !v.trim().is_empty()
-                {
+                if v.trim().is_empty() {
+                    continue;
+                }
+                if is_syncable_smarthome_token(k) {
                     sh_extra.insert(k.clone(), Value::String(v.clone()));
+                } else if is_syncable_extra_ai_token(k) {
+                    ai_extra.insert(k.clone(), Value::String(v.clone()));
                 }
             }
             payload["chiavi"] = json!({
@@ -1788,7 +1804,11 @@ impl MemoriaStore {
                 "anthropic_api_key": secrets.anthropic_api_key,
                 "home_assistant_token": secrets.home_assistant_token,
                 "hue_api_key": secrets.hue_api_key,
+                "google_client_id": secrets.google_client_id,
+                "google_client_secret": secrets.google_client_secret,
+                "microsoft_client_id": secrets.microsoft_client_id,
                 "smarthome_extra_tokens": sh_extra,
+                "extra_ai_tokens": ai_extra,
             });
         }
 
@@ -2016,7 +2036,8 @@ impl MemoriaStore {
             apply_key("openai_api_key", &mut mem.impostazioni.openai_api_key, &mut keys_imported);
             apply_key("anthropic_api_key", &mut mem.impostazioni.anthropic_api_key, &mut keys_imported);
 
-            // Ripristina/fonde i token domotici (Home Assistant, Hue, MQTT e connettori `smarthome_conn:*`).
+            // Ripristina/fonde i token domotici (Home Assistant, Hue, MQTT e connettori `smarthome_conn:*`),
+            // le chiavi AI extra (OpenRouter, Mistral, GitHub Models PAT) e le credenziali app OAuth BYO.
             let mut secrets = self.vault.load_secrets();
             let mut vault_changed = false;
             for (field, dest) in [
@@ -2032,9 +2053,66 @@ impl MemoriaStore {
                     }
                 }
             }
+
+            // Credenziali OAuth BYO Google (Client ID + Secret): in modalità `merge` non
+            // sovrascriviamo mai il Client ID built-in di un account Google già collegato
+            // localmente (il refresh_token è legato al client_id che lo ha emesso).
+            let inc_g_id = kobj
+                .get("google_client_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let inc_g_sec = kobj
+                .get("google_client_secret")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let local_g_id = secrets.google_client_id.trim().to_string();
+            let can_apply_google_oauth = norm_mode == "replace"
+                || (!inc_g_id.is_empty()
+                    && (local_g_id == inc_g_id
+                        || (local_g_id.is_empty()
+                            && secrets.google_refresh_token.trim().is_empty())));
+            if can_apply_google_oauth {
+                if !inc_g_id.is_empty() && (norm_mode == "replace" || local_g_id != inc_g_id) {
+                    secrets.google_client_id = inc_g_id.to_string();
+                    keys_imported += 1;
+                    vault_changed = true;
+                }
+                if !inc_g_sec.is_empty()
+                    && (norm_mode == "replace" || secrets.google_client_secret.trim() != inc_g_sec)
+                {
+                    secrets.google_client_secret = inc_g_sec.to_string();
+                    keys_imported += 1;
+                    vault_changed = true;
+                }
+            }
+
+            // Application (Client) ID OAuth BYO Microsoft: stessa guardia anti-rottura del refresh token.
+            let inc_ms_id = kobj
+                .get("microsoft_client_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let local_ms_id = secrets.microsoft_client_id.trim().to_string();
+            let can_apply_ms_oauth = norm_mode == "replace"
+                || (!inc_ms_id.is_empty()
+                    && (local_ms_id == inc_ms_id
+                        || (local_ms_id.is_empty()
+                            && secrets.microsoft_refresh_token.trim().is_empty())));
+            if can_apply_ms_oauth
+                && !inc_ms_id.is_empty()
+                && (norm_mode == "replace" || local_ms_id != inc_ms_id)
+            {
+                secrets.microsoft_client_id = inc_ms_id.to_string();
+                keys_imported += 1;
+                vault_changed = true;
+            }
+
+            // Token domotici (`smarthome_conn:*` + `mqtt_password`) — compatibile con vecchi backup.
             if let Some(extra_obj) = kobj.get("smarthome_extra_tokens").and_then(|v| v.as_object()) {
                 for (k, v) in extra_obj {
-                    if !(k.starts_with("smarthome_conn:") || k == "mqtt_password") {
+                    if !is_syncable_smarthome_token(k) {
                         continue;
                     }
                     if let Some(raw_val) = v.as_str() {
@@ -2050,6 +2128,27 @@ impl MemoriaStore {
                     }
                 }
             }
+
+            // Chiavi AI extra (`openrouter_api_key`, `mistral_api_key`, `github_models_api_key` PAT).
+            if let Some(extra_ai) = kobj.get("extra_ai_tokens").and_then(|v| v.as_object()) {
+                for (k, v) in extra_ai {
+                    if !is_syncable_extra_ai_token(k) {
+                        continue;
+                    }
+                    if let Some(raw_val) = v.as_str() {
+                        let trimmed = raw_val.trim();
+                        if !trimmed.is_empty() {
+                            let same = secrets.extra_tokens.get(k).map(|s| s.trim()) == Some(trimmed);
+                            if norm_mode == "replace" || !same {
+                                secrets.extra_tokens.insert(k.clone(), trimmed.to_string());
+                                keys_imported += 1;
+                                vault_changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+
             if vault_changed {
                 let _ = self.vault.save_secrets(&secrets);
             }
@@ -2182,24 +2281,83 @@ impl MemoriaStore {
             }
         }
 
-        // 4. Metadati connettori (non segreti): merge per `connector_id` privilegiando `last_sync` più recente.
+        // 4. Metadati connettori (non segreti): merge per `connector_id` privilegiando la modifica
+        //    più recente (`max(updated_at, last_sync)`) e riempiendo eventuali chiavi `values` mancanti
+        //    o vuote (es. `client_id`, `access_id`, `server_uri`, `country_code`).
         if let Some(inc_map) = sh_obj.get("connectors_meta").and_then(|v| v.as_object()) {
             let mut local: serde_json::Map<String, Value> = self
                 .get_meta_value("smarthome_connectors_meta_v1")
                 .and_then(|raw| serde_json::from_str(&raw).ok())
                 .unwrap_or_default();
+            let meta_version = |v: &Value| -> String {
+                let upd = v.get("updated_at").and_then(|s| s.as_str()).unwrap_or("");
+                let syn = v.get("last_sync").and_then(|s| s.as_str()).unwrap_or("");
+                if upd >= syn {
+                    upd.to_string()
+                } else {
+                    syn.to_string()
+                }
+            };
             for (cid, inc_val) in inc_map {
-                match local.get(cid) {
+                match local.get_mut(cid) {
                     None => {
                         local.insert(cid.clone(), inc_val.clone());
                     }
                     Some(loc_val) => {
-                        let inc_sync = inc_val.get("last_sync").and_then(|v| v.as_str()).unwrap_or("");
-                        let loc_sync = loc_val.get("last_sync").and_then(|v| v.as_str()).unwrap_or("");
-                        let loc_enabled = loc_val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-                        let inc_enabled = inc_val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-                        if inc_sync > loc_sync || (!loc_enabled && inc_enabled) {
-                            local.insert(cid.clone(), inc_val.clone());
+                        let inc_ver = meta_version(inc_val);
+                        let loc_ver = meta_version(loc_val);
+                        let loc_enabled = loc_val
+                            .get("enabled")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let inc_enabled = inc_val
+                            .get("enabled")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if inc_ver > loc_ver || (inc_ver == loc_ver && !loc_enabled && inc_enabled) {
+                            let mut merged = inc_val.clone();
+                            // Preserva eventuali campi non segreti già compilati localmente ma assenti in remoto.
+                            if let (Some(loc_vals), Some(merged_vals)) = (
+                                loc_val.get("values").and_then(|v| v.as_object()),
+                                merged
+                                    .as_object_mut()
+                                    .and_then(|o| o.get_mut("values"))
+                                    .and_then(|v| v.as_object_mut()),
+                            ) {
+                                for (k, v) in loc_vals {
+                                    let missing_or_empty = merged_vals
+                                        .get(k)
+                                        .and_then(|x| x.as_str())
+                                        .map(|s| s.trim().is_empty())
+                                        .unwrap_or(true);
+                                    if missing_or_empty {
+                                        merged_vals.insert(k.clone(), v.clone());
+                                    }
+                                }
+                            }
+                            *loc_val = merged;
+                        } else if let (Some(inc_vals), Some(loc_obj)) = (
+                            inc_val.get("values").and_then(|v| v.as_object()),
+                            loc_val.as_object_mut(),
+                        ) {
+                            // Anche se lo stato locale è più recente o privo di timestamp,
+                            // integra i campi `values` non segreti che risultano mancanti o vuoti localmente.
+                            let loc_vals = loc_obj
+                                .entry("values".to_string())
+                                .or_insert_with(|| json!({}));
+                            if let Some(loc_vals_map) = loc_vals.as_object_mut() {
+                                for (k, v) in inc_vals {
+                                    let inc_str = v.as_str().map(str::trim).unwrap_or("");
+                                    let loc_empty = loc_vals_map
+                                        .get(k)
+                                        .and_then(|x| x.as_str())
+                                        .map(|s| s.trim().is_empty())
+                                        .unwrap_or(true);
+                                    if !inc_str.is_empty() && loc_empty {
+                                        loc_vals_map.insert(k.clone(), v.clone());
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2507,6 +2665,11 @@ impl MemoriaStore {
             *cache_guard = None;
         }
         Ok(secrets)
+    }
+
+    /// Conta tutti i segreti sincronizzabili nei backup E2EE (AI + extra AI + HA/Hue + OAuth BYO + Domotica/MQTT).
+    pub fn count_syncable_secrets(&self) -> usize {
+        self.vault.load_secrets().count_syncable_secrets()
     }
 
     /// Legge un segreto arbitrario non vuoto dalla mappa cifrata `extra_tokens` del Vault.

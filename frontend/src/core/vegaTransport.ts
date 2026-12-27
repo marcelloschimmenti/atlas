@@ -576,6 +576,10 @@ export class VegaTransport implements AtlasTransport {
     throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
   }
 
+  async setCloudIncludeKeys(): Promise<CloudSyncStatus> {
+    throw new Error("Cloud Sync non disponibile su Amazon Vega OS.");
+  }
+
   async getContinuityState(): Promise<ContinuityState> {
     return {
       device_id: "vega-os",

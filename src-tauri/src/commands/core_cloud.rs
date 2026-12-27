@@ -261,6 +261,18 @@ pub fn save_cloud_passphrase(
         .map_err(|e| e.to_string())
 }
 
+/// Aggiorna nel Vault la preferenza `include_keys` mantenendo intatta la passphrase E2EE salvata.
+#[tauri::command]
+pub fn set_cloud_include_keys(
+    state: State<'_, AppState>,
+    include_keys: bool,
+) -> Result<CloudSyncStatus, String> {
+    state
+        .core
+        .set_cloud_include_keys(include_keys)
+        .map_err(|e| e.to_string())
+}
+
 /// Esegue upload, download o sincronizzazione bidirezionale cifrata su Google Drive.
 #[tauri::command]
 pub async fn sync_google_drive(

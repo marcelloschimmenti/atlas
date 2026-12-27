@@ -570,6 +570,12 @@ impl AtlasCore {
             .save_sync_passphrase(&self.store, passphrase, include_keys)
     }
 
+    /** Aggiorna nel Vault locale il solo flag `cloud_sync_include_keys` mantenendo la passphrase salvata. */
+    pub fn set_cloud_include_keys(&self, include_keys: bool) -> AtlasResult<CloudSyncStatus> {
+        self.cloud_sync
+            .set_sync_include_keys(&self.store, include_keys)
+    }
+
     /** Sincronizza snapshot E2EE con Google Drive o Microsoft OneDrive (`sync`, `push`, `pull`). */
     pub async fn sync_cloud(
         &self,
