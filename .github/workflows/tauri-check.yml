@@ -77,6 +77,8 @@ jobs:
   # === 3. Verifica Cross-Platform Apple (macOS + iOS staticlib clippy) ===
   apple-check:
     runs-on: macos-latest
+    # Limite esplicito per evitare cancellazioni silenziose o attese eccessive su macOS runner.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

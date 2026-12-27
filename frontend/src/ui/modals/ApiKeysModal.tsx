@@ -182,7 +182,9 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
       ]);
       setAiGuide(guide);
       setNativeSlmInfo(nativeSlm);
-    } catch { }
+    } catch (err) {
+      console.debug("[ATLAS ApiKeysModal] Diagnostica AI locale non disponibile:", err);
+    }
   }, []);
 
   // All'apertura ripristina lo stato di visibilità (tutti i segreti mascherati),

@@ -17,7 +17,7 @@ on:
       version:
         description: "Versione SemVer (es. 3.5.0)"
         required: true
-        default: "7.8.1"
+        default: "7.8.2"
 
 permissions:
   contents: write
@@ -198,6 +198,8 @@ jobs:
     name: Build Apple Tauri 2 (macOS .dmg & iOS .ipa)
     needs: [lint]
     runs-on: macos-latest
+    # Limite esplicito per evitare runner macOS bloccati in coda/compilazione prolungata.
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6

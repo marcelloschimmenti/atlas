@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v7.8.1`** · **Fasi 40–42 completate**: Domotica 1-clic, **Matter Multi-Admin** e **Accesso AI 1-clic (OpenRouter OAuth PKCE `S256` + patch apertura browser & feedback inline)**.  
-> Test: **`116` unit test Rust** (`108` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`10/10` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
+> Ultima release pubblicata: **`v7.8.2`** · **Fasi 40–42 completate** + **Refactoring, Performance & Hardening CI (`v7.8.2`)**: bundle principale **`−50,5 kB` (`−23,6%` gzip)** con `browserPreviewTransport` lazy, `static/styles/` (5 moduli CSS), `smarthome_connectors/` (3 moduli), `src-tauri/src/commands/` (4 moduli, `lib.rs` `−66,7%`), `clippy --workspace -- -D warnings` a 0 warning.  
+> Test: **`117` unit test Rust** (`108` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice
 
@@ -22,7 +22,7 @@
 
 ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **React 19 + TypeScript + Vite**, con un solo backend condiviso privo di limiti CORS su Desktop (Windows/Linux/macOS), Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser.
 
-### 1.1 Backend Condiviso Rust — `src-tauri/crates/atlas-core/` (`94` test)
+### 1.1 Backend Condiviso Rust — `src-tauri/crates/atlas-core/` (`108` test)
 
 - **Facciata & Schema (`src/lib.rs`, `src/types.rs`):** facciata thread-safe `AtlasCore` (`quick_ask`, `get_car_cards`, `probe_local_ai`, `synthesize_tts`, RPC unificate).
 - **AI, Modelli & RAG (`src/ai.rs`, `src/models.rs`, `src/local_ai.rs`, `src/rag.rs`):**
@@ -55,7 +55,10 @@ ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **Re
 
 - Espone `AtlasCore` via `extern "C"` (`atlas_ffi.h`, `libatlas_ffi.so`, `libatlas_ffi.a`) per **Android Auto (JNI)** e **Amazon Vega OS (C++17)**, inclusi `chat_json`, `suggest_cities`, `probe_local_ai`, `get_local_ai_guide`, pairing/sync ATLAS Mesh e stato proattivo.
 
-### 1.3 Shell Nativa — `src-tauri/` (`5` test)
+### 1.3 Shell Nativa — `src-tauri/` (`6` test)
+
+- **Comandi IPC Modulari (`src/commands/`):** i `175` comandi `#[tauri::command]` sono separati per dominio in `core_cloud.rs`, `device_smarthome.rs`, `proactive_shell.rs` e `automation_mesh.rs` (`src/lib.rs` ridotto da `3.413` a `1.137` righe).
+- **Connettori Domotica Modulari (`atlas-core/src/smarthome_connectors/`):** separati in `mod.rs`, `cloud_extra.rs` e `tests.rs`.
 
 - **Desktop:** finestra borderless (`decorations: false`), fascia trascinabile, sync tema/DWM, **System Tray** (`Richiamo Rapido`, `Mostra / Nascondi`, `Riavvia / Reset cache`, `Esci da ATLAS`), autostart opzionale (`--autostart`), scorciatoia globale opzionale (`CommandOrControl+Shift+Space`), notifiche OS native Windows/macOS/Linux.
 - **Web Bridge HTTP/SSE (`src/web_bridge.rs`):** server locale `axum` (default `127.0.0.1:47821`) con modalità opt-in **Web Companion LAN** protetta da PIN/Token constant-time, route `/api/local-ai/*` protette da `X-Atlas-Mesh-Pin`, responder `mDNS`, header di sicurezza HTTP (`nosniff`, `DENY`, `no-referrer`) e limite body esplicito (`16 MiB` / `8 MiB` Mesh).
@@ -77,7 +80,7 @@ ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **Re
 - `integrations/android-auto/`: `AtlasCarAppService`, `AtlasCarScreen`, `AtlasCoreBridge.kt` (`minCarApiLevel=1`, TTS italiano, Briefing, Domotica).
 - `integrations/vega-os/`: `AtlasVegaTurboModule.{h,cpp}`, `manifest.toml`, kit `libatlas_ffi.a` ARM64.
 - `integrations/ollama/`: script leggeri `install.ps1` e `install.sh` (senza clonare sorgenti).
-- `static/`: `style.css` (temi Scuro/Chiaro WCAG AA), icone trasparenti **Obsidian Orbit 3C Pro**, `manifest.json` e `sw.js`.
+- `static/`: manifest `style.css` + 5 moduli ordinati in `static/styles/` (`01-base-hud.css` → `05-smarthome-features-design.css`, temi Scuro/Chiaro WCAG AA), icone trasparenti **Obsidian Orbit 3C Pro**, `manifest.json` e `sw.js`.
 
 ---
 
@@ -145,11 +148,22 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo, SwitchBot), Wearable, Dashboard Consumi & Voce Casa 2.0** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Completato e rilasciato** |
 | **Domotica 1-clic, Matter Multi-Admin & Accesso AI 1-clic (OpenRouter OAuth PKCE)** | **Fasi 40–42** | **`v7.6.0 → v7.8.1`** | **Completato e rilasciato** |
 
-- **Prossimo passo:** verificare `v7.8.1` su Desktop (flusso completo **OpenRouter OAuth PKCE**: apertura browser + `Completa Accesso` con feedback inline) e, se necessario, rieseguire la build Apple di `v7.7.0`/nuovo tag. Ultima release taggata: `v7.8.1`.
+- **Prossimo passo:** verificare `v7.8.2` (OpenRouter OAuth PKCE + avvio rapido Fire TV/Desktop grazie al bundle lazy); eventuale fase successiva di modularizzazione per `ai.rs` / `storage.rs` / `cloud_sync.rs`. Ultima release taggata: `v7.8.2`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v7.8.1`)
+## 5. Changelog Recente (`v5.5.0 → v7.8.2`)
+
+### `v7.8.2` — Ottimizzazioni, Modularizzazione, `clippy` Workspace Verde & Nuovi Test (27/12/2026)
+
+- **Bundle Frontend (`frontend/src/core/transport.ts`):** `browserPreviewTransport.ts` (`3.028` righe) reso **lazy** tramite `import()` dinamico → `index-*.js` ridotto da `254,64 kB` (`75,22 kB` gzip) a **`204,13 kB` (`57,47 kB` gzip, `−23,6%`)**.
+- **Modularizzazione CSS (`static/style.css` + `static/styles/`):** `9.243` righe suddivise in 5 moduli ordinati (`01-base-hud.css` → `05-smarthome-features-design.css`); output Vite identico byte-per-byte (`index-DjX6V3I0.css`).
+- **Modularizzazione Rust (`src-tauri/src/commands/`, `atlas-core/src/smarthome_connectors/`):**
+  - `src-tauri/src/lib.rs` ridotto da `3.413` a **`1.137` righe (`−66,7%`)**, con i `175` comandi IPC organizzati in `core_cloud.rs`, `device_smarthome.rs`, `proactive_shell.rs` e `automation_mesh.rs`.
+  - `smarthome_connectors.rs` (`4.143` righe) suddiviso in `mod.rs`, `cloud_extra.rs` e `tests.rs` con API `pub(crate)` invariata.
+- **Sicurezza & unificazione URL esterni (`commands/core_cloud.rs`, `UserPluginModal.tsx`):** estratto `is_allowed_external_url()` (aggiunti `wa.me`, `web.whatsapp.com`, `t.me`), instradato `UserPluginModal` su `getTransport().openExternalUrl()` e aggiunto log `console.debug` sui fallback di `tauriTransport.ts`/`ApiKeysModal.tsx`.
+- **Qualità Rust & CI Apple (`atlas-ffi/src/lib.rs`, `smarthome.rs`, `.github/workflows/`):** convertite/aggiunte le sezioni `/// # Safety` in italiano per tutte le `30` funzioni C-ABI, corretto `std::slice::from_ref`, rimosso l'unico `.unwrap()` non-test in `set_temperature` LG ThinQ (`0` `.unwrap()` runtime) e impostati `timeout-minutes` su `build-apple` (`45`) e `apple-check` (`30`).
+- **Test aggiunti:** unit test Rust `test_is_allowed_external_url_allowlist_e_blocchi` (`117/117` Rust totali) e Playwright E2E `openrouter oauth card: avvio, link fallback e feedback inline` (`12/12` Desktop + Mobile Chromium).
 
 ### `v7.8.1` — Patch OpenRouter OAuth PKCE: Apertura Browser & Feedback Inline (27/12/2026)
 

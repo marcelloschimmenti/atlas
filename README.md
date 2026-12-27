@@ -60,7 +60,7 @@ atlas/
 │   ├── android-auto/           # Modulo Kotlin CarAppService + JNI
 │   ├── ollama/                 # Script bootstrap ufficiali Ollama (Windows/Linux/macOS)
 │   └── vega-os/                # Kit C++17 TurboModule per Amazon Vega OS
-├── static/                     # CSS condiviso (`style.css`), manifest PWA, Service Worker e icone trasparenti SVG/PNG
+├── static/                     # CSS modulare (`style.css` + `styles/`), manifest PWA, Service Worker e icone SVG/PNG
 ├── STATO.md                    # Stato tecnico dettagliato e storico completo delle release
 ├── TODO.md                     # Elenco spunti evolutivi e tracciamento completamenti
 └── AGENTS.md                   # Standard di sviluppo, commenti e vincoli del repository

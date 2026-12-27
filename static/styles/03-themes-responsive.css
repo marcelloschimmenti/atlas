@@ -1,0 +1,1110 @@
+/* ATLAS CSS — Modulo 03: Layout Multipli, Palette Colori, Modalità Chiara, Personalizzazione & Responsive */
+
+/* ========================================================================== */
+/* 10. Layout Multipli Indipendenti                                           */
+/* ========================================================================== */
+/* Disposizione Desktop (>= 1025px) basata su CSS Grid Areas nominali
+ * (`memory`, `core`, `chat`): `display: contents` su `.left-col`/`.right-col`
+ * promuove le card direttamente nella griglia principale senza cambiare il DOM. */
+/* === LAYOUT MULTIPLI INDIPENDENTI === */
+@media (min-width: 1025px) {
+
+  .left-col,
+  .right-col {
+    display: contents;
+  }
+
+  .card-memory {
+    grid-area: memory;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .center-col {
+    grid-area: core;
+  }
+
+  .chat-card {
+    grid-area: chat;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* 1. Disposizione standard fallback per pannelli opzionali */
+  .hud-grid {
+    grid-template-columns: 310px 1fr 390px;
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "memory core chat";
+    height: 100vh;
+    max-height: 100vh;
+    padding: calc(54px + env(safe-area-inset-top, 0px)) 20px 18px;
+    overflow: hidden;
+  }
+  @supports (height: 100dvh) {
+    .hud-grid {
+      height: 100dvh;
+      max-height: 100dvh;
+    }
+  }
+
+  /* Layout senza sidebar laterale */
+  .hud-grid.no-sidebar {
+    grid-template-columns: minmax(320px, 0.95fr) minmax(420px, 1.35fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "core chat";
+  }
+}
+
+/* ========================================================================== */
+/* 11. Combinazioni Colori Indipendenti                                       */
+/* ========================================================================== */
+/* Ogni palette ridefinisce esclusivamente i design token semantici in `<body>`
+ * (sfondi, accento `--cyan`, varianti `--cyan-dim/soft/border`, colori di
+ * supporto e testi). Il tema ciano classico e' ereditato da `:root`. */
+/* === COMBINAZIONI COLORI INDIPENDENTI === */
+
+/* 1. Mark LXXXV Gold & Crimson */
+body.color-mark-gold {
+  --bg-dark: #0b0607;
+  --bg-panel: rgba(26, 12, 14, 0.8);
+  --bg-card: var(--bg-panel);
+  --cyan: #fbbf24;
+  --cyan-dim: rgba(251, 191, 36, 0.28);
+  --cyan-soft: rgba(251, 191, 36, 0.14);
+  --cyan-border: rgba(251, 191, 36, 0.62);
+  --accent: var(--cyan);
+  --border: var(--cyan-dim);
+  --hud-border: var(--border);
+  --border-bright: var(--cyan);
+  --blue: #ef4444;
+  --amber: #f97316;
+  --text: #fff7ed;
+  --text-main: var(--text);
+  --text-dim: #d6a89a;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 35%, #2b0f12 0%, #0b0607 72%);
+}
+
+/* 2. Quantum Emerald (Cyber-Radar) */
+body.color-quantum-green {
+  --bg-dark: #020a06;
+  --bg-panel: rgba(5, 22, 14, 0.8);
+  --bg-card: var(--bg-panel);
+  --cyan: #10b981;
+  --cyan-dim: rgba(16, 185, 129, 0.28);
+  --cyan-soft: rgba(16, 185, 129, 0.14);
+  --cyan-border: rgba(16, 185, 129, 0.62);
+  --accent: var(--cyan);
+  --border: var(--cyan-dim);
+  --hud-border: var(--border);
+  --border-bright: var(--cyan);
+  --blue: #059669;
+  --amber: #a3e635;
+  --text: #ecfdf5;
+  --text-main: var(--text);
+  --text-dim: #6ee7b7;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 35%, #06281a 0%, #020a06 72%);
+}
+
+body.color-quantum-green .hud-bg-grid {
+  background-image:
+    linear-gradient(rgba(16, 185, 129, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(16, 185, 129, 0.05) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+/* 3. Ultron Crimson (Protocollo Rosso) */
+body.color-ultron-crimson {
+  --bg-dark: #0a0305;
+  --bg-panel: rgba(24, 7, 12, 0.82);
+  --bg-card: var(--bg-panel);
+  --cyan: #f43f5e;
+  --cyan-dim: rgba(244, 63, 94, 0.3);
+  --cyan-soft: rgba(244, 63, 94, 0.15);
+  --cyan-border: rgba(244, 63, 94, 0.62);
+  --accent: var(--cyan);
+  --border: var(--cyan-dim);
+  --hud-border: var(--border);
+  --border-bright: var(--cyan);
+  --blue: #be123c;
+  --amber: #fb923c;
+  --text: #fff1f2;
+  --text-main: var(--text);
+  --text-dim: #fda4af;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 35%, #2a0710 0%, #0a0305 72%);
+}
+
+body.color-ultron-crimson .hud-card,
+body.color-ultron-crimson .model-picker-trigger,
+body.color-ultron-crimson .model-picker-menu {
+  border-radius: 6px;
+}
+
+/* 4. Aether Minimal (Vetro Futuristico Pulito) */
+body.color-aether-minimal {
+  --bg-dark: #0b1020;
+  --bg-panel: rgba(255, 255, 255, 0.06);
+  --bg-card: var(--bg-panel);
+  --cyan: #a5b4fc;
+  --cyan-dim: rgba(165, 180, 252, 0.22);
+  --cyan-soft: rgba(165, 180, 252, 0.14);
+  --cyan-border: rgba(165, 180, 252, 0.56);
+  --accent: var(--cyan);
+  --border: var(--cyan-dim);
+  --hud-border: var(--border);
+  --border-bright: var(--cyan);
+  --blue: #6366f1;
+  --amber: #38bdf8;
+  --text: #f8fafc;
+  --text-main: var(--text);
+  --text-dim: #94a3b8;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 25%, #1e294b 0%, #0b1020 75%);
+}
+
+body.color-aether-minimal .hud-bg-grid {
+  opacity: 0.2;
+}
+
+body.color-aether-minimal .hud-card {
+  border-radius: 20px;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+/* ========================================================================== */
+/* 12. Modalita Chiara (Light Theme) & Adattamento Palette                    */
+/* ========================================================================== */
+/* Attivata tramite `body.mode-light`: inverte `color-scheme`, usa sfondi
+ * chiari ad alta leggibilita' e scurisce i colori d'accento e testo secondario
+ * (`#0369a1`, `#b45309`, `#047857`, `#e11d48`, `#4f46e5` su superfici chiare)
+ * per mantenere un adeguato contrasto tipografico in linea con i principi WCAG
+ * su ciascuna delle 5 palette supportate. */
+/* === MODALITÀ CHIARA (con adattamento per tutte le combinazioni colori) === */
+body.mode-light {
+  color-scheme: light;
+  --bg-dark: #eef4fb;
+  --bg-panel: rgba(255, 255, 255, 0.88);
+  --bg-card: var(--bg-panel);
+  --input-bg: #ffffff;
+  --cyan: #0369a1;
+  --cyan-dim: rgba(3, 105, 161, 0.25);
+  --cyan-soft: rgba(3, 105, 161, 0.12);
+  --cyan-border: rgba(3, 105, 161, 0.58);
+  --accent: var(--cyan);
+  --border: rgba(15, 23, 42, 0.14);
+  --hud-border: var(--border);
+  --border-bright: var(--cyan);
+  --blue: #075985;
+  --amber: #d97706;
+  --text: #0f172a;
+  --text-main: var(--text);
+  --text-dim: #475569;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 25%, #ffffff 0%, #dbeafe 80%);
+}
+
+body.mode-light.color-mark-gold {
+  --bg-dark: #fdf8f3;
+  --bg-panel: rgba(255, 252, 247, 0.9);
+  --bg-card: var(--bg-panel);
+  --cyan: #b45309;
+  --cyan-dim: rgba(180, 83, 9, 0.24);
+  --cyan-soft: rgba(180, 83, 9, 0.12);
+  --cyan-border: rgba(180, 83, 9, 0.56);
+  --accent: var(--cyan);
+  --border-bright: var(--cyan);
+  --blue: #dc2626;
+  --amber: #ea580c;
+  --text: #1c1917;
+  --text-main: var(--text);
+  --text-dim: #57534e;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 25%, #fffbeb 0%, #fde68a 25%, #fef2f2 100%);
+}
+
+body.mode-light.color-quantum-green {
+  --bg-dark: #f0fdf4;
+  --bg-panel: rgba(255, 255, 255, 0.88);
+  --bg-card: var(--bg-panel);
+  --cyan: #047857;
+  --cyan-dim: rgba(4, 120, 87, 0.24);
+  --cyan-soft: rgba(4, 120, 87, 0.12);
+  --cyan-border: rgba(4, 120, 87, 0.56);
+  --accent: var(--cyan);
+  --border-bright: var(--cyan);
+  --blue: #065f46;
+  --amber: #65a30d;
+  --text: #064e3b;
+  --text-main: var(--text);
+  --text-dim: #4b5563;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 25%, #ffffff 0%, #dcfce7 85%);
+}
+
+body.mode-light.color-ultron-crimson {
+  --bg-dark: #fff1f2;
+  --bg-panel: rgba(255, 255, 255, 0.9);
+  --bg-card: var(--bg-panel);
+  --cyan: #e11d48;
+  --cyan-dim: rgba(225, 29, 72, 0.24);
+  --cyan-soft: rgba(225, 29, 72, 0.12);
+  --cyan-border: rgba(225, 29, 72, 0.56);
+  --accent: var(--cyan);
+  --border-bright: var(--cyan);
+  --blue: #be123c;
+  --amber: #ea580c;
+  --text: #1f2937;
+  --text-main: var(--text);
+  --text-dim: #4b5563;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 25%, #ffffff 0%, #ffe4e6 85%);
+}
+
+body.mode-light.color-aether-minimal {
+  --bg-dark: #f8fafc;
+  --bg-panel: rgba(255, 255, 255, 0.82);
+  --bg-card: var(--bg-panel);
+  --cyan: #4f46e5;
+  --cyan-dim: rgba(79, 70, 229, 0.22);
+  --cyan-soft: rgba(79, 70, 229, 0.12);
+  --cyan-border: rgba(79, 70, 229, 0.56);
+  --accent: var(--cyan);
+  --border-bright: var(--cyan);
+  --blue: #4338ca;
+  --amber: #0284c7;
+  --text: #0f172a;
+  --text-main: var(--text);
+  --text-dim: #475569;
+  --muted: var(--text-dim);
+  background: radial-gradient(circle at 50% 25%, #ffffff 0%, #e0e7ff 85%);
+}
+
+body.mode-light .hud-card {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+body.mode-light .modal-backdrop {
+  background: rgba(241, 245, 249, 0.78);
+}
+
+body.mode-light .mini-box,
+body.mode-light .memory-item,
+body.mode-light .voice-item,
+body.mode-light .msg.atlas,
+body.mode-light .font-sample,
+body.mode-light .color-card,
+body.mode-light .mode-card,
+body.mode-light .font-card {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+body.mode-light .color-card.active,
+body.mode-light .mode-card.active,
+body.mode-light .font-card.active {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: var(--amber);
+}
+
+body.mode-light .msg.user {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+body.mode-light .send-btn,
+body.mode-light .small-btn.primary-mini,
+body.mode-light .small-btn.primary,
+body.mode-light .chat-notes-badge {
+  color: #ffffff;
+}
+
+body.mode-light .small-btn.btn-danger,
+body.mode-light .memory-del {
+  color: #b91c1c;
+  border-color: rgba(220, 38, 38, 0.36);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+body.mode-light .ctrl-btn.primary {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+body.mode-light .ctrl-btn.btn-danger {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: #dc2626;
+  color: #b91c1c;
+}
+
+body.mode-light .btn-shutdown:hover {
+  color: #b91c1c;
+}
+
+body.mode-light .notif-item.error .notif-level-tag {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+body.mode-light .notif-item.warning .notif-level-tag {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+body.mode-light .notif-dropdown,
+body.mode-light .model-picker-menu {
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+}
+
+body.mode-light .settings-field input,
+body.mode-light .settings-field select,
+body.mode-light .chat-input-bar input,
+body.mode-light .weather-search-row input,
+body.mode-light .weather-suggestions {
+  background-color: #ffffff;
+  color: var(--text);
+}
+
+/* ========================================================================== */
+/* 13. Modale Personalizzazione & Stili Preview                               */
+/* ========================================================================== */
+/* Card allargata (`820px`) per selettore temi, font, palette e anteprime. */
+/* Modale Personalizzazione Separata */
+.modal-wide {
+  max-width: 820px;
+}
+
+.customizer-body {
+  overflow-y: auto;
+  padding-right: 8px;
+}
+
+.customizer-section-title {
+  font-family: var(--font-display);
+  font-size: 0.76rem;
+  letter-spacing: 1.5px;
+  color: var(--amber);
+  margin: 14px 0 8px;
+}
+
+.customizer-section-title:first-child {
+  margin-top: 2px;
+}
+
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.mode-card {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  transition: transform 0.15s ease, border-color 0.2s ease;
+}
+
+.mode-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--cyan);
+}
+
+.mode-card.active {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.mode-card-icon {
+  font-size: 1.35rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.color-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+}
+
+.color-card {
+  background: rgba(4, 12, 22, 0.85);
+  border: 1px solid var(--cyan-dim);
+  border-radius: 10px;
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s;
+}
+
+.color-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--cyan);
+}
+
+.color-card.active {
+  border-color: var(--amber);
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.28);
+}
+
+.color-swatches {
+  display: flex;
+  gap: 6px;
+  height: 28px;
+}
+
+.color-swatches span {
+  flex: 1;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.font-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+}
+
+.font-card {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.03);
+  transition: transform 0.15s ease, border-color 0.2s ease;
+}
+
+.font-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--cyan);
+}
+
+.font-card.active {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.font-sample {
+  min-height: 62px;
+  border-radius: 6px;
+  background: rgba(2, 10, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 6px;
+  text-align: center;
+  overflow: hidden;
+}
+
+.font-sample strong {
+  font-size: 0.88rem;
+  line-height: 1.2;
+  color: var(--cyan);
+  letter-spacing: 0.6px;
+}
+
+.font-sample span {
+  font-size: 0.7rem;
+  line-height: 1.25;
+  color: var(--text-dim);
+}
+
+.customizer-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--cyan-dim);
+}
+
+.theme-info {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.theme-info strong {
+  display: block;
+  font-size: 0.98rem;
+  color: var(--text);
+}
+
+.theme-info small {
+  color: var(--text-dim);
+  font-size: 0.8rem;
+}
+
+.theme-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.theme-actions .small-btn {
+  flex: 1;
+  padding: 5px 8px;
+}
+
+/* ========================================================================== */
+/* 14. Responsive Smartphone & Tablet                                         */
+/* ========================================================================== */
+/* Breakpoint a 3 livelli:
+ * - `<= 1024px`: layout a colonna singola (ordine: nucleo, chat, memoria),
+ *   rimozione `backdrop-filter` pesanti e `contain: layout style` per scrolling
+ *   fluido su WebView mobile/tablet;
+ * - `<= 600px`: compattazione controlli agli angoli per schermi stretti;
+ * - `<= 480px`: pulsante thinking solo icona per lasciare spazio al model picker. */
+/* Responsive Smartphone */
+@media (max-width: 1024px) {
+  .mobile-only {
+    display: inline-block;
+  }
+
+  #root {
+    height: 100vh;
+  }
+  @supports (height: 100dvh) {
+    #root {
+      height: 100dvh;
+    }
+  }
+
+  .hud-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    padding: calc(52px + env(safe-area-inset-top, 0px)) calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
+    gap: 12px;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  /* Disattiva backdrop-filter pesanti su mobile/tablet per scorrimento e modali fluidi */
+  .hud-card,
+  .modal-backdrop,
+  .modal-card,
+  .top-menu-dropdown,
+  .notif-dropdown,
+  .briefing-toast,
+  .quick-overlay-card {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .hud-card,
+  .modal-card {
+    background: rgba(6, 15, 28, 0.96);
+  }
+
+  body.mode-light .hud-card,
+  body.mode-light .modal-card {
+    background: rgba(255, 255, 255, 0.97);
+  }
+
+  .system-modal-scroll,
+  .workspace-modal-body,
+  .storage-modal-body,
+  .chat-messages,
+  .device-apps-list {
+    overscroll-behavior: contain;
+    contain: layout style;
+  }
+
+  .hud-card {
+    padding: 12px;
+  }
+
+  .mini-box {
+    min-width: 0;
+    padding: 6px 4px;
+  }
+
+  .mini-box small,
+  .mini-box strong {
+    overflow-wrap: anywhere;
+  }
+
+  .center-col {
+    order: 1;
+  }
+
+  .right-col {
+    order: 2;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .left-col {
+    display: flex;
+    order: 3;
+  }
+
+  .orb-wrapper {
+    width: 214px;
+    height: 214px;
+  }
+
+  .orb-title {
+    font-size: 1.2rem;
+  }
+
+  .chat-card {
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 220px;
+  }
+
+  .chat-card .card-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .chat-title {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .msg-act-label {
+    display: none;
+  }
+
+  .voice-item {
+    flex-wrap: wrap;
+  }
+
+  .modal-card {
+    max-height: 88vh;
+  }
+}
+
+@media (max-width: 600px) {
+  .hud-corner-left,
+  .hud-corner-right {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    gap: 6px;
+  }
+
+  .hud-corner-left {
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    max-width: none;
+  }
+
+  .hud-corner-right {
+    right: calc(10px + env(safe-area-inset-right, 0px));
+    max-width: calc(100vw - 98px);
+  }
+
+  .hud-corner-right .hud-model-controls {
+    gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .hud-corner-right .model-picker {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: 165px;
+  }
+
+  .hud-corner-left .top-menu-trigger,
+  .hud-corner-left .notif-trigger {
+    width: 34px;
+    min-width: 34px;
+    height: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 10px;
+  }
+
+  .hud-corner-right .model-picker-trigger {
+    min-height: 34px;
+    height: 34px;
+    padding: 4px 8px;
+    border-radius: 10px;
+    font-size: 0.78rem;
+    gap: 5px;
+  }
+
+  .hud-corner-right .thinking-toggle-btn {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 9px;
+    border-radius: 10px;
+    font-size: 0.76rem;
+  }
+
+  .weather-mini.hud-weather-pill {
+    top: calc(48px + env(safe-area-inset-top, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
+    min-width: 0;
+    max-width: calc(100vw - 110px);
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px;
+    gap: 5px;
+    border-radius: 10px;
+    font-size: 0.78rem;
+    margin-right: 0;
+  }
+
+  .hud-win-btn {
+    width: 34px;
+    min-width: 34px;
+    height: 34px;
+    min-height: 34px;
+  }
+
+  .briefing-toast {
+    top: calc(88px + env(safe-area-inset-top, 0px));
+    width: calc(100vw - 20px);
+  }
+
+  .hud-stage.has-focus-pill .briefing-toast {
+    top: calc(128px + env(safe-area-inset-top, 0px));
+  }
+
+  .hud-left-sub {
+    top: calc(48px + env(safe-area-inset-top, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    gap: 6px;
+  }
+
+  .hud-live-btn {
+    min-width: 74px;
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px;
+    gap: 5px;
+    font-size: 0.78rem;
+  }
+
+  .hud-left-sub .hud-focus-pill {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px;
+    gap: 5px;
+    border-radius: 10px;
+    font-size: 0.74rem;
+    margin-right: 0;
+  }
+
+  .hud-live-btn .ui-ico {
+    width: 15px;
+    height: 15px;
+  }
+
+  .brand-title {
+    font-size: 1rem;
+    letter-spacing: 2px;
+  }
+
+  .orb-indicator-left {
+    right: calc(100% + 10px);
+  }
+
+  .orb-indicator-right {
+    left: calc(100% + 10px);
+  }
+
+  .mode-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .mode-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 9px;
+  }
+
+  .mode-card-icon {
+    font-size: 1.2rem;
+  }
+
+  .color-grid,
+  .font-grid {
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  }
+
+  .customizer-footer {
+    flex-wrap: wrap;
+  }
+
+  .model-picker {
+    max-width: none;
+  }
+
+  .notif-dropdown {
+    position: fixed;
+    top: calc(52px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+  }
+
+  .top-menu-panels > .top-menu-dropdown.widget-submenu-flyout {
+    min-width: 215px;
+    width: min(250px, calc(100vw - 64px));
+  }
+}
+
+@media (max-width: 480px) {
+  .hud-corner-right .thinking-toggle-btn {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .hud-corner-right .thinking-toggle-btn .btn-label {
+    display: none;
+  }
+}
+
+/* ========================================================================== */
+/* Modale Memoria SQLite & Backup Cifrato                                     */
+/* ========================================================================== */
+/* Pannello dedicato alla gestione di `atlas.db` (SQLite), backup/ripristino
+ * cifrati e stato del vault locale. */
+
+.storage-modal-card {
+  max-width: 600px;
+  max-height: 86vh;
+  overflow: hidden;
+}
+
+.storage-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.storage-section {
+  flex-shrink: 0;
+  background: rgba(6, 16, 30, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.storage-section-title {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--cyan);
+}
+
+.storage-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.storage-stat-item {
+  background: rgba(4, 10, 20, 0.5);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.storage-stat-lbl {
+  font-size: 0.7rem;
+  color: var(--text-dim);
+}
+
+.storage-stat-val {
+  font-size: 0.8rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.storage-search-row,
+.storage-import-grid {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.storage-section input[type="text"],
+.storage-section input[type="password"],
+.storage-section select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  background-color: var(--input-bg, rgba(6, 14, 26, 0.85));
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.84rem;
+  outline: none;
+}
+
+.storage-section input[type="text"]:focus,
+.storage-section input[type="password"]:focus,
+.storage-section select:focus {
+  border-color: var(--cyan);
+}
+
+body.mode-light .storage-section {
+  background: rgba(248, 250, 252, 0.92);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+body.mode-light .storage-stat-item {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+body.mode-light .storage-hit-item {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+body.mode-light .storage-hit-kind {
+  background: rgba(2, 132, 199, 0.12);
+  color: var(--cyan);
+}
+
+body.mode-light .storage-section input[type="text"],
+body.mode-light .storage-section input[type="password"],
+body.mode-light .storage-section select {
+  background-color: #ffffff;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+.storage-search-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.storage-hit-item {
+  background: rgba(4, 10, 20, 0.55);
+  border: 1px solid rgba(56, 189, 248, 0.16);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.storage-hit-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+}
+
+.storage-hit-kind {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--cyan);
+}
+
+.storage-hit-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-hit-date,
+.storage-muted {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+
+.storage-hit-snippet {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.storage-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.storage-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.storage-file-btn {
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+@media (max-width: 600px) {
+  .storage-stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .storage-import-grid,
+  .cloud-config-inputs {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+

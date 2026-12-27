@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.8.1`** · **Fase 42 (`v7.8.0` + patch `v7.8.1`) — Accesso AI 1-clic (OpenRouter OAuth PKCE)**: **COMPLETATA**.  
+> **Stato attuale:** ultima release pubblicata **`v7.8.2`** · **Fase 42 (`v7.8.0` + `v7.8.1` + ottimizzazioni `v7.8.2`)**: **COMPLETATA**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -303,6 +303,7 @@
 
 ## 7. Bugfix Risolti
 
+- [x] (`v7.8.2`) **Ottimizzazioni, Modularizzazione & Hardening (`transport.ts`, `static/styles/`, `smarthome_connectors/`, `src-tauri/src/commands/`, `atlas-ffi`):** `browserPreviewTransport` reso lazy (`index-*.js` `−23,6%` gzip), `style.css` diviso in 5 moduli, `smarthome_connectors.rs` in 3 moduli, `src-tauri/src/lib.rs` ridotto da `3.413` a `1.137` righe (`175` comandi IPC), `cargo clippy --workspace --all-targets -- -D warnings` a `0` warning (sezioni `# Safety` su `atlas-ffi` + `std::slice::from_ref`), `is_allowed_external_url()` estratto + `UserPluginModal` unificato, `0` `.unwrap()` runtime, `117/117` test Rust, `12/12` Playwright E2E e `timeout-minutes` sui job macOS CI.
 - [x] (`v7.8.1`) **Fix OpenRouter OAuth PKCE & apertura browser esterna (`lib.rs`, `models.rs`, `ApiKeysModal.tsx`, `smarthomePlugin.tsx`):** aggiunti `openrouter.ai`, portali AI manuali e Home Assistant `/auth/authorize?` alla allowlist di `open_external_url` (con docstring aggiornata); instradati i link esterni tramite `getTransport().openExternalUrl` (evitando il blocco di `window.open` in WebView2); aggiunti link di fallback `openrouter.ai/auth ↗`, feedback inline dentro `#openrouter-oauth-card`, trim di `#frammenti` sul codice OAuth e consumo del verifier PKCE solo dopo salvataggio riuscito nel Vault.
 - [x] (`v7.5.1`) **Fix CSS campi `.proactive-selects-grid` in Domotica:** bloccata l'altezza compatta (`36px`, `flex: 0 0 auto !important`, `align-items: start`) per `Soglia contatore`, `Tariffa energia`, `Alert temp. chip` e il `<select>` `Aggiornamento automatico periodico`.
 - [x] (`v6.0.1`) **Bugfix Mobile Android (Fotocamera, Clipboard, Notifiche, Cloud Docs, Dettatura, Telegram/WhatsApp):**

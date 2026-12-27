@@ -28,6 +28,7 @@
 import { useState } from "react";
 import { useAtlasPluginData } from "../../core/atlasContext";
 import type { PluginRenderProps } from "../../core/pluginRegistry";
+import { getTransport } from "../../core/transport";
 import type { UserPluginManifest } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
 
@@ -94,8 +95,16 @@ export function createUserPluginComponent(manifest: UserPluginManifest) {
       if (!resolved) return;
       // Guardia di sicurezza sullo schema URL: impedisce `javascript:`, `data:`, ecc.
       // Se un'azione `"url"` non rispetta http(s), ricade sul percorso prompt testuale.
+      // Preferisce il bridge nativo `openExternalUrl` (evita il blocco `window.open` in WebView2).
       if (kind === "url" && /^https?:\/\//i.test(resolved)) {
-        window.open(resolved, "_blank", "noopener,noreferrer");
+        const tr = getTransport();
+        if (tr.openExternalUrl) {
+          void tr.openExternalUrl(resolved).catch((err) => {
+            console.debug("[ATLAS UserPluginModal] Apertura URL esterno rifiutata:", err);
+          });
+        } else {
+          window.open(resolved, "_blank", "noopener,noreferrer");
+        }
         return;
       }
       askAtlasPrompt(resolved);

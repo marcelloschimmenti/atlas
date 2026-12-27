@@ -454,7 +454,9 @@ export class TauriTransport implements AtlasTransport {
           if (androidBridge.openExternalUrl(url)) {
             return;
           }
-        } catch { }
+        } catch (err) {
+          console.debug("[ATLAS TauriTransport] openExternalUrl Android bridge error:", err);
+        }
       }
     }
     try {
@@ -463,7 +465,9 @@ export class TauriTransport implements AtlasTransport {
       if (!opened && typeof window !== "undefined") {
         window.open(url, "_blank", "noopener,noreferrer");
       }
-    } catch {
+    } catch (err) {
+      // Traccia in console per diagnosticare eventuali rifiuti della allowlist Rust.
+      console.debug("[ATLAS TauriTransport] open_external_url IPC fallback:", err);
       // Fallback di ultima istanza se il comando IPC fallisce o non è disponibile.
       if (typeof window !== "undefined") {
         window.open(url, "_blank", "noopener,noreferrer");

@@ -1,0 +1,455 @@
+//! ATLAS Shell Nativa — Comandi IPC Voce, Notifiche, Workspace, File & Domotica (3.5–3.7)
+//!
+//! Estratto da `src-tauri/src/lib.rs` per migliorare leggibilità, manutenzione
+//! e velocità di compilazione incrementale senza alterare la firma pubblica IPC.
+
+use crate::*;
+// ============================================================================
+// 3.5 Voci, Sintesi TTS & Audio Locale (STT)
+// ============================================================================
+
+/// Restituisce il catalogo delle voci TTS disponibili e la voce attualmente selezionata.
+#[tauri::command]
+pub fn get_voices(state: State<'_, AppState>) -> Result<VoicesPayload, String> {
+    Ok(state.core.get_voices())
+}
+
+/// Imposta e persiste la voce TTS attiva identificata da `voice_id`.
+#[tauri::command]
+pub fn select_voice(state: State<'_, AppState>, voice_id: String) -> Result<SelectVoiceResponse, String> {
+    Ok(state.core.select_voice(&voice_id))
+}
+
+/// Sintetizza il testo fornito in byte audio grezzi (WAV o MP3 a seconda del motore attivo).
+#[tauri::command]
+pub async fn synthesize_tts(
+    state: State<'_, AppState>,
+    text: String,
+    voice_id: Option<String>,
+) -> Result<Vec<u8>, String> {
+    state
+        .core
+        .synthesize_tts(&text, voice_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Verifica la disponibilità dei motori vocali locali (es. Piper TTS / Whisper STT).
+#[tauri::command]
+pub async fn get_local_voice_status(
+    state: State<'_, AppState>,
+) -> Result<atlas_core::types::LocalVoiceStatus, String> {
+    Ok(state.core.get_local_voice_status().await)
+}
+
+/// Aggiorna e verifica la configurazione di voce/trascrizione locale.
+#[tauri::command]
+pub async fn save_local_voice_config(
+    state: State<'_, AppState>,
+    config: atlas_core::types::LocalVoiceConfig,
+) -> Result<atlas_core::types::LocalVoiceStatus, String> {
+    state
+        .core
+        .save_local_voice_config(config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Trascrive un buffer audio codificato in Base64 usando il motore STT locale configurato.
+#[tauri::command]
+pub async fn transcribe_local_audio(
+    state: State<'_, AppState>,
+    audio_base64: String,
+    filename: Option<String>,
+    language: Option<String>,
+) -> Result<atlas_core::types::LocalSttResult, String> {
+    Ok(state
+        .core
+        .transcribe_local_audio(&audio_base64, filename.as_deref(), language.as_deref())
+        .await)
+}
+
+// ============================================================================
+// 3.6 Notifiche, Profilo Dispositivo, Workspace & Controlli OS
+// ============================================================================
+
+/// Restituisce le notifiche e i promemoria interni gestiti da `AtlasCore`.
+#[tauri::command]
+pub fn get_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
+    Ok(state.core.get_notifications())
+}
+
+/// Rileva il profilo del dispositivo corrente (tipo, piattaforma, runtime e capacità).
+#[tauri::command]
+pub fn get_device_profile(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<DeviceProfile, String> {
+    Ok(state.core.get_device_profile(force_refresh.unwrap_or(false)))
+}
+
+/// Aggiorna il contesto dispositivo con eventuali override rilevati dal frontend o dal bridge nativo.
+#[tauri::command]
+pub fn sync_device_context(
+    state: State<'_, AppState>,
+    context: DeviceContextOverride,
+) -> Result<DeviceProfile, String> {
+    Ok(state.core.sync_device_context(context))
+}
+
+/// Recupera la panoramica aggregata di email e calendario dai provider Workspace collegati.
+#[tauri::command]
+pub async fn get_workspace_overview(state: State<'_, AppState>) -> Result<WorkspaceOverview, String> {
+    Ok(state.core.get_workspace_overview().await)
+}
+
+/// Esegue un'azione Workspace esplicitamente approvata dall'utente (`PendingAction`).
+#[tauri::command]
+pub async fn execute_workspace_action(
+    state: State<'_, AppState>,
+    action: PendingAction,
+) -> Result<WorkspaceActionResult, String> {
+    state
+        .core
+        .execute_workspace_action(&action)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Avvia un'applicazione installata sul sistema operativo in base al nome richiesto.
+#[tauri::command]
+pub fn launch_app(state: State<'_, AppState>, query: String) -> Result<LaunchAppResponse, String> {
+    Ok(state.core.launch_app(&query))
+}
+
+/// Legge lo stato corrente dei controlli hardware/multimediali (volume, mute, luminosità).
+#[tauri::command]
+pub fn get_device_control_state(state: State<'_, AppState>) -> Result<DeviceControlState, String> {
+    Ok(state.core.get_device_control_state())
+}
+
+/// Esegue un comando multimediale OS (play/pausa, traccia successiva/precedente, volume, mute).
+#[tauri::command]
+pub fn run_media_control(
+    state: State<'_, AppState>,
+    action: String,
+    value: Option<u8>,
+) -> Result<DeviceControlResult, String> {
+    state
+        .core
+        .run_media_control(&action, value)
+        .map_err(|e| e.to_string())
+}
+
+/// Imposta la luminosità dello schermo al livello percentuale `level` (`0..=100`).
+#[tauri::command]
+pub fn set_screen_brightness(
+    state: State<'_, AppState>,
+    level: u8,
+) -> Result<DeviceControlResult, String> {
+    state
+        .core
+        .set_screen_brightness(level)
+        .map_err(|e| e.to_string())
+}
+
+/// Esegue un'azione energetica di sistema (es. blocco schermo, sospensione, riavvio).
+#[tauri::command]
+pub fn run_power_action(
+    state: State<'_, AppState>,
+    action: String,
+) -> Result<DeviceControlResult, String> {
+    state
+        .core
+        .run_power_action(&action)
+        .map_err(|e| e.to_string())
+}
+
+/// Acquisisce uno screenshot dello schermo e, se `analyze` è attivo, lo analizza con AI Vision.
+#[tauri::command]
+pub async fn capture_screenshot(
+    state: State<'_, AppState>,
+    analyze: Option<bool>,
+    prompt: Option<String>,
+) -> Result<ScreenshotResult, String> {
+    state
+        .core
+        .capture_screenshot(analyze.unwrap_or(false), prompt.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// 3.7 File Locali, Documenti Cloud & Domotica
+// ============================================================================
+
+/// Salva la whitelist delle directory locali accessibili da ricerca/lettura file e RAG.
+#[tauri::command]
+pub fn save_allowed_file_dirs(
+    state: State<'_, AppState>,
+    dirs: Vec<String>,
+) -> Result<Vec<String>, String> {
+    state
+        .core
+        .save_allowed_file_dirs(&dirs)
+        .map_err(|e| e.to_string())
+}
+
+/// Cerca file nelle directory locali autorizzate secondo la query testuale indicata.
+#[tauri::command]
+pub fn search_local_files(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<LocalFileSearchResult, String> {
+    Ok(state
+        .core
+        .search_local_files(query.as_deref().unwrap_or(""), limit.unwrap_or(40)))
+}
+
+/// Legge il contenuto testuale di un file locale verificando che ricada nelle directory consentite.
+#[tauri::command]
+pub fn read_local_file(
+    state: State<'_, AppState>,
+    path: String,
+    max_chars: Option<usize>,
+) -> Result<LocalFileReadResult, String> {
+    state
+        .core
+        .read_local_file(&path, max_chars)
+        .map_err(|e| e.to_string())
+}
+
+/// Cerca documenti nei provider cloud connessi (Google Drive / OneDrive).
+#[tauri::command]
+pub async fn search_cloud_documents(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    provider: Option<String>,
+    limit: Option<usize>,
+) -> Result<CloudDocumentSearchResult, String> {
+    Ok(state
+        .core
+        .search_cloud_documents(
+            query.as_deref().unwrap_or(""),
+            provider.as_deref(),
+            limit.unwrap_or(20),
+        )
+        .await)
+}
+
+/// Scarica e legge il contenuto di un documento cloud, con riassunto AI opzionale.
+#[tauri::command]
+pub async fn read_cloud_document(
+    state: State<'_, AppState>,
+    provider: String,
+    file_id: String,
+    name: Option<String>,
+    mime_type: Option<String>,
+    summarize: Option<bool>,
+) -> Result<CloudDocumentReadResult, String> {
+    state
+        .core
+        .read_cloud_document(
+            &provider,
+            &file_id,
+            name.as_deref().unwrap_or(""),
+            mime_type.as_deref().unwrap_or(""),
+            summarize.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Restituisce configurazione, dispositivi e scene Smart Home aggiornati.
+#[tauri::command]
+pub async fn get_smarthome_state(state: State<'_, AppState>) -> Result<SmartHomeState, String> {
+    Ok(state.core.get_smarthome_state().await)
+}
+
+/// Aggiorna la configurazione dei bridge Smart Home (es. Home Assistant, Hue, webhook).
+#[tauri::command]
+pub fn save_smarthome_config(
+    state: State<'_, AppState>,
+    patch: SmartHomeConfigPatch,
+) -> Result<SmartHomeConfig, String> {
+    state
+        .core
+        .save_smarthome_config(&patch)
+        .map_err(|e| e.to_string())
+}
+
+/// Pairing automatico locale con Philips Hue Bridge (dopo pressione tasto fisico).
+#[tauri::command]
+pub async fn pair_hue_bridge(
+    state: State<'_, AppState>,
+    bridge_ip: String,
+) -> Result<SmartHomeConfig, String> {
+    state
+        .core
+        .pair_hue_bridge(&bridge_ip)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Scambia il codice OAuth di Home Assistant e salva il token nel Vault locale.
+#[tauri::command]
+pub async fn exchange_ha_oauth_code(
+    state: State<'_, AppState>,
+    ha_url: String,
+    client_id: String,
+    code_or_url: String,
+) -> Result<SmartHomeConfig, String> {
+    state
+        .core
+        .exchange_ha_oauth_code(&ha_url, &client_id, &code_or_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Valida e salva un codice Matter Multi-Admin (11/21 cifre o QR `MT:`).
+#[tauri::command]
+pub fn save_matter_entry(
+    state: State<'_, AppState>,
+    label: String,
+    room: String,
+    payload: String,
+    status_override: Option<String>,
+) -> Result<atlas_core::matter::MatterCommissionEntry, String> {
+    state
+        .core
+        .save_matter_entry(&label, &room, &payload, status_override.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+/// Restituisce l'elenco dei dispositivi Matter Multi-Admin salvati localmente.
+#[tauri::command]
+pub fn list_matter_entries(
+    state: State<'_, AppState>,
+) -> Vec<atlas_core::matter::MatterCommissionEntry> {
+    state.core.list_matter_entries()
+}
+
+/// Rimuove un dispositivo Matter Multi-Admin salvato.
+#[tauri::command]
+pub fn remove_matter_entry(state: State<'_, AppState>, entry_id: String) -> Result<bool, String> {
+    state
+        .core
+        .remove_matter_entry(&entry_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Avvia il login OAuth 2.0 PKCE S256 su OpenRouter (gratuito, zero Client Secret).
+#[tauri::command]
+pub fn openrouter_start_oauth(
+    state: State<'_, AppState>,
+    callback_url: Option<String>,
+) -> atlas_core::models::OpenRouterAuthStart {
+    state.core.openrouter_start_oauth(callback_url.as_deref())
+}
+
+/// Completa il login OAuth PKCE OpenRouter salvando la chiave cifrata nel Vault.
+#[tauri::command]
+pub async fn openrouter_finish_oauth(
+    state: State<'_, AppState>,
+    code_or_url: String,
+) -> Result<atlas_core::models::OpenRouterStatus, String> {
+    state.core.openrouter_finish_oauth(&code_or_url).await
+}
+
+/// Restituisce lo stato mascherato della connessione OpenRouter salvata nel Vault.
+#[tauri::command]
+pub fn openrouter_status(state: State<'_, AppState>) -> atlas_core::models::OpenRouterStatus {
+    state.core.openrouter_status()
+}
+
+/// Disconnette OpenRouter rimuovendo la chiave dal Vault locale.
+#[tauri::command]
+pub fn openrouter_disconnect(state: State<'_, AppState>) -> atlas_core::models::OpenRouterStatus {
+    state.core.openrouter_disconnect()
+}
+
+/// Inserisce o aggiorna un dispositivo domotico nella configurazione locale.
+#[tauri::command]
+pub fn upsert_smarthome_device(
+    state: State<'_, AppState>,
+    device: SmartHomeDevice,
+) -> Result<SmartHomeDevice, String> {
+    state
+        .core
+        .upsert_smarthome_device(device)
+        .map_err(|e| e.to_string())
+}
+
+/// Rimuove il dispositivo domotico identificato da `device_id`.
+#[tauri::command]
+pub fn remove_smarthome_device(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, String> {
+    state
+        .core
+        .remove_smarthome_device(&device_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Inserisce o aggiorna una scena domotica composta da azioni multiple.
+#[tauri::command]
+pub fn upsert_smarthome_scene(
+    state: State<'_, AppState>,
+    scene: SmartHomeScene,
+) -> Result<SmartHomeScene, String> {
+    state
+        .core
+        .upsert_smarthome_scene(scene)
+        .map_err(|e| e.to_string())
+}
+
+/// Rimuove la scena domotica identificata da `scene_id`.
+#[tauri::command]
+pub fn remove_smarthome_scene(
+    state: State<'_, AppState>,
+    scene_id: String,
+) -> Result<bool, String> {
+    state
+        .core
+        .remove_smarthome_scene(&scene_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Invia un comando a un dispositivo domotico, richiedendo `confirmed` per azioni sensibili.
+#[tauri::command]
+pub async fn run_smarthome_command(
+    state: State<'_, AppState>,
+    device_id: String,
+    command: String,
+    value: Option<Value>,
+    confirmed: Option<bool>,
+) -> Result<SmartHomeCommandResult, String> {
+    state
+        .core
+        .run_smarthome_command(&device_id, &command, value, confirmed.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Esegue una scena domotica multi-dispositivo, con guardia di conferma esplicita.
+#[tauri::command]
+pub async fn run_smarthome_scene(
+    state: State<'_, AppState>,
+    scene_id: String,
+    confirmed: Option<bool>,
+) -> Result<SmartHomeCommandResult, String> {
+    state
+        .core
+        .run_smarthome_scene(&scene_id, confirmed.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Svuota l'elenco delle notifiche interne di ATLAS e restituisce lo stato aggiornato.
+#[tauri::command]
+pub fn clear_notifications(state: State<'_, AppState>) -> Result<NotifichePayload, String> {
+    Ok(state.core.clear_notifications())
+}
+

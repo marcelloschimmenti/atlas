@@ -138,7 +138,6 @@ import type {
   WorkspaceActionResult,
   WorkspaceOverview,
 } from "./types";
-import { BrowserPreviewTransport } from "./browserPreviewTransport";
 import {
   getStoredWebToken,
   HttpTransport,
@@ -714,14 +713,27 @@ export interface TransportInitResult {
   authRequired: boolean;
 }
 
-// Istanza singleton inizializzata in modo sincrono con il miglior runtime rilevabile subito
-// (evita errori se qualche hook legge `getTransport()` prima che completi `initTransport()`).
-// Il rilevamento asincrono del Bridge HTTP avviene successivamente in `initTransport()`.
+// Istanza singleton inizializzata in modo sincrono con il miglior runtime leggero
+// rilevabile subito (evita errori se qualche hook legge `getTransport()` prima di `initTransport()`).
+// `BrowserPreviewTransport` (~3.000 righe di mock) viene caricato dinamicamente solo in fallback.
 let activeTransport: AtlasTransport = isTauriRuntime()
   ? new TauriTransport()
   : isVegaRuntime()
     ? new VegaTransport()
-    : new BrowserPreviewTransport();
+    : new HttpTransport();
+
+// Cache del chunk lazy `browserPreviewTransport` per evitare import duplicati in modalità demo.
+let previewTransportPromise: Promise<AtlasTransport> | null = null;
+
+/** Carica on-demand `BrowserPreviewTransport` in un chunk Vite separato (ottimizza cold start Fire TV/Mobile). */
+async function loadPreviewTransport(): Promise<AtlasTransport> {
+  if (!previewTransportPromise) {
+    previewTransportPromise = import("./browserPreviewTransport").then(
+      (mod) => new mod.BrowserPreviewTransport(),
+    );
+  }
+  return previewTransportPromise;
+}
 
 /**
  * Restituisce l'istanza corrente di `AtlasTransport` (Tauri IPC, Bridge Vega OS, HTTP o Preview).
@@ -766,8 +778,8 @@ export async function initTransport(): Promise<TransportInitResult> {
   // Priorità 3: Verifica presenza del Bridge HTTP/SSE Rust sull'origine corrente.
   const health = await probeHttpBridge();
   if (!health) {
-    // Fallback 4: nessun backend raggiungibile → resta attiva la modalità anteprima mock locale.
-    activeTransport = new BrowserPreviewTransport();
+    // Fallback 4: nessun backend raggiungibile → carica il mock locale in un chunk separato.
+    activeTransport = await loadPreviewTransport();
     return { mode: "preview", authRequired: false };
   }
 

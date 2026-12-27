@@ -1,0 +1,1790 @@
+/* ATLAS CSS — Modulo 04: Cloud Sync, Appunti, Sistema, Workspace, Proattività, Spotlight & Documenti */
+
+/* ========================================================================== */
+/* 15. Sincronizzazione Cloud (Google OAuth + Drive E2EE)                     */
+/* ========================================================================== */
+
+.cloud-sync-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-status-pill {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: var(--text-dim);
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.cloud-status-pill.connected {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(0, 229, 255, 0.12);
+}
+
+.cloud-status-pill.pending {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.cloud-config-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-config-inputs {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cloud-config-inputs input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cloud-guide {
+  font-size: 0.76rem;
+  color: var(--text-dim);
+  border: 1px dashed rgba(148, 163, 184, 0.25);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.cloud-guide summary {
+  cursor: pointer;
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.cloud-guide ol {
+  margin: 8px 0 2px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cloud-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--cyan);
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+
+.cloud-auth-box,
+.cloud-connected-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(0, 229, 255, 0.24);
+  background: rgba(0, 229, 255, 0.05);
+}
+
+.cloud-auth-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.cloud-auth-actions,
+.cloud-auth-buttons,
+.cloud-sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.7);
+  border: 1px solid var(--amber);
+}
+
+.cloud-code-box code {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  letter-spacing: 2px;
+  color: var(--amber);
+  font-weight: 700;
+}
+
+.cloud-url-hint {
+  word-break: break-all;
+}
+
+body.mode-light .cloud-status-pill {
+  background: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.18);
+  color: var(--text-dim);
+}
+
+body.mode-light .cloud-status-pill.connected {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+body.mode-light .cloud-status-pill.pending {
+  background: rgba(217, 119, 6, 0.14);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+body.mode-light .cloud-guide {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .cloud-auth-box,
+body.mode-light .cloud-connected-panel {
+  background: rgba(2, 132, 199, 0.06);
+  border-color: var(--cyan-dim);
+}
+
+body.mode-light .cloud-code-box {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: var(--amber);
+}
+
+/* ========================================================================== */
+/* 16. Modale Appunti per Chat & Badge Pulsante Header                        */
+/* ========================================================================== */
+
+.chat-notes-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--cyan);
+  color: #02101a;
+  font-family: var(--font-display);
+  font-size: 0.66rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.notes-modal-card {
+  max-width: 540px;
+  max-height: 82vh;
+  overflow: hidden;
+}
+
+.notes-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.notes-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.notes-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notes-add-form input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(6, 14, 26, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
+  outline: none;
+}
+
+.notes-add-form input:focus {
+  border-color: var(--cyan);
+}
+
+body.mode-light .notes-add-form input {
+  background: #ffffff;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+.notes-modal-list {
+  flex: 1 1 auto;
+  min-height: 140px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.memory-item-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.memory-item-date {
+  font-size: 0.7rem;
+  color: var(--text-dim);
+}
+
+/* ========================================================================== */
+/* 17. Profilo Dispositivo & Launcher App nella Modale Sistema                */
+/* ========================================================================== */
+
+.system-modal-wide {
+  max-width: 580px;
+  max-height: 86vh;
+  overflow: hidden;
+}
+
+.system-modal-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.device-profile-card {
+  background: rgba(6, 16, 30, 0.58);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.device-profile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.device-kind-badge {
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(0, 229, 255, 0.14);
+  border: 1px solid var(--cyan);
+  color: var(--cyan);
+}
+
+.device-os-tag {
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.device-specs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.device-spec-item {
+  background: rgba(4, 10, 20, 0.5);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.device-spec-item small {
+  font-size: 0.66rem;
+  letter-spacing: 0.6px;
+  color: var(--text-dim);
+}
+
+.device-spec-item strong {
+  font-size: 0.8rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.device-apps-section {
+  background: rgba(6, 16, 30, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.device-apps-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.device-apps-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.device-apps-search {
+  width: 100%;
+  background: rgba(4, 11, 19, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 34px 7px 10px;
+  font-family: var(--font-body);
+  font-size: 0.86rem;
+  outline: none;
+}
+
+.device-apps-clear-btn {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.device-apps-clear-btn:hover {
+  color: var(--cyan);
+  background: rgba(0, 229, 255, 0.12);
+  border-color: var(--cyan-dim);
+}
+
+.device-apps-search:focus {
+  border-color: var(--cyan);
+}
+
+.device-launch-msg {
+  font-size: 0.78rem;
+  color: var(--cyan);
+}
+
+.device-apps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.device-app-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(4, 10, 20, 0.52);
+  border: 1px solid rgba(56, 189, 248, 0.14);
+}
+
+.device-app-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.device-app-name {
+  font-size: 0.84rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.device-app-cat {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-dim);
+}
+
+.device-app-cat.sys {
+  background: rgba(0, 229, 255, 0.14);
+  color: var(--cyan);
+}
+
+body.mode-light .device-profile-card,
+body.mode-light .device-apps-section {
+  background: rgba(248, 250, 252, 0.92);
+}
+
+body.mode-light .device-spec-item,
+body.mode-light .device-app-row {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+body.mode-light .device-apps-search {
+  background: #ffffff;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .device-kind-badge,
+body.mode-light .device-app-cat.sys {
+  background: rgba(2, 132, 199, 0.12);
+  color: var(--cyan);
+}
+
+@media (max-width: 600px) {
+  .device-specs-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ========================================================================== */
+/* 18. Scheda Conferma Azioni Chat & Modale Google Workspace                  */
+/* ========================================================================== */
+
+.msg-action-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cyan);
+  background: rgba(0, 229, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msg-action-confirm.status-confirmed {
+  border-color: var(--green);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.msg-action-confirm.status-cancelled {
+  border-color: var(--border);
+  opacity: 0.78;
+}
+
+.msg-action-confirm.status-error {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.msg-action-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.msg-action-confirm-head strong {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  color: var(--cyan);
+  letter-spacing: 0.5px;
+}
+
+.msg-action-confirm.status-confirmed .msg-action-confirm-head strong {
+  color: var(--green);
+}
+
+.msg-action-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.msg-action-badge.ok {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.msg-action-badge.cancelled {
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--text-dim);
+}
+
+.msg-action-badge.err {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.msg-action-confirm-summary,
+.msg-action-confirm-result {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.msg-action-confirm-result {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+
+.msg-action-confirm-btns {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+
+.workspace-modal-card {
+  max-width: 660px;
+  max-height: 86vh;
+  overflow: hidden;
+}
+
+.workspace-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.workspace-disconnected-box {
+  background: rgba(6, 16, 30, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workspace-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.workspace-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workspace-tab-btn.active {
+  background: rgba(0, 229, 255, 0.16);
+  border-color: var(--cyan);
+  color: var(--cyan);
+  font-weight: 700;
+}
+
+.workspace-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workspace-form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workspace-form-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.workspace-tab-pane input {
+  flex: 1 1 150px;
+  min-width: 0;
+  background: rgba(4, 11, 19, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.workspace-tab-pane input:focus {
+  border-color: var(--cyan);
+}
+
+.workspace-inline-err {
+  font-size: 0.8rem;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
+
+.workspace-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.workspace-item-card {
+  background: rgba(4, 10, 20, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workspace-item-card.unread {
+  border-color: var(--cyan);
+}
+
+.workspace-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.workspace-item-head strong {
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.workspace-item-time {
+  font-size: 0.74rem;
+  color: var(--cyan);
+}
+
+.workspace-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--text-dim);
+  flex-wrap: wrap;
+}
+
+.workspace-unread-pill {
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(0, 229, 255, 0.16);
+  color: var(--cyan);
+}
+
+.workspace-mail-snippet {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.workspace-task-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.workspace-task-row.done .workspace-task-info strong {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.workspace-task-check {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.workspace-task-check.checked {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.workspace-task-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.workspace-task-info small {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+
+body.mode-light .msg-action-confirm {
+  background: rgba(2, 132, 199, 0.06);
+}
+
+body.mode-light .msg-action-badge.ok {
+  color: #059669;
+}
+
+body.mode-light .msg-action-badge.err,
+body.mode-light .workspace-inline-err {
+  color: #b91c1c;
+}
+
+body.mode-light .workspace-disconnected-box {
+  background: rgba(248, 250, 252, 0.92);
+}
+
+body.mode-light .workspace-tab-pane input,
+body.mode-light .workspace-item-card {
+  background: #ffffff;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body.mode-light .workspace-tab-btn.active {
+  background: rgba(2, 132, 199, 0.12);
+}
+
+/* ========================================================================== */
+/* 19. Card SSO Cloud Multi-Provider (Google / Microsoft) & Avanzate          */
+/* ========================================================================== */
+
+.cloud-providers-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cloud-provider-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(6, 16, 30, 0.62);
+}
+
+.cloud-provider-card.is-connected {
+  border-color: var(--cyan);
+  background: rgba(0, 229, 255, 0.06);
+}
+
+.cloud-provider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cloud-provider-id {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.cloud-provider-id strong {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.cloud-provider-caps {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.cloud-provider-ico,
+.cloud-sso-ico {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.cloud-provider-body,
+.cloud-provider-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cloud-provider-actions {
+  flex-direction: row;
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+
+.cloud-sso-btn {
+  flex: 1 1 150px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.12s, box-shadow 0.15s, opacity 0.15s;
+}
+
+.cloud-sso-btn--microsoft {
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.cloud-sso-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(0, 229, 255, 0.18);
+}
+
+.cloud-sso-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cloud-tv-btn {
+  flex-shrink: 0;
+}
+
+.cloud-advanced-details {
+  margin-top: 2px;
+}
+
+.cloud-pass-saved-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-advanced-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workspace-account-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workspace-provider-select {
+  background-color: rgba(4, 11, 19, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 30px 4px 12px;
+  font-family: var(--font-body);
+  font-size: 0.74rem;
+  outline: none;
+}
+
+.workspace-item-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.workspace-provider-badge {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.workspace-provider-badge.google {
+  background: rgba(66, 133, 244, 0.16);
+  border-color: rgba(66, 133, 244, 0.45);
+  color: #93c5fd;
+}
+
+.workspace-provider-badge.ms {
+  background: rgba(0, 164, 239, 0.16);
+  border-color: rgba(0, 164, 239, 0.45);
+  color: #7dd3fc;
+}
+
+body.mode-light .cloud-provider-card {
+  background: rgba(248, 250, 252, 0.94);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body.mode-light .cloud-provider-card.is-connected {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: var(--cyan);
+}
+
+body.mode-light .cloud-sso-btn--google {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.22);
+}
+
+body.mode-light .cloud-sso-btn--microsoft {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+body.mode-light .workspace-provider-select {
+  background-color: #ffffff;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .workspace-provider-badge.google {
+  color: #1d4ed8;
+}
+
+body.mode-light .workspace-provider-badge.ms {
+  color: #0369a1;
+}
+
+@media (max-width: 640px) {
+  .cloud-providers-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ========================================================================== */
+/* 12. Continuità Cross-Device E2EE & Tachimetri Telemetria Info              */
+/* ========================================================================== */
+
+.chat-autosync-pill {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(0, 229, 255, 0.1);
+  color: var(--cyan);
+}
+
+.telemetry-gauges-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gauge-card {
+  background: rgba(0, 229, 255, 0.04);
+  border: 1px solid var(--cyan-dim);
+  border-radius: 10px;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  min-width: 0;
+}
+
+.gauge-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-bottom: 2px;
+}
+
+.gauge-label {
+  font-family: var(--font-display);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  color: var(--text-dim);
+}
+
+.gauge-charge-tag {
+  font-size: 0.72rem;
+  color: var(--cyan);
+}
+
+.gauge-svg {
+  width: 100%;
+  max-width: 132px;
+  height: auto;
+  overflow: visible;
+}
+
+.gauge-track {
+  stroke: rgba(148, 163, 184, 0.22);
+}
+
+.gauge-arc {
+  transition: stroke-dashoffset 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gauge-tick {
+  stroke: rgba(148, 163, 184, 0.55);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.gauge-needle {
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gauge-val {
+  font-family: var(--font-mono);
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--cyan);
+  line-height: 1.15;
+  margin-top: 2px;
+}
+
+.gauge-sub {
+  font-size: 0.71rem;
+  color: var(--text-dim);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+body.mode-light .gauge-card {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body.mode-light .gauge-track {
+  stroke: rgba(15, 23, 42, 0.12);
+}
+
+@media (max-width: 460px) {
+  .telemetry-gauges-grid {
+    gap: 8px;
+  }
+
+  .gauge-card {
+    padding: 7px 6px 8px;
+  }
+
+  .gauge-svg {
+    max-width: 110px;
+  }
+}
+
+.cloud-autosync-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cloud-autosync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-autosync-row .storage-check-label {
+  flex: 1 1 220px;
+}
+
+.cloud-autosync-row .workspace-provider-select {
+  width: auto;
+  min-width: 126px;
+  flex-shrink: 0;
+}
+
+.cloud-sync-summary {
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--cyan);
+  background: rgba(0, 229, 255, 0.06);
+  border: 1px solid rgba(0, 229, 255, 0.18);
+  border-radius: 6px;
+  padding: 5px 7px;
+  word-break: break-word;
+}
+
+body.mode-light .cloud-sync-summary {
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.06);
+  border-color: rgba(2, 132, 199, 0.22);
+}
+
+/* ========================================================================== */
+/* 18. Fase 4: Motore Proattivo, Attività & Briefing                          */
+/* ========================================================================== */
+
+.proactive-quiet-pill {
+  font-size: 0.76rem;
+  color: var(--amber);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.proactive-briefing-greeting {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.proactive-briefing-stats,
+.proactive-tags-row,
+.proactive-actions-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.proactive-chip {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--cyan);
+}
+
+.proactive-highlights-list {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.proactive-alerts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proactive-alert-item {
+  background: rgba(4, 10, 20, 0.55);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.proactive-alert-item.is-warning {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.proactive-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+
+.proactive-alert-body {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.proactive-prefs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.proactive-selects-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+}
+
+.proactive-select-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+
+body.mode-light .proactive-alert-item {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+body.mode-light .proactive-chip {
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.24);
+}
+
+@media (max-width: 768px) {
+  .proactive-prefs-grid,
+  .proactive-selects-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ========================================================================== */
+/* 19. Fase 5: Overlay Rapido Spotlight & Integrazione Sistema OS             */
+/* ========================================================================== */
+
+.quick-overlay-backdrop {
+  align-items: flex-start;
+  padding-top: min(14vh, 110px);
+}
+
+.quick-overlay-card {
+  width: min(640px, 94vw);
+  background: var(--bg-card, rgba(6, 15, 29, 0.96));
+  border: 1px solid var(--border-bright);
+  border-radius: 16px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55), 0 0 28px rgba(0, 229, 255, 0.16);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+}
+
+.quick-overlay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quick-overlay-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  letter-spacing: 1px;
+  color: var(--cyan);
+  font-weight: 700;
+}
+
+.quick-overlay-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-overlay-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-overlay-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(4, 10, 22, 0.88);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  outline: none;
+}
+
+.quick-overlay-input:focus {
+  border-color: var(--cyan);
+}
+
+.quick-overlay-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quick-overlay-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.sys-integration-card {
+  gap: 10px;
+}
+
+body.mode-light .quick-overlay-card {
+  background: #ffffff;
+  border-color: rgba(2, 132, 199, 0.35);
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .quick-overlay-input {
+  background: #f8fafc;
+  color: var(--text);
+  border-color: rgba(15, 23, 42, 0.2);
+}
+
+@media (max-width: 768px) {
+  .quick-overlay-backdrop {
+    padding-top: 24px;
+  }
+
+  .quick-overlay-input-row {
+    flex-wrap: wrap;
+  }
+
+  .quick-overlay-input {
+    flex: 1 1 100%;
+  }
+}
+
+body.tv-mode .quick-overlay-card {
+  padding: 18px 20px;
+}
+
+/* ========================================================================== */
+/* 21. Scheduler Sync Configurabile & Briefing Mattutino 2.0 (Fase 6)          */
+/* ========================================================================== */
+
+.sync-scheduler-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 8px 12px;
+  padding: 6px 0 4px;
+}
+
+.sync-history-details {
+  margin-top: 6px;
+  border-top: 1px dashed rgba(0, 229, 255, 0.22);
+  padding-top: 6px;
+  font-size: 0.74rem;
+}
+
+.sync-history-details summary {
+  cursor: pointer;
+  color: var(--cyan);
+  font-weight: 600;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.sync-history-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.sync-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.45);
+  border-left: 2px solid rgba(52, 211, 153, 0.75);
+  font-size: 0.71rem;
+  line-height: 1.3;
+}
+
+.sync-history-row.is-err {
+  border-left-color: rgba(248, 113, 113, 0.85);
+}
+
+.sync-history-time {
+  font-family: var(--mono);
+  color: var(--muted);
+}
+
+.sync-history-meta {
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.sync-history-msg {
+  color: var(--text);
+}
+
+.proactive-chip.is-warning {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+
+.proactive-advice-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 229, 255, 0.08);
+  border: 1px solid rgba(0, 229, 255, 0.24);
+  font-size: 0.79rem;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.proactive-urgent-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.proactive-urgent-title {
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: #fbbf24;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.proactive-urgent-item {
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.proactive-priority-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+body.mode-light .sync-history-row {
+  background: rgba(241, 245, 249, 0.9);
+}
+
+body.mode-light .sync-history-meta,
+body.mode-light .sync-history-details summary {
+  color: #0369a1;
+}
+
+body.mode-light .proactive-chip.is-warning,
+body.mode-light .proactive-urgent-title {
+  color: #b45309;
+}
+
+body.mode-light .proactive-advice-box {
+  background: rgba(2, 132, 199, 0.07);
+  border-color: rgba(2, 132, 199, 0.24);
+}
+
+body.mode-light .proactive-urgent-box {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(217, 119, 6, 0.28);
+}
+
+.proactive-briefing-head {
+  gap: 10px;
+}
+
+.proactive-briefing-meta {
+  font-size: 0.72rem;
+  margin-top: -2px;
+}
+
+.proactive-actions-inline .small-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.proactive-priority-row input.storage-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+}
+
+@media (max-width: 560px) {
+  .proactive-prefs-grid,
+  .proactive-selects-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ========================================================================== */
+/* 22. Fase 7: Controllo Multimediale, Screenshot & File Locali               */
+/* ========================================================================== */
+
+.sys-controls-card,
+.sys-files-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sys-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.sys-brightness-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.sys-brightness-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--cyan);
+}
+
+.sys-power-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.38);
+  font-size: 0.78rem;
+}
+
+.sys-shot-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sys-shot-thumb {
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(2, 6, 15, 0.7);
+}
+
+.sys-dirs-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sys-dir-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sys-dir-remove {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.sys-dir-add-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sys-dir-add-row .storage-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sys-file-meta {
+  font-size: 0.69rem;
+}
+
+.sys-file-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(4, 10, 20, 0.65);
+  border: 1px solid var(--border);
+}
+
+.sys-file-preview-pre {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+body.mode-light .sys-file-preview-box {
+  background: #f8fafc;
+}
+
+body.mode-light .sys-power-confirm {
+  background: rgba(225, 29, 72, 0.08);
+  border-color: rgba(225, 29, 72, 0.3);
+}
+
+/* ========================================================================== */
+/* 23. Fase 8: Documenti Cloud (OneDrive & Google Drive)                      */
+/* ========================================================================== */
+
+.workspace-docs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.workspace-docs-bar input[type="text"] {
+  flex: 1 1 200px;
+  min-width: 0;
+  background: rgba(6, 15, 29, 0.8);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 7px 10px;
+  font-size: 0.82rem;
+}
+
+.workspace-doc-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-bright);
+  background: rgba(4, 10, 20, 0.72);
+}
+
+.workspace-doc-pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--text);
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(2, 6, 15, 0.65);
+}
+
+body.mode-light .workspace-docs-bar input[type="text"] {
+  background: #ffffff;
+  color: var(--text);
+}
+
+body.mode-light .workspace-doc-viewer {
+  background: #ffffff;
+}
+
+body.mode-light .workspace-doc-pre {
+  background: #f8fafc;
+}
+

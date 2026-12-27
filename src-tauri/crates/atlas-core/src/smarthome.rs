@@ -2503,7 +2503,7 @@ mod tests {
             power_watts: Some(18.5),
             ..Default::default()
         };
-        save_custom_devices(&store, &[initial.clone()]).unwrap();
+        save_custom_devices(&store, std::slice::from_ref(&initial)).unwrap();
 
         // L'utente rinomina il dispositivo e cambia stanza: il protocollo `shelly_cloud`
         // e le metriche live (`power_watts`) devono rimanere intatti.

@@ -112,7 +112,7 @@ fn shared_runtime() -> Option<&'static Runtime> {
 /// - `Some(String)` con il testo decodificato in UTF-8 lossy (eventuali sequenze
 ///   di byte non valide vengono sostituite con `U+FFFD` per evitare UB o panic).
 ///
-/// # Sicurezza
+/// # Safety
 /// Il chiamante deve garantire che un puntatore non nullo punti a una stringa C
 /// valida, leggibile e terminata da `\0` per tutta la durata della chiamata.
 fn str_from_ptr(ptr: *const c_char) -> Option<String> {
@@ -189,7 +189,7 @@ fn serialize_json_ptr<T: Serialize>(value: &T) -> *mut c_char {
 /// - `Err(*mut c_char)` contenente un JSON di errore gia' allocato se `handle` e' nullo,
 ///   cosi' da poterlo restituire immediatamente al chiamante con early-return.
 ///
-/// # Sicurezza
+/// # Safety
 /// La funzione e' `unsafe` perche' assume che un puntatore non nullo sia stato
 /// creato da `atlas_ffi_init`, sia ancora valido (non ancora liberato da
 /// `atlas_ffi_free`) e rispetti il lifetime `'a` della chiamata corrente.
@@ -237,7 +237,7 @@ fn parse_optional_json<T: DeserializeOwned>(ptr: *const c_char) -> Option<T> {
 /// Prepara il contesto di persistenza locale (`atlas.db`, `vault.enc`, ecc.)
 /// gestito internamente da `AtlasCore::new`.
 ///
-/// # Sicurezza
+/// # Safety
 /// `data_dir_utf8`, se non nullo, deve puntare a una stringa C valida terminata da `\0`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_init(data_dir_utf8: *const c_char) -> *mut AtlasHandle {
@@ -261,7 +261,7 @@ pub unsafe extern "C" fn atlas_ffi_init(data_dir_utf8: *const c_char) -> *mut At
 /// # Effetti collaterali
 /// Esegue il drop completo di `AtlasCore` e rilascia la memoria heap associata.
 ///
-/// # Sicurezza
+/// # Safety
 /// Non chiamare mai due volte sullo stesso puntatore (double-free) ne' utilizzare
 /// `handle` in chiamate concorrenti o successive alla liberazione (use-after-free).
 #[no_mangle]
@@ -277,7 +277,7 @@ pub unsafe extern "C" fn atlas_ffi_free(handle: *mut AtlasHandle) {
 /// - `ptr`: puntatore restituito da `into_raw_c_string` / `atlas_ffi_*_json`.
 ///   Se e' nullo l'operazione e' un no-op sicuro.
 ///
-/// # Sicurezza
+/// # Safety
 /// Deve essere invocata esattamente una volta per ogni puntatore restituito dalla
 /// libreria e solo su puntatori originati dall'allocatore Rust di `atlas-ffi`.
 #[no_mangle]
@@ -304,6 +304,11 @@ pub unsafe extern "C" fn atlas_ffi_string_free(ptr: *mut c_char) {
 ///
 /// # Effetti collaterali
 /// Esegue chiamate di rete verso il provider AI configurato sul runtime Tokio condiviso.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_quick_ask_json(
     handle: *const AtlasHandle,
@@ -332,6 +337,11 @@ pub unsafe extern "C" fn atlas_ffi_quick_ask_json(
 /// # Valore restituito
 /// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
 /// Operazione sincrona: legge lo stato locale di `AtlasCore` senza chiamate di rete.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_car_cards_json(handle: *const AtlasHandle) -> *mut c_char {
     let core = match core_ref(handle) {
@@ -352,6 +362,11 @@ pub unsafe extern "C" fn atlas_ffi_get_car_cards_json(handle: *const AtlasHandle
 ///
 /// # Effetti collaterali
 /// Legge SQLite/Vault e, se richiesto, interroga via rete i provider configurati tramite Tokio.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_settings_json(
     handle: *const AtlasHandle,
@@ -380,6 +395,11 @@ pub unsafe extern "C" fn atlas_ffi_get_settings_json(
 ///
 /// # Effetti collaterali
 /// Persiste le modifiche in `atlas.db` / `vault.enc` e puo' aggiornare i modelli via rete.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_save_settings_json(
     handle: *const AtlasHandle,
@@ -409,6 +429,11 @@ pub unsafe extern "C" fn atlas_ffi_save_settings_json(
 ///
 /// # Valore restituito
 /// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_sync_models_json(
     handle: *const AtlasHandle,
@@ -436,6 +461,11 @@ pub unsafe extern "C" fn atlas_ffi_sync_models_json(
 ///
 /// # Effetti collaterali
 /// Esegue richieste HTTP verso il servizio meteo (es. Open-Meteo) sul runtime Tokio.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_weather_json(
     handle: *const AtlasHandle,
@@ -460,6 +490,11 @@ pub unsafe extern "C" fn atlas_ffi_get_weather_json(
 ///
 /// # Valore restituito
 /// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_memory_json(handle: *const AtlasHandle) -> *mut c_char {
     let core = match core_ref(handle) {
@@ -480,6 +515,11 @@ pub unsafe extern "C" fn atlas_ffi_get_memory_json(handle: *const AtlasHandle) -
 ///
 /// # Effetti collaterali
 /// Scrive il nuovo fatto nella memoria persistente gestita da `AtlasCore`.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_add_memory_json(
     handle: *const AtlasHandle,
@@ -506,6 +546,11 @@ pub unsafe extern "C" fn atlas_ffi_add_memory_json(
 ///
 /// # Effetti collaterali
 /// Aggiorna l'archivio persistente rimuovendo la voce richiesta, se presente.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_delete_memory_json(
     handle: *const AtlasHandle,
@@ -526,6 +571,11 @@ pub unsafe extern "C" fn atlas_ffi_delete_memory_json(
 ///
 /// # Valore restituito
 /// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_stats_json(handle: *const AtlasHandle) -> *mut c_char {
     let core = match core_ref(handle) {
@@ -542,6 +592,11 @@ pub unsafe extern "C" fn atlas_ffi_get_stats_json(handle: *const AtlasHandle) ->
 ///
 /// # Valore restituito
 /// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_notifications_json(
     handle: *const AtlasHandle,
@@ -566,6 +621,11 @@ pub unsafe extern "C" fn atlas_ffi_get_notifications_json(
 ///
 /// # Effetti collaterali
 /// Esegue una chiamata asincrona al servizio TTS remoto (es. Gemini TTS) su Tokio.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_synthesize_tts_b64_json(
     handle: *const AtlasHandle,
@@ -623,6 +683,11 @@ pub unsafe extern "C" fn atlas_ffi_synthesize_tts_b64_json(
 ///
 /// # Effetti collaterali
 /// Esegue inferenza AI (locale o cloud), ricerca web eventuale e salvataggio cronologia.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_chat_json(
     handle: *const AtlasHandle,
@@ -721,6 +786,11 @@ pub unsafe extern "C" fn atlas_ffi_chat_json(
 ///
 /// # Valore restituito
 /// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_suggest_cities_json(
     handle: *const AtlasHandle,
@@ -747,6 +817,11 @@ pub unsafe extern "C" fn atlas_ffi_suggest_cities_json(
 ///
 /// # Valore restituito
 /// Stringa JSON `LocalAiProbeResult` allocata in Rust (`atlas_ffi_string_free` richiesta).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_probe_local_ai_json(
     handle: *const AtlasHandle,
@@ -773,6 +848,11 @@ pub unsafe extern "C" fn atlas_ffi_probe_local_ai_json(
 ///
 /// # Valore restituito
 /// Stringa JSON `LocalAiGuide` allocata in Rust (`atlas_ffi_string_free` richiesta).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_local_ai_guide_json(
     handle: *const AtlasHandle,
@@ -796,6 +876,11 @@ pub unsafe extern "C" fn atlas_ffi_get_local_ai_guide_json(
 ///
 /// # Valore restituito
 /// Stringa JSON `MeshPairingInfo` allocata in Rust (`atlas_ffi_string_free` richiesta).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_mesh_info_json(
     handle: *const AtlasHandle,
@@ -816,6 +901,11 @@ pub unsafe extern "C" fn atlas_ffi_get_mesh_info_json(
 ///
 /// # Valore restituito
 /// Stringa JSON `MeshPairingInfo` aggiornata, allocata in Rust (`atlas_ffi_string_free` richiesta).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_regenerate_mesh_pin_json(
     handle: *const AtlasHandle,
@@ -837,6 +927,11 @@ pub unsafe extern "C" fn atlas_ffi_regenerate_mesh_pin_json(
 ///
 /// # Effetti collaterali
 /// Esegue scansione di rete locale (mDNS) sul runtime Tokio condiviso.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_discover_mesh_lan_json(
     handle: *const AtlasHandle,
@@ -860,6 +955,11 @@ pub unsafe extern "C" fn atlas_ffi_discover_mesh_lan_json(
 /// # Valore restituito
 /// JSON `Vec<MeshPeerConfig>` oppure errore JSON se payload mancante/malformato
 /// o se la validazione in `atlas-core` fallisce. Da liberare con `atlas_ffi_string_free`.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_upsert_mesh_peer_json(
     handle: *const AtlasHandle,
@@ -887,6 +987,11 @@ pub unsafe extern "C" fn atlas_ffi_upsert_mesh_peer_json(
 /// # Valore restituito
 /// JSON `Vec<MeshPeerConfig>` aggiornato oppure errore JSON, allocato in Rust
 /// (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_delete_mesh_peer_json(
     handle: *const AtlasHandle,
@@ -916,6 +1021,11 @@ pub unsafe extern "C" fn atlas_ffi_delete_mesh_peer_json(
 ///
 /// # Effetti collaterali
 /// Esegue traffico HTTP/LAN cifrato o autenticato tramite PIN verso il nodo peer.
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_sync_mesh_peer_json(
     handle: *const AtlasHandle,
@@ -942,6 +1052,11 @@ pub unsafe extern "C" fn atlas_ffi_sync_mesh_peer_json(
 ///
 /// # Valore restituito
 /// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_get_proactive_state_json(
     handle: *const AtlasHandle,
@@ -962,6 +1077,11 @@ pub unsafe extern "C" fn atlas_ffi_get_proactive_state_json(
 /// # Valore restituito
 /// JSON `ProactiveState` aggiornato oppure errore JSON se il payload non e' valido,
 /// allocato in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_save_proactive_prefs_json(
     handle: *const AtlasHandle,
@@ -986,6 +1106,11 @@ pub unsafe extern "C" fn atlas_ffi_save_proactive_prefs_json(
 ///
 /// # Valore restituito
 /// JSON `ProactiveEvaluateResponse` allocato in Rust (`atlas_ffi_string_free` richiesta).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_evaluate_proactive_json(
     handle: *const AtlasHandle,
@@ -1012,6 +1137,11 @@ pub unsafe extern "C" fn atlas_ffi_evaluate_proactive_json(
 ///
 /// # Valore restituito
 /// JSON `ProactiveState` aggiornato, allocato in Rust (`atlas_ffi_string_free` richiesta).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_dismiss_proactive_alert_json(
     handle: *const AtlasHandle,
@@ -1032,6 +1162,11 @@ pub unsafe extern "C" fn atlas_ffi_dismiss_proactive_alert_json(
 ///
 /// # Valore restituito
 /// Stringa JSON allocata in Rust (da liberare con `atlas_ffi_string_free`).
+///
+/// # Safety
+/// - `handle`, se richiesto e non nullo, deve provenire da `atlas_ffi_init` ed essere ancora valido (non liberato da `atlas_ffi_free`).
+/// - Eventuali puntatori `*const c_char`, se non nulli, devono puntare a stringhe C UTF-8 valide e terminate da `\0`.
+/// - Il puntatore JSON restituito deve essere liberato esattamente una volta tramite `atlas_ffi_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn atlas_ffi_reset_proactive_habits_json(
     handle: *const AtlasHandle,

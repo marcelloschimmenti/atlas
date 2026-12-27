@@ -298,4 +298,30 @@ test.describe("ATLAS HUD E2E", () => {
 
     await page.locator("#smarthomeModal button[aria-label='Chiudi']").click();
   });
+
+  // Verifica E2E della card OpenRouter OAuth PKCE (v7.8.1): link fallback e feedback inline senza scroll.
+  test("openrouter oauth card: avvio, link fallback e feedback inline", async ({ page }) => {
+    await skipOnboardingForExistingSpecs(page);
+    await page.goto("/");
+
+    const settingsModal = page.locator("#settings-modal");
+    await expect(settingsModal).toBeVisible({ timeout: 10_000 });
+    const orCard = page.locator("#openrouter-oauth-card");
+    await expect(orCard).toBeVisible();
+    await expect(orCard).toContainText("Accedi con OpenRouter");
+
+    // In BrowserPreviewTransport non si apre una tab reale bloccata: verifichiamo
+    // l'apparizione immediata del link di fallback e del messaggio inline nella card.
+    await page.evaluate(() => {
+      window.open = () => null;
+    });
+    await orCard.getByRole("button", { name: /Accedi con OpenRouter/i }).click();
+    await expect(orCard.getByRole("link", { name: /openrouter\.ai\/auth/i })).toBeVisible();
+    await expect(orCard).toContainText(/incolla qui sotto/i);
+
+    const codeInput = orCard.locator("input[placeholder*='URL ritorno']");
+    await codeInput.fill("http://127.0.0.1:47821/?code=demo_e2e_123");
+    await orCard.getByRole("button", { name: /Completa Accesso/i }).click();
+    await expect(orCard).toContainText(/Connesso/i);
+  });
 });
