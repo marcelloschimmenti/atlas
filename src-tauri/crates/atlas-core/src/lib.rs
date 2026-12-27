@@ -52,6 +52,7 @@ pub mod open_standards;
 pub mod ops_automation;
 pub mod proactive;
 pub mod productivity;
+pub mod push_notify;
 pub mod rag;
 pub mod routines;
 pub mod smarthome;
@@ -885,6 +886,17 @@ impl AtlasCore {
             };
             self.notifiche
                 .registra(level, "Domotica", &alert.message);
+            // Inoltro opzionale via ntfy.sh / Gotify (Fase 45, solo se abilitato dall'utente).
+            let prio = if alert.level == "critical" { 5 } else { 3 };
+            let _ = push_notify::send_push_notification(
+                &self.http_client,
+                &self.store,
+                "ATLAS Domotica",
+                &alert.message,
+                prio,
+                false,
+            )
+            .await;
         }
         state
     }

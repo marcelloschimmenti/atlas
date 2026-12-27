@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v8.0.0`** · **Fase 44 (`v8.0.0`) completata**: **Energia 2.0 — Fasce ARERA F1/F2/F3 offline**, consigli elettrodomestici in chat e parser locali **Fronius Solar / Shelly Pro 3EM**.  
-> Test: **`122` unit test Rust** (`113` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v8.1.0`** · **Fase 45 (`v8.1.0`) completata**: **Notifiche Push Remoto `ntfy.sh` / `Gotify`** (token nel Vault AES-256-GCM, inoltro alert domotica) + rilevamento esplicito **`Tailscale` / `WireGuard`**.  
+> Test: **`124` unit test Rust** (`115` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 
@@ -152,7 +152,12 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.0.0`)
+## 5. Changelog Recente (`v5.5.0 → v8.1.0`)
+
+### `v8.1.0` — Fase 45: Notifiche Push Remoto (`ntfy.sh` / `Gotify`) & `Tailscale` / `WireGuard` (27/12/2026)
+
+- **Nuovo modulo `atlas-core/src/push_notify.rs`:** invio push remoto gratuito e self-hostable via **`ntfy.sh`** e **`Gotify`**, validazione URL (`http://`/`https://`), token cifrato esclusivamente nel Vault AES-256-GCM (`push_notify_token_v1`), collegamento automatico agli alert freschi domotica (`critical`/`warning`) e `2` unit test (`124` Rust totali).
+- **Rilevamento `Tailscale` / `WireGuard` (`ops_automation.rs`):** helper puro `classify_vpn_kind()` e avvisi espliciti in `get_network_security_snapshot()` senza subprocess esterni.
 
 ### `v8.0.0` — Fase 44: Energia 2.0 (ARERA `F1/F2/F3` Offline, **Fronius Solar** & **Shelly Pro 3EM**) (27/12/2026)
 

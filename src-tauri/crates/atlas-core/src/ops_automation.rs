@@ -104,6 +104,21 @@ fn clean_display_path(p: &Path) -> String {
     raw
 }
 
+/// Classifica il tipo di tunnel VPN in base al nome dell'interfaccia OS
+/// (`"tailscale"`, `"wireguard"`, oppure `"other"` se altra VPN riconosciuta).
+pub fn classify_vpn_kind(name: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    if lower.contains("tailscale") {
+        Some("tailscale")
+    } else if lower.contains("wireguard") || lower.starts_with("wg") || lower.contains("-wg") {
+        Some("wireguard")
+    } else if is_vpn_interface_name(name) {
+        Some("other")
+    } else {
+        None
+    }
+}
+
 /// Rileva euristicamente se il nome di un'interfaccia di rete appartiene a un tunnel VPN
 /// (WireGuard, OpenVPN, Tailscale, ZeroTier, NordVPN, ProtonVPN, AnyConnect, FortiClient, ecc.).
 pub fn is_vpn_interface_name(name: &str) -> bool {
@@ -579,6 +594,13 @@ impl OpsAutomationService {
             let msg = "Disconnessione VPN rilevata rispetto al controllo precedente!".to_string();
             alerts.push(msg.clone());
             notifiche.registra("warning", "Rete & VPN", &msg);
+        }
+        // Evidenzia esplicitamente Tailscale / WireGuard per monitoraggio accesso remoto privato (Fase 45).
+        if vpn_interfaces.iter().any(|n| classify_vpn_kind(n) == Some("tailscale")) {
+            alerts.push("Rete privata Tailscale attiva su questo dispositivo.".to_string());
+        }
+        if vpn_interfaces.iter().any(|n| classify_vpn_kind(n) == Some("wireguard")) {
+            alerts.push("Tunnel WireGuard attivo su questo dispositivo.".to_string());
         }
         for p in procs.iter().filter(|p| p.high_usage).take(3) {
             alerts.push(format!(
