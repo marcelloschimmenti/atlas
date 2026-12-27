@@ -2491,9 +2491,20 @@ impl AtlasCore {
             .await
     }
 
-    /// Avvia la ricerca di dispositivi domotici in rete locale tramite mDNS e probe rapido.
+    /// Avvia la ricerca di dispositivi domotici in rete locale tramite mDNS e probe rapido,
+    /// salvando automaticamente gli IP LAN degli Shelly per i comandi LAN-First.
     pub async fn discover_lan_devices(&self) -> LanDiscoveryResult {
-        self.smarthome_rt.discover_lan_devices().await
+        let res = self.smarthome_rt.discover_lan_devices().await;
+        for d in &res.devices {
+            if d.protocol == "shelly" {
+                let _ = smarthome_connectors::record_shelly_lan_from_mdns(
+                    &self.store,
+                    &d.detail,
+                    &d.endpoint_url,
+                );
+            }
+        }
+        res
     }
 
     /// Sincronizza lo stato di Home Assistant tramite WebSocket real-time con fallback REST.

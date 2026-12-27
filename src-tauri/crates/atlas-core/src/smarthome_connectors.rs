@@ -1713,6 +1713,222 @@ pub(crate) async fn refresh_enabled_shelly_cloud(
     }
 }
 
+/// Chiave metadati per la mappa `shelly_id_minuscolo -> http://ip_locale` popolata da mDNS.
+const META_SHELLY_LAN_MAP: &str = "shelly_lan_ip_map_v1";
+/// Chiave metadati per lo stato precedente degli elettrodomestici LG ThinQ (`id -> (state, had_timer)`).
+const META_LG_PREV_STATES: &str = "lg_thinq_prev_states_v1";
+
+/// Timestamp dell'ultimo refresh automatico per i connettori secondari (protezione quote gratuite).
+static CONNECTORS_LAST_REFRESH: std::sync::OnceLock<Mutex<HashMap<String, Instant>>> =
+    std::sync::OnceLock::new();
+
+/// Estrae eventuali identificativi esadecimali a 12 caratteri (MAC / Shelly device ID) dai token
+/// mDNS annunciati da uno Shelly in LAN e registra l'associazione `id -> http://<ip>`.
+pub(crate) fn record_shelly_lan_from_mdns(
+    store: &MemoriaStore,
+    detail: &str,
+    lan_url: &str,
+) -> Option<String> {
+    let clean_url = normalize_base_url(lan_url);
+    if !clean_url.starts_with("http://") && !clean_url.starts_with("https://") {
+        return None;
+    }
+    let hex_id = detail
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|tok| tok.len() == 12 && tok.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .map(|s| s.to_ascii_lowercase())?;
+    let mut map: HashMap<String, String> = store
+        .get_meta_value(META_SHELLY_LAN_MAP)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    map.insert(hex_id.clone(), clean_url);
+    if let Ok(raw) = serde_json::to_string(&map) {
+        let _ = store.set_meta_value(META_SHELLY_LAN_MAP, &raw);
+    }
+    Some(hex_id)
+}
+
+/// Risolve l'eventuale URL LAN locale precedentemente appreso via mDNS per un `entity_id` Shelly.
+pub(crate) fn resolve_shelly_lan_url(store: &MemoriaStore, entity_id: &str) -> Option<String> {
+    let key = entity_id.trim().to_ascii_lowercase();
+    let map: HashMap<String, String> = store
+        .get_meta_value(META_SHELLY_LAN_MAP)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    map.get(&key).cloned()
+}
+
+/// Tenta di inviare un comando diretto allo Shelly sulla LAN locale (Gen2 RPC con fallback Gen1)
+/// con timeout rapido (`1200ms`). Restituisce `true` solo se lo Shelly ha confermato localmente.
+async fn try_shelly_lan_command(
+    client: &Client,
+    lan_url: &str,
+    device_kind: &str,
+    turn_on: bool,
+    cover_pos: Option<u64>,
+) -> bool {
+    let base = normalize_base_url(lan_url);
+    if device_kind == "cover" {
+        let pos = cover_pos.unwrap_or(if turn_on { 100 } else { 0 }).min(100);
+        let rpc = client
+            .post(format!("{base}/rpc/Cover.GoToPosition"))
+            .timeout(Duration::from_millis(1200))
+            .json(&serde_json::json!({ "id": 0, "pos": pos }))
+            .send()
+            .await;
+        return matches!(rpc, Ok(r) if r.status().is_success());
+    }
+    // Tentativo Gen2/Gen3 RPC (`Switch.Set`).
+    if let Ok(resp) = client
+        .post(format!("{base}/rpc/Switch.Set"))
+        .timeout(Duration::from_millis(1200))
+        .json(&serde_json::json!({ "id": 0, "on": turn_on }))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            return true;
+        }
+    }
+    // Fallback Gen1 HTTP (`GET /relay/0?turn=on|off`).
+    let turn_str = if turn_on { "on" } else { "off" };
+    matches!(
+        client
+            .get(format!("{base}/relay/0?turn={turn_str}"))
+            .timeout(Duration::from_millis(1200))
+            .send()
+            .await,
+        Ok(r) if r.status().is_success()
+    )
+}
+
+/// Aggiorna in modo best-effort e fortemente throttled (`45-60s`) gli altri connettori live
+/// abilitati (`lg_thinq`, `tuya_smartlife`, `smartthings`, `switchbot`) proteggendo le quote gratuite.
+pub(crate) async fn refresh_enabled_connectors_best_effort(
+    client: &Client,
+    store: &MemoriaStore,
+    devices: &mut Vec<SmartHomeDevice>,
+) {
+    let meta_map = load_connectors_meta(store);
+    let specs: &[(&str, u64)] = &[
+        ("lg_thinq", 45),
+        ("tuya_smartlife", 60),
+        ("smartthings", 45),
+        ("switchbot", 45),
+    ];
+
+    for (conn_id, min_secs) in specs {
+        let Some(meta) = meta_map.get(*conn_id) else {
+            continue;
+        };
+        if !meta.enabled {
+            continue;
+        }
+        let lock = CONNECTORS_LAST_REFRESH.get_or_init(|| Mutex::new(HashMap::new()));
+        let due = {
+            let Ok(mut guard) = lock.lock() else {
+                continue;
+            };
+            let now = Instant::now();
+            match guard.get(*conn_id) {
+                Some(prev) if now.duration_since(*prev) < Duration::from_secs(*min_secs) => false,
+                _ => {
+                    guard.insert((*conn_id).to_string(), now);
+                    true
+                }
+            }
+        };
+        if !due {
+            continue;
+        }
+
+        let fresh_res = match *conn_id {
+            "lg_thinq" => sync_lg_thinq(client, store, meta).await,
+            "tuya_smartlife" => sync_tuya_cloud(client, store, meta).await,
+            "smartthings" => sync_smartthings(client, store).await,
+            "switchbot" => sync_switchbot(client, store).await,
+            _ => continue,
+        };
+        if let Ok(fresh) = fresh_res {
+            if !fresh.is_empty() {
+                let _ = upsert_connector_devices(store, conn_id, &fresh);
+                for f in fresh {
+                    if let Some(slot) = devices.iter_mut().find(|d| d.id == f.id) {
+                        slot.state = f.state;
+                        slot.online = f.online;
+                        if f.unit.is_some() {
+                            slot.unit = f.unit;
+                        }
+                        if f.temperature.is_some() {
+                            slot.temperature = f.temperature;
+                        }
+                        if f.target_temperature.is_some() {
+                            slot.target_temperature = f.target_temperature;
+                        }
+                        if f.model.is_some() {
+                            slot.model = f.model;
+                        }
+                    } else {
+                        devices.push(f);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Rileva la transizione di fine ciclo (`on -> done` oppure `on -> off` con timer attivo in precedenza)
+/// sugli elettrodomestici **LG ThinQ** e restituisce alert pronti per UI e Centro Notifiche.
+pub(crate) fn detect_lg_cycle_completion_alerts(
+    store: &MemoriaStore,
+    devices: &[SmartHomeDevice],
+) -> Vec<crate::types::SmartHomeEnergyAlert> {
+    let mut prev_map: HashMap<String, (String, bool)> = store
+        .get_meta_value(META_LG_PREV_STATES)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let mut next_map = prev_map.clone();
+    let mut alerts = Vec::new();
+    let now_iso = Utc::now().to_rfc3339();
+
+    for dev in devices.iter().filter(|d| d.protocol == "lg_thinq") {
+        let had_timer = dev.unit.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+        if let Some((prev_state, prev_had_timer)) = prev_map.get(&dev.id) {
+            let finished = prev_state == "on"
+                && (dev.state == "done" || (dev.state == "off" && *prev_had_timer));
+            if finished {
+                alerts.push(crate::types::SmartHomeEnergyAlert {
+                    id: format!("lg_done_{}", dev.id),
+                    level: "warning".to_string(),
+                    message: format!("{}: ciclo terminato!", dev.name),
+                    triggered_at: now_iso.clone(),
+                });
+            }
+        }
+        next_map.insert(dev.id.clone(), (dev.state.clone(), had_timer));
+    }
+
+    if next_map != prev_map {
+        prev_map = next_map;
+        if let Ok(raw) = serde_json::to_string(&prev_map) {
+            let _ = store.set_meta_value(META_LG_PREV_STATES, &raw);
+        }
+    }
+    alerts
+}
+
+/// Estrae e valida l'URL HTTPS dello snapshot restituito dall'endpoint `POST /api/lapp/device/capture`
+/// di EZVIZ Open Platform (rifiuta schemi non HTTPS per prevenire rischi SSRF/mixed-content).
+pub(crate) fn parse_ezviz_snapshot_url(payload: &serde_json::Value) -> Option<String> {
+    payload
+        .pointer("/data/picUrl")
+        .or_else(|| payload.get("picUrl"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://"))
+        .map(|u| u.to_string())
+}
+
 /// Converte il payload JSON Shelly Cloud (`device/all_status` o batch v2) in `Vec<SmartHomeDevice>`.
 pub(crate) fn parse_shelly_cloud_devices(
     payload: &serde_json::Value,
@@ -1959,13 +2175,17 @@ async fn sync_lg_thinq(
             {
                 if st_resp.status().is_success() {
                     if let Ok(st_json) = st_resp.json::<serde_json::Value>().await {
-                        let (state_lbl, remain_opt, temp_opt) = extract_thinq_cycle_status(&st_json);
+                        let (state_lbl, remain_opt, temp_opt, target_opt) =
+                            extract_thinq_cycle_status(&st_json);
                         dev.state = state_lbl;
                         if remain_opt.is_some() {
                             dev.unit = remain_opt;
                         }
                         if temp_opt.is_some() {
                             dev.temperature = temp_opt;
+                        }
+                        if target_opt.is_some() {
+                            dev.target_temperature = target_opt;
                         }
                     }
                 }
@@ -2047,10 +2267,10 @@ pub(crate) fn parse_lg_thinq_devices(
         .collect()
 }
 
-/// Estrae stato operativo, tempo residuo ciclo e temperatura corrente da `/devices/{id}/state`.
+/// Estrae stato operativo, tempo residuo ciclo, temperatura corrente e target da `/devices/{id}/state`.
 pub(crate) fn extract_thinq_cycle_status(
     state_json: &serde_json::Value,
-) -> (String, Option<String>, Option<f64>) {
+) -> (String, Option<String>, Option<f64>, Option<f64>) {
     let root = state_json.get("response").unwrap_or(state_json);
     let run_state = root
         .pointer("/runState/currentState")
@@ -2073,6 +2293,9 @@ pub(crate) fn extract_thinq_cycle_status(
     let current_temp = root
         .pointer("/temperature/currentTemperature")
         .and_then(|v| v.as_f64());
+    let target_temp = root
+        .pointer("/temperature/targetTemperature")
+        .and_then(|v| v.as_f64());
 
     let norm_state = match run_state.to_ascii_uppercase().as_str() {
         "RUNNING" | "RINSING" | "SPINNING" | "DRYING" | "POWER_ON" => "on",
@@ -2080,7 +2303,7 @@ pub(crate) fn extract_thinq_cycle_status(
         "POWER_OFF" | "INITIAL" | "IDLE" => "off",
         _ => "active",
     };
-    (norm_state.to_string(), remain_label, current_temp)
+    (norm_state.to_string(), remain_label, current_temp, target_temp)
 }
 
 /// Esegue un comando live instradandolo verso l'adattatore cloud del connettore proprietario.
@@ -2124,35 +2347,42 @@ pub(crate) async fn dispatch_connector_command(
                     )));
                 }
             };
-            let (route, payload) = if device.kind == "cover" {
-                let pos = value
-                    .as_ref()
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n.min(100))
-                    .unwrap_or(if turn_on { 100 } else { 0 });
-                (
-                    "/v2/devices/api/set/cover",
-                    serde_json::json!({ "id": entity_id, "channel": 0, "position": pos }),
-                )
+            let cover_pos = value.as_ref().and_then(|v| v.as_u64()).map(|n| n.min(100));
+            // Modalità LAN-First: se lo Shelly è stato individuato via mDNS nella rete locale,
+            // tenta prima l'invio diretto (zero latenza cloud e funzionamento offline).
+            let lan_handled = if let Some(lan_url) = resolve_shelly_lan_url(store, entity_id) {
+                try_shelly_lan_command(client, &lan_url, &device.kind, turn_on, cover_pos).await
             } else {
-                (
-                    "/v2/devices/api/set/switch",
-                    serde_json::json!({ "id": entity_id, "channel": 0, "on": turn_on }),
-                )
+                false
             };
-            let resp = client
-                .post(format!("{server_uri}{route}"))
-                .timeout(Duration::from_secs(8))
-                .query(&[("auth_key", auth_key.trim())])
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| AtlasError::Messaggio(format!("Errore comando Shelly Cloud: {e}")))?;
-            if !resp.status().is_success() {
-                return Err(AtlasError::Messaggio(format!(
-                    "Shelly Cloud ha rifiutato il comando (HTTP {}).",
-                    resp.status()
-                )));
+
+            if !lan_handled {
+                let (route, payload) = if device.kind == "cover" {
+                    let pos = cover_pos.unwrap_or(if turn_on { 100 } else { 0 });
+                    (
+                        "/v2/devices/api/set/cover",
+                        serde_json::json!({ "id": entity_id, "channel": 0, "position": pos }),
+                    )
+                } else {
+                    (
+                        "/v2/devices/api/set/switch",
+                        serde_json::json!({ "id": entity_id, "channel": 0, "on": turn_on }),
+                    )
+                };
+                let resp = client
+                    .post(format!("{server_uri}{route}"))
+                    .timeout(Duration::from_secs(8))
+                    .query(&[("auth_key", auth_key.trim())])
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| AtlasError::Messaggio(format!("Errore comando Shelly Cloud: {e}")))?;
+                if !resp.status().is_success() {
+                    return Err(AtlasError::Messaggio(format!(
+                        "Shelly Cloud ha rifiutato il comando (HTTP {}).",
+                        resp.status()
+                    )));
+                }
             }
             updated.state = if device.kind == "cover" {
                 if turn_on { "open" } else { "closed" }
@@ -2217,21 +2447,34 @@ pub(crate) async fn dispatch_connector_command(
                 ));
             }
             let base_url = lg_thinq_base_url(&country);
-            let turn_on = match command {
-                "turn_on" => true,
-                "turn_off" => false,
-                "toggle" => device.state != "on",
-                _ => {
-                    return Err(AtlasError::Messaggio(format!(
-                        "Comando '{command}' non supportato su LG ThinQ."
-                    )));
-                }
+            let payload = if command == "set_temperature" {
+                let target_t = value
+                    .as_ref()
+                    .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                    .unwrap_or(22.0)
+                    .clamp(16.0, 30.0);
+                updated.target_temperature = Some((target_t * 2.0).round() / 2.0);
+                serde_json::json!({
+                    "temperature": { "targetTemperature": updated.target_temperature.unwrap() }
+                })
+            } else {
+                let turn_on = match command {
+                    "turn_on" => true,
+                    "turn_off" => false,
+                    "toggle" => device.state != "on",
+                    _ => {
+                        return Err(AtlasError::Messaggio(format!(
+                            "Comando '{command}' non supportato su LG ThinQ."
+                        )));
+                    }
+                };
+                updated.state = if turn_on { "on" } else { "off" }.to_string();
+                serde_json::json!({
+                    "operation": {
+                        "airConOperationMode": if turn_on { "POWER_ON" } else { "POWER_OFF" }
+                    }
+                })
             };
-            let payload = serde_json::json!({
-                "operation": {
-                    "airConOperationMode": if turn_on { "POWER_ON" } else { "POWER_OFF" }
-                }
-            });
             let client_id = get_or_create_lg_client_id(store);
             let resp = apply_lg_thinq_headers(
                 client
@@ -2253,7 +2496,36 @@ pub(crate) async fn dispatch_connector_command(
                     "LG ThinQ ha rifiutato il comando (HTTP {status}{detail})."
                 )));
             }
-            updated.state = if turn_on { "on" } else { "off" }.to_string();
+            // Refresh rapido dello stato reale post-comando.
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            if let Ok(st_resp) = apply_lg_thinq_headers(
+                client
+                    .get(format!("{base_url}/devices/{entity_id}/state"))
+                    .timeout(Duration::from_secs(6)),
+                &pat,
+                &country,
+                &client_id,
+            )
+            .send()
+            .await
+            {
+                if st_resp.status().is_success() {
+                    if let Ok(st_json) = st_resp.json::<serde_json::Value>().await {
+                        let (st_lbl, rem_opt, t_opt, tgt_opt) =
+                            extract_thinq_cycle_status(&st_json);
+                        updated.state = st_lbl;
+                        if rem_opt.is_some() {
+                            updated.unit = rem_opt;
+                        }
+                        if t_opt.is_some() {
+                            updated.temperature = t_opt;
+                        }
+                        if tgt_opt.is_some() {
+                            updated.target_temperature = tgt_opt;
+                        }
+                    }
+                }
+            }
         }
         "tuya_smartlife" => {
             let meta_map = load_connectors_meta(store);
@@ -2408,6 +2680,66 @@ pub(crate) async fn dispatch_connector_command(
                 )));
             }
             updated.state = if turn_on { "on" } else { "off" }.to_string();
+        }
+        "ezviz" => {
+            if command != "capture_snapshot" {
+                return Err(AtlasError::Messaggio(format!(
+                    "Comando '{command}' non supportato su EZVIZ (usa 'capture_snapshot')."
+                )));
+            }
+            let meta_map = load_connectors_meta(store);
+            let app_key = meta_map
+                .get("ezviz")
+                .and_then(|m| m.values.get("app_key"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let app_secret = store
+                .get_secret(&secret_key("ezviz", "app_secret"))
+                .unwrap_or_default();
+            if app_key.is_empty() || app_secret.trim().is_empty() {
+                return Err(AtlasError::Messaggio(
+                    "Credenziali EZVIZ Open Platform mancanti nel Vault.".into(),
+                ));
+            }
+            let tok_resp = client
+                .post("https://open.ezvizlife.com/api/lapp/token/get")
+                .timeout(Duration::from_secs(10))
+                .form(&[("appKey", app_key.as_str()), ("appSecret", app_secret.trim())])
+                .send()
+                .await
+                .map_err(|e| AtlasError::Messaggio(format!("Errore rete token EZVIZ: {e}")))?;
+            let tok_json: serde_json::Value = tok_resp
+                .json()
+                .await
+                .map_err(|e| AtlasError::Messaggio(format!("JSON token EZVIZ non valido: {e}")))?;
+            let access_token = tok_json
+                .pointer("/data/accessToken")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AtlasError::Messaggio("Token EZVIZ rifiutato.".into()))?;
+            let cap_resp = client
+                .post("https://open.ezvizlife.com/api/lapp/device/capture")
+                .timeout(Duration::from_secs(10))
+                .form(&[
+                    ("accessToken", access_token),
+                    ("deviceSerial", entity_id),
+                    ("channelNo", "1"),
+                ])
+                .send()
+                .await
+                .map_err(|e| AtlasError::Messaggio(format!("Errore cattura snapshot EZVIZ: {e}")))?;
+            let cap_json: serde_json::Value = cap_resp
+                .json()
+                .await
+                .map_err(|e| AtlasError::Messaggio(format!("JSON snapshot EZVIZ non valido: {e}")))?;
+            let pic_url = parse_ezviz_snapshot_url(&cap_json).ok_or_else(|| {
+                let msg = cap_json
+                    .get("msg")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("camera offline o crittografia attiva");
+                AtlasError::Messaggio(format!("Snapshot EZVIZ non disponibile: {msg}."))
+            })?;
+            updated.endpoint_url = Some(pic_url);
         }
         other => {
             return Err(AtlasError::Messaggio(format!(
@@ -3637,9 +3969,51 @@ mod tests {
                 "timer": { "remainHour": 1, "remainMinute": 25 }
             }
         });
-        let (st, remain, _) = extract_thinq_cycle_status(&st_json);
+        let (st, remain, _, tgt) = extract_thinq_cycle_status(&st_json);
         assert_eq!(st, "on");
         assert_eq!(remain.as_deref(), Some("1h 25m"));
+        assert_eq!(tgt, None);
+
+        // Verifica target_temperature, alert fine ciclo LG ThinQ e mappatura Shelly LAN-First.
+        let ac_json = serde_json::json!({
+            "response": {
+                "operation": { "airConOperationMode": "POWER_ON" },
+                "temperature": { "currentTemperature": 24.0, "targetTemperature": 21.5 }
+            }
+        });
+        let (ac_st, _, ac_curr, ac_tgt) = extract_thinq_cycle_status(&ac_json);
+        assert_eq!((ac_st.as_str(), ac_curr, ac_tgt), ("on", Some(24.0), Some(21.5)));
+
+        let st_cycle = temp_store("lg_cycle");
+        let mut washer = SmartHomeDevice {
+            id: "conn_lg_thinq_w1".into(),
+            name: "Lavatrice Casa".into(),
+            protocol: "lg_thinq".into(),
+            state: "on".into(),
+            unit: Some("0h 10m".into()),
+            ..Default::default()
+        };
+        assert!(detect_lg_cycle_completion_alerts(&st_cycle, std::slice::from_ref(&washer)).is_empty());
+        washer.state = "done".into();
+        washer.unit = None;
+        let done_alerts = detect_lg_cycle_completion_alerts(&st_cycle, &[washer]);
+        assert_eq!(done_alerts.len(), 1);
+        assert!(done_alerts[0].message.contains("ciclo terminato"));
+
+        let st_lan = temp_store("shelly_lan");
+        let mapped = record_shelly_lan_from_mdns(&st_lan, "shelly1pmg3-cc8da25a2640._http._tcp", "http://192.168.1.55");
+        assert_eq!(mapped.as_deref(), Some("cc8da25a2640"));
+        assert_eq!(resolve_shelly_lan_url(&st_lan, "CC8DA25A2640").as_deref(), Some("http://192.168.1.55"));
+
+        // Verifica validazione HTTPS-only per snapshot EZVIZ.
+        assert_eq!(
+            parse_ezviz_snapshot_url(&serde_json::json!({"data":{"picUrl":"https://cdn.ezvizlife.com/pic.jpg"}})).as_deref(),
+            Some("https://cdn.ezvizlife.com/pic.jpg")
+        );
+        assert_eq!(
+            parse_ezviz_snapshot_url(&serde_json::json!({"data":{"picUrl":"http://insecure.local/x"}})),
+            None
+        );
 
         // Verifica generazione header obbligatori LG ThinQ Connect (`x-message-id` 22 char + `client_id` persistente).
         let mid = generate_lg_message_id();

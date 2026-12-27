@@ -560,12 +560,13 @@ impl SmartHomeRealtimeService {
                 } else {
                     format!("http://{ip}:{port}")
                 };
+                let detail_str = tokens.into_iter().take(4).collect::<Vec<_>>().join(" · ");
                 found.push(DiscoveredLanDevice {
                     ip,
                     name: name.to_string(),
                     protocol: proto.to_string(),
                     endpoint_url: url,
-                    detail: tokens.into_iter().take(4).collect::<Vec<_>>().join(" · "),
+                    detail: detail_str,
                 });
             }
             (found, packet_count)

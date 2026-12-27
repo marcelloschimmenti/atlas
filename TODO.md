@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.2.0`** · **Nuova Roadmap `v7.2.0 → v7.5.0`**: **in corso (Fase 37 `v7.3.0`)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.3.0`** · **Nuova Roadmap `v7.2.0 → v7.5.0`**: **in corso (Fase 38 `v7.4.0`)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -25,12 +25,12 @@
 - [x] Guardrail & alert con cooldown anti-spam (`15 min`): soglia contatore domestico (`power_limit_watts`) e soglia termica chip (`device_temp_warn_c`, warning `≥ 75°C`, critico `≥ 85°C` prima dello stacco Shelly `95°C`).
 - [x] **Voce Casa 3.0** (`format_smarthome_prompt_block`): consumo oggi `kWh`/costo, totale 7 giorni, soglia contatore e alert attivi.
 
-### Fase 37 (`v7.3.0` — pianificata) — **LG ThinQ** Avanzato, **Shelly LAN-First** & **EZVIZ Snapshot**
+### Fase 37 (`v7.3.0` — completata e rilasciata) — **LG ThinQ** Avanzato, **Shelly LAN-First** & **EZVIZ Snapshot**
 
-- [ ] **LG ThinQ:** temperatura target clima (`set_temperature`), refresh post-comando e alert fine ciclo (`RUNNING → END`).
-- [ ] **Shelly LAN-First:** abbinamento automatico dispositivi `shelly_cloud` agli IP locali scoperti via `mDNS` (fallback trasparente al Cloud).
-- [ ] Auto-refresh throttled best-effort esteso ai connettori live (`lg_thinq`, `tuya_smartlife`, `smartthings`, `switchbot`).
-- [ ] **EZVIZ Snapshot:** cattura/anteprima snapshot istantaneo tramite Open Platform o URL protetto nella card camera.
+- [x] **LG ThinQ:** temperatura target clima (`set_temperature`), refresh post-comando e alert fine ciclo (`RUNNING → END`).
+- [x] **Shelly LAN-First:** abbinamento automatico dispositivi `shelly_cloud` agli IP locali scoperti via `mDNS` (fallback trasparente al Cloud).
+- [x] Auto-refresh throttled best-effort esteso ai connettori live (`lg_thinq`, `tuya_smartlife`, `smartthings`, `switchbot`).
+- [x] **EZVIZ Snapshot:** cattura/anteprima snapshot istantaneo tramite Open Platform o URL protetto nella card camera.
 
 ### Fase 38 (`v7.4.0` — pianificata) — Automazioni Domotiche Avanzate & Wearables 2.0
 

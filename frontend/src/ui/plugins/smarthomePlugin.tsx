@@ -1522,6 +1522,35 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                           )}
                         </div>
                       )}
+                      {/* Azione snapshot HTTPS on-demand per telecamere EZVIZ Open Platform */}
+                      {dev.protocol === "ezviz" && dev.entity_id && (
+                        <div className="smarthome-controls">
+                          <button
+                            type="button"
+                            className="small-btn"
+                            disabled={isBusy}
+                            onClick={() => void executeDeviceCommand(dev, "capture_snapshot")}
+                          >
+                            {isBusy ? "Cattura..." : "Snapshot"}
+                          </button>
+                          {dev.endpoint_url &&
+                            dev.endpoint_url.startsWith("https://") &&
+                            !dev.endpoint_url.endsWith("open.ezvizlife.com") && (
+                              <img
+                                src={dev.endpoint_url}
+                                alt={`Snapshot ${dev.name}`}
+                                referrerPolicy="no-referrer"
+                                style={{
+                                  width: "100%",
+                                  borderRadius: 8,
+                                  marginTop: 6,
+                                  maxHeight: 160,
+                                  objectFit: "cover",
+                                }}
+                              />
+                            )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

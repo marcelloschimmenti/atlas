@@ -489,8 +489,14 @@ impl SmartHomeService {
                 .await;
         }
 
-        // Refresh best-effort di Shelly Cloud (stato, temperatura e potenza W live, con throttle 5s).
+        // Refresh best-effort di Shelly Cloud e degli altri connettori live (con throttle anti-quota).
         crate::smarthome_connectors::refresh_enabled_shelly_cloud(
+            &self.client,
+            store,
+            &mut devices,
+        )
+        .await;
+        crate::smarthome_connectors::refresh_enabled_connectors_best_effort(
             &self.client,
             store,
             &mut devices,
@@ -502,7 +508,11 @@ impl SmartHomeService {
         let mut devices = crate::smarthome_connectors::deduplicate_smarthome_devices(devices);
         devices.sort_by(|a, b| a.room.cmp(&b.room).then_with(|| a.name.cmp(&b.name)));
         let rooms = collect_sorted_rooms(&devices);
-        let energy = update_energy_ledger_and_evaluate_alerts(store, &devices, &config);
+        let mut energy = update_energy_ledger_and_evaluate_alerts(store, &devices, &config);
+        // Rileva eventuali elettrodomestici LG ThinQ appena passati a fine ciclo.
+        let cycle_alerts =
+            crate::smarthome_connectors::detect_lg_cycle_completion_alerts(store, &devices);
+        energy.active_alerts.extend(cycle_alerts);
 
         SmartHomeState {
             config,
@@ -558,7 +568,7 @@ impl SmartHomeService {
                 .await?
             }
             "shelly" => self.dispatch_shelly_command(&device, &norm_cmd, value.clone()).await?,
-            "shelly_cloud" | "lg_thinq" | "tuya_smartlife" | "smartthings" | "switchbot" => {
+            "shelly_cloud" | "lg_thinq" | "tuya_smartlife" | "smartthings" | "switchbot" | "ezviz" => {
                 crate::smarthome_connectors::dispatch_connector_command(
                     &self.client,
                     store,
