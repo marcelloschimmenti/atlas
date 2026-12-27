@@ -633,9 +633,13 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       `${base}/auth/authorize?response_type=code` +
       `&client_id=${encodeURIComponent(clientId)}` +
       `&redirect_uri=${encodeURIComponent(clientId)}`;
-    const androidBridge = (window as unknown as { AtlasAndroid?: { openExternalUrl?: (u: string) => boolean } }).AtlasAndroid;
-    if (androidBridge?.openExternalUrl) {
-      androidBridge.openExternalUrl(oauthUrl);
+    // Delega l'apertura al trasporto attivo (IPC Rust `open_external_url` / Android Intent)
+    // perché WebView2 su Windows blocca `window.open` diretto fuori dal contesto browser puro.
+    const tr = getTransport();
+    if (tr.openExternalUrl) {
+      void tr.openExternalUrl(oauthUrl).catch((err) => {
+        notify(err instanceof Error ? err.message : String(err), "err");
+      });
     } else {
       window.open(oauthUrl, "_blank", "noopener,noreferrer");
     }

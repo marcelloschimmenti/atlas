@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v7.8.0`** · **Fasi 40–42 completate**: Domotica 1-clic, **Matter Multi-Admin** e **Accesso AI 1-clic (OpenRouter OAuth PKCE `S256` + modelli `:free` + UX chiavi semplificata)**.  
+> Ultima release pubblicata: **`v7.8.1`** · **Fasi 40–42 completate**: Domotica 1-clic, **Matter Multi-Admin** e **Accesso AI 1-clic (OpenRouter OAuth PKCE `S256` + patch apertura browser & feedback inline)**.  
 > Test: **`116` unit test Rust** (`108` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`10/10` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice
@@ -143,12 +143,24 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | Completato e rilasciato |
 | Cloud BYO, Filtri Docs, Whisper Continuo, Storico Routine, Backup NAS & Widget Android | Fasi 27–29 | `v6.1.0 → v6.3.0` | **Completato e rilasciato** |
 | **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo, SwitchBot), Wearable, Dashboard Consumi & Voce Casa 2.0** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Completato e rilasciato** |
+| **Domotica 1-clic, Matter Multi-Admin & Accesso AI 1-clic (OpenRouter OAuth PKCE)** | **Fasi 40–42** | **`v7.6.0 → v7.8.1`** | **Completato e rilasciato** |
 
-- **Prossimo passo:** verificare `v7.0.1` via `adb` sulla Fire TV `AFTGAZL` (tasto `BACK` su modale + `DPAD_LEFT` da `Avanti` a `Salta`); ultima release taggata: `v7.0.1`.
+- **Prossimo passo:** verificare `v7.8.1` su Desktop (flusso completo **OpenRouter OAuth PKCE**: apertura browser + `Completa Accesso` con feedback inline) e, se necessario, rieseguire la build Apple di `v7.7.0`/nuovo tag. Ultima release taggata: `v7.8.1`.
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v7.0.2`)
+## 5. Changelog Recente (`v5.5.0 → v7.8.1`)
+
+### `v7.8.1` — Patch OpenRouter OAuth PKCE: Apertura Browser & Feedback Inline (27/12/2026)
+
+- **Allowlist `open_external_url` (`src-tauri/src/lib.rs`):** estesa a `https://openrouter.ai/`, ai portali ufficiali AI (`aistudio.google.com`, `console.groq.com`, `platform.openai.com`, `console.anthropic.com`) e agli URL OAuth Home Assistant (`/auth/authorize?`, privi di spazi o caratteri di controllo); allineata la docstring di sicurezza.
+- **Apertura browser nativa (`ApiKeysModal.tsx`, `smarthomePlugin.tsx`):** sostituito `window.open` diretto con `getTransport().openExternalUrl(url)` (`ShellExecuteW` su Windows / Intent su Android), evitando il blocco di WebView2 dopo chiamate `async`, con link manuale di fallback `openrouter.ai/auth ↗` nella card OpenRouter.
+- **Feedback inline & resilienza PKCE (`ApiKeysModal.tsx`, `atlas-core/src/models.rs`):** aggiunti `orMsg`/`orMsgKind` visibili direttamente dentro `#openrouter-oauth-card` (senza scorrere in fondo al form), stato pulsante dedicato (`Apertura...` / `Verifica...`), taglio di eventuali frammenti `#...` da `extract_openrouter_code` e consumo di `OPENROUTER_PKCE_VERIFIER` solo dopo il salvataggio riuscito della chiave nel Vault.
+
+### `v7.8.0` — Fase 42: Accesso AI 1-clic (**OpenRouter OAuth PKCE** & Chiavi Semplificate) (27/12/2026)
+
+- **Provider OpenRouter (`models.rs`, `ai.rs`, `storage.rs`):** OAuth 2.0 **PKCE `S256`** gratuito senza `Client Secret`, salvataggio chiave nel Vault AES-256-GCM (`openrouter_api_key`), discovery prioritaria dei modelli `:free` e streaming SSE OpenAI-compatible.
+- **UX `ApiKeysModal` semplificata:** card 1-clic **`#openrouter-oauth-card`**, rimosso badge `OBBLIGATORIA` da Gemini, **AI Locale** sempre visibile e sezione richiudibile **"Chiavi API Manuali (utenti esperti)"** con pulsante `Incolla` e link diretti ai portali ufficiali.
 
 ### `v7.0.2` — Chiarimento Tuya, Connettore **EZVIZ** & Supporto **Amazfit / Zepp** (23/12/2026)
 

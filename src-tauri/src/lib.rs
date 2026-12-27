@@ -1040,14 +1040,27 @@ fn dismiss_session_handoff(state: State<'_, AppState>) -> Result<ContinuityState
 /// Apre un URL HTTPS esterno nel browser di sistema dopo validazione contro una allowlist stretta.
 ///
 /// ### Sicurezza
-/// Sono ammessi esclusivamente domini ufficiali Google e Microsoft per flussi OAuth,
-/// Calendar, Outlook e console Cloud/Azure. Su Windows richiama direttamente la API
+/// Sono ammessi esclusivamente domini ufficiali Google, Microsoft, OpenRouter e portali AI
+/// (`aistudio.google.com`, `console.groq.com`, `platform.openai.com`, `console.anthropic.com`),
+/// oltre agli URL OAuth Home Assistant (`/auth/authorize?`, privi di spazi o caratteri di controllo).
+/// Su Windows richiama direttamente la API
 /// Win32 `ShellExecuteW` per evitare che `cmd.exe` interpreti o tronchi la query string
 /// al primo carattere `&`. Su mobile restituisce `Ok(false)` (gestito dal layer nativo).
 #[tauri::command]
 fn open_external_url(url: String) -> Result<bool, String> {
     let clean = url.trim();
-    let allowed = clean.starts_with("https://accounts.google.com/")
+    // Consente l'avvio del login OAuth Home Assistant (IndieAuth) su istanze locali
+    // (es. http://homeassistant.local:8123) o remote HTTPS (es. Nabu Casa), purché
+    // l'URL contenga il percorso `/auth/authorize?` e sia privo di spazi o caratteri
+    // di controllo che potrebbero iniettare argomenti o troncare la query string.
+    let is_local_ha_oauth = (clean.starts_with("http://") || clean.starts_with("https://"))
+        && clean.contains("/auth/authorize?")
+        && !clean.chars().any(|c| c.is_control() || c.is_whitespace());
+    // Allowlist esplicita dei soli domini ufficiali richiesti dai flussi dell'app:
+    // Google/Microsoft (OAuth, Calendar, Mail, Cloud/Azure), OpenRouter (OAuth PKCE)
+    // e console ufficiali dei provider AI configurabili manualmente.
+    let allowed = is_local_ha_oauth
+        || clean.starts_with("https://accounts.google.com/")
         || clean.starts_with("https://www.google.com/device")
         || clean.starts_with("https://console.cloud.google.com/")
         || clean.starts_with("https://www.google.com/calendar/")
@@ -1059,7 +1072,12 @@ fn open_external_url(url: String) -> Result<bool, String> {
         || clean.starts_with("https://entra.microsoft.com/")
         || clean.starts_with("https://outlook.live.com/")
         || clean.starts_with("https://outlook.office.com/")
-        || clean.starts_with("https://outlook.office365.com/");
+        || clean.starts_with("https://outlook.office365.com/")
+        || clean.starts_with("https://openrouter.ai/")
+        || clean.starts_with("https://aistudio.google.com/")
+        || clean.starts_with("https://console.groq.com/")
+        || clean.starts_with("https://platform.openai.com/")
+        || clean.starts_with("https://console.anthropic.com/");
     if !allowed {
         return Err("URL esterno non consentito per motivi di sicurezza.".to_string());
     }

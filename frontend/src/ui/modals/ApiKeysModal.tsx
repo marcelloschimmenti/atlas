@@ -155,11 +155,19 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
   const [statusMsg, setStatusMsg] = useState("");
   const [statusKind, setStatusKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [saving, setSaving] = useState(false);
-  // Accesso semplificato OpenRouter OAuth PKCE (Fase 42, v7.8.0) & toggle chiavi manuali avanzate.
+  // Stato dedicato all'accesso semplificato OpenRouter OAuth PKCE (Fase 42, v7.8.0+):
+  // - `orAuthUrl`: conserva l'URL di autorizzazione corrente per mostrare il link manuale di fallback;
+  // - `orAction`: distingue quale pulsante è occupato ("start" | "finish" | "disconnect") così da
+  //   mostrare la sola etichetta coerente ("Apertura..." vs "Verifica...");
+  // - `orMsg`/`orMsgKind`: espongono stato ed errori direttamente dentro la card (visibili senza scroll).
   const [orStatus, setOrStatus] = useState<OpenRouterStatus>({ connected: false, key_masked: "" });
   const [orCode, setOrCode] = useState("");
-  const [orBusy, setOrBusy] = useState(false);
+  const [orAuthUrl, setOrAuthUrl] = useState("");
+  const [orAction, setOrAction] = useState<"" | "start" | "finish" | "disconnect">("");
+  const [orMsg, setOrMsg] = useState("");
+  const [orMsgKind, setOrMsgKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [manualKeysOpen, setManualKeysOpen] = useState(false);
+  const orBusy = orAction !== "";
 
   /**
    * Aggiorna in parallelo la diagnosi del runtime AI locale (backend) e lo
@@ -191,6 +199,8 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     setProbeResult(null);
     setLocalOpFeedback("");
     setLocalOpError(false);
+    setOrMsg("");
+    setOrMsgKind("none");
     void refreshLocalGuide();
     if (initialMessage) {
       setStatusMsg(initialMessage);
@@ -353,8 +363,18 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     anthropic_api_key: "https://console.anthropic.com/settings/keys",
   };
 
-  /** Apre un URL esterno nel browser di sistema (compatibile Desktop + Android). */
-  const openExternal = (url: string) => {
+  /**
+   * Apre un URL esterno tramite la catena nativa del trasporto attivo:
+   * su Desktop usa il comando Tauri `open_external_url` (Win32 `ShellExecuteW` su Windows,
+   * evitando il blocco di `window.open` imposto da WebView2 dopo una chiamata asincrona);
+   * su Android delega all'Intent di sistema; sul browser puro usa `window.open`.
+   */
+  const openExternal = async (url: string) => {
+    const tr = getTransport();
+    if (tr.openExternalUrl) {
+      await tr.openExternalUrl(url);
+      return;
+    }
     const ab = (window as unknown as { AtlasAndroid?: { openExternalUrl?: (u: string) => boolean } }).AtlasAndroid;
     if (ab?.openExternalUrl) {
       ab.openExternalUrl(url);
@@ -363,58 +383,71 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     }
   };
 
+  /**
+   * Mostra un messaggio di stato sia dentro la card `#openrouter-oauth-card` (visibile
+   * immediatamente sopra la piega) sia nel banner riepilogativo in fondo alla modale.
+   */
+  const setOpenRouterFeedback = (msg: string, kind: "info" | "ok" | "err") => {
+    setOrMsg(msg);
+    setOrMsgKind(kind);
+    setStatusMsg(msg);
+    setStatusKind(kind);
+  };
+
   /** Avvia il login OAuth 2.0 PKCE S256 su OpenRouter (1 clic, gratuito, zero Client Secret). */
   const handleStartOpenRouter = async () => {
-    setOrBusy(true);
+    setOrAction("start");
     try {
       const start = await getTransport().openRouterStartOAuth("http://127.0.0.1:47821/");
-      openExternal(start.auth_url);
-      setStatusMsg("Accedi nel browser a OpenRouter (anche con Google), autorizza e incolla qui sotto l'URL di ritorno o il codice.");
-      setStatusKind("info");
+      setOrAuthUrl(start.auth_url);
+      await openExternal(start.auth_url);
+      setOpenRouterFeedback(
+        "Accedi nel browser a OpenRouter (anche con Google), autorizza e incolla qui sotto l'URL di ritorno o il codice.",
+        "info",
+      );
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
-      setStatusKind("err");
+      setOpenRouterFeedback(err instanceof Error ? err.message : String(err), "err");
     } finally {
-      setOrBusy(false);
+      setOrAction("");
     }
   };
 
   /** Completa lo scambio OAuth PKCE OpenRouter salvando la chiave cifrata nel Vault. */
   const handleFinishOpenRouter = async () => {
     if (!orCode.trim()) {
-      setStatusMsg("Incolla prima l'URL di ritorno o il codice '?code=...' di OpenRouter.");
-      setStatusKind("err");
+      setOpenRouterFeedback("Incolla prima l'URL di ritorno o il codice '?code=...' di OpenRouter.", "err");
       return;
     }
-    setOrBusy(true);
+    setOrAction("finish");
+    setOpenRouterFeedback("Scambio codice OAuth con OpenRouter in corso...", "info");
     try {
       const st = await getTransport().openRouterFinishOAuth(orCode.trim());
       setOrStatus(st);
       setOrCode("");
+      setOrAuthUrl("");
       const imp = await getTransport().getSettings(false);
       await onSaved(imp);
-      setStatusMsg(`✓ OpenRouter collegato (${st.key_masked}): modelli gratuiti :free disponibili!`);
-      setStatusKind("ok");
+      setOpenRouterFeedback(`✓ OpenRouter collegato (${st.key_masked}): modelli gratuiti :free disponibili!`, "ok");
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
-      setStatusKind("err");
+      setOpenRouterFeedback(err instanceof Error ? err.message : String(err), "err");
     } finally {
-      setOrBusy(false);
+      setOrAction("");
     }
   };
 
   /** Disconnette OpenRouter rimuovendo la chiave dal Vault locale. */
   const handleDisconnectOpenRouter = async () => {
-    setOrBusy(true);
+    setOrAction("disconnect");
     try {
       const st = await getTransport().openRouterDisconnect();
       setOrStatus(st);
       const imp = await getTransport().getSettings(false);
       await onSaved(imp);
-      setStatusMsg("OpenRouter disconnesso dal Vault locale.");
-      setStatusKind("info");
+      setOpenRouterFeedback("OpenRouter disconnesso dal Vault locale.", "info");
+    } catch (err) {
+      setOpenRouterFeedback(err instanceof Error ? err.message : String(err), "err");
     } finally {
-      setOrBusy(false);
+      setOrAction("");
     }
   };
 
@@ -485,7 +518,7 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
                 disabled={orBusy}
                 onClick={() => void handleStartOpenRouter()}
               >
-                {orBusy ? "Apertura..." : "Accedi con OpenRouter ↗"}
+                {orAction === "start" ? "Apertura..." : "Accedi con OpenRouter ↗"}
               </button>
               <input
                 type="text"
@@ -501,8 +534,35 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
                 disabled={orBusy || !orCode.trim()}
                 onClick={() => void handleFinishOpenRouter()}
               >
-                Completa Accesso
+                {orAction === "finish" ? "Verifica..." : "Completa Accesso"}
               </button>
+            </div>
+          )}
+          {/* Link manuale di fallback: utile se il browser di sistema non è configurato o blocca l'apertura automatica */}
+          {!orStatus.connected && orAuthUrl && (
+            <small className="settings-hint">
+              Se il browser non si apre automaticamente, apri questo link:{" "}
+              <a
+                href={orAuthUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternal(orAuthUrl);
+                }}
+              >
+                openrouter.ai/auth ↗
+              </a>
+            </small>
+          )}
+          {/* Banner feedback inline dentro la card: evita che errori/esiti restino fuori schermo in fondo al form */}
+          {orMsgKind !== "none" && orMsg && (
+            <div
+              className={`settings-status${orMsgKind === "ok" ? " ok" : orMsgKind === "err" ? " err" : ""}`}
+              style={{ marginTop: 6 }}
+              aria-live="polite"
+            >
+              {orMsg}
             </div>
           )}
         </div>

@@ -1317,6 +1317,10 @@ mod tests {
                 .as_deref(),
             Some("or_abc123")
         );
+        assert_eq!(
+            extract_openrouter_code("http://127.0.0.1:47821/?code=or_frag99#top").as_deref(),
+            Some("or_frag99")
+        );
 
         let sample = serde_json::json!({
             "data": [
@@ -1397,7 +1401,13 @@ pub(crate) fn extract_openrouter_code(raw: &str) -> Option<String> {
     }
     if let Some(idx) = trimmed.find("code=") {
         let rest = &trimmed[idx + 5..];
-        let val = rest.split('&').next().unwrap_or("").trim();
+        // Estrae il valore del solo parametro `code`, troncando eventuali
+        // parametri successivi (`&...`) o frammenti di navigazione (`#...`).
+        let val = rest
+            .split(['&', '#'])
+            .next()
+            .unwrap_or("")
+            .trim();
         if !val.is_empty() {
             return Some(val.to_string());
         }
@@ -1419,12 +1429,15 @@ pub async fn openrouter_finish_oauth(
 ) -> Result<OpenRouterStatus, String> {
     let code = extract_openrouter_code(code_or_url)
         .ok_or_else(|| "Codice OAuth OpenRouter non valido: incolla l'URL di ritorno o il parametro code.".to_string())?;
+    // Clona il `code_verifier` invece di rimuoverlo subito dalla RAM: se la chiamata
+    // HTTP fallisce per timeout/rete o l'utente incolla un URL troncato, può ritentare
+    // senza perdere la sessione PKCE già autorizzata nel browser.
     let verifier = OPENROUTER_PKCE_VERIFIER
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
         .ok()
-        .and_then(|mut g| g.take())
-        .ok_or_else(|| "Sessione di accesso OpenRouter scaduta: premi prima 'Accedi con OpenRouter'.".to_string())?;
+        .and_then(|g| g.clone())
+        .ok_or_else(|| "Sessione di accesso OpenRouter scaduta o app riavviata: premi prima 'Accedi con OpenRouter ↗'.".to_string())?;
 
     let resp = client
         .post("https://openrouter.ai/api/v1/auth/keys")
@@ -1460,6 +1473,13 @@ pub async fn openrouter_finish_oauth(
     store
         .save_secret(OPENROUTER_VAULT_KEY, key)
         .map_err(|e| e.to_string())?;
+    // Consuma il verifier PKCE solo dopo il salvataggio riuscito della chiave nel Vault
+    // cifrato, garantendo che non resti in memoria un segreto monouso già utilizzato.
+    if let Some(lock) = OPENROUTER_PKCE_VERIFIER.get() {
+        if let Ok(mut g) = lock.lock() {
+            *g = None;
+        }
+    }
     Ok(openrouter_status(store))
 }
 
