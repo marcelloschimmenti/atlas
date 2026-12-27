@@ -120,7 +120,12 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  ObsidianNoteEntry,
   OpenRouterStatus,
+  PushNotifyConfig,
+  PushNotifyConfigInput,
+  WebDavConfig,
+  WebDavConfigInput,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -649,6 +654,38 @@ export class TauriTransport implements AtlasTransport {
 
   async openRouterDisconnect(): Promise<OpenRouterStatus> {
     return invoke("openrouter_disconnect");
+  }
+
+  async getPushConfig(): Promise<PushNotifyConfig> {
+    return invoke("get_push_config");
+  }
+
+  async savePushConfig(input: PushNotifyConfigInput): Promise<PushNotifyConfig> {
+    return invoke("save_push_config", { input });
+  }
+
+  async testPushNotification(): Promise<boolean> {
+    return invoke("test_push_notification");
+  }
+
+  async getWebDavConfig(): Promise<WebDavConfig> {
+    return invoke("get_webdav_config");
+  }
+
+  async saveWebDavConfig(input: WebDavConfigInput): Promise<WebDavConfig> {
+    return invoke("save_webdav_config", { input });
+  }
+
+  async getSearxngUrl(): Promise<string> {
+    return invoke("get_searxng_url");
+  }
+
+  async saveSearxngUrl(url: string): Promise<string> {
+    return invoke("save_searxng_url", { url });
+  }
+
+  async inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]> {
+    return invoke("inspect_obsidian_vault", { path });
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

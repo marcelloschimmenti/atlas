@@ -114,7 +114,12 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  ObsidianNoteEntry,
   OpenRouterStatus,
+  PushNotifyConfig,
+  PushNotifyConfigInput,
+  WebDavConfig,
+  WebDavConfigInput,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -921,6 +926,38 @@ export class VegaTransport implements AtlasTransport {
 
   async openRouterDisconnect(): Promise<OpenRouterStatus> {
     return { connected: false, key_masked: "" };
+  }
+
+  async getPushConfig(): Promise<PushNotifyConfig> {
+    return { enabled: false, provider: "ntfy", server_url: "https://ntfy.sh", topic: "", token_saved: false };
+  }
+
+  async savePushConfig(input: PushNotifyConfigInput): Promise<PushNotifyConfig> {
+    return { enabled: input.enabled, provider: input.provider, server_url: input.server_url, topic: input.topic, token_saved: Boolean(input.token) };
+  }
+
+  async testPushNotification(): Promise<boolean> {
+    return false;
+  }
+
+  async getWebDavConfig(): Promise<WebDavConfig> {
+    return { enabled: false, base_url: "", remote_path: "atlas/atlas_backup.atlasbak", username: "", password_saved: false };
+  }
+
+  async saveWebDavConfig(input: WebDavConfigInput): Promise<WebDavConfig> {
+    return { enabled: input.enabled, base_url: input.base_url, remote_path: input.remote_path, username: input.username, password_saved: Boolean(input.password) };
+  }
+
+  async getSearxngUrl(): Promise<string> {
+    return "";
+  }
+
+  async saveSearxngUrl(url: string): Promise<string> {
+    return url.trim();
+  }
+
+  async inspectObsidianVault(): Promise<[boolean, ObsidianNoteEntry[]]> {
+    return [false, []];
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

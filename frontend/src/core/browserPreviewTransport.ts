@@ -117,7 +117,12 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  ObsidianNoteEntry,
   OpenRouterStatus,
+  PushNotifyConfig,
+  PushNotifyConfigInput,
+  WebDavConfig,
+  WebDavConfigInput,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -1764,6 +1769,65 @@ export class BrowserPreviewTransport implements AtlasTransport {
   async openRouterDisconnect(): Promise<OpenRouterStatus> {
     localStorage.removeItem("atlas_demo_openrouter_status");
     return { connected: false, key_masked: "" };
+  }
+
+  async getPushConfig(): Promise<PushNotifyConfig> {
+    try {
+      const saved = JSON.parse(localStorage.getItem("atlas_demo_push_cfg") || "null");
+      if (saved) return saved;
+    } catch { }
+    return { enabled: false, provider: "ntfy", server_url: "https://ntfy.sh", topic: "", token_saved: false };
+  }
+
+  async savePushConfig(input: PushNotifyConfigInput): Promise<PushNotifyConfig> {
+    const out: PushNotifyConfig = {
+      enabled: input.enabled,
+      provider: input.provider === "gotify" ? "gotify" : "ntfy",
+      server_url: input.server_url.trim() || "https://ntfy.sh",
+      topic: input.topic.trim(),
+      token_saved: Boolean(input.token?.trim()),
+    };
+    localStorage.setItem("atlas_demo_push_cfg", JSON.stringify(out));
+    return out;
+  }
+
+  async testPushNotification(): Promise<boolean> {
+    return true;
+  }
+
+  async getWebDavConfig(): Promise<WebDavConfig> {
+    try {
+      const saved = JSON.parse(localStorage.getItem("atlas_demo_webdav_cfg") || "null");
+      if (saved) return saved;
+    } catch { }
+    return { enabled: false, base_url: "", remote_path: "atlas/atlas_backup.atlasbak", username: "", password_saved: false };
+  }
+
+  async saveWebDavConfig(input: WebDavConfigInput): Promise<WebDavConfig> {
+    const out: WebDavConfig = {
+      enabled: input.enabled,
+      base_url: input.base_url.trim(),
+      remote_path: input.remote_path.trim() || "atlas/atlas_backup.atlasbak",
+      username: input.username.trim(),
+      password_saved: Boolean(input.password?.trim()),
+    };
+    localStorage.setItem("atlas_demo_webdav_cfg", JSON.stringify(out));
+    return out;
+  }
+
+  async getSearxngUrl(): Promise<string> {
+    return localStorage.getItem("atlas_demo_searxng_url") || "";
+  }
+
+  async saveSearxngUrl(url: string): Promise<string> {
+    const clean = url.trim();
+    localStorage.setItem("atlas_demo_searxng_url", clean);
+    return clean;
+  }
+
+  async inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]> {
+    if (!path.trim()) return [false, []];
+    return [true, [{ title: "Demo Note", relative_path: "Demo Note.md", tags: ["atlas", "demo"] }]];
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

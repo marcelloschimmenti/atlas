@@ -30,6 +30,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useAtlasPluginData } from "../../core/atlasContext";
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import { getTransport } from "../../core/transport";
+import { isBarcodeScannerSupported, scanQrFromImageFile } from "../../core/qrScanner";
 import type {
   DiscoveredLanDevice,
   MatterCommissionEntry,
@@ -2035,6 +2036,38 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                     value={matterPayload}
                     onChange={(e) => setMatterPayload(e.target.value)}
                   />
+                  {isBarcodeScannerSupported() && (
+                    <label
+                      className="small-btn"
+                      title="Scansiona un codice QR Matter MT:... da fotocamera o foto"
+                      style={{ cursor: "pointer" }}
+                    >
+                      QR
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          void scanQrFromImageFile(file)
+                            .then((val) => {
+                              if (val) {
+                                setMatterPayload(val);
+                                notify("Codice QR letto nel campo Matter.", "ok");
+                              } else {
+                                notify("Nessun codice QR riconosciuto nell'immagine.", "err");
+                              }
+                            })
+                            .catch((err) => {
+                              notify(err instanceof Error ? err.message : String(err), "err");
+                            });
+                        }}
+                      />
+                    </label>
+                  )}
                   <button
                     type="button"
                     className="small-btn primary-mini"

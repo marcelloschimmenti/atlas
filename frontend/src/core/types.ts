@@ -196,6 +196,47 @@ export interface AirQualityData {
   ragweed_pollen?: number;
 }
 
+/** Configurazione notifiche push remote (`ntfy.sh` / `Gotify`) esposta alla UI (Fase 45/49). */
+export interface PushNotifyConfig {
+  enabled: boolean;
+  provider: "ntfy" | "gotify" | string;
+  server_url: string;
+  topic: string;
+  token_saved: boolean;
+}
+
+export interface PushNotifyConfigInput {
+  enabled: boolean;
+  provider: string;
+  server_url: string;
+  topic: string;
+  token?: string | null;
+}
+
+/** Configurazione backup sync E2EE `WebDAV` / `Nextcloud` (Fase 46/49). */
+export interface WebDavConfig {
+  enabled: boolean;
+  base_url: string;
+  remote_path: string;
+  username: string;
+  password_saved: boolean;
+}
+
+export interface WebDavConfigInput {
+  enabled: boolean;
+  base_url: string;
+  remote_path: string;
+  username: string;
+  password?: string | null;
+}
+
+/** Voce nota Markdown rilevata in un vault Obsidian locale (Fase 47/49). */
+export interface ObsidianNoteEntry {
+  title: string;
+  relative_path: string;
+  tags: string[];
+}
+
 export interface WeatherData {
   citta: string;
   temp_c: number | string;

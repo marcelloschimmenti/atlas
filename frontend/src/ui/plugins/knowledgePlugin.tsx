@@ -52,6 +52,7 @@ import type {
 } from "../../core/types";
 import { exportMeetingPdfReport } from "../../core/reportExport";
 import { DraggableModal } from "../components/DraggableModal";
+import { ObsidianVaultCard } from "../components/ExtraIntegrationCards";
 import { IconDatabase, IconMessageSquare, IconMic, IconNotes, IconRefresh, IconSparkles } from "../icons";
 
 // ============================================================================
@@ -1402,6 +1403,7 @@ function KnowledgeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         </div>
       )}
+      <ObsidianVaultCard />
       </div>
     </DraggableModal>
   );

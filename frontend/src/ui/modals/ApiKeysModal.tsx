@@ -43,6 +43,7 @@ import type {
   OpenRouterStatus,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
+import { SearxngConfigCard } from "../components/ExtraIntegrationCards";
 import { IconKey } from "../icons";
 
 // ============================================================================
@@ -906,6 +907,8 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
             </div>
           )}
         </div>
+
+        <SearxngConfigCard />
 
         {statusKind !== "none" && statusMsg && (
           <div

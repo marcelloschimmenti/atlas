@@ -369,6 +369,63 @@ pub fn openrouter_disconnect(state: State<'_, AppState>) -> atlas_core::models::
     state.core.openrouter_disconnect()
 }
 
+/// Legge la configurazione push remoto (`ntfy.sh` / `Gotify`) mascherando il token nel Vault.
+#[tauri::command]
+pub fn get_push_config(state: State<'_, AppState>) -> atlas_core::push_notify::PushNotifyConfig {
+    state.core.get_push_config()
+}
+
+/// Salva la configurazione push remoto (`ntfy.sh` / `Gotify`) con token cifrato nel Vault.
+#[tauri::command]
+pub fn save_push_config(
+    state: State<'_, AppState>,
+    input: atlas_core::push_notify::PushNotifyConfigInput,
+) -> Result<atlas_core::push_notify::PushNotifyConfig, String> {
+    state.core.save_push_config(input).map_err(|e| e.to_string())
+}
+
+/// Invia una notifica di test verso il server push configurato (`ntfy.sh` / `Gotify`).
+#[tauri::command]
+pub async fn test_push_notification(state: State<'_, AppState>) -> Result<bool, String> {
+    state.core.test_push_notification().await.map_err(|e| e.to_string())
+}
+
+/// Legge la configurazione backup E2EE `WebDAV` / `Nextcloud` mascherando la password.
+#[tauri::command]
+pub fn get_webdav_config(state: State<'_, AppState>) -> atlas_core::selfhost_integrations::WebDavConfig {
+    state.core.get_webdav_config()
+}
+
+/// Salva la configurazione backup E2EE `WebDAV` / `Nextcloud` nel Vault locale.
+#[tauri::command]
+pub fn save_webdav_config(
+    state: State<'_, AppState>,
+    input: atlas_core::selfhost_integrations::WebDavConfigInput,
+) -> Result<atlas_core::selfhost_integrations::WebDavConfig, String> {
+    state.core.save_webdav_config(input).map_err(|e| e.to_string())
+}
+
+/// Restituisce l'URL base `SearXNG` salvato.
+#[tauri::command]
+pub fn get_searxng_url(state: State<'_, AppState>) -> String {
+    state.core.get_searxng_url()
+}
+
+/// Salva o azzera l'URL base `SearXNG`.
+#[tauri::command]
+pub fn save_searxng_url(state: State<'_, AppState>, url: String) -> Result<String, String> {
+    state.core.save_searxng_url(&url).map_err(|e| e.to_string())
+}
+
+/// Ispeziona una cartella locale per verificare se è un vault `Obsidian` valido.
+#[tauri::command]
+pub fn inspect_obsidian_vault(
+    state: State<'_, AppState>,
+    path: String,
+) -> (bool, Vec<atlas_core::ecosystem_connectors::ObsidianNoteEntry>) {
+    state.core.inspect_obsidian_vault(&path)
+}
+
 /// Inserisce o aggiorna un dispositivo domotico nella configurazione locale.
 #[tauri::command]
 pub fn upsert_smarthome_device(

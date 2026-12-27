@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v8.4.0`** · **Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48) 100% COMPLETATA**: Qualità Aria/Pollini, Failover AI `429`, **Energia 2.0 (ARERA `F1/F2/F3`, Fronius, Shelly 3EM)**, **Push `ntfy`/`Gotify` + `Tailscale`/`WireGuard`**, **`WebDAV`/`Nextcloud` + `SearXNG` + Mistral/GitHub Models**, **`OSRM` + `Obsidian` + `Paperless-ngx` + Media LAN + Scanner QR**, modularizzazione `ai`/`storage`/`cloud_sync` & E2E estesi.  
+> Ultima release pubblicata: **`v8.5.0`** · **Fase 49 (`v8.5.0`) completata**: **Pannelli UI dedicati** e bridge IPC/Web/Transport per **`ntfy.sh`/`Gotify`** (Centro Ops), **`WebDAV`/`Nextcloud`** (Backup), **`SearXNG`** (Accesso AI), **`Obsidian` vault locale** (Hub Conoscenza) e **Scanner QR Matter `BarcodeDetector`** (Domotica).  
 > Test: **`129` unit test Rust** (`120` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
@@ -152,7 +152,13 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.4.0`)
+## 5. Changelog Recente (`v5.5.0 → v8.5.0`)
+
+### `v8.5.0` — Fase 49: Pannelli UI & Bridge IPC completi per `v8.1–v8.3` (27/12/2026)
+
+- **Bridge completo (`atlas-core`, `commands/device_smarthome.rs`, `web_bridge.rs`, 4 transport):** esposti gli 8 metodi `get_push_config`, `save_push_config`, `test_push_notification`, `get_webdav_config`, `save_webdav_config`, `get_searxng_url`, `save_searxng_url` e `inspect_obsidian_vault`.
+- **Nuovo componente `frontend/src/ui/components/ExtraIntegrationCards.tsx`:** montate le card compatte WCAG AA `#ops-push-notify-card` (`opsPlugin.tsx`), `#storage-webdav-card` (`StorageModal.tsx`), `#searxng-config-card` (`ApiKeysModal.tsx`) e `#obsidian-vault-card` (`knowledgePlugin.tsx`).
+- **Scanner QR Matter (`smarthomePlugin.tsx`):** pulsante `QR` (`BarcodeDetector` via `qrScanner.ts`) dentro `#smarthome-matter-card` per leggere direttamente codici `MT:...` da foto o fotocamera.
 
 ### `v8.4.0` — Fase 48: Modularizzazione Finale (`ai`/`storage`/`cloud_sync`) & E2E Estesi (27/12/2026)
 

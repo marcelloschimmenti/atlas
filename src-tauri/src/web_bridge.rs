@@ -1527,6 +1527,30 @@ async fn handle_rpc(
         }
         "openrouter_status" => to_val(core.openrouter_status())?,
         "openrouter_disconnect" => to_val(core.openrouter_disconnect())?,
+        "get_push_config" => to_val(core.get_push_config())?,
+        "save_push_config" => {
+            let input: atlas_core::push_notify::PushNotifyConfigInput = arg_json(&params, &["input"])?;
+            to_val(core.save_push_config(input).map_err(|e| RpcError::bad_request(e.to_string()))?)?
+        }
+        "test_push_notification" => to_val(
+            core.test_push_notification()
+                .await
+                .map_err(|e| RpcError::bad_request(e.to_string()))?,
+        )?,
+        "get_webdav_config" => to_val(core.get_webdav_config())?,
+        "save_webdav_config" => {
+            let input: atlas_core::selfhost_integrations::WebDavConfigInput = arg_json(&params, &["input"])?;
+            to_val(core.save_webdav_config(input).map_err(|e| RpcError::bad_request(e.to_string()))?)?
+        }
+        "get_searxng_url" => to_val(core.get_searxng_url())?,
+        "save_searxng_url" => {
+            let url = arg_opt_str(&params, &["url"]).unwrap_or_default();
+            to_val(core.save_searxng_url(&url).map_err(|e| RpcError::bad_request(e.to_string()))?)?
+        }
+        "inspect_obsidian_vault" => {
+            let path = arg_str(&params, &["path"])?;
+            to_val(core.inspect_obsidian_vault(&path))?
+        }
         "upsert_smarthome_device" => {
             let device: SmartHomeDevice = arg_json(&params, &["device"])?;
             to_val(

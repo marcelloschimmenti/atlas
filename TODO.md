@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v8.4.0`** · **Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48)**: **TUTTE COMPLETATE (6/6)**.  
+> **Stato attuale:** ultima release pubblicata **`v8.5.0`** · **Roadmap `v7.9.0 → v8.5.0` (Fasi 43–49)**: **TUTTE COMPLETATE (7/7)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -25,6 +25,7 @@
 - [x] **Fase 46 (`v8.2.0`):** Cloud Sync E2EE **`WebDAV` / `Nextcloud`**, ricerca **`SearXNG`** opzionale e provider AI gratuiti (**Mistral** / **GitHub Models**).
 - [x] **Fase 47 (`v8.3.0`):** Mobilità (`Nominatim` + `OSRM`), connettore **`Obsidian` / `Paperless-ngx`** nel RAG locale, controlli Media LAN & Scanner QR (`BarcodeDetector`).
 - [x] **Fase 48 (`v8.4.0`):** Modularizzazione finale (`ai/`, `storage/`, `cloud_sync/`) & estensione test E2E (`14/14` Playwright).
+- [x] **Fase 49 (`v8.5.0`):** Pannelli UI dedicati e bridge IPC/Web/Transport completi per **`ntfy.sh`/`Gotify`**, **`WebDAV`/`Nextcloud`**, **`SearXNG`**, **`Obsidian` vault locale** e **Scanner QR Matter `BarcodeDetector`**.
 
 ---
 

@@ -969,6 +969,67 @@ impl AtlasCore {
         models::openrouter_disconnect(&self.store)
     }
 
+    /** Legge la configurazione push remoto (`ntfy.sh` / `Gotify`) mascherando il token nel Vault. */
+    pub fn get_push_config(&self) -> push_notify::PushNotifyConfig {
+        push_notify::get_push_config(&self.store)
+    }
+
+    /** Salva la configurazione push remoto (`ntfy.sh` / `Gotify`) con token cifrato nel Vault. */
+    pub fn save_push_config(
+        &self,
+        input: push_notify::PushNotifyConfigInput,
+    ) -> AtlasResult<push_notify::PushNotifyConfig> {
+        push_notify::save_push_config(&self.store, input)
+    }
+
+    /** Invia una notifica di test via `ntfy.sh` / `Gotify`. */
+    pub async fn test_push_notification(&self) -> AtlasResult<bool> {
+        push_notify::send_push_notification(
+            &self.http_client,
+            &self.store,
+            "ATLAS Test Push",
+            "Collegamento push remoto attivo e funzionante!",
+            3,
+            true,
+        )
+        .await
+    }
+
+    /** Legge la configurazione backup E2EE `WebDAV` / `Nextcloud` mascherando la password. */
+    pub fn get_webdav_config(&self) -> selfhost_integrations::WebDavConfig {
+        selfhost_integrations::get_webdav_config(&self.store)
+    }
+
+    /** Salva la configurazione backup E2EE `WebDAV` / `Nextcloud` nel Vault locale. */
+    pub fn save_webdav_config(
+        &self,
+        input: selfhost_integrations::WebDavConfigInput,
+    ) -> AtlasResult<selfhost_integrations::WebDavConfig> {
+        selfhost_integrations::save_webdav_config(&self.store, input)
+    }
+
+    /** Restituisce l'URL base dell'istanza `SearXNG` configurata. */
+    pub fn get_searxng_url(&self) -> String {
+        selfhost_integrations::get_searxng_url(&self.store)
+    }
+
+    /** Salva o disattiva l'URL base dell'istanza `SearXNG`. */
+    pub fn save_searxng_url(&self, raw_url: &str) -> AtlasResult<String> {
+        selfhost_integrations::save_searxng_url(&self.store, raw_url)
+    }
+
+    /** Ispeziona una directory locale verificando se è un vault `Obsidian` valido e elencando le note. */
+    pub fn inspect_obsidian_vault(&self, path: &str) -> (bool, Vec<ecosystem_connectors::ObsidianNoteEntry>) {
+        let p = std::path::Path::new(path.trim());
+        let valid = ecosystem_connectors::is_obsidian_vault(p);
+        let notes = if valid {
+            ecosystem_connectors::list_obsidian_notes(p, 12)
+        } else {
+            Vec::new()
+        };
+        (valid, notes)
+    }
+
     /** Aggiunge o aggiorna un dispositivo domotico locale. */
     pub fn upsert_smarthome_device(&self, device: SmartHomeDevice) -> AtlasResult<SmartHomeDevice> {
         self.smarthome.upsert_device(&self.store, device)

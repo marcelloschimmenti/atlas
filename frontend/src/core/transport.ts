@@ -120,7 +120,12 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  ObsidianNoteEntry,
   OpenRouterStatus,
+  PushNotifyConfig,
+  PushNotifyConfigInput,
+  WebDavConfig,
+  WebDavConfigInput,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -411,6 +416,22 @@ export interface AtlasTransport {
   openRouterStatus(): Promise<OpenRouterStatus>;
   /** Disconnette OpenRouter rimuovendo la chiave dal Vault locale. */
   openRouterDisconnect(): Promise<OpenRouterStatus>;
+  /** Legge configurazione push remoto (`ntfy.sh` / `Gotify`). */
+  getPushConfig(): Promise<PushNotifyConfig>;
+  /** Salva configurazione push remoto con token cifrato nel Vault. */
+  savePushConfig(input: PushNotifyConfigInput): Promise<PushNotifyConfig>;
+  /** Invia una notifica di test verso il server push configurato. */
+  testPushNotification(): Promise<boolean>;
+  /** Legge configurazione backup E2EE `WebDAV` / `Nextcloud`. */
+  getWebDavConfig(): Promise<WebDavConfig>;
+  /** Salva configurazione backup E2EE `WebDAV` / `Nextcloud` nel Vault. */
+  saveWebDavConfig(input: WebDavConfigInput): Promise<WebDavConfig>;
+  /** Restituisce URL base istanza `SearXNG` self-hosted. */
+  getSearxngUrl(): Promise<string>;
+  /** Salva o disattiva URL base istanza `SearXNG`. */
+  saveSearxngUrl(url: string): Promise<string>;
+  /** Verifica se una cartella locale è un vault `Obsidian` valido e ne elenca le prime note. */
+  inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]>;
   /** Crea o aggiorna un dispositivo domotico locale. */
   upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice>;
   /** Rimuove un dispositivo domotico per ID. */

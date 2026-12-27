@@ -243,6 +243,7 @@ test.describe("ATLAS HUD E2E", () => {
     await page.click("#btn-open-storage");
     await expect(page.locator("#storage-modal")).toBeVisible();
     await expect(page.locator("#storage-modal")).toContainText("ARCHIVIO & SICUREZZA LOCALE");
+    await expect(page.locator("#storage-webdav-card")).toBeVisible();
     await page.locator("#storage-modal button[aria-label='Chiudi']").click();
   });
 
@@ -306,6 +307,7 @@ test.describe("ATLAS HUD E2E", () => {
 
     const settingsModal = page.locator("#settings-modal");
     await expect(settingsModal).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator("#searxng-config-card")).toBeVisible();
     const orCard = page.locator("#openrouter-oauth-card");
     await expect(orCard).toBeVisible();
     await expect(orCard).toContainText("Accedi con OpenRouter");
@@ -346,6 +348,7 @@ test.describe("ATLAS HUD E2E", () => {
     await page.locator("#widgets-menu-dropdown button").filter({ hasText: /Hub Conoscenza/i }).click();
     const hubModal = page.locator("#knowledge-modal");
     await expect(hubModal).toBeVisible();
+    await expect(page.locator("#obsidian-vault-card")).toBeVisible();
     await hubModal.locator("button[aria-label='Chiudi']").click();
   });
 });

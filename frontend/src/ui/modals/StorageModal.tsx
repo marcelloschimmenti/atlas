@@ -43,6 +43,7 @@ import type {
   StorageStatus,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
+import { WebDavBackupCard } from "../components/ExtraIntegrationCards";
 import { IconDatabase, IconGoogle, IconMicrosoft } from "../icons";
 
 // ============================================================================
@@ -1741,6 +1742,8 @@ export function StorageModal({
             </button>
           </div>
         </section>
+
+        <WebDavBackupCard />
 
         {feedbackKind !== "none" && feedbackMsg && (
           <div
