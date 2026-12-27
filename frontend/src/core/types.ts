@@ -920,6 +920,9 @@ export interface SmartHomeEnergySummary {
   daily: SmartHomeEnergyPoint[];
   top_devices: SmartHomeDeviceEnergy[];
   active_alerts: SmartHomeEnergyAlert[];
+  arera_band?: "F1" | "F2" | "F3" | string;
+  arera_label?: string;
+  arera_tip?: string;
 }
 
 /** Stato aggregato della domotica (configurazione, dispositivi, scene e stato HA). */

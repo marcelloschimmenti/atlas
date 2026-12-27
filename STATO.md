@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v7.9.0`** · **Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48) avviata**: completata **Fase 43 (`v7.9.0`)** — **Qualità dell'Aria & Pollini (`Open-Meteo Air Quality`)** + **Failover AI automatico cross-provider (`429`/quota)**.  
-> Test: **`119` unit test Rust** (`110` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v8.0.0`** · **Fase 44 (`v8.0.0`) completata**: **Energia 2.0 — Fasce ARERA F1/F2/F3 offline**, consigli elettrodomestici in chat e parser locali **Fronius Solar / Shelly Pro 3EM**.  
+> Test: **`122` unit test Rust** (`113` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 
@@ -152,7 +152,12 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v7.9.0`)
+## 5. Changelog Recente (`v5.5.0 → v8.0.0`)
+
+### `v8.0.0` — Fase 44: Energia 2.0 (ARERA `F1/F2/F3` Offline, **Fronius Solar** & **Shelly Pro 3EM**) (27/12/2026)
+
+- **Nuovo modulo `atlas-core/src/energy_plus.rs`:** calcolo deterministico **offline** delle fasce orarie **ARERA (`F1`, `F2`, `F3`)** con festività nazionali italiane fisse e consigli elettrodomestici; parser locali **Fronius Solar API v1** (`GetPowerFlowRealtimeData.fcgi`) e **Shelly Pro 3EM / EM** (`EM.GetStatus` trifase), con `3` nuovi unit test (`122` test Rust totali).
+- **Dashboard & Voce Casa 3.1 (`types.rs`, `smarthome.rs`, `smarthomePlugin.tsx`):** aggiunti `arera_band`, `arera_label`, `arera_tip` a `SmartHomeEnergySummary`, inclusione in `format_smarthome_prompt_block` e pillola `Fascia F1/F2/F3` in `#smarthome-energy-dashboard`.
 
 ### `v7.9.0` — Fase 43: Qualità dell'Aria & Pollini (`Open-Meteo`) & Failover AI Automatico (27/12/2026)
 

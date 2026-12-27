@@ -1387,6 +1387,12 @@ pub struct SmartHomeEnergySummary {
     pub daily: Vec<SmartHomeEnergyPoint>,
     pub top_devices: Vec<SmartHomeDeviceEnergy>,
     pub active_alerts: Vec<SmartHomeEnergyAlert>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arera_band: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arera_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arera_tip: Option<String>,
 }
 
 /// Stato completo della domotica per il widget e per il contesto AI.

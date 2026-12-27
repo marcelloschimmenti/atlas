@@ -1346,6 +1346,20 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                     <span className="onboarding-pill">
                       7gg: {(energy?.week_kwh ?? 0).toFixed(2)} kWh
                     </span>
+                    {energy?.arera_band && (
+                      <span
+                        className={`onboarding-pill${
+                          energy.arera_band === "F3"
+                            ? " is-ok"
+                            : energy.arera_band === "F1"
+                              ? " is-warn"
+                              : ""
+                        }`}
+                        title={energy.arera_tip || energy.arera_label}
+                      >
+                        Fascia {energy.arera_band}
+                      </span>
+                    )}
                     {topRooms.map(([room, w]) => (
                       <span key={room} className="onboarding-pill">
                         {room}: {w.toFixed(0)} W

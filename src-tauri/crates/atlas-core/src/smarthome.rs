@@ -1430,6 +1430,13 @@ pub fn format_smarthome_prompt_block(state: &SmartHomeState) -> String {
                 state.energy.today_kwh, state.energy.estimated_today_eur, state.energy.week_kwh
             ));
         }
+        // Fascia oraria luce ARERA offline per suggerimenti su lavatrice/lavastoviglie (Fase 44).
+        if let (Some(band), Some(tip)) = (
+            state.energy.arera_band.as_deref(),
+            state.energy.arera_tip.as_deref(),
+        ) {
+            lines.push(format!("- Fascia luce ARERA attuale: {band} ({tip})"));
+        }
 
         for dev in state.devices.iter().take(MAX_PROMPT_DEVICES) {
             let mut details = Vec::new();
@@ -1958,6 +1965,7 @@ pub(crate) fn update_energy_ledger_and_evaluate_alerts(
     });
     top_devices.truncate(6);
 
+    let arera = crate::energy_plus::current_arera_band_at(now_local);
     SmartHomeEnergySummary {
         current_total_watts: (current_total_watts * 10.0).round() / 10.0,
         today_kwh,
@@ -1969,6 +1977,9 @@ pub(crate) fn update_energy_ledger_and_evaluate_alerts(
         daily: daily_7,
         top_devices,
         active_alerts,
+        arera_band: Some(arera.band),
+        arera_label: Some(arera.label),
+        arera_tip: Some(arera.appliance_tip),
     }
 }
 
