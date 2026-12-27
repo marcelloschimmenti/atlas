@@ -152,7 +152,11 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.6.0`)
+## 5. Changelog Recente (`v5.5.0 → v8.6.1`)
+
+### `v8.6.1` — Patch Cross-Compile iOS (`ops_automation.rs`) (27/12/2026)
+
+- **Fix type inference iOS (`ops_automation.rs`):** esplicitato `let mut vpn_interfaces: Vec<String> = Vec::new();` così che su target `aarch64-apple-ios` (dove il loop `sysinfo::Networks` è escluso via `#[cfg]`) il compilatore non inferisca `Vec<str>` su `classify_vpn_kind(n)`.
 
 ### `v8.6.0` — Fase 50: Wiring Runtime Completo, Mock HTTP Test, `SECURITY_AUDIT §7` & Split CSS `05/06` (27/12/2026)
 

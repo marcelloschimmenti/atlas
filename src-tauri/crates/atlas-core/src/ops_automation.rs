@@ -529,7 +529,7 @@ impl OpsAutomationService {
         #[allow(unused_mut)]
         let mut interfaces = Vec::new();
         #[allow(unused_mut)]
-        let mut vpn_interfaces = Vec::new();
+        let mut vpn_interfaces: Vec<String> = Vec::new();
 
         #[cfg(not(target_os = "ios"))]
         {
