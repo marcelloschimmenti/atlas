@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v8.3.0`** · **Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48)**: Fasi 43–47 **COMPLETATE**.  
+> **Stato attuale:** ultima release pubblicata **`v8.4.0`** · **Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48)**: **TUTTE COMPLETATE (6/6)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -24,7 +24,7 @@
 - [x] **Fase 45 (`v8.1.0`):** Notifiche push remoto **`ntfy.sh` / `Gotify`** (alert critici domotica fuori LAN) + stato **`Tailscale` / `WireGuard`** nel Centro Ops.
 - [x] **Fase 46 (`v8.2.0`):** Cloud Sync E2EE **`WebDAV` / `Nextcloud`**, ricerca **`SearXNG`** opzionale e provider AI gratuiti (**Mistral** / **GitHub Models**).
 - [x] **Fase 47 (`v8.3.0`):** Mobilità (`Nominatim` + `OSRM`), connettore **`Obsidian` / `Paperless-ngx`** nel RAG locale, controlli Media LAN & Scanner QR (`BarcodeDetector`).
-- [ ] **Fase 48 (`v8.4.0`):** Modularizzazione finale (`ai.rs`, `storage.rs`, `cloud_sync.rs`, `smarthomePlugin.tsx`) & estensione test E2E.
+- [x] **Fase 48 (`v8.4.0`):** Modularizzazione finale (`ai/`, `storage/`, `cloud_sync/`) & estensione test E2E (`14/14` Playwright).
 
 ---
 

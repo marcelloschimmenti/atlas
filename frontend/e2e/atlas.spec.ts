@@ -324,4 +324,28 @@ test.describe("ATLAS HUD E2E", () => {
     await orCard.getByRole("button", { name: /Completa Accesso/i }).click();
     await expect(orCard).toContainText(/Connesso/i);
   });
+
+  // Verifica E2E estesa Fase 48: Routine & Focus e Hub Conoscenza si aprono senza errori.
+  test("routine & focus e hub conoscenza: apertura modali e controlli base", async ({ page }) => {
+    await skipOnboardingForExistingSpecs(page);
+    await page.goto("/");
+
+    const settingsModal = page.locator("#settings-modal");
+    await expect(settingsModal).toBeVisible({ timeout: 10_000 });
+    await page.locator(".local-ai-toggle input[type='checkbox']").check();
+    await page.click("#btn-save-settings");
+    await expect(settingsModal).toHaveCount(0);
+
+    await page.click("#btn-widgets-menu");
+    await page.locator("#widgets-menu-dropdown button").filter({ hasText: /Routine/i }).click();
+    const routineModal = page.locator("#routines-modal");
+    await expect(routineModal).toBeVisible();
+    await routineModal.locator("button[aria-label='Chiudi']").click();
+
+    await page.click("#btn-widgets-menu");
+    await page.locator("#widgets-menu-dropdown button").filter({ hasText: /Hub Conoscenza/i }).click();
+    const hubModal = page.locator("#knowledge-modal");
+    await expect(hubModal).toBeVisible();
+    await hubModal.locator("button[aria-label='Chiudi']").click();
+  });
 });

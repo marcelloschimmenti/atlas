@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v8.3.0`** · **Fase 47 (`v8.3.0`) completata**: **Mobilità `OSRM`**, **`Obsidian` vault locale**, **`Paperless-ngx`**, **Media LAN (`Kodi` / `Jellyfin`)** e **Scanner QR (`BarcodeDetector`)**.  
-> Test: **`129` unit test Rust** (`120` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v8.4.0`** · **Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48) 100% COMPLETATA**: Qualità Aria/Pollini, Failover AI `429`, **Energia 2.0 (ARERA `F1/F2/F3`, Fronius, Shelly 3EM)**, **Push `ntfy`/`Gotify` + `Tailscale`/`WireGuard`**, **`WebDAV`/`Nextcloud` + `SearXNG` + Mistral/GitHub Models**, **`OSRM` + `Obsidian` + `Paperless-ngx` + Media LAN + Scanner QR**, modularizzazione `ai`/`storage`/`cloud_sync` & E2E estesi.  
+> Test: **`129` unit test Rust** (`120` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 
@@ -152,7 +152,13 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.3.0`)
+## 5. Changelog Recente (`v5.5.0 → v8.4.0`)
+
+### `v8.4.0` — Fase 48: Modularizzazione Finale (`ai`/`storage`/`cloud_sync`) & E2E Estesi (27/12/2026)
+
+- **Modularizzazione test `atlas-core`:** estratti i blocchi `#[cfg(test)] mod tests` da `ai.rs`, `storage.rs` e `cloud_sync.rs` nelle rispettive cartelle modulo (`mod.rs` + `tests.rs`), snellendo sensibilmente i 3 file più grandi del core senza modificare l'API pubblica.
+- **Test E2E estesi (`frontend/e2e/atlas.spec.ts`):** aggiunto test per apertura e chiusura modali **`Routine & Focus`** e **`Hub Conoscenza`** (`14/14` Playwright E2E su Desktop + Mobile Chromium).
+- **Consolidamento:** completata l'intera roadmap **`v7.9.0 → v8.4.0` (Fasi 43–48)** con `clippy --workspace --all-targets -- -D warnings` a `0` warning e `129/129` test Rust verdi.
 
 ### `v8.3.0` — Fase 47: Mobilità `OSRM`, `Obsidian`, `Paperless-ngx`, Media LAN & Scanner QR (27/12/2026)
 
