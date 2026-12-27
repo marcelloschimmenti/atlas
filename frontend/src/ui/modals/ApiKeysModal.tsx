@@ -43,7 +43,7 @@ import type {
   OpenRouterStatus,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
-import { SearxngConfigCard } from "../components/ExtraIntegrationCards";
+import { ExtraAiKeysCard, SearxngConfigCard } from "../components/ExtraIntegrationCards";
 import { IconKey } from "../icons";
 
 // ============================================================================
@@ -652,6 +652,8 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
             </div>
           );
         })}
+
+        {manualKeysOpen && <ExtraAiKeysCard />}
 
         {/* Card dedicata al provider AI locale (Ollama / LM Studio / Mesh mDNS / SLM) */}
         <div className="settings-field local-ai-card">

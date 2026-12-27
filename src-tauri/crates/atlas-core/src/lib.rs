@@ -1162,6 +1162,35 @@ impl AtlasCore {
         selfhost_integrations::get_searxng_url(&self.store)
     }
 
+    /** Restituisce lo stato booleano (`saved`) delle chiavi Vault per `mistral` e `github_models`. */
+    pub fn get_extra_ai_keys_status(&self) -> std::collections::HashMap<String, bool> {
+        let mut out = std::collections::HashMap::new();
+        for def in selfhost_integrations::EXTRA_AI_PROVIDERS {
+            let saved = self
+                .store
+                .get_secret(def.vault_key)
+                .map(|k| !k.trim().is_empty())
+                .unwrap_or(false);
+            out.insert(def.id.to_string(), saved);
+        }
+        out
+    }
+
+    /** Salva o rimuove nel Vault AES-256-GCM una chiave API per `mistral` o `github_models`. */
+    pub fn save_extra_ai_key(&self, provider_id: &str, api_key: &str) -> AtlasResult<bool> {
+        let def = selfhost_integrations::EXTRA_AI_PROVIDERS
+            .iter()
+            .find(|p| p.id == provider_id.trim())
+            .ok_or_else(|| AtlasError::Messaggio(format!("Provider extra '{provider_id}' non valido.")))?;
+        let trimmed = api_key.trim();
+        if trimmed.is_empty() {
+            let _ = self.store.delete_secret(def.vault_key);
+            return Ok(false);
+        }
+        self.store.save_secret(def.vault_key, trimmed)?;
+        Ok(true)
+    }
+
     /** Salva o disattiva l'URL base dell'istanza `SearXNG`. */
     pub fn save_searxng_url(&self, raw_url: &str) -> AtlasResult<String> {
         selfhost_integrations::save_searxng_url(&self.store, raw_url)

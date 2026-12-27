@@ -114,10 +114,15 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  JellyfinSessionSummary,
   ObsidianNoteEntry,
   OpenRouterStatus,
+  PaperlessDocSummary,
   PushNotifyConfig,
   PushNotifyConfigInput,
+  SolarPowerFlow,
+  ThreePhaseMeterReading,
+  TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
   SmartHomeScene,
@@ -966,6 +971,38 @@ export class VegaTransport implements AtlasTransport {
 
   async inspectObsidianVault(): Promise<[boolean, ObsidianNoteEntry[]]> {
     return [false, []];
+  }
+
+  async getExtraAiKeysStatus(): Promise<Record<string, boolean>> {
+    return {};
+  }
+
+  async saveExtraAiKey(): Promise<boolean> {
+    return false;
+  }
+
+  async estimateTravelTime(): Promise<TravelEstimate> {
+    throw new Error("OSRM disponibile su Desktop, Mobile e Web.");
+  }
+
+  async probeSolarFronius(): Promise<SolarPowerFlow> {
+    throw new Error("Probe Fronius disponibile su Desktop, Mobile e Web.");
+  }
+
+  async probeShelly3em(): Promise<ThreePhaseMeterReading> {
+    throw new Error("Probe Shelly 3EM disponibile su Desktop, Mobile e Web.");
+  }
+
+  async listPaperlessDocs(): Promise<PaperlessDocSummary[]> {
+    return [];
+  }
+
+  async controlKodiLan(): Promise<boolean> {
+    return false;
+  }
+
+  async listJellyfinSessions(): Promise<JellyfinSessionSummary[]> {
+    return [];
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

@@ -47,6 +47,7 @@ import {
 import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/pluginRegistry";
 import type { ProactivePreferences, RoutinesFocusOverview } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
+import { MobilityOsrmCard } from "../components/ExtraIntegrationCards";
 import { IconSparkles, IconSpeaker } from "../icons";
 
 // ============================================================================
@@ -741,6 +742,7 @@ function ProactiveModalPlugin({ isOpen, onClose }: PluginRenderProps) {
             </div>
           )}
         </section>
+        <MobilityOsrmCard />
       </div>
     </DraggableModal>
   );

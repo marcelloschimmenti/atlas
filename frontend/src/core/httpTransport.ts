@@ -117,10 +117,15 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  JellyfinSessionSummary,
   ObsidianNoteEntry,
   OpenRouterStatus,
+  PaperlessDocSummary,
   PushNotifyConfig,
   PushNotifyConfigInput,
+  SolarPowerFlow,
+  ThreePhaseMeterReading,
+  TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
   SmartHomeScene,
@@ -886,6 +891,38 @@ export class HttpTransport implements AtlasTransport {
 
   async inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]> {
     return this.rpc("inspect_obsidian_vault", { path });
+  }
+
+  async getExtraAiKeysStatus(): Promise<Record<string, boolean>> {
+    return this.rpc("get_extra_ai_keys_status");
+  }
+
+  async saveExtraAiKey(providerId: string, apiKey: string): Promise<boolean> {
+    return this.rpc("save_extra_ai_key", { providerId, apiKey });
+  }
+
+  async estimateTravelTime(fromLat: number, fromLon: number, toLat: number, toLon: number): Promise<TravelEstimate> {
+    return this.rpc("estimate_travel_time", { fromLat, fromLon, toLat, toLon });
+  }
+
+  async probeSolarFronius(baseUrl: string): Promise<SolarPowerFlow> {
+    return this.rpc("probe_solar_fronius", { baseUrl });
+  }
+
+  async probeShelly3em(baseUrl: string): Promise<ThreePhaseMeterReading> {
+    return this.rpc("probe_shelly_3em", { baseUrl });
+  }
+
+  async listPaperlessDocs(baseUrl: string): Promise<PaperlessDocSummary[]> {
+    return this.rpc("list_paperless_docs", { baseUrl });
+  }
+
+  async controlKodiLan(baseUrl: string, action: string): Promise<boolean> {
+    return this.rpc("control_kodi_lan", { baseUrl, action });
+  }
+
+  async listJellyfinSessions(baseUrl: string): Promise<JellyfinSessionSummary[]> {
+    return this.rpc("list_jellyfin_sessions", { baseUrl });
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

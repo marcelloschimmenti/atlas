@@ -237,6 +237,45 @@ export interface ObsidianNoteEntry {
   tags: string[];
 }
 
+/** Stima percorso restituita da OSRM (Fase 47/51). */
+export interface TravelEstimate {
+  duration_min: number;
+  distance_km: number;
+  summary: string;
+}
+
+/** Telemetria istantanea inverter fotovoltaico Fronius (Fase 44/51). */
+export interface SolarPowerFlow {
+  pv_watts: number;
+  grid_watts: number;
+  load_watts: number;
+  battery_soc_pct?: number;
+  self_consumption_pct?: number;
+}
+
+/** Lettura trifase locale Shelly Pro 3EM / EM (Fase 44/51). */
+export interface ThreePhaseMeterReading {
+  total_act_power_w: number;
+  total_energy_wh?: number;
+  phase_powers_w: [number, number, number];
+}
+
+/** Documento restituito da Paperless-ngx (Fase 47/51). */
+export interface PaperlessDocSummary {
+  id: number;
+  title: string;
+  created: string;
+  url: string;
+}
+
+/** Sessione attiva Jellyfin LAN (Fase 47/51). */
+export interface JellyfinSessionSummary {
+  device_name: string;
+  client: string;
+  now_playing: string;
+  is_paused: boolean;
+}
+
 export interface WeatherData {
   citta: string;
   temp_c: number | string;

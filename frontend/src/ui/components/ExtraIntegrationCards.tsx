@@ -10,7 +10,16 @@
 
 import { useEffect, useState } from "react";
 import { getTransport } from "../../core/transport";
-import type { ObsidianNoteEntry, PushNotifyConfig, WebDavConfig } from "../../core/types";
+import type {
+  JellyfinSessionSummary,
+  ObsidianNoteEntry,
+  PaperlessDocSummary,
+  PushNotifyConfig,
+  SolarPowerFlow,
+  ThreePhaseMeterReading,
+  TravelEstimate,
+  WebDavConfig,
+} from "../../core/types";
 
 // ============================================================================
 // 1. Notifiche Push Remote (`ntfy.sh` / `Gotify`)
@@ -439,6 +448,356 @@ export function ObsidianVaultCard() {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 5. Mobilità Casa ↔ Lavoro (`OSRM` gratuito, zero chiavi)
+// ============================================================================
+
+/** Mini-UI per stimare tempi e distanze in auto tramite `router.project-osrm.org`. */
+export function MobilityOsrmCard() {
+  const [fromCoord, setFromCoord] = useState("41.9028,12.4964");
+  const [toCoord, setToCoord] = useState("41.8902,12.4922");
+  const [busy, setBusy] = useState(false);
+  const [est, setEst] = useState<TravelEstimate | null>(null);
+  const [err, setErr] = useState("");
+
+  const handleCalc = async () => {
+    const parse = (raw: string): [number, number] | null => {
+      const p = raw.split(",").map((s) => Number(s.trim()));
+      return p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) ? [p[0], p[1]] : null;
+    };
+    const f = parse(fromCoord);
+    const t = parse(toCoord);
+    if (!f || !t) {
+      setErr("Inserisci coordinate valide nel formato lat,lon.");
+      return;
+    }
+    setBusy(true);
+    setErr("");
+    try {
+      setEst(await getTransport().estimateTravelTime(f[0], f[1], t[0], t[1]));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="device-profile-card" id="proactive-osrm-card" style={{ marginTop: 10 }}>
+      <div className="device-profile-head">
+        <span className="storage-section-title">MOBILITÀ CASA ↔ LAVORO (OSRM)</span>
+        <span className="onboarding-pill is-ok">Gratis · Zero chiavi</span>
+      </div>
+      <div className="smarthome-form-row" style={{ marginTop: 6 }}>
+        <input
+          type="text"
+          className="storage-input"
+          placeholder="Partenza (lat,lon)"
+          value={fromCoord}
+          onChange={(e) => setFromCoord(e.target.value)}
+        />
+        <input
+          type="text"
+          className="storage-input"
+          placeholder="Arrivo (lat,lon)"
+          value={toCoord}
+          onChange={(e) => setToCoord(e.target.value)}
+        />
+        <button type="button" className="small-btn primary-mini" disabled={busy} onClick={() => void handleCalc()}>
+          {busy ? "Calcolo..." : "Calcola"}
+        </button>
+      </div>
+      {est && <div className="settings-status ok" style={{ marginTop: 6 }}>{est.summary}</div>}
+      {err && <div className="settings-status err" style={{ marginTop: 6 }}>{err}</div>}
+    </div>
+  );
+}
+
+// ============================================================================
+// 6. Fotovoltaico `Fronius` & Misuratore Trifase `Shelly Pro 3EM`
+// ============================================================================
+
+/** Mini-UI locale per leggere potenza istantanea da inverter Fronius o Shelly Pro 3EM. */
+export function SolarAnd3EmCard() {
+  const [url, setUrl] = useState("http://192.168.1.50");
+  const [busy, setBusy] = useState(false);
+  const [solar, setSolar] = useState<SolarPowerFlow | null>(null);
+  const [meter, setMeter] = useState<ThreePhaseMeterReading | null>(null);
+  const [err, setErr] = useState("");
+
+  const handleFronius = async () => {
+    setBusy(true);
+    setErr("");
+    setMeter(null);
+    try {
+      setSolar(await getTransport().probeSolarFronius(url));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handle3em = async () => {
+    setBusy(true);
+    setErr("");
+    setSolar(null);
+    try {
+      setMeter(await getTransport().probeShelly3em(url));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="device-profile-card" id="smarthome-solar-3em-card" style={{ marginTop: 8 }}>
+      <div className="device-profile-head">
+        <span className="storage-section-title">FOTOVOLTAICO FRONIUS / SHELLY PRO 3EM</span>
+        <span className="onboarding-pill">LAN Locale</span>
+      </div>
+      <div className="smarthome-form-row" style={{ marginTop: 6 }}>
+        <input
+          type="url"
+          className="storage-input"
+          placeholder="http://192.168.1.50"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          spellCheck={false}
+        />
+        <button type="button" className="small-btn" disabled={busy} onClick={() => void handleFronius()}>
+          Leggi Fronius
+        </button>
+        <button type="button" className="small-btn" disabled={busy} onClick={() => void handle3em()}>
+          Leggi 3EM
+        </button>
+      </div>
+      {solar && (
+        <div className="onboarding-status-row" style={{ marginTop: 6 }}>
+          <span className="onboarding-pill is-ok">FV: {solar.pv_watts.toFixed(0)} W</span>
+          <span className="onboarding-pill">Rete: {solar.grid_watts.toFixed(0)} W</span>
+          <span className="onboarding-pill">Carico: {solar.load_watts.toFixed(0)} W</span>
+          {solar.battery_soc_pct != null && <span className="onboarding-pill">Batt: {solar.battery_soc_pct.toFixed(0)}%</span>}
+        </div>
+      )}
+      {meter && (
+        <div className="onboarding-status-row" style={{ marginTop: 6 }}>
+          <span className="onboarding-pill is-ok">Totale: {meter.total_act_power_w.toFixed(0)} W</span>
+          <span className="onboarding-pill">L1: {meter.phase_powers_w[0].toFixed(0)} W</span>
+          <span className="onboarding-pill">L2: {meter.phase_powers_w[1].toFixed(0)} W</span>
+          <span className="onboarding-pill">L3: {meter.phase_powers_w[2].toFixed(0)} W</span>
+        </div>
+      )}
+      {err && <div className="settings-status err" style={{ marginTop: 6 }}>{err}</div>}
+    </div>
+  );
+}
+
+// ============================================================================
+// 7. Media LAN (`Kodi` JSON-RPC & `Jellyfin`)
+// ============================================================================
+
+/** Mini-UI locale per controllare rapidamente Kodi e vedere le sessioni Jellyfin attive. */
+export function MediaLanCard() {
+  const [url, setUrl] = useState("http://192.168.1.20:8080");
+  const [busy, setBusy] = useState(false);
+  const [sessions, setSessions] = useState<JellyfinSessionSummary[]>([]);
+  const [msg, setMsg] = useState("");
+  const [isErr, setIsErr] = useState(false);
+
+  const sendKodi = async (action: "play_pause" | "stop" | "mute") => {
+    setBusy(true);
+    setMsg("");
+    setIsErr(false);
+    try {
+      await getTransport().controlKodiLan(url, action);
+      setMsg(`✓ Comando Kodi '${action}' inviato.`);
+    } catch (e) {
+      setIsErr(true);
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadJellyfin = async () => {
+    setBusy(true);
+    setMsg("");
+    setIsErr(false);
+    try {
+      const list = await getTransport().listJellyfinSessions(url);
+      setSessions(list);
+      setMsg(`Trovate ${list.length} sessioni Jellyfin attive.`);
+    } catch (e) {
+      setIsErr(true);
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="device-profile-card" id="smarthome-media-lan-card" style={{ marginTop: 8 }}>
+      <div className="device-profile-head">
+        <span className="storage-section-title">MEDIA LAN (KODI / JELLYFIN)</span>
+        <span className="onboarding-pill">100% Locale</span>
+      </div>
+      <div className="smarthome-form-row" style={{ marginTop: 6 }}>
+        <input
+          type="url"
+          className="storage-input"
+          placeholder="http://192.168.1.20:8080 o :8096"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          spellCheck={false}
+        />
+        <button type="button" className="small-btn" disabled={busy} onClick={() => void sendKodi("play_pause")}>Play/Pausa</button>
+        <button type="button" className="small-btn" disabled={busy} onClick={() => void sendKodi("stop")}>Stop</button>
+        <button type="button" className="small-btn" disabled={busy} onClick={() => void sendKodi("mute")}>Mute</button>
+        <button type="button" className="small-btn primary-mini" disabled={busy} onClick={() => void loadJellyfin()}>Jellyfin</button>
+      </div>
+      {sessions.length > 0 && (
+        <div className="onboarding-status-row" style={{ marginTop: 6 }}>
+          {sessions.map((s, i) => (
+            <span key={`${s.device_name}-${i}`} className="onboarding-pill is-ok">
+              {s.device_name}: {s.now_playing}{s.is_paused ? " (pausa)" : ""}
+            </span>
+          ))}
+        </div>
+      )}
+      {msg && <div className={`settings-status ${isErr ? "err" : "ok"}`} style={{ marginTop: 6 }}>{msg}</div>}
+    </div>
+  );
+}
+
+// ============================================================================
+// 8. Documenti `Paperless-ngx`
+// ============================================================================
+
+/** Mini-UI per consultare gli ultimi documenti di un'istanza Paperless-ngx self-hosted. */
+export function PaperlessDocsCard() {
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [docs, setDocs] = useState<PaperlessDocSummary[]>([]);
+  const [err, setErr] = useState("");
+
+  const handleLoad = async () => {
+    if (!url.trim()) return;
+    setBusy(true);
+    setErr("");
+    try {
+      setDocs(await getTransport().listPaperlessDocs(url.trim()));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="device-profile-card" id="paperless-docs-card" style={{ marginTop: 10 }}>
+      <div className="device-profile-head">
+        <span className="storage-section-title">DOCUMENTI PAPERLESS-NGX</span>
+        {docs.length > 0 && <span className="onboarding-pill is-ok">{docs.length} docs</span>}
+      </div>
+      <div className="smarthome-form-row" style={{ marginTop: 6 }}>
+        <input
+          type="url"
+          className="storage-input"
+          placeholder="http://192.168.1.50:8000"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          spellCheck={false}
+        />
+        <button type="button" className="small-btn primary-mini" disabled={busy || !url.trim()} onClick={() => void handleLoad()}>
+          Carica Documenti
+        </button>
+      </div>
+      {docs.length > 0 && (
+        <div className="onboarding-status-row" style={{ marginTop: 6 }}>
+          {docs.slice(0, 6).map((d) => (
+            <span key={d.id} className="onboarding-pill" title={d.created}>{d.title}</span>
+          ))}
+        </div>
+      )}
+      {err && <div className="settings-status err" style={{ marginTop: 6 }}>{err}</div>}
+    </div>
+  );
+}
+
+// ============================================================================
+// 9. Chiavi Extra Vault (`Mistral AI` & `GitHub Models`)
+// ============================================================================
+
+/** Mini-UI avanzata dentro `Chiavi API Manuali` per Mistral Free Tier e GitHub Models. */
+export function ExtraAiKeysCard() {
+  const [saved, setSaved] = useState<Record<string, boolean>>({});
+  const [mistral, setMistral] = useState("");
+  const [gh, setGh] = useState("");
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    getTransport()
+      .getExtraAiKeysStatus()
+      .then((s) => {
+        if (active) setSaved(s || {});
+      })
+      .catch((err) => {
+        console.debug("[ATLAS ExtraAiKeysCard] Stato chiavi extra non caricato:", err);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const saveOne = async (pid: string, val: string, clear: () => void) => {
+    try {
+      const isNowSaved = await getTransport().saveExtraAiKey(pid, val);
+      setSaved((p) => ({ ...p, [pid]: isNowSaved }));
+      clear();
+      setMsg(isNowSaved ? `✓ Chiave ${pid} salvata nel Vault.` : `Chiave ${pid} rimossa.`);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <div className="settings-field" id="extra-ai-keys-card">
+      <label>
+        <span className="key-label-main"><span>Provider Open/Free Extra (Mistral / GitHub Models)</span></span>
+        <span className="key-badge optional">Vault AES-256</span>
+      </label>
+      <div className="settings-input-row" style={{ marginBottom: 6 }}>
+        <input
+          type="password"
+          placeholder={saved.mistral ? "Mistral salvata (vuoto = rimuovi)" : "API key Mistral AI"}
+          value={mistral}
+          onChange={(e) => setMistral(e.target.value)}
+          autoComplete="new-password"
+        />
+        <button type="button" className="small-btn" onClick={() => void saveOne("mistral", mistral, () => setMistral(""))}>
+          {saved.mistral ? "Aggiorna" : "Salva"}
+        </button>
+      </div>
+      <div className="settings-input-row">
+        <input
+          type="password"
+          placeholder={saved.github_models ? "GitHub Models salvata (vuoto = rimuovi)" : "PAT GitHub Models (free)"}
+          value={gh}
+          onChange={(e) => setGh(e.target.value)}
+          autoComplete="new-password"
+        />
+        <button type="button" className="small-btn" onClick={() => void saveOne("github_models", gh, () => setGh(""))}>
+          {saved.github_models ? "Aggiorna" : "Salva"}
+        </button>
+      </div>
+      {msg && <small className="settings-hint">{msg}</small>}
     </div>
   );
 }

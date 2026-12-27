@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v8.6.0`** · **Fase 50 (`v8.6.0`) completata**: **Tutti i gap runtime chiusi** — `search_searxng` live in `ai/mod.rs`, `Carica ora` / `Ripristina` **WebDAV**, **`Mistral` / `GitHub Models`** live, endpoint **`OSRM` / `Fronius` / `Shelly 3EM` / `Paperless-ngx` / `Kodi` / `Jellyfin`**, **`SECURITY_AUDIT.md` §7**, CSS module `05` → `05` + `06`, log `console.debug` e **mock HTTP integration test**.  
+> Ultima release pubblicata: **`v8.7.0`** · **Fase 51 (`v8.7.0`) completata**: **5 mini-UI complete** per tutti gli endpoint `v8.6.0` (**`OSRM` Casa↔Lavoro**, **`Fronius`/`Shelly Pro 3EM`**, **`Kodi`/`Jellyfin`**, **`Paperless-ngx`** e chiavi Vault **`Mistral`/`GitHub Models`**).  
 > Test: **`131` unit test Rust** (`122` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
@@ -152,7 +152,16 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.6.1`)
+## 5. Changelog Recente (`v5.5.0 → v8.7.0`)
+
+### `v8.7.0` — Fase 51: Mini-UI Complete per `OSRM`, `Fronius`/`3EM`, `Kodi`/`Jellyfin`, `Paperless-ngx` & `Mistral`/`GitHub Models` (27/12/2026)
+
+- **Nuove mini-UI in `ExtraIntegrationCards.tsx` (tutte lazy):**
+  - `#proactive-osrm-card` (`proactivePlugin.tsx`): stima percorso Casa↔Lavoro via `OSRM`.
+  - `#smarthome-solar-3em-card` (`smarthomePlugin.tsx`): lettura locale **Fronius Solar API v1** & **Shelly Pro 3EM**.
+  - `#smarthome-media-lan-card` (`smarthomePlugin.tsx`): controlli **Kodi** (`Play/Pausa`, `Stop`, `Mute`) & sessioni **Jellyfin**.
+  - `#paperless-docs-card` (`knowledgePlugin.tsx`): elenco documenti recenti **Paperless-ngx**.
+  - `#extra-ai-keys-card` (`ApiKeysModal.tsx`): chiavi Vault cifrate per **Mistral AI Free Tier** e **GitHub Models** (nuovi comandi `get_extra_ai_keys_status` / `save_extra_ai_key` su backend, Web Bridge e tutti i 5 transport).
 
 ### `v8.6.1` — Patch Cross-Compile iOS (`ops_automation.rs`) (27/12/2026)
 

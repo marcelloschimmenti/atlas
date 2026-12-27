@@ -117,10 +117,15 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  JellyfinSessionSummary,
   ObsidianNoteEntry,
   OpenRouterStatus,
+  PaperlessDocSummary,
   PushNotifyConfig,
   PushNotifyConfigInput,
+  SolarPowerFlow,
+  ThreePhaseMeterReading,
+  TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
   SmartHomeScene,
@@ -1842,6 +1847,46 @@ export class BrowserPreviewTransport implements AtlasTransport {
   async inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]> {
     if (!path.trim()) return [false, []];
     return [true, [{ title: "Demo Note", relative_path: "Demo Note.md", tags: ["atlas", "demo"] }]];
+  }
+
+  async getExtraAiKeysStatus(): Promise<Record<string, boolean>> {
+    try {
+      return JSON.parse(localStorage.getItem("atlas_demo_extra_ai_keys") || "{}");
+    } catch {
+      return {};
+    }
+  }
+
+  async saveExtraAiKey(providerId: string, apiKey: string): Promise<boolean> {
+    const cur = await this.getExtraAiKeysStatus();
+    const ok = Boolean(apiKey.trim());
+    cur[providerId] = ok;
+    localStorage.setItem("atlas_demo_extra_ai_keys", JSON.stringify(cur));
+    return ok;
+  }
+
+  async estimateTravelTime(): Promise<TravelEstimate> {
+    return { duration_min: 18, distance_km: 12.4, summary: "12.4 km · ~18 min in auto (demo)" };
+  }
+
+  async probeSolarFronius(): Promise<SolarPowerFlow> {
+    return { pv_watts: 3120, grid_watts: -950, load_watts: 2170, battery_soc_pct: 81, self_consumption_pct: 69 };
+  }
+
+  async probeShelly3em(): Promise<ThreePhaseMeterReading> {
+    return { total_act_power_w: 1185, total_energy_wh: 8420, phase_powers_w: [490, 380, 315] };
+  }
+
+  async listPaperlessDocs(): Promise<PaperlessDocSummary[]> {
+    return [{ id: 1, title: "Fattura Luce Demo", created: "2026-12-01", url: "#demo" }];
+  }
+
+  async controlKodiLan(): Promise<boolean> {
+    return true;
+  }
+
+  async listJellyfinSessions(): Promise<JellyfinSessionSummary[]> {
+    return [{ device_name: "Fire TV", client: "Jellyfin", now_playing: "Demo Movie", is_paused: false }];
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

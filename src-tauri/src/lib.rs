@@ -862,6 +862,8 @@ pub fn run() {
             commands::device_smarthome::control_kodi_lan,
             commands::device_smarthome::list_jellyfin_sessions,
             commands::device_smarthome::get_searxng_url,
+            commands::device_smarthome::get_extra_ai_keys_status,
+            commands::device_smarthome::save_extra_ai_key,
             commands::device_smarthome::save_searxng_url,
             commands::device_smarthome::inspect_obsidian_vault,
             commands::device_smarthome::upsert_smarthome_device,

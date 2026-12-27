@@ -120,10 +120,15 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  JellyfinSessionSummary,
   ObsidianNoteEntry,
   OpenRouterStatus,
+  PaperlessDocSummary,
   PushNotifyConfig,
   PushNotifyConfigInput,
+  SolarPowerFlow,
+  ThreePhaseMeterReading,
+  TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
   SmartHomeScene,
@@ -694,6 +699,38 @@ export class TauriTransport implements AtlasTransport {
 
   async inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]> {
     return invoke("inspect_obsidian_vault", { path });
+  }
+
+  async getExtraAiKeysStatus(): Promise<Record<string, boolean>> {
+    return invoke("get_extra_ai_keys_status");
+  }
+
+  async saveExtraAiKey(providerId: string, apiKey: string): Promise<boolean> {
+    return invoke("save_extra_ai_key", { providerId, apiKey });
+  }
+
+  async estimateTravelTime(fromLat: number, fromLon: number, toLat: number, toLon: number): Promise<TravelEstimate> {
+    return invoke("estimate_travel_time", { fromLat, fromLon, toLat, toLon });
+  }
+
+  async probeSolarFronius(baseUrl: string): Promise<SolarPowerFlow> {
+    return invoke("probe_solar_fronius", { baseUrl });
+  }
+
+  async probeShelly3em(baseUrl: string): Promise<ThreePhaseMeterReading> {
+    return invoke("probe_shelly_3em", { baseUrl });
+  }
+
+  async listPaperlessDocs(baseUrl: string): Promise<PaperlessDocSummary[]> {
+    return invoke("list_paperless_docs", { baseUrl });
+  }
+
+  async controlKodiLan(baseUrl: string, action: string): Promise<boolean> {
+    return invoke("control_kodi_lan", { baseUrl, action });
+  }
+
+  async listJellyfinSessions(baseUrl: string): Promise<JellyfinSessionSummary[]> {
+    return invoke("list_jellyfin_sessions", { baseUrl });
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

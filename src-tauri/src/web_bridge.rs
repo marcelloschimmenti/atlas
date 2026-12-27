@@ -1561,6 +1561,12 @@ async fn handle_rpc(
             )?
         }
         "get_searxng_url" => to_val(core.get_searxng_url())?,
+        "get_extra_ai_keys_status" => to_val(core.get_extra_ai_keys_status())?,
+        "save_extra_ai_key" => {
+            let pid = arg_str(&params, &["providerId", "provider_id"])?;
+            let key = arg_opt_str(&params, &["apiKey", "api_key"]).unwrap_or_default();
+            to_val(core.save_extra_ai_key(&pid, &key).map_err(|e| RpcError::bad_request(e.to_string()))?)?
+        }
         "save_searxng_url" => {
             let url = arg_opt_str(&params, &["url"]).unwrap_or_default();
             to_val(core.save_searxng_url(&url).map_err(|e| RpcError::bad_request(e.to_string()))?)?

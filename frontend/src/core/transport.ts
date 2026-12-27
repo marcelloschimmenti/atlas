@@ -120,10 +120,15 @@ import type {
   SmartHomeDevice,
   MatterCommissionEntry,
   OpenRouterAuthStart,
+  JellyfinSessionSummary,
   ObsidianNoteEntry,
   OpenRouterStatus,
+  PaperlessDocSummary,
   PushNotifyConfig,
   PushNotifyConfigInput,
+  SolarPowerFlow,
+  ThreePhaseMeterReading,
+  TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
   SmartHomeScene,
@@ -436,6 +441,22 @@ export interface AtlasTransport {
   saveSearxngUrl(url: string): Promise<string>;
   /** Verifica se una cartella locale è un vault `Obsidian` valido e ne elenca le prime note. */
   inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]>;
+  /** Restituisce stato booleano chiavi Vault per `mistral` e `github_models`. */
+  getExtraAiKeysStatus(): Promise<Record<string, boolean>>;
+  /** Salva o rimuove nel Vault una chiave API extra (`mistral` / `github_models`). */
+  saveExtraAiKey(providerId: string, apiKey: string): Promise<boolean>;
+  /** Stima tempo/distanza auto tra due coordinate tramite `OSRM`. */
+  estimateTravelTime(fromLat: number, fromLon: number, toLat: number, toLon: number): Promise<TravelEstimate>;
+  /** Interroga localmente un inverter fotovoltaico `Fronius`. */
+  probeSolarFronius(baseUrl: string): Promise<SolarPowerFlow>;
+  /** Interroga localmente un misuratore trifase `Shelly Pro 3EM`. */
+  probeShelly3em(baseUrl: string): Promise<ThreePhaseMeterReading>;
+  /** Elenca documenti recenti `Paperless-ngx`. */
+  listPaperlessDocs(baseUrl: string): Promise<PaperlessDocSummary[]>;
+  /** Invia azione rapida (`play_pause`, `stop`, `mute`) a `Kodi` in LAN. */
+  controlKodiLan(baseUrl: string, action: string): Promise<boolean>;
+  /** Legge sessioni attive `Jellyfin` in LAN. */
+  listJellyfinSessions(baseUrl: string): Promise<JellyfinSessionSummary[]>;
   /** Crea o aggiorna un dispositivo domotico locale. */
   upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice>;
   /** Rimuove un dispositivo domotico per ID. */

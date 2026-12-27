@@ -291,6 +291,8 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(page.locator("#smarthome-easy-setup")).toContainText("Apri Login HA");
     await expect(page.locator("#smarthome-matter-card")).toBeVisible();
     await expect(page.locator("#smarthome-matter-card")).toContainText("Collega Matter");
+    await expect(page.locator("#smarthome-solar-3em-card")).toBeVisible();
+    await expect(page.locator("#smarthome-media-lan-card")).toBeVisible();
     await expect(modal).toContainText("Soglia contatore");
     await expect(modal).toContainText("Tariffa energia");
     await expect(modal).toContainText("Alert temp. chip");
@@ -349,6 +351,7 @@ test.describe("ATLAS HUD E2E", () => {
     const hubModal = page.locator("#knowledge-modal");
     await expect(hubModal).toBeVisible();
     await expect(page.locator("#obsidian-vault-card")).toBeVisible();
+    await expect(page.locator("#paperless-docs-card")).toBeVisible();
     await hubModal.locator("button[aria-label='Chiudi']").click();
   });
 });

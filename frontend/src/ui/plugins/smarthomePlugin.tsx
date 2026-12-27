@@ -42,6 +42,7 @@ import type {
   SmartHomeState,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
+import { MediaLanCard, SolarAnd3EmCard } from "../components/ExtraIntegrationCards";
 import { IconHome } from "../icons";
 
 // ============================================================================
@@ -2129,6 +2130,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                 </div>
               )}
             </section>
+
+            <SolarAnd3EmCard />
+            <MediaLanCard />
 
             <form className="storage-section" onSubmit={(e) => void handleSaveConfig(e)}>
               <div className="device-profile-head">

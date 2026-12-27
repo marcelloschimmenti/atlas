@@ -521,6 +521,25 @@ pub fn get_searxng_url(state: State<'_, AppState>) -> String {
     state.core.get_searxng_url()
 }
 
+/// Restituisce solo il flag booleano di presenza nel Vault per `mistral` e `github_models`.
+#[tauri::command]
+pub fn get_extra_ai_keys_status(state: State<'_, AppState>) -> std::collections::HashMap<String, bool> {
+    state.core.get_extra_ai_keys_status()
+}
+
+/// Salva o rimuove nel Vault AES-256-GCM la chiave di `mistral` o `github_models`.
+#[tauri::command]
+pub fn save_extra_ai_key(
+    state: State<'_, AppState>,
+    provider_id: String,
+    api_key: String,
+) -> Result<bool, String> {
+    state
+        .core
+        .save_extra_ai_key(&provider_id, &api_key)
+        .map_err(|e| e.to_string())
+}
+
 /// Salva o azzera l'URL base `SearXNG`.
 #[tauri::command]
 pub fn save_searxng_url(state: State<'_, AppState>, url: String) -> Result<String, String> {
