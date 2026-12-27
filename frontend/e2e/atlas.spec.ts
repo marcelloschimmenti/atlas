@@ -171,6 +171,7 @@ test.describe("ATLAS HUD E2E", () => {
     await page.click("#btn-widgets-menu");
     await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Centro Ops" }).click();
     await expect(page.locator("#ops-modal")).toBeVisible();
+    await expect(page.locator("#ops-tailscale-card")).toBeVisible();
     await page.locator("#ops-modal button[role='tab']").filter({ hasText: "Tool MCP" }).click();
     await expect(page.locator("#ops-modal")).toContainText("Aggiungi Server MCP");
     await page.locator("#ops-modal button[aria-label='Chiudi']").click();

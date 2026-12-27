@@ -46,7 +46,7 @@ import type {
   PcMaintenanceReport,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
-import { PushNotifyCard } from "../components/ExtraIntegrationCards";
+import { PushNotifyCard, TailscaleStatusCard } from "../components/ExtraIntegrationCards";
 import { IconCheck, IconCopy, IconRefresh, IconShield, IconSparkles } from "../icons";
 
 // ============================================================================
@@ -1253,6 +1253,7 @@ function OpsModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         </div>
       )}
       <PushNotifyCard />
+      <TailscaleStatusCard />
       </div>
     </DraggableModal>
   );

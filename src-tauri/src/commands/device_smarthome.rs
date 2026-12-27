@@ -515,6 +515,57 @@ pub async fn list_jellyfin_sessions(
         .map_err(|e| e.to_string())
 }
 
+/// Legge gli endpoint LAN salvati per `Fronius` e `Shelly Pro 3EM`.
+#[tauri::command]
+pub fn get_energy_lan_endpoints(state: State<'_, AppState>) -> atlas_core::energy_plus::EnergyLanEndpoints {
+    state.core.get_energy_lan_endpoints()
+}
+
+/// Salva gli endpoint LAN validati per `Fronius` e `Shelly Pro 3EM`.
+#[tauri::command]
+pub fn save_energy_lan_endpoints(
+    state: State<'_, AppState>,
+    input: atlas_core::energy_plus::EnergyLanEndpoints,
+) -> Result<atlas_core::energy_plus::EnergyLanEndpoints, String> {
+    state.core.save_energy_lan_endpoints(input).map_err(|e| e.to_string())
+}
+
+/// Legge le coordinate Casa ↔ Lavoro salvate per `OSRM`.
+#[tauri::command]
+pub fn get_commute_coords(state: State<'_, AppState>) -> atlas_core::ecosystem_connectors::CommuteCoords {
+    state.core.get_commute_coords()
+}
+
+/// Salva le coordinate Casa ↔ Lavoro per `OSRM`.
+#[tauri::command]
+pub fn save_commute_coords(
+    state: State<'_, AppState>,
+    coords: atlas_core::ecosystem_connectors::CommuteCoords,
+) -> Result<atlas_core::ecosystem_connectors::CommuteCoords, String> {
+    state.core.save_commute_coords(coords).map_err(|e| e.to_string())
+}
+
+/// Restituisce l'ultimo percorso Vault Obsidian salvato in `kv_meta`.
+#[tauri::command]
+pub fn get_obsidian_vault_path(state: State<'_, AppState>) -> String {
+    state.core.get_obsidian_vault_path()
+}
+
+/// Salva il percorso Vault Obsidian in `kv_meta` per ricaricarlo all'avvio.
+#[tauri::command]
+pub fn save_obsidian_vault_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    state
+        .core
+        .save_obsidian_vault_path(&path)
+        .map_err(|e| e.to_string())
+}
+
+/// Restituisce lo stato locale della rete privata `Tailscale` (`tailscale status --json`).
+#[tauri::command]
+pub fn get_tailscale_status(state: State<'_, AppState>) -> atlas_core::ecosystem_connectors::TailscaleStatusSummary {
+    state.core.get_tailscale_status()
+}
+
 /// Restituisce l'URL base `SearXNG` salvato.
 #[tauri::command]
 pub fn get_searxng_url(state: State<'_, AppState>) -> String {

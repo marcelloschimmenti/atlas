@@ -16,6 +16,7 @@ import type {
   PaperlessDocSummary,
   PushNotifyConfig,
   SolarPowerFlow,
+  TailscaleStatusSummary,
   ThreePhaseMeterReading,
   TravelEstimate,
   WebDavConfig,
@@ -394,23 +395,47 @@ export function SearxngConfigCard() {
 // 4. Verifica Vault Locale `Obsidian`
 // ============================================================================
 
-/** Card rapida per controllare una cartella Vault Obsidian e visualizzarne le prime note/tag. */
+/** Card rapida per controllare e persistere un Vault Obsidian e visualizzarne le prime note/tag. */
 export function ObsidianVaultCard() {
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState(false);
   const [valid, setValid] = useState(false);
   const [notes, setNotes] = useState<ObsidianNoteEntry[]>([]);
+  const [savedMsg, setSavedMsg] = useState("");
 
-  /** Esegue il controllo `.obsidian/` sul percorso locale indicato dall'utente. */
+  useEffect(() => {
+    let active = true;
+    getTransport()
+      .getObsidianVaultPath()
+      .then((stored) => {
+        if (active && stored) setPath(stored);
+      })
+      .catch((err) => {
+        console.debug("[ATLAS ObsidianVaultCard] Percorso salvato non letto:", err);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  /** Esegue il controllo `.obsidian/` e salva il percorso in `kv_meta` se valido. */
   const handleInspect = async () => {
-    if (!path.trim()) return;
+    const clean = path.trim();
+    if (!clean) return;
     setBusy(true);
+    setSavedMsg("");
     try {
-      const [ok, list] = await getTransport().inspectObsidianVault(path.trim());
+      const [ok, list] = await getTransport().inspectObsidianVault(clean);
       setValid(ok);
       setNotes(list || []);
       setChecked(true);
+      if (ok) {
+        await getTransport().saveObsidianVaultPath(clean);
+        setSavedMsg("✓ Percorso Vault memorizzato.");
+      }
+    } catch (err) {
+      console.debug("[ATLAS ObsidianVaultCard] Errore verifica/salvataggio:", err);
     } finally {
       setBusy(false);
     }
@@ -426,6 +451,9 @@ export function ObsidianVaultCard() {
           </span>
         )}
       </div>
+      <small className="settings-hint">
+        Per includere le note nel RAG locale, aggiungi la stessa cartella alle directory consentite.
+      </small>
       <div className="smarthome-form-row" style={{ marginTop: 6 }}>
         <input
           type="text"
@@ -439,6 +467,7 @@ export function ObsidianVaultCard() {
           Verifica Vault
         </button>
       </div>
+      {savedMsg && <div className="settings-status ok" style={{ marginTop: 6 }}>{savedMsg}</div>}
       {checked && valid && notes.length > 0 && (
         <div className="onboarding-status-row" style={{ marginTop: 6 }}>
           {notes.slice(0, 6).map((n) => (
@@ -456,14 +485,33 @@ export function ObsidianVaultCard() {
 // 5. Mobilità Casa ↔ Lavoro (`OSRM` gratuito, zero chiavi)
 // ============================================================================
 
-/** Mini-UI per stimare tempi e distanze in auto tramite `router.project-osrm.org`. */
+/** Mini-UI per stimare e ricordare tempi e distanze in auto tramite `router.project-osrm.org`. */
 export function MobilityOsrmCard() {
   const [fromCoord, setFromCoord] = useState("41.9028,12.4964");
   const [toCoord, setToCoord] = useState("41.8902,12.4922");
   const [busy, setBusy] = useState(false);
   const [est, setEst] = useState<TravelEstimate | null>(null);
   const [err, setErr] = useState("");
+  const [savedNote, setSavedNote] = useState("");
 
+  useEffect(() => {
+    let active = true;
+    getTransport()
+      .getCommuteCoords()
+      .then((c) => {
+        if (!active) return;
+        setFromCoord(`${c.home_lat},${c.home_lon}`);
+        setToCoord(`${c.work_lat},${c.work_lon}`);
+      })
+      .catch((e) => {
+        console.debug("[ATLAS MobilityOsrmCard] Coordinate non caricate:", e);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  /** Parsifica le coordinate, le salva in `kv_meta` e interroga `OSRM`. */
   const handleCalc = async () => {
     const parse = (raw: string): [number, number] | null => {
       const p = raw.split(",").map((s) => Number(s.trim()));
@@ -477,7 +525,15 @@ export function MobilityOsrmCard() {
     }
     setBusy(true);
     setErr("");
+    setSavedNote("");
     try {
+      await getTransport().saveCommuteCoords({
+        home_lat: f[0],
+        home_lon: f[1],
+        work_lat: t[0],
+        work_lon: t[1],
+      });
+      setSavedNote("✓ Tratta salvata.");
       setEst(await getTransport().estimateTravelTime(f[0], f[1], t[0], t[1]));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -508,10 +564,10 @@ export function MobilityOsrmCard() {
           onChange={(e) => setToCoord(e.target.value)}
         />
         <button type="button" className="small-btn primary-mini" disabled={busy} onClick={() => void handleCalc()}>
-          {busy ? "Calcolo..." : "Calcola"}
+          {busy ? "Calcolo..." : "Calcola & Salva"}
         </button>
       </div>
-      {est && <div className="settings-status ok" style={{ marginTop: 6 }}>{est.summary}</div>}
+      {est && <div className="settings-status ok" style={{ marginTop: 6 }}>{est.summary}{savedNote ? ` · ${savedNote}` : ""}</div>}
       {err && <div className="settings-status err" style={{ marginTop: 6 }}>{err}</div>}
     </div>
   );
@@ -521,20 +577,50 @@ export function MobilityOsrmCard() {
 // 6. Fotovoltaico `Fronius` & Misuratore Trifase `Shelly Pro 3EM`
 // ============================================================================
 
-/** Mini-UI locale per leggere potenza istantanea da inverter Fronius o Shelly Pro 3EM. */
+/** Mini-UI locale con endpoint persistenti per inverter Fronius e Shelly Pro 3EM. */
 export function SolarAnd3EmCard() {
-  const [url, setUrl] = useState("http://192.168.1.50");
+  const [froniusUrl, setFroniusUrl] = useState("http://192.168.1.50");
+  const [shellyUrl, setShellyUrl] = useState("http://192.168.1.51");
   const [busy, setBusy] = useState(false);
   const [solar, setSolar] = useState<SolarPowerFlow | null>(null);
   const [meter, setMeter] = useState<ThreePhaseMeterReading | null>(null);
   const [err, setErr] = useState("");
+  const [savedMsg, setSavedMsg] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    getTransport()
+      .getEnergyLanEndpoints()
+      .then((ep) => {
+        if (!active) return;
+        if (ep.fronius_url) setFroniusUrl(ep.fronius_url);
+        if (ep.shelly_3em_url) setShellyUrl(ep.shelly_3em_url);
+      })
+      .catch((e) => {
+        console.debug("[ATLAS SolarAnd3EmCard] Endpoint salvati non letti:", e);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  /** Persiste entrambi gli endpoint LAN validati dal backend Rust. */
+  const persistEndpoints = async (nextFronius: string, nextShelly: string) => {
+    await getTransport().saveEnergyLanEndpoints({
+      fronius_url: nextFronius.trim(),
+      shelly_3em_url: nextShelly.trim(),
+    });
+    setSavedMsg("✓ Endpoint LAN salvati.");
+  };
 
   const handleFronius = async () => {
     setBusy(true);
     setErr("");
+    setSavedMsg("");
     setMeter(null);
     try {
-      setSolar(await getTransport().probeSolarFronius(url));
+      await persistEndpoints(froniusUrl, shellyUrl);
+      setSolar(await getTransport().probeSolarFronius(froniusUrl.trim()));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -545,9 +631,11 @@ export function SolarAnd3EmCard() {
   const handle3em = async () => {
     setBusy(true);
     setErr("");
+    setSavedMsg("");
     setSolar(null);
     try {
-      setMeter(await getTransport().probeShelly3em(url));
+      await persistEndpoints(froniusUrl, shellyUrl);
+      setMeter(await getTransport().probeShelly3em(shellyUrl.trim()));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -565,15 +653,27 @@ export function SolarAnd3EmCard() {
         <input
           type="url"
           className="storage-input"
-          placeholder="http://192.168.1.50"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          placeholder="Inverter Fronius (es. http://192.168.1.50)"
+          aria-label="URL Inverter Fronius"
+          value={froniusUrl}
+          onChange={(e) => setFroniusUrl(e.target.value)}
           spellCheck={false}
         />
-        <button type="button" className="small-btn" disabled={busy} onClick={() => void handleFronius()}>
+        <button type="button" className="small-btn" disabled={busy || !froniusUrl.trim()} onClick={() => void handleFronius()}>
           Leggi Fronius
         </button>
-        <button type="button" className="small-btn" disabled={busy} onClick={() => void handle3em()}>
+      </div>
+      <div className="smarthome-form-row" style={{ marginTop: 6 }}>
+        <input
+          type="url"
+          className="storage-input"
+          placeholder="Shelly Pro 3EM (es. http://192.168.1.51)"
+          aria-label="URL Shelly Pro 3EM"
+          value={shellyUrl}
+          onChange={(e) => setShellyUrl(e.target.value)}
+          spellCheck={false}
+        />
+        <button type="button" className="small-btn" disabled={busy || !shellyUrl.trim()} onClick={() => void handle3em()}>
           Leggi 3EM
         </button>
       </div>
@@ -593,6 +693,7 @@ export function SolarAnd3EmCard() {
           <span className="onboarding-pill">L3: {meter.phase_powers_w[2].toFixed(0)} W</span>
         </div>
       )}
+      {savedMsg && !err && <div className="settings-status ok" style={{ marginTop: 6 }}>{savedMsg}</div>}
       {err && <div className="settings-status err" style={{ marginTop: 6 }}>{err}</div>}
     </div>
   );
@@ -798,6 +899,69 @@ export function ExtraAiKeysCard() {
         </button>
       </div>
       {msg && <small className="settings-hint">{msg}</small>}
+    </div>
+  );
+}
+
+// ============================================================================
+// 10. Stato Nodi Rete Privata `Tailscale` (v9.0.0)
+// ============================================================================
+
+/**
+ * Mini-UI compatta montata in Centro Ops per visualizzare lo stato locale di Tailscale
+ * (`tailscale status --json`) e l'elenco dei peer online/offline sulla tailnet privata.
+ */
+export function TailscaleStatusCard() {
+  const [status, setStatus] = useState<TailscaleStatusSummary | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  /** Interroga la CLI locale Tailscale (o il mock in modalità anteprima/stub su mobile). */
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      setStatus(await getTransport().getTailscaleStatus());
+    } catch (e) {
+      console.debug("[ATLAS TailscaleStatusCard] Stato non disponibile:", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  const onlineCount = status?.peers.filter((p) => p.online).length ?? 0;
+
+  return (
+    <div className="device-profile-card" id="ops-tailscale-card" style={{ marginTop: 10 }}>
+      <div className="device-profile-head">
+        <span className="storage-section-title">RETE PRIVATA TAILSCALE (PEER & STATO)</span>
+        <span className={`onboarding-pill${status?.installed ? " is-ok" : ""}`}>
+          {status ? (status.installed ? `${onlineCount}/${status.peers.length} online` : "Non installato") : "Verifica..."}
+        </span>
+      </div>
+      <small className="settings-hint">
+        Stato backend: {status?.backend_state || "—"} · Rilevamento locale via <code>tailscale status --json</code>.
+      </small>
+      {status && status.peers.length > 0 && (
+        <div className="onboarding-status-row" style={{ marginTop: 6 }}>
+          {status.peers.slice(0, 10).map((peer) => (
+            <span
+              key={`${peer.hostname}-${peer.ip}`}
+              className={`onboarding-pill${peer.online ? " is-ok" : ""}`}
+              title={`${peer.dns_name || peer.hostname} · ${peer.os || "OS n/d"} · ${peer.ip || "IP n/d"}`}
+            >
+              {peer.is_self ? "★ " : ""}{peer.hostname} ({peer.online ? "online" : "offline"})
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="smarthome-rename-actions" style={{ marginTop: 6 }}>
+        <button type="button" className="small-btn" disabled={busy} onClick={() => void refresh()}>
+          {busy ? "Aggiorno..." : "Aggiorna Tailscale"}
+        </button>
+      </div>
     </div>
   );
 }

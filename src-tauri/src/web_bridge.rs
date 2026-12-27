@@ -1567,6 +1567,24 @@ async fn handle_rpc(
             let key = arg_opt_str(&params, &["apiKey", "api_key"]).unwrap_or_default();
             to_val(core.save_extra_ai_key(&pid, &key).map_err(|e| RpcError::bad_request(e.to_string()))?)?
         }
+        "get_energy_lan_endpoints" => to_val(core.get_energy_lan_endpoints())?,
+        "save_energy_lan_endpoints" => {
+            let input: atlas_core::energy_plus::EnergyLanEndpoints = arg_json(&params, &["input"])?;
+            to_val(core.save_energy_lan_endpoints(input).map_err(|e| RpcError::bad_request(e.to_string()))?)?
+        }
+        "get_commute_coords" => to_val(core.get_commute_coords())?,
+        "save_commute_coords" => {
+            let coords: atlas_core::ecosystem_connectors::CommuteCoords = arg_json(&params, &["coords"])?;
+            to_val(core.save_commute_coords(coords).map_err(|e| RpcError::bad_request(e.to_string()))?)?
+        }
+        "get_obsidian_vault_path" => to_val(core.get_obsidian_vault_path())?,
+        "save_obsidian_vault_path" => {
+            let path = arg_opt_str(&params, &["path"]).unwrap_or_default();
+            core.save_obsidian_vault_path(&path)
+                .map_err(|e| RpcError::bad_request(e.to_string()))?;
+            to_val(true)?
+        }
+        "get_tailscale_status" => to_val(core.get_tailscale_status())?,
         "save_searxng_url" => {
             let url = arg_opt_str(&params, &["url"]).unwrap_or_default();
             to_val(core.save_searxng_url(&url).map_err(|e| RpcError::bad_request(e.to_string()))?)?

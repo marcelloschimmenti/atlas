@@ -128,6 +128,9 @@ import type {
   PushNotifyConfigInput,
   SolarPowerFlow,
   ThreePhaseMeterReading,
+  CommuteCoords,
+  EnergyLanEndpoints,
+  TailscaleStatusSummary,
   TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
@@ -441,6 +444,20 @@ export interface AtlasTransport {
   saveSearxngUrl(url: string): Promise<string>;
   /** Verifica se una cartella locale è un vault `Obsidian` valido e ne elenca le prime note. */
   inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]>;
+  /** Restituisce l'ultimo percorso Vault `Obsidian` memorizzato in `kv_meta`. */
+  getObsidianVaultPath(): Promise<string>;
+  /** Salva il percorso Vault `Obsidian` in `kv_meta`. */
+  saveObsidianVaultPath(path: string): Promise<void>;
+  /** Restituisce gli endpoint LAN salvati per `Fronius` e `Shelly Pro 3EM`. */
+  getEnergyLanEndpoints(): Promise<EnergyLanEndpoints>;
+  /** Valida e salva gli endpoint LAN per `Fronius` e `Shelly Pro 3EM`. */
+  saveEnergyLanEndpoints(input: EnergyLanEndpoints): Promise<EnergyLanEndpoints>;
+  /** Restituisce le coordinate Casa ↔ Lavoro salvate per `OSRM`. */
+  getCommuteCoords(): Promise<CommuteCoords>;
+  /** Valida e salva le coordinate Casa ↔ Lavoro per `OSRM`. */
+  saveCommuteCoords(coords: CommuteCoords): Promise<CommuteCoords>;
+  /** Interroga lo stato locale della rete privata `Tailscale` (`tailscale status --json`). */
+  getTailscaleStatus(): Promise<TailscaleStatusSummary>;
   /** Restituisce stato booleano chiavi Vault per `mistral` e `github_models`. */
   getExtraAiKeysStatus(): Promise<Record<string, boolean>>;
   /** Salva o rimuove nel Vault una chiave API extra (`mistral` / `github_models`). */

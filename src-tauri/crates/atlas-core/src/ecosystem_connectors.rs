@@ -8,12 +8,74 @@
 //! 3. **`Paperless-ngx` REST:** parser documenti/fatture per integrazione RAG.
 //! 4. **Media LAN (`Kodi` JSON-RPC / `Jellyfin` sessions):** payload e parser locali.
 
+use crate::storage::MemoriaStore;
 use crate::types::{AtlasError, AtlasResult};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
+
+/// Chiave `kv_meta` per le coordinate Casa ↔ Lavoro usate da OSRM e Briefing.
+const META_COMMUTE_COORDS_KEY: &str = "commute_coords_v1";
+/// Chiave `kv_meta` per il percorso del Vault Obsidian memorizzato.
+const META_OBSIDIAN_VAULT_KEY: &str = "obsidian_vault_path_v1";
+
+/// Coordinate Casa ↔ Lavoro persistite per il calcolo percorso OSRM.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CommuteCoords {
+    pub home_lat: f64,
+    pub home_lon: f64,
+    pub work_lat: f64,
+    pub work_lon: f64,
+}
+
+impl Default for CommuteCoords {
+    fn default() -> Self {
+        Self {
+            home_lat: 41.9028,
+            home_lon: 12.4964,
+            work_lat: 41.8902,
+            work_lon: 12.4922,
+        }
+    }
+}
+
+/// Legge da `kv_meta` le coordinate Casa ↔ Lavoro salvate.
+pub fn get_commute_coords(store: &MemoriaStore) -> CommuteCoords {
+    store
+        .get_meta_value(META_COMMUTE_COORDS_KEY)
+        .and_then(|raw| serde_json::from_str::<CommuteCoords>(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Valida e salva in `kv_meta` le coordinate Casa ↔ Lavoro.
+pub fn save_commute_coords(store: &MemoriaStore, coords: CommuteCoords) -> AtlasResult<CommuteCoords> {
+    let valid_lat = |v: f64| v.is_finite() && (-90.0..=90.0).contains(&v);
+    let valid_lon = |v: f64| v.is_finite() && (-180.0..=180.0).contains(&v);
+    if !valid_lat(coords.home_lat)
+        || !valid_lat(coords.work_lat)
+        || !valid_lon(coords.home_lon)
+        || !valid_lon(coords.work_lon)
+    {
+        return Err(AtlasError::Messaggio("Coordinate Casa/Lavoro fuori intervallo valido.".to_string()));
+    }
+    let json = serde_json::to_string(&coords)
+        .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione coordinate: {e}")))?;
+    store.set_meta_value(META_COMMUTE_COORDS_KEY, &json)?;
+    Ok(coords)
+}
+
+/// Restituisce l'ultimo percorso Vault Obsidian salvato in `kv_meta`.
+pub fn get_obsidian_vault_path(store: &MemoriaStore) -> String {
+    store.get_meta_value(META_OBSIDIAN_VAULT_KEY).unwrap_or_default()
+}
+
+/// Memorizza il percorso Vault Obsidian validato in `kv_meta`.
+pub fn save_obsidian_vault_path(store: &MemoriaStore, raw_path: &str) -> AtlasResult<()> {
+    store.set_meta_value(META_OBSIDIAN_VAULT_KEY, raw_path.trim())?;
+    Ok(())
+}
 
 // ============================================================================
 // 1. Mobilità Casa ↔ Lavoro (OSRM gratuito, zero chiavi)
@@ -227,7 +289,134 @@ pub fn parse_jellyfin_sessions(payload: &Value) -> Vec<JellyfinSessionSummary> {
 }
 
 // ============================================================================
-// 4. Unit Test
+// 4. LG webOS SSAP & Stato Nodi Tailscale (JSON CLI)
+// ============================================================================
+
+/// Nodo remoto rilevato da `tailscale status --json` (zero dipendenze esterne).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TailscalePeerSummary {
+    pub hostname: String,
+    pub dns_name: String,
+    pub os: String,
+    pub ip: String,
+    pub online: bool,
+    pub is_self: bool,
+}
+
+/// Riepilogo completo della rete privata Tailscale locale.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct TailscaleStatusSummary {
+    pub installed: bool,
+    pub backend_state: String,
+    pub peers: Vec<TailscalePeerSummary>,
+}
+
+/// Costruisce un payload JSON ufficiale **LG webOS SSAP** per comandi TV rapidi.
+pub fn build_lg_webos_ssap_payload(action: &str) -> Option<Value> {
+    let uri = match action {
+        "play" => "ssap://media.controls/play",
+        "pause" => "ssap://media.controls/pause",
+        "stop" => "ssap://media.controls/stop",
+        "mute" => "ssap://audio/setMute",
+        "volume_up" => "ssap://audio/volumeUp",
+        "volume_down" => "ssap://audio/volumeDown",
+        _ => return None,
+    };
+    let payload = if action == "mute" {
+        serde_json::json!({ "mute": true })
+    } else {
+        serde_json::json!({})
+    };
+    Some(serde_json::json!({
+        "type": "request",
+        "id": "atlas_ssap_1",
+        "uri": uri,
+        "payload": payload
+    }))
+}
+
+/// Analizza l'output JSON prodotto da `tailscale status --json`.
+pub fn parse_tailscale_status_json(payload: &Value) -> TailscaleStatusSummary {
+    let backend_state = payload
+        .get("BackendState")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Unknown")
+        .to_string();
+    let mut peers = Vec::new();
+    let push_node = |node: &Value, is_self: bool, out: &mut Vec<TailscalePeerSummary>| {
+        let hostname = node
+            .get("HostName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("node")
+            .to_string();
+        let dns_name = node
+            .get("DNSName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim_end_matches('.')
+            .to_string();
+        let os = node.get("OS").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let ip = node
+            .get("TailscaleIPs")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let online = node.get("Online").and_then(|v| v.as_bool()).unwrap_or(is_self);
+        out.push(TailscalePeerSummary {
+            hostname,
+            dns_name,
+            os,
+            ip,
+            online,
+            is_self,
+        });
+    };
+    if let Some(self_node) = payload.get("Self") {
+        push_node(self_node, true, &mut peers);
+    }
+    if let Some(map) = payload.get("Peer").and_then(|v| v.as_object()) {
+        for peer in map.values() {
+            push_node(peer, false, &mut peers);
+        }
+    }
+    peers.sort_by(|a, b| b.is_self.cmp(&a.is_self).then_with(|| b.online.cmp(&a.online)));
+    TailscaleStatusSummary {
+        installed: true,
+        backend_state,
+        peers,
+    }
+}
+
+/// Esegue `tailscale status --json` in modo sicuro (solo desktop; fallback pulito se non installato).
+pub fn probe_tailscale_cli_status() -> TailscaleStatusSummary {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let mut cmd = std::process::Command::new("tailscale");
+        cmd.args(["status", "--json"]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                if let Ok(val) = serde_json::from_slice::<Value>(&out.stdout) {
+                    return parse_tailscale_status_json(&val);
+                }
+            }
+        }
+    }
+    TailscaleStatusSummary {
+        installed: false,
+        backend_state: "NotInstalled".to_string(),
+        peers: Vec::new(),
+    }
+}
+
+// ============================================================================
+// 5. Unit Test
 // ============================================================================
 
 #[cfg(test)]
@@ -286,5 +475,55 @@ mod tests {
         assert_eq!(sess.len(), 1);
         assert_eq!(sess[0].now_playing, "Interstellar");
         assert!(sess[0].is_paused);
+    }
+
+    #[test]
+    fn test_tailscale_json_e_lg_webos_ssap() {
+        let ts = serde_json::json!({
+            "BackendState": "Running",
+            "Self": { "HostName": "atlas-pc", "DNSName": "atlas-pc.tail.ts.net.", "OS": "windows", "TailscaleIPs": ["100.64.0.1"], "Online": true },
+            "Peer": {
+                "p1": { "HostName": "nas-home", "DNSName": "nas.tail.ts.net.", "OS": "linux", "TailscaleIPs": ["100.64.0.2"], "Online": true },
+                "p2": { "HostName": "phone", "DNSName": "phone.tail.ts.net.", "OS": "android", "TailscaleIPs": ["100.64.0.3"], "Online": false }
+            }
+        });
+        let parsed = parse_tailscale_status_json(&ts);
+        assert!(parsed.installed);
+        assert_eq!(parsed.backend_state, "Running");
+        assert_eq!(parsed.peers.len(), 3);
+        assert!(parsed.peers[0].is_self);
+
+        let webos = build_lg_webos_ssap_payload("pause").expect("ssap valido");
+        assert_eq!(webos["uri"], "ssap://media.controls/pause");
+        assert!(build_lg_webos_ssap_payload("bad").is_none());
+    }
+
+    #[test]
+    fn test_commute_coords_persistence() {
+        let dir = std::env::temp_dir().join(format!(
+            "atlas_commute_test_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = MemoriaStore::new(dir.clone());
+        let saved = save_commute_coords(
+            &store,
+            CommuteCoords {
+                home_lat: 45.4642,
+                home_lon: 9.19,
+                work_lat: 45.48,
+                work_lon: 9.21,
+            },
+        )
+        .unwrap();
+        assert_eq!(get_commute_coords(&store), saved);
+        assert!(save_commute_coords(
+            &store,
+            CommuteCoords {
+                home_lat: 120.0,
+                ..saved
+            }
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

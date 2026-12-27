@@ -128,6 +128,9 @@ import type {
   PushNotifyConfigInput,
   SolarPowerFlow,
   ThreePhaseMeterReading,
+  CommuteCoords,
+  EnergyLanEndpoints,
+  TailscaleStatusSummary,
   TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
@@ -699,6 +702,34 @@ export class TauriTransport implements AtlasTransport {
 
   async inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]> {
     return invoke("inspect_obsidian_vault", { path });
+  }
+
+  async getObsidianVaultPath(): Promise<string> {
+    return invoke("get_obsidian_vault_path");
+  }
+
+  async saveObsidianVaultPath(path: string): Promise<void> {
+    await invoke("save_obsidian_vault_path", { path });
+  }
+
+  async getEnergyLanEndpoints(): Promise<EnergyLanEndpoints> {
+    return invoke("get_energy_lan_endpoints");
+  }
+
+  async saveEnergyLanEndpoints(input: EnergyLanEndpoints): Promise<EnergyLanEndpoints> {
+    return invoke("save_energy_lan_endpoints", { input });
+  }
+
+  async getCommuteCoords(): Promise<CommuteCoords> {
+    return invoke("get_commute_coords");
+  }
+
+  async saveCommuteCoords(coords: CommuteCoords): Promise<CommuteCoords> {
+    return invoke("save_commute_coords", { coords });
+  }
+
+  async getTailscaleStatus(): Promise<TailscaleStatusSummary> {
+    return invoke("get_tailscale_status");
   }
 
   async getExtraAiKeysStatus(): Promise<Record<string, boolean>> {

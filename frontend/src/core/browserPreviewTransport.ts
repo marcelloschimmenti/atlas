@@ -125,6 +125,9 @@ import type {
   PushNotifyConfigInput,
   SolarPowerFlow,
   ThreePhaseMeterReading,
+  CommuteCoords,
+  EnergyLanEndpoints,
+  TailscaleStatusSummary,
   TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
@@ -1847,6 +1850,69 @@ export class BrowserPreviewTransport implements AtlasTransport {
   async inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]> {
     if (!path.trim()) return [false, []];
     return [true, [{ title: "Demo Note", relative_path: "Demo Note.md", tags: ["atlas", "demo"] }]];
+  }
+
+  async getObsidianVaultPath(): Promise<string> {
+    return localStorage.getItem("atlas_demo_obsidian_vault") || "";
+  }
+
+  async saveObsidianVaultPath(path: string): Promise<void> {
+    localStorage.setItem("atlas_demo_obsidian_vault", path.trim());
+  }
+
+  async getEnergyLanEndpoints(): Promise<EnergyLanEndpoints> {
+    try {
+      const saved = JSON.parse(localStorage.getItem("atlas_demo_energy_lan_endpoints") || "null");
+      if (saved) return saved;
+    } catch { }
+    return { fronius_url: "", shelly_3em_url: "" };
+  }
+
+  async saveEnergyLanEndpoints(input: EnergyLanEndpoints): Promise<EnergyLanEndpoints> {
+    const out: EnergyLanEndpoints = {
+      fronius_url: input.fronius_url.trim().replace(/\/+$/, ""),
+      shelly_3em_url: input.shelly_3em_url.trim().replace(/\/+$/, ""),
+    };
+    localStorage.setItem("atlas_demo_energy_lan_endpoints", JSON.stringify(out));
+    return out;
+  }
+
+  async getCommuteCoords(): Promise<CommuteCoords> {
+    try {
+      const saved = JSON.parse(localStorage.getItem("atlas_demo_commute_coords") || "null");
+      if (saved) return saved;
+    } catch { }
+    return { home_lat: 41.9028, home_lon: 12.4964, work_lat: 41.8902, work_lon: 12.4922 };
+  }
+
+  async saveCommuteCoords(coords: CommuteCoords): Promise<CommuteCoords> {
+    localStorage.setItem("atlas_demo_commute_coords", JSON.stringify(coords));
+    return coords;
+  }
+
+  async getTailscaleStatus(): Promise<TailscaleStatusSummary> {
+    return {
+      installed: true,
+      backend_state: "Running (Demo)",
+      peers: [
+        {
+          hostname: "atlas-pc",
+          dns_name: "atlas-pc.demo.ts.net",
+          os: "windows",
+          ip: "100.64.0.1",
+          online: true,
+          is_self: true,
+        },
+        {
+          hostname: "nas-home",
+          dns_name: "nas-home.demo.ts.net",
+          os: "linux",
+          ip: "100.64.0.2",
+          online: true,
+          is_self: false,
+        },
+      ],
+    };
   }
 
   async getExtraAiKeysStatus(): Promise<Record<string, boolean>> {

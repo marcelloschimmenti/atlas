@@ -1157,6 +1157,47 @@ impl AtlasCore {
         Ok(ecosystem_connectors::parse_jellyfin_sessions(&json))
     }
 
+    /** Restituisce gli endpoint LAN salvati per `Fronius` e `Shelly Pro 3EM`. */
+    pub fn get_energy_lan_endpoints(&self) -> energy_plus::EnergyLanEndpoints {
+        energy_plus::get_energy_lan_endpoints(&self.store)
+    }
+
+    /** Salva gli endpoint LAN validati per `Fronius` e `Shelly Pro 3EM`. */
+    pub fn save_energy_lan_endpoints(
+        &self,
+        input: energy_plus::EnergyLanEndpoints,
+    ) -> AtlasResult<energy_plus::EnergyLanEndpoints> {
+        energy_plus::save_energy_lan_endpoints(&self.store, input)
+    }
+
+    /** Restituisce le coordinate Casa ↔ Lavoro salvate per `OSRM`. */
+    pub fn get_commute_coords(&self) -> ecosystem_connectors::CommuteCoords {
+        ecosystem_connectors::get_commute_coords(&self.store)
+    }
+
+    /** Salva le coordinate Casa ↔ Lavoro validate per `OSRM`. */
+    pub fn save_commute_coords(
+        &self,
+        coords: ecosystem_connectors::CommuteCoords,
+    ) -> AtlasResult<ecosystem_connectors::CommuteCoords> {
+        ecosystem_connectors::save_commute_coords(&self.store, coords)
+    }
+
+    /** Restituisce lo stato locale dei nodi `Tailscale` (`tailscale status --json`). */
+    pub fn get_tailscale_status(&self) -> ecosystem_connectors::TailscaleStatusSummary {
+        ecosystem_connectors::probe_tailscale_cli_status()
+    }
+
+    /** Restituisce l'ultimo percorso Vault Obsidian salvato. */
+    pub fn get_obsidian_vault_path(&self) -> String {
+        ecosystem_connectors::get_obsidian_vault_path(&self.store)
+    }
+
+    /** Salva il percorso Vault Obsidian in `kv_meta`. */
+    pub fn save_obsidian_vault_path(&self, path: &str) -> AtlasResult<()> {
+        ecosystem_connectors::save_obsidian_vault_path(&self.store, path)
+    }
+
     /** Restituisce l'URL base dell'istanza `SearXNG` configurata. */
     pub fn get_searxng_url(&self) -> String {
         selfhost_integrations::get_searxng_url(&self.store)

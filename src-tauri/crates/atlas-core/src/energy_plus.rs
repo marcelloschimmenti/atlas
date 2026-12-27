@@ -8,9 +8,58 @@
 //! - **Parser locale `Fronius Solar API v1`** (`GetPowerFlowRealtimeData.fcgi`).
 //! - **Parser locale trifase `Shelly Pro 3EM / EM`** (`em:0` / `emdata:0` RPC Gen2/Gen3).
 
+use crate::storage::MemoriaStore;
+use crate::types::{AtlasError, AtlasResult};
 use chrono::{DateTime, Datelike, Local, Timelike, Weekday};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Chiave `kv_meta` per gli endpoint LAN opzionali Fronius Solar / Shelly Pro 3EM.
+const META_ENERGY_LAN_KEY: &str = "energy_lan_endpoints_v1";
+
+/// Endpoint LAN salvati per polling automatico fotovoltaico e misuratore trifase.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct EnergyLanEndpoints {
+    pub fronius_url: String,
+    pub shelly_3em_url: String,
+}
+
+/// Legge da `kv_meta` gli endpoint LAN salvati per Fronius e Shelly Pro 3EM.
+pub fn get_energy_lan_endpoints(store: &MemoriaStore) -> EnergyLanEndpoints {
+    store
+        .get_meta_value(META_ENERGY_LAN_KEY)
+        .and_then(|raw| serde_json::from_str::<EnergyLanEndpoints>(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Salva in `kv_meta` gli endpoint LAN validati per Fronius e Shelly Pro 3EM.
+pub fn save_energy_lan_endpoints(
+    store: &MemoriaStore,
+    input: EnergyLanEndpoints,
+) -> AtlasResult<EnergyLanEndpoints> {
+    let check = |raw: &str| -> AtlasResult<String> {
+        let t = raw.trim().trim_end_matches('/');
+        if t.is_empty() {
+            return Ok(String::new());
+        }
+        if (!t.starts_with("http://") && !t.starts_with("https://"))
+            || t.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(AtlasError::Messaggio(
+                "Endpoint energia LAN non valido: usa http:// o https:// senza spazi.".to_string(),
+            ));
+        }
+        Ok(t.to_string())
+    };
+    let clean = EnergyLanEndpoints {
+        fronius_url: check(&input.fronius_url)?,
+        shelly_3em_url: check(&input.shelly_3em_url)?,
+    };
+    let raw = serde_json::to_string(&clean)
+        .map_err(|e| AtlasError::Messaggio(format!("Errore serializzazione endpoint energia: {e}")))?;
+    store.set_meta_value(META_ENERGY_LAN_KEY, &raw)?;
+    Ok(clean)
+}
 
 // ============================================================================
 // 1. Tipi Pubblici Energia 2.0
@@ -214,5 +263,33 @@ mod tests {
         assert_eq!(r.total_act_power_w, 910.7);
         assert_eq!(r.total_energy_wh, Some(14820.4));
         assert_eq!(r.phase_powers_w, [420.5, 310.0, 180.2]);
+    }
+
+    #[test]
+    fn test_energy_lan_endpoints_persistence() {
+        let dir = std::env::temp_dir().join(format!(
+            "atlas_energy_lan_test_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = MemoriaStore::new(dir.clone());
+        let saved = save_energy_lan_endpoints(
+            &store,
+            EnergyLanEndpoints {
+                fronius_url: "http://192.168.1.50/".into(),
+                shelly_3em_url: "http://192.168.1.51".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.fronius_url, "http://192.168.1.50");
+        assert_eq!(get_energy_lan_endpoints(&store).shelly_3em_url, "http://192.168.1.51");
+        assert!(save_energy_lan_endpoints(
+            &store,
+            EnergyLanEndpoints {
+                fronius_url: "javascript:alert(1)".into(),
+                shelly_3em_url: String::new(),
+            }
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

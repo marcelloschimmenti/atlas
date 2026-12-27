@@ -276,6 +276,37 @@ export interface JellyfinSessionSummary {
   is_paused: boolean;
 }
 
+/** Endpoint LAN salvati per fotovoltaico Fronius e misuratore Shelly Pro 3EM (v9.0.0). */
+export interface EnergyLanEndpoints {
+  fronius_url: string;
+  shelly_3em_url: string;
+}
+
+/** Coordinate geografiche Casa ↔ Lavoro persistite per OSRM (v9.0.0). */
+export interface CommuteCoords {
+  home_lat: number;
+  home_lon: number;
+  work_lat: number;
+  work_lon: number;
+}
+
+/** Singolo nodo rilevato da `tailscale status --json` (v9.0.0). */
+export interface TailscalePeerSummary {
+  hostname: string;
+  dns_name: string;
+  os: string;
+  ip: string;
+  online: boolean;
+  is_self: boolean;
+}
+
+/** Riepilogo dello stato locale della rete privata Tailscale (v9.0.0). */
+export interface TailscaleStatusSummary {
+  installed: boolean;
+  backend_state: string;
+  peers: TailscalePeerSummary[];
+}
+
 export interface WeatherData {
   citta: string;
   temp_c: number | string;

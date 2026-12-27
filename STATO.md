@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v8.8.0`** · **Fase 52 (`v8.8.0`) completata**: **Pulizie opzionali concluse** — discovery live `/models` per **`Mistral`** e **`GitHub Models`** (con fallback automatico), modulo **`ai/web_search.rs`** estratto da `ai/mod.rs`, diagnostica `console.debug` in `httpTransport.ts`.  
-> Test: **`132` unit test Rust** (`123` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v9.0.0`** · **Pulizia release GitHub completata** (eliminate **27** release intermedie; mantenute **12** milestone storiche; **tutti i tag Git preservati**). · **Fase 53 (`v9.0.0`) completata**: persistenza `kv_meta` per endpoint **`Fronius`/`Shelly Pro 3EM`**, coordinate **`OSRM`** Casa↔Lavoro e percorso **`Obsidian`** Vault; stato e peer **`Tailscale`** (`#ops-tailscale-card`); builder payload **`LG webOS SSAP`**; timeout CI **`apple-check`** alzato a `45` min.  
+> Test: **`135` unit test Rust** (`126` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 

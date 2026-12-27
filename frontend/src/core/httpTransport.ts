@@ -125,6 +125,9 @@ import type {
   PushNotifyConfigInput,
   SolarPowerFlow,
   ThreePhaseMeterReading,
+  CommuteCoords,
+  EnergyLanEndpoints,
+  TailscaleStatusSummary,
   TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
@@ -892,6 +895,34 @@ export class HttpTransport implements AtlasTransport {
 
   async inspectObsidianVault(path: string): Promise<[boolean, ObsidianNoteEntry[]]> {
     return this.rpc("inspect_obsidian_vault", { path });
+  }
+
+  async getObsidianVaultPath(): Promise<string> {
+    return this.rpc("get_obsidian_vault_path");
+  }
+
+  async saveObsidianVaultPath(path: string): Promise<void> {
+    await this.rpc("save_obsidian_vault_path", { path });
+  }
+
+  async getEnergyLanEndpoints(): Promise<EnergyLanEndpoints> {
+    return this.rpc("get_energy_lan_endpoints");
+  }
+
+  async saveEnergyLanEndpoints(input: EnergyLanEndpoints): Promise<EnergyLanEndpoints> {
+    return this.rpc("save_energy_lan_endpoints", { input });
+  }
+
+  async getCommuteCoords(): Promise<CommuteCoords> {
+    return this.rpc("get_commute_coords");
+  }
+
+  async saveCommuteCoords(coords: CommuteCoords): Promise<CommuteCoords> {
+    return this.rpc("save_commute_coords", { coords });
+  }
+
+  async getTailscaleStatus(): Promise<TailscaleStatusSummary> {
+    return this.rpc("get_tailscale_status");
   }
 
   async getExtraAiKeysStatus(): Promise<Record<string, boolean>> {

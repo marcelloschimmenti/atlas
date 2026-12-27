@@ -122,6 +122,9 @@ import type {
   PushNotifyConfigInput,
   SolarPowerFlow,
   ThreePhaseMeterReading,
+  CommuteCoords,
+  EnergyLanEndpoints,
+  TailscaleStatusSummary,
   TravelEstimate,
   WebDavConfig,
   WebDavConfigInput,
@@ -971,6 +974,34 @@ export class VegaTransport implements AtlasTransport {
 
   async inspectObsidianVault(): Promise<[boolean, ObsidianNoteEntry[]]> {
     return [false, []];
+  }
+
+  async getObsidianVaultPath(): Promise<string> {
+    return "";
+  }
+
+  async saveObsidianVaultPath(): Promise<void> {
+    // Non persistito sul runtime TV Vega OS.
+  }
+
+  async getEnergyLanEndpoints(): Promise<EnergyLanEndpoints> {
+    return { fronius_url: "", shelly_3em_url: "" };
+  }
+
+  async saveEnergyLanEndpoints(input: EnergyLanEndpoints): Promise<EnergyLanEndpoints> {
+    return input;
+  }
+
+  async getCommuteCoords(): Promise<CommuteCoords> {
+    return { home_lat: 41.9028, home_lon: 12.4964, work_lat: 41.8902, work_lon: 12.4922 };
+  }
+
+  async saveCommuteCoords(coords: CommuteCoords): Promise<CommuteCoords> {
+    return coords;
+  }
+
+  async getTailscaleStatus(): Promise<TailscaleStatusSummary> {
+    return { installed: false, backend_state: "NotSupportedOnVega", peers: [] };
   }
 
   async getExtraAiKeysStatus(): Promise<Record<string, boolean>> {
