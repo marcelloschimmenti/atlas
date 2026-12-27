@@ -1,21 +1,51 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.1.0`** · **Roadmap `v6.4.0 → v7.0.0`**: **COMPLETATA (Fasi 30–35 + `v7.0.1`, `v7.0.2`, `v7.1.0`)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.2.0`** · **Nuova Roadmap `v7.2.0 → v7.5.0`**: **in corso (Fase 37 `v7.3.0`)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
 
-1. [Nuova Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)](#1-nuova-roadmap-v640--v700-fasi-3035-connettori-domotica--wearable)
-2. [Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)](#2-roadmap-v610--v630-fasi-2729)
-3. [Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)](#3-roadmap-v550--v600-fasi-2326)
-4. [AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)](#4-ai-locale-ffi--consolidamento-v510--v545-fasi-2022)
-5. [Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)](#5-piattaforma-avanzata-v440--v500-fasi-1519)
-6. [Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)](#6-funzionalità-core--restyling-v380--v43x-fasi-614)
-7. [Bugfix Risolti](#7-bugfix-risolti)
+1. [Nuova Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)](#1-nuova-roadmap-v720--v750-fasi-3639-energia-automazioni--e2e)
+2. [Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)](#2-roadmap-v640--v700-fasi-3035-connettori-domotica--wearable)
+3. [Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)](#3-roadmap-v610--v630-fasi-2729)
+4. [Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)](#4-roadmap-v550--v600-fasi-2326)
+5. [AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)](#5-ai-locale-ffi--consolidamento-v510--v545-fasi-2022)
+6. [Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)](#6-piattaforma-avanzata-v440--v500-fasi-1519)
+7. [Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)](#7-funzionalità-core--restyling-v380--v43x-fasi-614)
+8. [Bugfix Risolti](#8-bugfix-risolti)
 
 ---
 
-## 1. Nuova Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)
+## 1. Nuova Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)
+
+### Fase 36 (`v7.2.0` — completata e rilasciata) — Energia `kWh`, Guardrail Contatore & Alert Termici
+
+- [x] Storico consumi energetici in `atlas.db` / `kv_meta` (`energy_wh` da Shelly Gen2/Gen3 `aenergy.total` e Gen1 `meters[].total / 60` + `emeters[].total`, con fallback integrale potenza `W` e ritenzione 14 giorni).
+- [x] Mini-dashboard energetica estesa (`#smarthome-energy-dashboard`): consumo giornaliero `kWh` + costo stimato (`€/kWh` configurabile), barra carico istantaneo vs soglia contatore (`3000 W` default), grafico barre **SVG 7 giorni** e banner alert attivi.
+- [x] Guardrail & alert con cooldown anti-spam (`15 min`): soglia contatore domestico (`power_limit_watts`) e soglia termica chip (`device_temp_warn_c`, warning `≥ 75°C`, critico `≥ 85°C` prima dello stacco Shelly `95°C`).
+- [x] **Voce Casa 3.0** (`format_smarthome_prompt_block`): consumo oggi `kWh`/costo, totale 7 giorni, soglia contatore e alert attivi.
+
+### Fase 37 (`v7.3.0` — pianificata) — **LG ThinQ** Avanzato, **Shelly LAN-First** & **EZVIZ Snapshot**
+
+- [ ] **LG ThinQ:** temperatura target clima (`set_temperature`), refresh post-comando e alert fine ciclo (`RUNNING → END`).
+- [ ] **Shelly LAN-First:** abbinamento automatico dispositivi `shelly_cloud` agli IP locali scoperti via `mDNS` (fallback trasparente al Cloud).
+- [ ] Auto-refresh throttled best-effort esteso ai connettori live (`lg_thinq`, `tuya_smartlife`, `smartthings`, `switchbot`).
+- [ ] **EZVIZ Snapshot:** cattura/anteprima snapshot istantaneo tramite Open Platform o URL protetto nella card camera.
+
+### Fase 38 (`v7.4.0` — pianificata) — Automazioni Domotiche Avanzate & Wearables 2.0
+
+- [ ] Nuovi trigger in `Routine & Focus`: `potenza > W`, `temp_amb`, `temp_disp` e fine ciclo elettrodomestico.
+- [ ] Azioni rapide Domotica su Wearables (`WearableExtender` + formattazione compatibile **Amazfit/Zepp** e **Gadgetbridge**).
+- [ ] Riepilogo rapido consumi/alert in **Android Auto** (`AtlasCarScreen`) e rifinitura focus D-pad Fire TV sulle card connettori.
+
+### Fase 39 (`v7.5.0` — pianificata) — Test E2E Domotica, Verifica Real-Device & Consolidamento
+
+- [ ] Nuovi test Playwright E2E dedicati al catalogo connettori (10 ecosistemi), rinomina/tipologia, `model`, `Temp. amb.` vs `Temp. disp.`, badge rosso `Errore`, grafico `kWh` e alert soglia.
+- [ ] Verifica reale `adb` su smartphone (`V2550`) e Fire TV (`AFTGAZL`) + aggiornamento `SECURITY_AUDIT.md`.
+
+---
+
+## 2. Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)
 
 > **Obiettivo in `Casa & Domotica → Dispositivi & Hub`:** mantenere invariate **`HUB HOME ASSISTANT, PHILIPS HUE & SCHEDULAZIONE`** e **`CLIENT MQTT LOCALE (v3.1.1 — LAN)`**, ed evolvere **`AGGIUNGI DISPOSITIVO LAN DIRETTO O ALIAS`** nel catalogo **`CONNETTORI & INTEGRAZIONI DOMOTICA`** (stile *Skill Alexa / Funziona con Google Nest*, credenziali nel Vault AES-256-GCM e badge trasparenti su API ufficiali, LAN locale o community opt-in), mantenendo l'inserimento manuale LAN/Webhook in una sezione avanzata collassabile.
 

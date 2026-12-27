@@ -819,6 +819,8 @@ export interface SmartHomeDevice {
   device_temperature?: number | null;
   target_temperature?: number | null;
   power_watts?: number | null;
+  /** Contatore cumulativo energia in Watt-ora (Wh), se esposto dal dispositivo. */
+  energy_wh?: number | null;
   endpoint_url?: string | null;
   entity_id?: string | null;
   webhook_on_url?: string | null;
@@ -851,6 +853,12 @@ export interface SmartHomeConfig {
   hue_key_saved: boolean;
   require_confirm_critical: boolean;
   auto_refresh_sec: number;
+  /** Soglia contatore domestico in Watt per alert carico eccessivo (`0` = disabilitata). */
+  power_limit_watts?: number;
+  /** Tariffa energia elettrica (€/kWh) per stimare la spesa giornaliera. */
+  energy_price_eur_kwh?: number;
+  /** Soglia temperatura interna chip (°C) per avviso surriscaldamento dispositivo. */
+  device_temp_warn_c?: number;
 }
 
 export interface SmartHomeConfigPatch {
@@ -861,6 +869,42 @@ export interface SmartHomeConfigPatch {
   hue_api_key?: string;
   require_confirm_critical?: boolean;
   auto_refresh_sec?: number;
+  power_limit_watts?: number;
+  energy_price_eur_kwh?: number;
+  device_temp_warn_c?: number;
+}
+
+export interface SmartHomeEnergyPoint {
+  date: string;
+  wh: number;
+  peak_watts: number;
+}
+
+export interface SmartHomeDeviceEnergy {
+  device_id: string;
+  name: string;
+  wh_today: number;
+  current_watts: number;
+}
+
+export interface SmartHomeEnergyAlert {
+  id: string;
+  level: "warning" | "critical" | string;
+  message: string;
+  triggered_at: string;
+}
+
+export interface SmartHomeEnergySummary {
+  current_total_watts: number;
+  today_kwh: number;
+  week_kwh: number;
+  estimated_today_eur: number;
+  power_limit_watts: number;
+  energy_price_eur_kwh: number;
+  device_temp_warn_c: number;
+  daily: SmartHomeEnergyPoint[];
+  top_devices: SmartHomeDeviceEnergy[];
+  active_alerts: SmartHomeEnergyAlert[];
 }
 
 /** Stato aggregato della domotica (configurazione, dispositivi, scene e stato HA). */
@@ -872,6 +916,7 @@ export interface SmartHomeState {
   ha_connected: boolean;
   ha_error: string | null;
   last_sync: string | null;
+  energy?: SmartHomeEnergySummary;
 }
 
 export interface SmartHomeCommandResult {

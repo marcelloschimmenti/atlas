@@ -31,14 +31,15 @@
 use crate::storage::MemoriaStore;
 use crate::types::{
     AtlasError, AtlasResult, PendingAction, SmartHomeCommandResult, SmartHomeConfig,
-    SmartHomeConfigPatch, SmartHomeDevice, SmartHomeScene, SmartHomeState,
+    SmartHomeConfigPatch, SmartHomeDevice, SmartHomeDeviceEnergy, SmartHomeEnergyAlert,
+    SmartHomeEnergyPoint, SmartHomeEnergySummary, SmartHomeScene, SmartHomeState,
     WorkspaceActionResult,
 };
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, Local, Utc};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 // ============================================================================
@@ -53,6 +54,24 @@ const META_SMARTHOME_DEVICES: &str = "smarthome_custom_devices_v1";
 const META_SMARTHOME_SCENES: &str = "smarthome_scenes_v1";
 /// Chiave metadati per gli override persistenti di nome e stanza (rinomina a prova di re-sync).
 const META_SMARTHOME_ALIASES: &str = "smarthome_device_aliases_v1";
+/// Chiave metadati per lo storico energetico giornaliero (ritenzione 14 giorni, grafico 7gg).
+const META_SMARTHOME_ENERGY_LEDGER: &str = "smarthome_energy_ledger_v1";
+/// Chiave metadati per il cooldown anti-spam degli alert termici/contatore (`15 min`).
+const META_SMARTHOME_ALERT_COOLDOWN: &str = "smarthome_alert_cooldown_v1";
+/// Soglia predefinita del contatore domestico italiano (3 kW = 3000 W).
+const DEFAULT_POWER_LIMIT_WATTS: u32 = 3000;
+/// Tariffa elettrica predefinita (`€/kWh`) per la stima della spesa giornaliera.
+const DEFAULT_ENERGY_PRICE_EUR_KWH: f64 = 0.25;
+/// Soglia di attenzione predefinita per la temperatura interna chip (`°C`).
+const DEFAULT_DEVICE_TEMP_WARN_C: f64 = 75.0;
+/// Soglia critica fissa per la temperatura interna chip (10°C sotto il cutoff Shelly a 95°C).
+const DEVICE_TEMP_CRITICAL_C: f64 = 85.0;
+/// Intervallo minimo di cooldown tra due notifiche identiche di carico o temperatura (secondi).
+const ALERT_COOLDOWN_SECS: i64 = 900;
+/// Finestra massima (in secondi) per l'integrazione trapezoidale `W -> Wh` (evita salti dopo sospensione PC).
+const MAX_INTEGRATION_GAP_SECS: i64 = 600;
+/// Numero di giorni conservati nel ledger energetico in SQLite `kv_meta`.
+const ENERGY_LEDGER_RETENTION_DAYS: i64 = 14;
 /// Numero massimo di dispositivi inclusi nel blocco system prompt AI per contenere i token.
 const MAX_PROMPT_DEVICES: usize = 24;
 /// Timeout HTTP in secondi per le richieste verso Home Assistant e dispositivi LAN locali.
@@ -96,6 +115,12 @@ struct SmartHomeStoredConfig {
     require_confirm_critical: bool,
     /// Intervallo di aggiornamento automatico in secondi (`0` = solo manuale, altrimenti `5..=3600`).
     auto_refresh_sec: u32,
+    /// Soglia contatore domestico in Watt (`0` = disabilitata, altrimenti `100..=50000`).
+    power_limit_watts: u32,
+    /// Tariffa stimata in `€/kWh`.
+    energy_price_eur_kwh: f64,
+    /// Soglia di attenzione per la temperatura interna del dispositivo (`°C`).
+    device_temp_warn_c: f64,
 }
 
 impl Default for SmartHomeStoredConfig {
@@ -106,8 +131,34 @@ impl Default for SmartHomeStoredConfig {
             hue_bridge_ip: String::new(),
             require_confirm_critical: true,
             auto_refresh_sec: 15,
+            power_limit_watts: DEFAULT_POWER_LIMIT_WATTS,
+            energy_price_eur_kwh: DEFAULT_ENERGY_PRICE_EUR_KWH,
+            device_temp_warn_c: DEFAULT_DEVICE_TEMP_WARN_C,
         }
     }
+}
+
+/// Snapshot persistito per singolo dispositivo utile al calcolo incrementale dei `Wh`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct EnergyDeviceState {
+    last_wh: Option<f64>,
+    last_watts: f64,
+    last_ts_ms: i64,
+}
+
+/// Ledger giornaliero compatto dei consumi energetici salvato in `kv_meta`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct EnergyLedger {
+    /// Mappa `YYYY-MM-DD -> SmartHomeEnergyPoint`.
+    daily: BTreeMap<String, SmartHomeEnergyPoint>,
+    /// Data corrente (`YYYY-MM-DD`) cui si riferisce `device_wh_today`.
+    today_date: String,
+    /// Consumo cumulato giornaliero (`Wh`) per `device_id`.
+    device_wh_today: HashMap<String, f64>,
+    /// Ultima lettura per dispositivo usata per calcolare delta `Wh`.
+    devices: HashMap<String, EnergyDeviceState>,
 }
 
 // ============================================================================
@@ -141,6 +192,9 @@ impl SmartHomeService {
             hue_key_saved: !vault.hue_api_key.trim().is_empty(),
             require_confirm_critical: stored.require_confirm_critical,
             auto_refresh_sec: normalize_refresh_sec(stored.auto_refresh_sec),
+            power_limit_watts: normalize_power_limit(stored.power_limit_watts),
+            energy_price_eur_kwh: normalize_energy_price(stored.energy_price_eur_kwh),
+            device_temp_warn_c: normalize_temp_warn(stored.device_temp_warn_c),
         }
     }
 
@@ -168,6 +222,15 @@ impl SmartHomeService {
         }
         if let Some(sec) = patch.auto_refresh_sec {
             stored.auto_refresh_sec = normalize_refresh_sec(sec);
+        }
+        if let Some(limit) = patch.power_limit_watts {
+            stored.power_limit_watts = normalize_power_limit(limit);
+        }
+        if let Some(price) = patch.energy_price_eur_kwh {
+            stored.energy_price_eur_kwh = normalize_energy_price(price);
+        }
+        if let Some(temp_warn) = patch.device_temp_warn_c {
+            stored.device_temp_warn_c = normalize_temp_warn(temp_warn);
         }
 
         // Isola i segreti nel Vault cifrato, aggiornandolo solo quando almeno una chiave è nel patch.
@@ -439,6 +502,7 @@ impl SmartHomeService {
         let mut devices = crate::smarthome_connectors::deduplicate_smarthome_devices(devices);
         devices.sort_by(|a, b| a.room.cmp(&b.room).then_with(|| a.name.cmp(&b.name)));
         let rooms = collect_sorted_rooms(&devices);
+        let energy = update_energy_ledger_and_evaluate_alerts(store, &devices, &config);
 
         SmartHomeState {
             config,
@@ -448,6 +512,7 @@ impl SmartHomeService {
             ha_connected,
             ha_error,
             last_sync: Some(now_iso()),
+            energy,
         }
     }
 
@@ -1044,6 +1109,7 @@ impl SmartHomeService {
                     device_temperature: None,
                     target_temperature: None,
                     power_watts: None,
+                    energy_wh: None,
                     endpoint_url: Some(base.clone()),
                     entity_id: Some(light_num.clone()),
                     webhook_on_url: None,
@@ -1170,6 +1236,7 @@ pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
             device_temperature: None,
             target_temperature,
             power_watts,
+            energy_wh: None,
             endpoint_url: None,
             entity_id: Some(entity_id.to_string()),
             webhook_on_url: None,
@@ -1193,16 +1260,34 @@ pub fn parse_home_assistant_states(raw: &Value) -> Vec<SmartHomeDevice> {
 pub fn format_smarthome_prompt_block(state: &SmartHomeState) -> String {
     let mut lines = Vec::new();
     lines.push("DOMOTICA & CASA SMART (stato attuale):".to_string());
+    if !state.energy.active_alerts.is_empty() {
+        let alerts_joined = state
+            .energy
+            .active_alerts
+            .iter()
+            .map(|a| format!("[{}] {}", a.level.to_ascii_uppercase(), a.message))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        lines.push(format!("- ALERT DOMOTICA ATTIVI: {alerts_joined}"));
+    }
     if !state.devices.is_empty() {
-        // Riepilogo energetico totale istantaneo per risposte naturali ("Quanti watt sta usando la casa?").
+        // Riepilogo energetico totale istantaneo e storico giornaliero (Voce Casa 3.0).
         let total_watts: f64 = state
             .devices
             .iter()
             .filter_map(|d| d.power_watts)
             .filter(|w| w.is_finite() && *w >= 0.0)
             .sum();
-        if total_watts > 0.0 {
-            lines.push(format!("- Consumo istantaneo totale rilevato: {total_watts:.1} W"));
+        if total_watts > 0.0 || state.energy.today_kwh > 0.0 || state.energy.week_kwh > 0.0 {
+            let limit_note = if state.energy.power_limit_watts > 0 {
+                format!(", soglia contatore {} W", state.energy.power_limit_watts)
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "- Energia casa: istantaneo {total_watts:.1} W{limit_note}, oggi {:.2} kWh (~€{:.2}), ultimi 7gg {:.2} kWh",
+                state.energy.today_kwh, state.energy.estimated_today_eur, state.energy.week_kwh
+            ));
         }
 
         for dev in state.devices.iter().take(MAX_PROMPT_DEVICES) {
@@ -1438,6 +1523,290 @@ fn normalize_refresh_sec(sec: u32) -> u32 {
     } else {
         sec.clamp(5, 3600)
     }
+}
+
+/// Normalizza la soglia contatore domestico (`0` = disabilitata, altrimenti `100..=50000 W`).
+fn normalize_power_limit(raw: u32) -> u32 {
+    if raw == 0 {
+        0
+    } else {
+        raw.clamp(100, 50_000)
+    }
+}
+
+/// Normalizza la tariffa elettrica (`€/kWh`) in un intervallo realistico (`0.01..=5.00`).
+fn normalize_energy_price(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0.0 {
+        DEFAULT_ENERGY_PRICE_EUR_KWH
+    } else {
+        (raw.clamp(0.01, 5.0) * 1000.0).round() / 1000.0
+    }
+}
+
+/// Normalizza la soglia termica interna del chip (`°C`) tra `50.0` e `92.0` (prima dello stacco a `95°C`).
+fn normalize_temp_warn(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0.0 {
+        DEFAULT_DEVICE_TEMP_WARN_C
+    } else {
+        (raw.clamp(50.0, 92.0) * 10.0).round() / 10.0
+    }
+}
+
+/// Aggiorna il ledger energetico giornaliero (`Wh` e picco `W`), genera la serie ultimi 7 giorni
+/// e valuta eventuali alert di carico contatore o surriscaldamento chip (`device_temperature`).
+pub(crate) fn update_energy_ledger_and_evaluate_alerts(
+    store: &MemoriaStore,
+    devices: &[SmartHomeDevice],
+    config: &SmartHomeConfig,
+) -> SmartHomeEnergySummary {
+    let now_local = Local::now();
+    let now_ms = Utc::now().timestamp_millis();
+    let today_str = now_local.format("%Y-%m-%d").to_string();
+
+    let mut ledger: EnergyLedger = store
+        .get_meta_value(META_SMARTHOME_ENERGY_LEDGER)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    // Reset contatori per dispositivo al cambio giornata.
+    if ledger.today_date != today_str {
+        ledger.today_date = today_str.clone();
+        ledger.device_wh_today.clear();
+    }
+
+    let mut current_total_watts = 0.0f64;
+    let mut active_alerts: Vec<SmartHomeEnergyAlert> = Vec::new();
+    let ts_iso = now_iso();
+
+    for dev in devices {
+        let curr_watts = dev
+            .power_watts
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .unwrap_or(0.0);
+        current_total_watts += curr_watts;
+
+        // Valutazione soglia termica hardware (`device_temperature`, distinta dalla temperatura ambiente).
+        if let Some(dt) = dev.device_temperature.filter(|t| t.is_finite()) {
+            if dt >= DEVICE_TEMP_CRITICAL_C {
+                active_alerts.push(SmartHomeEnergyAlert {
+                    id: format!("temp_{}", dev.id),
+                    level: "critical".to_string(),
+                    message: format!(
+                        "{}: temperatura interna critica ({dt:.1}°C, cutoff hardware ~95°C).",
+                        dev.name
+                    ),
+                    triggered_at: ts_iso.clone(),
+                });
+            } else if dt >= config.device_temp_warn_c {
+                active_alerts.push(SmartHomeEnergyAlert {
+                    id: format!("temp_{}", dev.id),
+                    level: "warning".to_string(),
+                    message: format!(
+                        "{}: temperatura interna elevata ({dt:.1}°C, soglia {:.0}°C).",
+                        dev.name, config.device_temp_warn_c
+                    ),
+                    triggered_at: ts_iso.clone(),
+                });
+            }
+        }
+
+        // Aggiorna i Wh consumati usando preferibilmente il contatore hardware `energy_wh`,
+        // oppure l'integrazione trapezoidale della potenza limitata a gap ≤ 10 minuti.
+        let curr_wh = dev.energy_wh.filter(|v| v.is_finite() && *v >= 0.0);
+        let prev = ledger.devices.get(&dev.id).cloned().unwrap_or_default();
+        let mut delta_wh = 0.0f64;
+
+        if let (Some(c_wh), Some(p_wh)) = (curr_wh, prev.last_wh) {
+            let diff = c_wh - p_wh;
+            // Scarta eventuali reset hardware o salti anomali > 50 kWh in un solo tick.
+            if diff > 0.0 && diff <= 50_000.0 {
+                delta_wh = diff;
+            }
+        } else if prev.last_ts_ms > 0 {
+            let dt_secs = (now_ms - prev.last_ts_ms) / 1000;
+            if dt_secs > 0 && dt_secs <= MAX_INTEGRATION_GAP_SECS {
+                let avg_w = ((prev.last_watts + curr_watts) / 2.0).max(0.0);
+                delta_wh = avg_w * (dt_secs as f64 / 3600.0);
+            }
+        }
+
+        if delta_wh > 0.0 {
+            let day_entry = ledger
+                .daily
+                .entry(today_str.clone())
+                .or_insert_with(|| SmartHomeEnergyPoint {
+                    date: today_str.clone(),
+                    wh: 0.0,
+                    peak_watts: 0.0,
+                });
+            day_entry.wh += delta_wh;
+            *ledger.device_wh_today.entry(dev.id.clone()).or_insert(0.0) += delta_wh;
+        }
+
+        ledger.devices.insert(
+            dev.id.clone(),
+            EnergyDeviceState {
+                last_wh: curr_wh.or(prev.last_wh),
+                last_watts: curr_watts,
+                last_ts_ms: now_ms,
+            },
+        );
+    }
+
+    // Aggiorna picco di potenza giornaliero anche se `delta_wh == 0`.
+    let today_point = ledger
+        .daily
+        .entry(today_str.clone())
+        .or_insert_with(|| SmartHomeEnergyPoint {
+            date: today_str.clone(),
+            wh: 0.0,
+            peak_watts: 0.0,
+        });
+    if current_total_watts > today_point.peak_watts {
+        today_point.peak_watts = current_total_watts;
+    }
+
+    // Valutazione guardrail contatore domestico (preavviso al 90%, critico al 100%).
+    let limit = config.power_limit_watts;
+    if limit > 0 {
+        let limit_f = limit as f64;
+        if current_total_watts >= limit_f {
+            active_alerts.insert(
+                0,
+                SmartHomeEnergyAlert {
+                    id: "meter_limit".to_string(),
+                    level: "critical".to_string(),
+                    message: format!(
+                        "Soglia contatore superata: {current_total_watts:.0} W su {limit} W impostati!"
+                    ),
+                    triggered_at: ts_iso,
+                },
+            );
+        } else if current_total_watts >= limit_f * 0.9 {
+            active_alerts.insert(
+                0,
+                SmartHomeEnergyAlert {
+                    id: "meter_limit".to_string(),
+                    level: "warning".to_string(),
+                    message: format!(
+                        "Carico vicino alla soglia contatore: {current_total_watts:.0} W su {limit} W ({:.0}%).",
+                        (current_total_watts / limit_f) * 100.0
+                    ),
+                    triggered_at: ts_iso,
+                },
+            );
+        }
+    }
+
+    // Mantiene solo gli ultimi 14 giorni nel ledger.
+    let cutoff = (now_local - ChronoDuration::days(ENERGY_LEDGER_RETENTION_DAYS))
+        .format("%Y-%m-%d")
+        .to_string();
+    ledger.daily.retain(|k, _| k.as_str() >= cutoff.as_str());
+
+    if let Ok(raw) = serde_json::to_string(&ledger) {
+        let _ = store.set_meta_value(META_SMARTHOME_ENERGY_LEDGER, &raw);
+    }
+
+    // Costruisce la serie ordinata degli ultimi 7 giorni (incluso oggi, riempiendo a 0 i giorni mancanti).
+    let mut daily_7: Vec<SmartHomeEnergyPoint> = Vec::with_capacity(7);
+    let mut week_wh = 0.0f64;
+    for offset in (0..7).rev() {
+        let date_str = (now_local - ChronoDuration::days(offset))
+            .format("%Y-%m-%d")
+            .to_string();
+        let pt = ledger
+            .daily
+            .get(&date_str)
+            .cloned()
+            .unwrap_or(SmartHomeEnergyPoint {
+                date: date_str,
+                wh: 0.0,
+                peak_watts: 0.0,
+            });
+        week_wh += pt.wh;
+        daily_7.push(pt);
+    }
+
+    let today_wh = ledger.daily.get(&today_str).map(|p| p.wh).unwrap_or(0.0);
+    let today_kwh = (today_wh / 1000.0 * 1000.0).round() / 1000.0;
+    let week_kwh = (week_wh / 1000.0 * 1000.0).round() / 1000.0;
+    let estimated_today_eur = (today_kwh * config.energy_price_eur_kwh * 100.0).round() / 100.0;
+
+    let mut top_devices: Vec<SmartHomeDeviceEnergy> = devices
+        .iter()
+        .filter_map(|d| {
+            let wh_today = ledger.device_wh_today.get(&d.id).copied().unwrap_or(0.0);
+            let current_watts = d.power_watts.filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(0.0);
+            if wh_today <= 0.0 && current_watts <= 0.0 && d.power_watts.is_none() {
+                return None;
+            }
+            Some(SmartHomeDeviceEnergy {
+                device_id: d.id.clone(),
+                name: d.name.clone(),
+                wh_today: (wh_today * 10.0).round() / 10.0,
+                current_watts,
+            })
+        })
+        .collect();
+    top_devices.sort_by(|a, b| {
+        b.wh_today
+            .partial_cmp(&a.wh_today)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.current_watts
+                    .partial_cmp(&a.current_watts)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    top_devices.truncate(6);
+
+    SmartHomeEnergySummary {
+        current_total_watts: (current_total_watts * 10.0).round() / 10.0,
+        today_kwh,
+        week_kwh,
+        estimated_today_eur,
+        power_limit_watts: limit,
+        energy_price_eur_kwh: config.energy_price_eur_kwh,
+        device_temp_warn_c: config.device_temp_warn_c,
+        daily: daily_7,
+        top_devices,
+        active_alerts,
+    }
+}
+
+/// Filtra gli alert energetici/termici non ancora notificati negli ultimi 15 minuti (anti-spam)
+/// e aggiorna i timestamp di cooldown persistenti in `kv_meta`.
+pub(crate) fn take_fresh_alerts_to_notify(
+    store: &MemoriaStore,
+    alerts: &[SmartHomeEnergyAlert],
+) -> Vec<SmartHomeEnergyAlert> {
+    if alerts.is_empty() {
+        return Vec::new();
+    }
+    let now_s = Utc::now().timestamp();
+    let mut cooldowns: HashMap<String, i64> = store
+        .get_meta_value(META_SMARTHOME_ALERT_COOLDOWN)
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let mut fresh = Vec::new();
+    for a in alerts {
+        let key = format!("{}:{}", a.id, a.level);
+        let last = cooldowns.get(&key).copied().unwrap_or(0);
+        if now_s - last >= ALERT_COOLDOWN_SECS {
+            cooldowns.insert(key, now_s);
+            fresh.push(a.clone());
+        }
+    }
+
+    if !fresh.is_empty() {
+        cooldowns.retain(|_, ts| now_s - *ts < ALERT_COOLDOWN_SECS * 4);
+        if let Ok(raw) = serde_json::to_string(&cooldowns) {
+            let _ = store.set_meta_value(META_SMARTHOME_ALERT_COOLDOWN, &raw);
+        }
+    }
+    fresh
 }
 
 /// Rimuove spazi superflui e eventuali slash `/` finali da un URL base.
@@ -1742,6 +2111,7 @@ mod tests {
                     hue_api_key: Some("hue-key-xyz".to_string()),
                     require_confirm_critical: Some(true),
                     auto_refresh_sec: Some(12),
+                    ..Default::default()
                 },
             )
             .expect("aggiornamento config");
@@ -1902,6 +2272,7 @@ mod tests {
             ha_connected: true,
             ha_error: None,
             last_sync: None,
+            energy: SmartHomeEnergySummary::default(),
         };
 
         let prompt = format_smarthome_prompt_block(&state);
@@ -1960,5 +2331,67 @@ mod tests {
         assert_eq!(stored_after[0].name, "Presa Caldaia");
         assert_eq!(stored_after[0].room, "Cucina");
         assert_eq!(stored_after[0].kind, "light");
+    }
+
+    #[test]
+    fn test_energy_ledger_and_thermal_meter_alerts() {
+        let dir = std::env::temp_dir().join(format!(
+            "atlas_sh_energy_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = MemoriaStore::new(&dir);
+        let cfg = SmartHomeConfig {
+            power_limit_watts: 3000,
+            energy_price_eur_kwh: 0.30,
+            device_temp_warn_c: 75.0,
+            ..Default::default()
+        };
+
+        let mut dev = SmartHomeDevice {
+            id: "sh_1".to_string(),
+            name: "Forno".to_string(),
+            kind: "plug".to_string(),
+            protocol: "shelly_cloud".to_string(),
+            room: "Cucina".to_string(),
+            state: "on".to_string(),
+            online: true,
+            controllable: true,
+            power_watts: Some(3200.0),
+            energy_wh: Some(1000.0),
+            device_temperature: Some(86.2),
+            ..Default::default()
+        };
+
+        let s1 = update_energy_ledger_and_evaluate_alerts(&store, &[dev.clone()], &cfg);
+        assert_eq!(s1.daily.len(), 7, "lo storico grafico deve coprire sempre 7 giorni");
+        assert_eq!(s1.active_alerts.len(), 2, "attesi alert contatore e temperatura critica");
+        assert_eq!(s1.active_alerts[0].id, "meter_limit");
+        assert_eq!(s1.active_alerts[0].level, "critical");
+        assert_eq!(s1.active_alerts[1].level, "critical");
+
+        // Cooldown anti-spam: prima chiamata restituisce entrambi, seconda immediata 0.
+        assert_eq!(take_fresh_alerts_to_notify(&store, &s1.active_alerts).len(), 2);
+        assert_eq!(take_fresh_alerts_to_notify(&store, &s1.active_alerts).len(), 0);
+
+        // Secondo campionamento con +500 Wh sul contatore hardware: deve incrementare oggi/costo.
+        dev.energy_wh = Some(1500.0);
+        let s2 = update_energy_ledger_and_evaluate_alerts(&store, &[dev], &cfg);
+        assert!((s2.today_kwh - 0.5).abs() < 0.001);
+        assert!((s2.estimated_today_eur - 0.15).abs() < 0.01);
+
+        // Verifica Voce Casa 3.0 nel prompt AI.
+        let st = SmartHomeState {
+            config: cfg,
+            devices: vec![],
+            scenes: vec![],
+            rooms: vec![],
+            ha_connected: false,
+            ha_error: None,
+            last_sync: None,
+            energy: s2,
+        };
+        let prompt = format_smarthome_prompt_block(&st);
+        assert!(prompt.contains("ALERT DOMOTICA ATTIVI"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

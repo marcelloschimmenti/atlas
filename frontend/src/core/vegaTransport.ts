@@ -856,6 +856,9 @@ export class VegaTransport implements AtlasTransport {
         hue_key_saved: false,
         require_confirm_critical: true,
         auto_refresh_sec: 15,
+        power_limit_watts: 3000,
+        energy_price_eur_kwh: 0.25,
+        device_temp_warn_c: 75,
       },
       devices: [],
       scenes: [],
@@ -875,6 +878,9 @@ export class VegaTransport implements AtlasTransport {
       hue_key_saved: false,
       require_confirm_critical: patch.require_confirm_critical ?? true,
       auto_refresh_sec: patch.auto_refresh_sec ?? 15,
+      power_limit_watts: patch.power_limit_watts ?? 3000,
+      energy_price_eur_kwh: patch.energy_price_eur_kwh ?? 0.25,
+      device_temp_warn_c: patch.device_temp_warn_c ?? 75,
     };
   }
 

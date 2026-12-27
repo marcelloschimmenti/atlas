@@ -1434,6 +1434,85 @@ fn extract_shelly_power_watts(entry: &serde_json::Value) -> Option<f64> {
     entry.get("power").and_then(|v| v.as_f64())
 }
 
+/// Estrae il contatore cumulativo di energia (in Watt-ora, `Wh`) dai payload Shelly Gen1/Gen2/Gen3.
+///
+/// Unità ufficiali Shelly:
+/// - **Gen2 / Gen3 (`switch:N.aenergy.total`, `pm1:0.aenergy.total`, `cover:0.aenergy.total`,
+///   `light:0.aenergy.total`, `em1:0.total_act_energy`, `em:0.total_act`):** già espressi in **`Wh`**.
+/// - **Gen1 `meters[].total`:** espressi in **`W·min`** → divisi per `60.0` per ottenere **`Wh`**.
+/// - **Gen1 `emeters[].total`:** già espressi in **`Wh`**.
+fn extract_shelly_energy_wh(entry: &serde_json::Value) -> Option<f64> {
+    let valid_non_neg = |v: f64| if v.is_finite() && v >= 0.0 { Some(v) } else { None };
+
+    // 1. Somma `aenergy.total` dei canali `switch:0..3` (Gen2/Gen3: 1PM, 2PM, Plus 1PM, Plug S).
+    let mut sw_sum = 0.0f64;
+    let mut sw_found = false;
+    for ch in 0..4 {
+        let key = format!("switch:{ch}");
+        if let Some(wh) = entry
+            .get(&key)
+            .and_then(|s| s.pointer("/aenergy/total"))
+            .and_then(|v| v.as_f64())
+            .and_then(valid_non_neg)
+        {
+            sw_sum += wh;
+            sw_found = true;
+        }
+    }
+    if sw_found {
+        return Some(sw_sum);
+    }
+
+    // 2. Moduli energia dedicati Gen2/Gen3 (`pm1:0`, `cover:0`, `light:0`, `em1:0`, `em:0`).
+    for pointer in [
+        "/pm1:0/aenergy/total",
+        "/cover:0/aenergy/total",
+        "/light:0/aenergy/total",
+        "/em1:0/total_act_energy",
+        "/em:0/total_act",
+    ] {
+        if let Some(wh) = entry
+            .pointer(pointer)
+            .and_then(|v| v.as_f64())
+            .and_then(valid_non_neg)
+        {
+            return Some(wh);
+        }
+    }
+
+    // 3. Moduli Gen1 `meters[]` (unità W·min -> convertite in Wh dividendo per 60).
+    if let Some(arr) = entry.get("meters").and_then(|v| v.as_array()) {
+        let mut sum = 0.0f64;
+        let mut found = false;
+        for item in arr {
+            if let Some(wmin) = item.get("total").and_then(|v| v.as_f64()).and_then(valid_non_neg) {
+                sum += wmin / 60.0;
+                found = true;
+            }
+        }
+        if found {
+            return Some(sum);
+        }
+    }
+
+    // 4. Moduli Gen1 `emeters[]` (già in Wh).
+    if let Some(arr) = entry.get("emeters").and_then(|v| v.as_array()) {
+        let mut sum = 0.0f64;
+        let mut found = false;
+        for item in arr {
+            if let Some(wh) = item.get("total").and_then(|v| v.as_f64()).and_then(valid_non_neg) {
+                sum += wh;
+                found = true;
+            }
+        }
+        if found {
+            return Some(sum);
+        }
+    }
+
+    None
+}
+
 /// Estrae separatamente la **temperatura ambientale** (sensore esterno/dedicato o H&T)
 /// e la **temperatura interna del dispositivo/chip** (termistore PCB di sicurezza Shelly)
 /// da qualsiasi struttura JSON Shelly (Gen1, Gen2 Plus/Pro e Gen3/Mini).
@@ -1717,6 +1796,7 @@ pub(crate) fn parse_shelly_cloud_devices(
         };
 
         let (ambient_temp, device_temp) = extract_shelly_temperatures(entry);
+        let energy_wh = extract_shelly_energy_wh(entry);
         out.push(SmartHomeDevice {
             id: format!("conn_shelly_cloud_{dev_id}"),
             name: friendly_name,
@@ -1732,6 +1812,7 @@ pub(crate) fn parse_shelly_cloud_devices(
             device_temperature: device_temp,
             target_temperature: None,
             power_watts,
+            energy_wh,
             endpoint_url: Some(server_uri.to_string()),
             entity_id: Some(dev_id.clone()),
             webhook_on_url: None,
@@ -1953,6 +2034,7 @@ pub(crate) fn parse_lg_thinq_devices(
                 device_temperature: None,
                 target_temperature: None,
                 power_watts: None,
+                energy_wh: None,
                 endpoint_url: Some(base_url.to_string()),
                 entity_id: Some(dev_id.to_string()),
                 webhook_on_url: None,
@@ -2098,6 +2180,9 @@ pub(crate) async fn dispatch_connector_command(
                         updated.online = fresh_dev.online;
                         if fresh_dev.power_watts.is_some() {
                             updated.power_watts = fresh_dev.power_watts;
+                        }
+                        if fresh_dev.energy_wh.is_some() {
+                            updated.energy_wh = fresh_dev.energy_wh;
                         }
                         if fresh_dev.temperature.is_some() {
                             updated.temperature = fresh_dev.temperature;
@@ -2577,6 +2662,7 @@ pub(crate) fn parse_tuya_devices(payload: &serde_json::Value, base_url: &str) ->
                 device_temperature: None,
                 target_temperature: None,
                 power_watts: None,
+                energy_wh: None,
                 endpoint_url: Some(base_url.to_string()),
                 entity_id: Some(id.to_string()),
                 webhook_on_url: None,
@@ -2699,6 +2785,7 @@ pub(crate) fn parse_smartthings_devices(payload: &serde_json::Value) -> Vec<Smar
                 device_temperature: None,
                 target_temperature: None,
                 power_watts: None,
+                energy_wh: None,
                 endpoint_url: Some("https://api.smartthings.com/v1".to_string()),
                 entity_id: Some(id.to_string()),
                 webhook_on_url: None,
@@ -2808,6 +2895,7 @@ pub(crate) fn parse_switchbot_devices(payload: &serde_json::Value) -> Vec<SmartH
                 device_temperature: None,
                 target_temperature: None,
                 power_watts: None,
+                energy_wh: None,
                 endpoint_url: Some("https://api.switch-bot.com/v1.1".to_string()),
                 entity_id: Some(id.to_string()),
                 webhook_on_url: None,
@@ -2961,6 +3049,7 @@ pub(crate) fn parse_netatmo_homesdata(payload: &serde_json::Value) -> Vec<SmartH
                     device_temperature: None,
                     target_temperature: None,
                     power_watts: None,
+                energy_wh: None,
                     endpoint_url: Some("https://api.netatmo.com/api".to_string()),
                     entity_id: Some(id.to_string()),
                     webhook_on_url: None,
@@ -3451,6 +3540,20 @@ mod tests {
         assert_eq!(sw.state, "on");
         assert_eq!(sw.power_watts, Some(42.5));
         assert_eq!(sw.model.as_deref(), Some("Shelly 1PM Gen3"));
+
+        // Verifica estrazione energia cumulativa `energy_wh` (Gen2 aenergy.total, Gen1 meters/60, Gen1 emeters).
+        let energy_sample = serde_json::json!({
+            "switch:0": { "aenergy": { "total": 1250.5 } }
+        });
+        assert_eq!(extract_shelly_energy_wh(&energy_sample), Some(1250.5));
+        let gen1_meters = serde_json::json!({
+            "meters": [{ "total": 3600.0 }]
+        });
+        assert_eq!(extract_shelly_energy_wh(&gen1_meters), Some(60.0));
+        let gen1_emeters = serde_json::json!({
+            "emeters": [{ "total": 400.0 }, { "total": 125.0 }]
+        });
+        assert_eq!(extract_shelly_energy_wh(&gen1_emeters), Some(525.0));
         assert_eq!(sw.temperature, None, "switch:0.temperature.tC è temperatura interna, non ambientale");
         assert_eq!(sw.device_temperature, Some(36.4), "temperatura interna Gen2/Gen3 da switch:0.temperature.tC");
         let cov = sh_devs.iter().find(|d| d.entity_id.as_deref() == Some("cov456")).unwrap();

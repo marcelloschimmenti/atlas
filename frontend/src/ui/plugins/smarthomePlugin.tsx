@@ -217,6 +217,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [cfgHueKey, setCfgHueKey] = useState("");
   const [cfgConfirmCritical, setCfgConfirmCritical] = useState(true);
   const [cfgRefreshSec, setCfgRefreshSec] = useState(15);
+  const [cfgPowerLimit, setCfgPowerLimit] = useState(3000);
+  const [cfgEnergyPrice, setCfgEnergyPrice] = useState("0.25");
+  const [cfgTempWarn, setCfgTempWarn] = useState(75);
 
   // Stato form nuovo dispositivo LAN diretto o alias di entità Home Assistant.
   const [devName, setDevName] = useState("");
@@ -298,6 +301,15 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       setCfgRefreshSec(
         typeof data.config.auto_refresh_sec === "number" ? data.config.auto_refresh_sec : 15,
       );
+      if (typeof data.config.power_limit_watts === "number") {
+        setCfgPowerLimit(data.config.power_limit_watts);
+      }
+      if (typeof data.config.energy_price_eur_kwh === "number") {
+        setCfgEnergyPrice(data.config.energy_price_eur_kwh.toFixed(2));
+      }
+      if (typeof data.config.device_temp_warn_c === "number") {
+        setCfgTempWarn(data.config.device_temp_warn_c);
+      }
       if (data.devices.length > 0 && !stepDevId) {
         const firstCtrl = data.devices.find((d) => d.controllable) || data.devices[0];
         if (firstCtrl) setStepDevId(firstCtrl.id);
@@ -523,6 +535,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         ...(cfgHueKey.trim() ? { hue_api_key: cfgHueKey.trim() } : {}),
         require_confirm_critical: cfgConfirmCritical,
         auto_refresh_sec: cfgRefreshSec,
+        power_limit_watts: Math.max(0, Number(cfgPowerLimit) || 0),
+        energy_price_eur_kwh: Math.max(0.01, parseFloat(cfgEnergyPrice.replace(",", ".")) || 0.25),
+        device_temp_warn_c: Math.max(50, Math.min(92, Number(cfgTempWarn) || 75)),
       });
       setCfgHaToken("");
       setCfgHueKey("");
@@ -1090,6 +1105,16 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               const topRooms = Array.from(wattsByRoom.entries())
                 .sort((a, b) => b[1] - a[1])
                 .slice(0, 4);
+              const energy = state?.energy;
+              const limitWatts = energy?.power_limit_watts ?? cfgPowerLimit;
+              const loadPct =
+                limitWatts > 0 ? Math.min(100, Math.round((totalWatts / limitWatts) * 100)) : 0;
+              const dailyPts = energy?.daily ?? [];
+              const maxDayWh = Math.max(
+                10,
+                ...dailyPts.map((pt) => (Number.isFinite(pt.wh) ? pt.wh : 0)),
+              );
+              const alerts = energy?.active_alerts ?? [];
               const thinqTimers = allDevs.filter(
                 (d) => d.protocol === "lg_thinq" && Boolean(d.unit),
               );
@@ -1102,7 +1127,7 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       className="small-btn"
                       onClick={() => {
                         askAtlasPrompt(
-                          "Analizza lo stato attuale della casa smart, i consumi in watt per stanza e gli elettrodomestici attivi con eventuale tempo residuo.",
+                          "Analizza lo stato attuale della casa smart, i consumi in watt e kWh (oggi e ultimi 7 giorni), il costo stimato ed eventuali alert termici o di soglia contatore.",
                         );
                         onClose();
                       }}
@@ -1115,7 +1140,14 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       Attivi: {activeCount}/{allDevs.length}
                     </span>
                     <span className="onboarding-pill">
-                      Consumo live: {totalWatts > 0 ? `${totalWatts.toFixed(1)} W` : "0 W / nessun sensore"}
+                      Consumo live: {totalWatts > 0 ? `${totalWatts.toFixed(1)} W` : "0 W"}
+                    </span>
+                    <span className="onboarding-pill">
+                      Oggi: {(energy?.today_kwh ?? 0).toFixed(2)} kWh (~€
+                      {(energy?.estimated_today_eur ?? 0).toFixed(2)})
+                    </span>
+                    <span className="onboarding-pill">
+                      7gg: {(energy?.week_kwh ?? 0).toFixed(2)} kWh
                     </span>
                     {topRooms.map(([room, w]) => (
                       <span key={room} className="onboarding-pill">
@@ -1128,6 +1160,68 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       </span>
                     ))}
                   </div>
+
+                  {/* Barra carico istantaneo vs soglia contatore domestico */}
+                  {limitWatts > 0 && (
+                    <div className="smarthome-energy-bar-wrap">
+                      <div className="smarthome-dev-meta" style={{ display: "flex", justifyContent: "space-between" }}>
+                        <span>Carico contatore</span>
+                        <span>
+                          {totalWatts.toFixed(0)} / {limitWatts} W ({loadPct}%)
+                        </span>
+                      </div>
+                      <div className="smarthome-energy-bar-track" aria-hidden="true">
+                        <div
+                          className={`smarthome-energy-bar-fill${
+                            loadPct >= 100 ? " is-crit" : loadPct >= 80 ? " is-warn" : ""
+                          }`}
+                          style={{ width: `${Math.max(loadPct, totalWatts > 0 ? 2 : 0)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Grafico barre SVG 7 giorni (zero dipendenze esterne) */}
+                  {dailyPts.length > 0 && (
+                    <div className="smarthome-energy-chart" role="img" aria-label="Storico consumi ultimi 7 giorni">
+                      <svg viewBox="0 0 280 58" preserveAspectRatio="none">
+                        {dailyPts.map((pt, idx) => {
+                          const barH = Math.max(2, Math.round((Math.max(0, pt.wh) / maxDayWh) * 38));
+                          const x = idx * 40 + 8;
+                          const y = 42 - barH;
+                          const shortDate = pt.date.length >= 10 ? `${pt.date.slice(8, 10)}/${pt.date.slice(5, 7)}` : pt.date;
+                          return (
+                            <g key={pt.date}>
+                              <rect
+                                x={x}
+                                y={y}
+                                width={24}
+                                height={barH}
+                                rx={3}
+                                className={idx === dailyPts.length - 1 ? "energy-bar-today" : "energy-bar"}
+                              >
+                                <title>{`${shortDate}: ${(pt.wh / 1000).toFixed(3)} kWh (picco ${pt.peak_watts.toFixed(0)} W)`}</title>
+                              </rect>
+                              <text x={x + 12} y={54} textAnchor="middle" className="energy-bar-label">
+                                {shortDate}
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+                  )}
+
+                  {/* Eventuali alert attivi di carico o surriscaldamento chip */}
+                  {alerts.length > 0 && (
+                    <div className="smarthome-alert-strip" role="alert">
+                      {alerts.map((al) => (
+                        <div key={al.id} className={`onboarding-pill ${al.level === "critical" ? "is-err" : ""}`}>
+                          ⚠ {al.message}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -1666,6 +1760,41 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                       </option>
                     ))}
                   </select>
+                </label>
+                <label className="proactive-select-field">
+                  <span>Soglia contatore (W, 0 = off)</span>
+                  <input
+                    type="number"
+                    className="storage-input"
+                    min={0}
+                    max={50000}
+                    step={100}
+                    value={cfgPowerLimit}
+                    onChange={(e) => setCfgPowerLimit(Number(e.target.value))}
+                  />
+                </label>
+                <label className="proactive-select-field">
+                  <span>Tariffa energia (€/kWh)</span>
+                  <input
+                    type="text"
+                    className="storage-input"
+                    inputMode="decimal"
+                    placeholder="0.25"
+                    value={cfgEnergyPrice}
+                    onChange={(e) => setCfgEnergyPrice(e.target.value)}
+                  />
+                </label>
+                <label className="proactive-select-field">
+                  <span>Alert temp. chip (°C)</span>
+                  <input
+                    type="number"
+                    className="storage-input"
+                    min={50}
+                    max={92}
+                    step={1}
+                    value={cfgTempWarn}
+                    onChange={(e) => setCfgTempWarn(Number(e.target.value))}
+                  />
                 </label>
               </div>
 

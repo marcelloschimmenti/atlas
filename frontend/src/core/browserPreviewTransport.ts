@@ -348,6 +348,9 @@ function createDefaultState(): PreviewStoreState {
       hue_key_saved: false,
       require_confirm_critical: true,
       auto_refresh_sec: 30,
+      power_limit_watts: 3000,
+      energy_price_eur_kwh: 0.25,
+      device_temp_warn_c: 75,
     },
     smartHomeDevices: [
       {

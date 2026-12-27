@@ -6451,6 +6451,70 @@ body.mode-light .workspace-doc-pre {
   font-weight: 600;
 }
 
+/* --- Dashboard Energia kWh, barra contatore & grafico SVG 7 giorni (Fase 36) --- */
+.smarthome-energy-bar-wrap {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.smarthome-energy-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.smarthome-energy-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #06b6d4, #22d3ee);
+  transition: width 0.25s ease;
+}
+
+.smarthome-energy-bar-fill.is-warn {
+  background: linear-gradient(90deg, #d97706, #f59e0b);
+}
+
+.smarthome-energy-bar-fill.is-crit {
+  background: linear-gradient(90deg, #dc2626, #f87171);
+}
+
+.smarthome-energy-chart {
+  margin-top: 8px;
+  width: 100%;
+  height: 62px;
+}
+
+.smarthome-energy-chart svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.smarthome-energy-chart .energy-bar {
+  fill: rgba(34, 211, 238, 0.45);
+}
+
+.smarthome-energy-chart .energy-bar-today {
+  fill: #22d3ee;
+}
+
+.smarthome-energy-chart .energy-bar-label {
+  fill: var(--text-dim);
+  font-size: 8.5px;
+  font-family: inherit;
+}
+
+.smarthome-alert-strip {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .smarthome-controls {
   display: flex;
   flex-direction: column;

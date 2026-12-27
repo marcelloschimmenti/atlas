@@ -1235,6 +1235,9 @@ pub struct SmartHomeDevice {
     pub target_temperature: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power_watts: Option<f64>,
+    /// Contatore cumulativo energia in Watt-ora (`Wh`) se esposto dal dispositivo (es. Shelly `aenergy.total`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energy_wh: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1283,6 +1286,12 @@ pub struct SmartHomeConfig {
     pub hue_key_saved: bool,
     pub require_confirm_critical: bool,
     pub auto_refresh_sec: u32,
+    /// Soglia contatore domestico in Watt per alert carico eccessivo (`0` = disabilitata).
+    pub power_limit_watts: u32,
+    /// Tariffa energia elettrica in `€/kWh` per la stima giornaliera dei consumi.
+    pub energy_price_eur_kwh: f64,
+    /// Soglia temperatura interna chip (`device_temperature`, °C) per avviso surriscaldamento.
+    pub device_temp_warn_c: f64,
 }
 
 /// Patch parziale per aggiornare la configurazione domotica e salvare eventuali segreti nel Vault.
@@ -1296,6 +1305,61 @@ pub struct SmartHomeConfigPatch {
     pub hue_api_key: Option<String>,
     pub require_confirm_critical: Option<bool>,
     pub auto_refresh_sec: Option<u32>,
+    pub power_limit_watts: Option<u32>,
+    pub energy_price_eur_kwh: Option<f64>,
+    pub device_temp_warn_c: Option<f64>,
+}
+
+/// Singolo punto giornaliero nello storico consumi domotici.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeEnergyPoint {
+    /// Data ISO breve `YYYY-MM-DD`.
+    pub date: String,
+    /// Energia consumata nella giornata in Watt-ora (`Wh`).
+    pub wh: f64,
+    /// Picco di potenza istantanea registrato nella giornata in Watt (`W`).
+    pub peak_watts: f64,
+}
+
+/// Contributo energetico giornaliero di un singolo dispositivo.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeDeviceEnergy {
+    pub device_id: String,
+    pub name: String,
+    pub wh_today: f64,
+    pub current_watts: f64,
+}
+
+/// Alert proattivo di carico elettrico o temperatura hardware del dispositivo.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeEnergyAlert {
+    /// Identificativo stabile per deduplicazione e cooldown (es. `meter_limit`, `temp_<id>`).
+    pub id: String,
+    /// Severità: `"warning"` oppure `"critical"`.
+    pub level: String,
+    /// Testo esplicativo mostrato in UI e nel prompt AI.
+    pub message: String,
+    /// Timestamp ISO-8601 della rilevazione.
+    pub triggered_at: String,
+}
+
+/// Riepilogo energetico aggregato e storico ultimi 7 giorni esposto in `SmartHomeState`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SmartHomeEnergySummary {
+    pub current_total_watts: f64,
+    pub today_kwh: f64,
+    pub week_kwh: f64,
+    pub estimated_today_eur: f64,
+    pub power_limit_watts: u32,
+    pub energy_price_eur_kwh: f64,
+    pub device_temp_warn_c: f64,
+    pub daily: Vec<SmartHomeEnergyPoint>,
+    pub top_devices: Vec<SmartHomeDeviceEnergy>,
+    pub active_alerts: Vec<SmartHomeEnergyAlert>,
 }
 
 /// Stato completo della domotica per il widget e per il contesto AI.
@@ -1309,6 +1373,7 @@ pub struct SmartHomeState {
     pub ha_connected: bool,
     pub ha_error: Option<String>,
     pub last_sync: Option<String>,
+    pub energy: SmartHomeEnergySummary,
 }
 
 /// Risultato dell'esecuzione di un comando o di una scena domotica.

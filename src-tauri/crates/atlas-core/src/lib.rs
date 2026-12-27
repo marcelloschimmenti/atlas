@@ -872,9 +872,19 @@ impl AtlasCore {
             .read_local_file(&self.store, path, max_chars)
     }
 
-    /** Restituisce lo stato completo della domotica (Home Assistant + LAN locale + scene). */
+    /** Restituisce lo stato completo della domotica (Home Assistant + LAN locale + scene + energia). */
     pub async fn get_smarthome_state(&self) -> SmartHomeState {
-        self.smarthome.get_state(&self.store).await
+        let state = self.smarthome.get_state(&self.store).await;
+        for alert in smarthome::take_fresh_alerts_to_notify(&self.store, &state.energy.active_alerts) {
+            let level = if alert.level == "critical" {
+                "error"
+            } else {
+                "warning"
+            };
+            self.notifiche
+                .registra(level, "Domotica", &alert.message);
+        }
+        state
     }
 
     /** Aggiorna la configurazione domotica e salva eventuali token nel Vault cifrato. */
