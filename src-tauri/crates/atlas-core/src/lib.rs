@@ -39,6 +39,7 @@
 pub mod ai;
 pub mod cloud_sync;
 pub mod device_control;
+pub mod ecosystem_connectors;
 pub mod energy_plus;
 pub mod knowledge_comms;
 pub mod local_ai;
