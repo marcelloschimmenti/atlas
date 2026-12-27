@@ -5775,6 +5775,7 @@ body.mode-light .cloud-sync-summary {
 .proactive-selects-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 8px;
 }
 
@@ -9189,20 +9190,23 @@ body.tv-mode .modal-card {
   background: rgba(6, 16, 30, 0.5);
 }
 
-/* Impedisce che `flex: 1` ereditato da `.storage-input` si espanda in verticale dentro flex-column */
+/* Impedisce che `flex: 1` ereditato da `.storage-input` o `stretch` nella griglia espanda in verticale i campi */
 .smarthome-rename-form .storage-input,
-.smarthome-connector-fields .storage-input {
+.smarthome-connector-fields .storage-input,
+.proactive-select-field .storage-input,
+.proactive-select-field select {
   flex: 0 0 auto !important;
   width: 100%;
-  height: 34px;
+  height: 36px;
   min-height: 0;
   padding: 6px 10px;
   font-size: 0.84rem;
   line-height: 1.2;
 }
 
-.smarthome-rename-form select.storage-input {
-  padding-right: 28px;
+.smarthome-rename-form select.storage-input,
+.proactive-select-field select {
+  padding-right: 34px;
 }
 
 .smarthome-rename-actions {

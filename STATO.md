@@ -4,7 +4,7 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v7.5.0`** · **Roadmap `v7.2.0 → v7.5.0`**: **COMPLETATA (Fasi 36–39)** (`kWh` + grafico SVG 7gg + guardrail/alert, **LG ThinQ** avanzato, **Shelly LAN-First**, **EZVIZ Snapshot**, trigger routine domotica, Wearables 2.0, Android Auto `kWh`, test E2E domotica e audit sicurezza esteso).  
+> Ultima release pubblicata: **`v7.5.1`** · **Roadmap `v7.2.0 → v7.5.0`**: **COMPLETATA** + patch grafica **`v7.5.1`** · **Nuova Roadmap `v7.6.0 → v7.7.0`**: **pianificata** (Fase 40 Modalità Semplice 1-clic/Hue/OAuth HA, Fase 41 **Matter Multi-Admin**).  
 > Test: **`112` unit test Rust** (`104` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`10/10` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice

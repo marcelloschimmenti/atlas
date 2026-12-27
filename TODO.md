@@ -1,22 +1,42 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.5.0`** · **Roadmap `v7.2.0 → v7.5.0`**: **COMPLETATA (Fasi 36–39)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.5.1`** · **Nuova Roadmap `v7.6.0 → v7.7.0`**: **pianificata (Fasi 40–41)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
 
-1. [Nuova Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)](#1-nuova-roadmap-v720--v750-fasi-3639-energia-automazioni--e2e)
-2. [Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)](#2-roadmap-v640--v700-fasi-3035-connettori-domotica--wearable)
-3. [Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)](#3-roadmap-v610--v630-fasi-2729)
-4. [Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)](#4-roadmap-v550--v600-fasi-2326)
-5. [AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)](#5-ai-locale-ffi--consolidamento-v510--v545-fasi-2022)
-6. [Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)](#6-piattaforma-avanzata-v440--v500-fasi-1519)
-7. [Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)](#7-funzionalità-core--restyling-v380--v43x-fasi-614)
-8. [Bugfix Risolti](#8-bugfix-risolti)
+1. [Nuova Roadmap `v7.6.0 → v7.7.0` (Fasi 40–41: Domotica Semplice & Matter Multi-Admin)](#1-nuova-roadmap-v760--v770-fasi-4041-domotica-semplice--matter-multi-admin)
+2. [Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)](#2-roadmap-v720--v750-fasi-3639-energia-automazioni--e2e)
+3. [Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)](#3-roadmap-v640--v700-fasi-3035-connettori-domotica--wearable)
+4. [Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)](#4-roadmap-v610--v630-fasi-2729)
+5. [Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)](#5-roadmap-v550--v600-fasi-2326)
+6. [AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)](#6-ai-locale-ffi--consolidamento-v510--v545-fasi-2022)
+7. [Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)](#7-piattaforma-avanzata-v440--v500-fasi-1519)
+8. [Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)](#8-funzionalità-core--restyling-v380--v43x-fasi-614)
+9. [Bugfix Risolti](#9-bugfix-risolti)
 
 ---
 
-## 1. Nuova Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)
+## 1. Nuova Roadmap `v7.6.0 → v7.7.0` (Fasi 40–41: Domotica Semplice & Matter Multi-Admin)
+
+> **Obiettivo:** rendere l'abbinamento dei dispositivi accessibile anche agli utenti meno esperti senza server cloud centrali né accordi B2B a pagamento, separando la **Modalità Semplice** (1 clic, LAN locale, pairing fisico, OAuth Home Assistant e **Matter Multi-Admin**) dai moduli tecnici per sviluppatori.
+
+### Fase 40 (`v7.6.0` — pianificata) — Modalità Semplice: "Collega Casa in 1 clic"
+
+- [ ] **Vista Semplice predefinita** in `Domotica → Dispositivi & Hub` con auto-scansione LAN guidata e tasto **`Collega`** diretto (nessun IP/URL manuale per Shelly, Philips Hue, WLED, Tasmota e Home Assistant).
+- [ ] **Pairing automatico Philips Hue:** flusso guidato *"Premi il tasto fisico sul Bridge"* → acquisizione automatica della chiave locale (`POST /api`) e salvataggio nel Vault cifrato.
+- [ ] **Login OAuth guidato Home Assistant:** flusso browser + callback automatico al posto del copia-incolla manuale del *Long-Lived Access Token*.
+- [ ] **Riorganizzazione UI:** spostare i connettori basati su `Client ID`, `Secret`, `PAT` e `auth_key` dentro una sezione richiudibile **"Connettori Cloud Avanzati (utenti esperti)"**, mantenendo invariate tutte le integrazioni esistenti.
+
+### Fase 41 (`v7.7.0` — pianificata) — **Matter Multi-Admin** (Standard Aperto Google Home / Alexa / Apple Home)
+
+- [ ] **Abbinamento con codice di 11 cifre / QR condiviso:** consente di aggiungere in ATLAS dispositivi Matter già configurati in Google Home, Alexa o Apple Home senza password né account cloud (100% locale e privato).
+- [ ] **Android Commissioning API:** integrazione nativa `Matter.ACTION_COMMISSION_DEVICE` / `CommissioningClient` (dove supportato da Google Play Services) per il multi-admin in 2 tap.
+- [ ] **Valutazione & prototipo controller Desktop open-source** (`matter-rust` / `rs-matter`), test di sicurezza, verifica reale su dispositivi Matter e aggiornamento `SECURITY_AUDIT.md`.
+
+---
+
+## 2. Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)
 
 ### Fase 36 (`v7.2.0` — completata e rilasciata) — Energia `kWh`, Guardrail Contatore & Alert Termici
 
@@ -278,6 +298,7 @@
 
 ## 7. Bugfix Risolti
 
+- [x] (`v7.5.1`) **Fix CSS campi `.proactive-selects-grid` in Domotica:** bloccata l'altezza compatta (`36px`, `flex: 0 0 auto !important`, `align-items: start`) per `Soglia contatore`, `Tariffa energia`, `Alert temp. chip` e il `<select>` `Aggiornamento automatico periodico`.
 - [x] (`v6.0.1`) **Bugfix Mobile Android (Fotocamera, Clipboard, Notifiche, Cloud Docs, Dettatura, Telegram/WhatsApp):**
   - Aggiunti permesso `CAMERA`, feature opzionali e `WebChromeClient` (`onPermissionRequest` + `onGeolocationPermissionsShowPrompt` con delega `onShowFileChooser`) in `patch-android-manifest.mjs` e `MainActivity.kt`.
   - Aggiunto bridge nativo `ClipboardManager` (`readClipboard`/`writeClipboard`) su `window.AtlasAndroid` collegato a `productivityPlugin.tsx` e `QuickOverlayModal.tsx`.
