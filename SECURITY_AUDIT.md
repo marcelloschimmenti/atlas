@@ -45,3 +45,17 @@ Data verifica: **23 dicembre 2026**
 | Firma crittografica | Tuya OpenAPI v2.0 e SwitchBot v1.1 usano una implementazione pura RFC 2104 `HMAC-SHA256` basata su `sha2` senza dipendenze esterne aggiuntive. |
 | Guardrail dispositivi critici | Serrature SmartThings (`lock`) e SwitchBot (`Smart Lock`) sono automaticamente marcate `is_critical = true`, imponendo conferma esplicita utente prima di ogni azione sensibile. |
 | Wearable & Health Connect | Tutte le azioni delle notifiche `WearableExtender` e del Widget Home Android usano `PendingIntent.FLAG_IMMUTABLE`; nessun dato sanitario (`Health Connect`/`HealthKit`) viene inviato a server esterni. |
+
+---
+
+## 5. Estensione Audit `v7.5.0` — Energia, LAN-First, EZVIZ Snapshot & Wearables 2.0 (Fasi 36–39)
+
+Data verifica: **27 dicembre 2026**
+
+| Area | Controlli di sicurezza verificati |
+| :--- | :--- |
+| Ledger Energia & Alert (`smarthome.rs`) | Limiti rigidi su soglie configurate (`power_limit_watts` `0` o `100..=50000 W`, `energy_price_eur_kwh` `0.01..=5.00`, `device_temp_warn_c` `50..=92°C`); scarto reset/salti anomali `> 50 kWh`; integrazione `W → Wh` bloccata oltre `600s` di gap; ritenzione 14 giorni e cooldown notifiche `15 min` anti-spam. |
+| LG ThinQ Connect (`smarthome_connectors.rs`) | `LG_THINQ_PUBLIC_API_KEY` è esclusivamente la chiave gateway pubblica dell'SDK open-source `thinq-connect/pythinqconnect` (non è un segreto utente); il PAT personale resta cifrato nel Vault AES-256-GCM e non lascia mai il backend. |
+| Shelly LAN-First (`smarthome_connectors.rs`) | `record_shelly_lan_from_mdns` accetta solo identificativi esadecimali a 12 caratteri e schemi `http://`/`https://`; timeout rigido `1200ms` per ogni tentativo locale con fallback sicuro al Cloud. |
+| EZVIZ Snapshot (`smarthome_connectors.rs`, `smarthomePlugin.tsx`) | `parse_ezviz_snapshot_url` rifiuta qualsiasi schema diverso da `https://` (mitigazione SSRF / mixed-content) e la preview `<img>` applica `referrerPolicy="no-referrer"`. |
+| Wearables 2.0 (`MainActivity.kt`) | `showWearableSmartHomeAlert` tronca titolo/corpo (`40`/`160` char) per schermi compatti Amazfit/Zepp/Gadgetbridge e riusa esclusivamente `PendingIntent.FLAG_IMMUTABLE`. |

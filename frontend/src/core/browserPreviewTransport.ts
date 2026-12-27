@@ -364,7 +364,9 @@ function createDefaultState(): PreviewStoreState {
         controllable: true,
         is_critical: false,
         brightness: 75,
+        device_temperature: 41.4,
         power_watts: 11.4,
+        model: "Shelly 1PM Gen3",
         updated_at: new Date().toISOString(),
       },
       {
@@ -1630,6 +1632,27 @@ export class BrowserPreviewTransport implements AtlasTransport {
       ha_connected: true,
       ha_error: null,
       last_sync: new Date().toISOString(),
+      energy: {
+        current_total_watts: 11.4,
+        today_kwh: 0.42,
+        week_kwh: 3.15,
+        estimated_today_eur: 0.11,
+        power_limit_watts: state.smartHomeConfig.power_limit_watts ?? 3000,
+        energy_price_eur_kwh: state.smartHomeConfig.energy_price_eur_kwh ?? 0.25,
+        device_temp_warn_c: state.smartHomeConfig.device_temp_warn_c ?? 75,
+        daily: Array.from({ length: 7 }, (_, i) => {
+          const d = new Date(Date.now() - (6 - i) * 86400000);
+          return {
+            date: d.toISOString().slice(0, 10),
+            wh: 320 + i * 45,
+            peak_watts: 900 + i * 120,
+          };
+        }),
+        top_devices: [
+          { device_id: "demo-light-living", name: "Luce Soggiorno", wh_today: 420, current_watts: 11.4 },
+        ],
+        active_alerts: [],
+      },
     };
   }
 

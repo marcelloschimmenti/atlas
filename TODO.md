@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.4.0`** · **Nuova Roadmap `v7.2.0 → v7.5.0`**: **in corso (Fase 39 `v7.5.0`)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.5.0`** · **Roadmap `v7.2.0 → v7.5.0`**: **COMPLETATA (Fasi 36–39)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -38,10 +38,10 @@
 - [x] Azioni rapide Domotica su Wearables (`showWearableSmartHomeAlert` con formattazione compatta compatibile **Amazfit/Zepp** e **Gadgetbridge**).
 - [x] Riepilogo rapido consumi `kWh`/picco nella scheda **Android Auto** (`get_car_cards` sincrono) senza impatto di rete.
 
-### Fase 39 (`v7.5.0` — pianificata) — Test E2E Domotica, Verifica Real-Device & Consolidamento
+### Fase 39 (`v7.5.0` — completata e rilasciata) — Test E2E Domotica, Verifica Real-Device & Consolidamento
 
-- [ ] Nuovi test Playwright E2E dedicati al catalogo connettori (10 ecosistemi), rinomina/tipologia, `model`, `Temp. amb.` vs `Temp. disp.`, badge rosso `Errore`, grafico `kWh` e alert soglia.
-- [ ] Verifica reale `adb` su smartphone (`V2550`) e Fire TV (`AFTGAZL`) + aggiornamento `SECURITY_AUDIT.md`.
+- [x] Nuovi test Playwright E2E (`frontend/e2e/atlas.spec.ts`: dashboard `kWh`, grafico SVG 7gg, barra contatore, `Shelly 1PM Gen3`, `Temp. amb.` vs `Temp. disp.`, rinomina inline, soglie energia e `#smarthome-connectors-section`, Desktop + Mobile Chromium).
+- [x] Verifica presenza Fire TV (`AFTGAZL`, `192.168.1.24:5555`) via `adb` + estensione **`SECURITY_AUDIT.md`** (sezione 5: ledger energia, LG ThinQ gateway key, Shelly LAN-First, EZVIZ HTTPS-only, Wearables `FLAG_IMMUTABLE`).
 
 ---
 

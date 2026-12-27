@@ -245,4 +245,51 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(page.locator("#storage-modal")).toContainText("ARCHIVIO & SICUREZZA LOCALE");
     await page.locator("#storage-modal button[aria-label='Chiudi']").click();
   });
+
+  // Verifica E2E delle funzionalità domotica v7.1–v7.5 (dashboard kWh, modelli, temp amb/disp, rinomina, connettori).
+  test("domotica v7.5: dashboard kWh, modelli, temp amb/disp, rinomina e catalogo connettori", async ({ page }) => {
+    await skipOnboardingForExistingSpecs(page);
+    await page.goto("/");
+
+    const settingsModal = page.locator("#settings-modal");
+    await expect(settingsModal).toBeVisible({ timeout: 10_000 });
+    await page.locator(".local-ai-toggle input[type='checkbox']").check();
+    await page.click("#btn-save-settings");
+    await expect(settingsModal).toHaveCount(0);
+
+    await page.click("#btn-widgets-menu");
+    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Domotica" }).click();
+    const modal = page.locator("#smarthomeModal");
+    await expect(modal).toBeVisible();
+
+    // Dashboard energia kWh + grafico SVG 7 giorni + barra carico contatore
+    const energyBox = page.locator("#smarthome-energy-dashboard");
+    await expect(energyBox).toBeVisible();
+    await expect(energyBox).toContainText("Oggi:");
+    await expect(energyBox).toContainText("7gg:");
+    await expect(energyBox).toContainText("Carico contatore");
+    await expect(energyBox.locator(".smarthome-energy-chart svg")).toBeVisible();
+
+    // Modello esatto + distinzione Temp. disp. vs Temp. amb.
+    await expect(modal).toContainText("Shelly 1PM Gen3");
+    await expect(modal).toContainText("Temp. disp.: 41.4°C");
+    await expect(modal).toContainText("Temp. amb.: 20.5°C");
+
+    // Rinomina inline dispositivo
+    await modal.locator("button[aria-label='Rinomina Luce Soggiorno']").click();
+    const renameInput = modal.locator(".smarthome-rename-form input[type='text']").first();
+    await expect(renameInput).toBeVisible();
+    await renameInput.fill("Sala Principale");
+    await modal.locator(".smarthome-rename-form button[type='submit']").click();
+    await expect(modal).toContainText("Sala Principale");
+
+    // Tab Dispositivi & Hub -> soglie energia & catalogo connettori
+    await modal.locator("button").filter({ hasText: "Dispositivi & Hub" }).click();
+    await expect(modal).toContainText("Soglia contatore");
+    await expect(modal).toContainText("Tariffa energia");
+    await expect(modal).toContainText("Alert temp. chip");
+    await expect(page.locator("#smarthome-connectors-section")).toBeVisible();
+
+    await page.locator("#smarthomeModal button[aria-label='Chiudi']").click();
+  });
 });
