@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v8.7.0`** · **Fase 51 (`v8.7.0`) completata**: **5 mini-UI complete** per tutti gli endpoint `v8.6.0` (**`OSRM` Casa↔Lavoro**, **`Fronius`/`Shelly Pro 3EM`**, **`Kodi`/`Jellyfin`**, **`Paperless-ngx`** e chiavi Vault **`Mistral`/`GitHub Models`**).  
-> Test: **`131` unit test Rust** (`122` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v8.8.0`** · **Fase 52 (`v8.8.0`) completata**: **Pulizie opzionali concluse** — discovery live `/models` per **`Mistral`** e **`GitHub Models`** (con fallback automatico), modulo **`ai/web_search.rs`** estratto da `ai/mod.rs`, diagnostica `console.debug` in `httpTransport.ts`.  
+> Test: **`132` unit test Rust** (`123` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 
@@ -152,7 +152,13 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.7.0`)
+## 5. Changelog Recente (`v5.5.0 → v8.8.0`)
+
+### `v8.8.0` — Fase 52: Discovery `/models` `Mistral`/`GitHub Models`, `ai/web_search.rs` & Diagnostica HTTP (27/12/2026)
+
+- **Discovery live provider extra (`models.rs`):** aggiunti `fetch_extra_openai()` e `parse_extra_openai_models()` in `sync_all()` per **`mistral`** e **`github_models`** (filtro automatico `embed`/`whisper`/`tts`, fallback sicuro al modello gratuito default), con unit test `test_parse_extra_openai_models` (`132` test Rust totali).
+- **Modularizzazione `ai/web_search.rs`:** estratti `re_html_tags`, `re_ddg_title`, `re_ddg_snippet`, `decode_html_entities` e `clean_ddg_url` fuori da `ai/mod.rs`.
+- **Diagnostica errori (`httpTransport.ts`):** aggiunto `console.debug` sul fallback `probeHttpBridge()`.
 
 ### `v8.7.0` — Fase 51: Mini-UI Complete per `OSRM`, `Fronius`/`3EM`, `Kodi`/`Jellyfin`, `Paperless-ngx` & `Mistral`/`GitHub Models` (27/12/2026)
 

@@ -255,8 +255,9 @@ export async function probeHttpBridge(baseUrl = ""): Promise<HttpBridgeHealth | 
       };
     }
     return null;
-  } catch {
+  } catch (err) {
     // Errori di rete, CORS o timeout scaduto portano al fallback preview senza bloccare la UI.
+    console.debug("[ATLAS HttpTransport] Bridge HTTP non raggiungibile, fallback preview:", err);
     return null;
   } finally {
     window.clearTimeout(timer);

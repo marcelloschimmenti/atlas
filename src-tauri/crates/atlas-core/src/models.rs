@@ -788,6 +788,51 @@ impl ModelliService {
         (parse_openrouter_models(&data), None)
     }
 
+    /// Recupera i modelli chat da un provider OpenAI-compatible extra (`mistral` / `github_models`).
+    /// Se `/models` non è supportato o non restituisce modelli validi, ripiega sul modello gratuito default.
+    async fn fetch_extra_openai(
+        &self,
+        def: &crate::selfhost_integrations::ExtraAiProviderDef,
+        api_key: &str,
+    ) -> (Vec<ModelloAi>, Option<String>) {
+        let url = format!("{}/models", def.api_base.trim_end_matches('/'));
+        let resp = self
+            .client
+            .get(&url)
+            .bearer_auth(api_key)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await;
+        match resp {
+            Ok(r) if r.status().is_success() => {
+                let text = r.text().await.unwrap_or_default();
+                let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let parsed = parse_extra_openai_models(def.id, def.label, &data);
+                if !parsed.is_empty() {
+                    return (parsed, None);
+                }
+            }
+            Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => {
+                return (
+                    Vec::new(),
+                    Some(format!("{} ha rifiutato la chiave (HTTP {}).", def.label, r.status())),
+                );
+            }
+            _ => {}
+        }
+        // Fallback sicuro al modello gratuito dichiarato nel descrittore.
+        (
+            vec![ModelloAi {
+                uid: format!("{}:{}", def.id, def.default_free_model),
+                id: def.default_free_model.to_string(),
+                label: format!("{} ({})", def.default_free_model, def.id),
+                provider: def.id.to_string(),
+                provider_label: def.label.to_string(),
+            }],
+            None,
+        )
+    }
+
     /// Recupera e filtra i modelli chat attivi da OpenAI (`/v1/models`) con autenticazione Bearer.
     ///
     /// Accetta solo le famiglie conversazionali `gpt-*`, `chatgpt-*` e serie ragionamento `o<N>`,
@@ -965,10 +1010,20 @@ impl ModelliService {
             .unwrap_or_default()
             .trim()
             .to_string();
+        let mistral_key = store
+            .get_secret("mistral_api_key")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let gh_key = store
+            .get_secret("github_models_api_key")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let local_enabled = imp.local_ai_enabled;
         let local_url = imp.local_ai_url.trim().to_string();
         // Firma univoca della configurazione: qualsiasi cambio di chiave o URL invalida la cache
-        let sig = format!("{g_key}|{gr_key}|{oa_key}|{an_key}|{or_key}|{local_enabled}|{local_url}");
+        let sig = format!("{g_key}|{gr_key}|{oa_key}|{an_key}|{or_key}|{mistral_key}|{gh_key}|{local_enabled}|{local_url}");
 
         let mut guard = self.cache.lock().await;
         if guard.sig == sig {
@@ -991,7 +1046,7 @@ impl ModelliService {
 
         // Interrogazione parallela di tutti i backend configurati per minimizzare la latenza totale
 
-        let (gem_res, groq_res, oa_res, an_res, or_res, local_res) = tokio::join!(
+        let (gem_res, groq_res, oa_res, an_res, or_res, mistral_res, gh_res, local_res) = tokio::join!(
             async {
                 if chiave_valida(&g_key) {
                     Some(self.fetch_gemini(&g_key).await)
@@ -1023,6 +1078,32 @@ impl ModelliService {
             async {
                 if chiave_valida(&or_key) {
                     Some(self.fetch_openrouter(&or_key).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if chiave_valida(&mistral_key) {
+                    let def = crate::selfhost_integrations::EXTRA_AI_PROVIDERS
+                        .iter()
+                        .find(|p| p.id == "mistral");
+                    match def {
+                        Some(d) => Some(self.fetch_extra_openai(d, &mistral_key).await),
+                        None => None,
+                    }
+                } else {
+                    None
+                }
+            },
+            async {
+                if chiave_valida(&gh_key) {
+                    let def = crate::selfhost_integrations::EXTRA_AI_PROVIDERS
+                        .iter()
+                        .find(|p| p.id == "github_models");
+                    match def {
+                        Some(d) => Some(self.fetch_extra_openai(d, &gh_key).await),
+                        None => None,
+                    }
                 } else {
                     None
                 }
@@ -1089,6 +1170,8 @@ impl ModelliService {
         integra("openai", oa_res);
         integra("anthropic", an_res);
         integra("openrouter", or_res);
+        integra("mistral", mistral_res);
+        integra("github_models", gh_res);
         integra("local", local_res);
 
         let has_api_key = store.has_any_ai_backend();
@@ -1335,6 +1418,21 @@ mod tests {
         assert!(parsed[1].id.ends_with(":free"));
         assert_eq!(parsed[0].provider, "openrouter");
     }
+
+    #[test]
+    fn test_parse_extra_openai_models() {
+        let sample = serde_json::json!({
+            "data": [
+                { "id": "mistral-small-latest" },
+                { "id": "mistral-embed" },
+                { "id": "open-mistral-nemo" }
+            ]
+        });
+        let parsed = parse_extra_openai_models("mistral", "Mistral AI", &sample);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].provider, "mistral");
+        assert!(parsed.iter().all(|m| !m.id.contains("embed")));
+    }
 }
 
 // ============================================================================
@@ -1507,6 +1605,51 @@ pub fn openrouter_disconnect(store: &MemoriaStore) -> OpenRouterStatus {
         connected: false,
         key_masked: String::new(),
     }
+}
+
+/// Estrae modelli chat da un endpoint `/models` OpenAI-compatible generico (`mistral`, `github_models`).
+pub(crate) fn parse_extra_openai_models(
+    provider_id: &str,
+    provider_label_str: &str,
+    data: &Value,
+) -> Vec<ModelloAi> {
+    let Some(arr) = data
+        .get("data")
+        .and_then(|v| v.as_array())
+        .or_else(|| data.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in arr {
+        let mid = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let low = mid.to_ascii_lowercase();
+        if mid.is_empty()
+            || low.contains("embed")
+            || low.contains("whisper")
+            || low.contains("tts")
+            || !seen.insert(mid.to_string())
+        {
+            continue;
+        }
+        out.push(ModelloAi {
+            uid: format!("{provider_id}:{mid}"),
+            id: mid.to_string(),
+            label: mid.to_string(),
+            provider: provider_id.to_string(),
+            provider_label: provider_label_str.to_string(),
+        });
+        if out.len() >= 25 {
+            break;
+        }
+    }
+    out
 }
 
 /// Converte il catalogo JSON `/api/v1/models` di OpenRouter dando priorità ai modelli gratuiti (`:free`).

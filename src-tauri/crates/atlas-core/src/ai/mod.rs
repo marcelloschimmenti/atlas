@@ -106,30 +106,6 @@ fn re_azione_all() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)\[AZIONE:[^\]]*\]").expect("regex azione all valida"))
 }
 
-/// Compila e memorizza la regex generica per rimuovere markup HTML negli snippet di ricerca web.
-fn re_html_tags() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("regex html tags valida"))
-}
-
-/// Compila e memorizza la regex che estrae `href` e titolo dai risultati HTML di DuckDuckGo.
-fn re_ddg_title() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?is)class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
-            .expect("regex ddg title valida")
-    })
-}
-
-/// Compila e memorizza la regex che estrae lo snippet descrittivo dai risultati HTML di DuckDuckGo.
-fn re_ddg_snippet() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?is)class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>"#)
-            .expect("regex ddg snippet valida")
-    })
-}
-
 // ============================================================================
 // 2. Strutture Risposta & Servizio AI
 // ============================================================================
@@ -756,34 +732,6 @@ Tag opzionali a fine risposta solo se necessari:\n\
 [AZIONE:DOMOTICA:{{\"device_id\":\"id\",\"command\":\"turn_on|turn_off|toggle\"}}].",
         device.os_name, device.device_label, stats.ram_used_gb, stats.ram_total_gb
     )
-}
-
-/// Rimuove i tag HTML, decodifica le entità più comuni e normalizza gli spazi multipli.
-fn decode_html_entities(input: &str) -> String {
-    let no_tags = re_html_tags().replace_all(input, "");
-    let replaced = no_tags
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&nbsp;", " ");
-    replaced.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Estrae l'URL reale di destinazione dai link di redirect DuckDuckGo contenenti `uddg=<percent-encoded>`.
-fn clean_ddg_url(raw_url: &str) -> String {
-    if let Some(pos) = raw_url.find("uddg=") {
-        let rest = &raw_url[pos + 5..];
-        let enc = rest.split('&').next().unwrap_or("");
-        if let Ok(dec) = urlencoding::decode(enc) {
-            if !dec.is_empty() {
-                return dec.to_string();
-            }
-        }
-    }
-    raw_url.to_string()
 }
 
 /// Verifica se il modello Gemini appartiene alle famiglie che supportano `generationConfig.thinkingConfig`.
@@ -3434,3 +3382,6 @@ pub(crate) fn build_cloud_failover_candidates(
 
 #[cfg(test)]
 mod tests;
+
+mod web_search;
+use web_search::{clean_ddg_url, decode_html_entities, re_ddg_snippet, re_ddg_title};

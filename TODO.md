@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v8.7.0`** · **Roadmap `v7.9.0 → v8.7.0` (Fasi 43–51)**: **TUTTE COMPLETATE (9/9)**.  
+> **Stato attuale:** ultima release pubblicata **`v8.8.0`** · **Roadmap `v7.9.0 → v8.8.0` (Fasi 43–52)**: **TUTTE COMPLETATE (10/10)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -28,6 +28,7 @@
 - [x] **Fase 49 (`v8.5.0`):** Pannelli UI dedicati e bridge IPC/Web/Transport completi per **`ntfy.sh`/`Gotify`**, **`WebDAV`/`Nextcloud`**, **`SearXNG`**, **`Obsidian` vault locale** e **Scanner QR Matter `BarcodeDetector`**.
 - [x] **Fase 50 (`v8.6.0`):** Wiring runtime completo (`search_searxng`, `upload/restore_backup_webdav`, `mistral`/`github_models`, `OSRM`/`Fronius`/`Shelly 3EM`/`Paperless`/`Kodi`/`Jellyfin`), `SECURITY_AUDIT.md §7`, split CSS `05/06`, `console.debug` e `2` mock HTTP test (`131/131` Rust).
 - [x] **Fase 51 (`v8.7.0`):** 5 mini-UI complete (`OSRM`, `Fronius`/`3EM`, `Kodi`/`Jellyfin`, `Paperless-ngx`, chiavi Vault `Mistral`/`GitHub Models`) + parità su tutti i 5 transport.
+- [x] **Fase 52 (`v8.8.0`):** Pulizie opzionali — discovery live `/models` `Mistral`/`GitHub Models`, modulo `ai/web_search.rs` e diagnostica `console.debug` su `probeHttpBridge` (`132/132` Rust).
 
 ---
 
