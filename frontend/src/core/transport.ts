@@ -368,6 +368,12 @@ export interface AtlasTransport {
   getLocalVoiceStatus?(): Promise<LocalVoiceStatus>;
   /** Salva endpoint, modelli e preferenze della pipeline vocale 100% locale. */
   saveLocalVoiceConfig?(config: LocalVoiceConfig): Promise<LocalVoiceStatus>;
+  /** Scarica un modello vocale gratuito allowlisted (`whisper_*` / `piper_*`) in `voice_models/`. */
+  downloadLocalVoiceModel?(modelId: string): Promise<LocalVoiceStatus>;
+  /** Scarica ed estrae in `voice_bin/` un binario vocale gratuito ufficiale (`whisper` / `piper`). */
+  installLocalVoiceEngine?(engine: "whisper" | "piper"): Promise<LocalVoiceStatus>;
+  /** Crea e apre la cartella reale `voice_models/` nel file manager OS (solo Desktop). */
+  openVoiceModelsDir?(): Promise<string>;
   /** Trascrive audio codificato in Base64 tramite motore STT locale (es. Whisper). */
   transcribeLocalAudio?(
     audioBase64: string,

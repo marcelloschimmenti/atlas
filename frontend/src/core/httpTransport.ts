@@ -765,6 +765,14 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("save_local_voice_config", { config });
   }
 
+  async downloadLocalVoiceModel(modelId: string): Promise<LocalVoiceStatus> {
+    return this.rpc("download_local_voice_model", { modelId });
+  }
+
+  async installLocalVoiceEngine(engine: "whisper" | "piper"): Promise<LocalVoiceStatus> {
+    return this.rpc("install_local_voice_engine", { engine });
+  }
+
   async transcribeLocalAudio(
     audioBase64: string,
     filename = "recording.wav",

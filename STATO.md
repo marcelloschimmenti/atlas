@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v9.0.1`** · **Fase 54 (`v9.0.1`)**: sottomenu `Sistema` snellito (spostati `Avvio automatico PC` e `Scorciatoia globale` nel System Tray con **icone SDF 24×24** su tutte le voci e sync bidirezionale); pulsante **`TV`** spostato accanto a **`Live`** in alto a sinistra (entrambi **solo-icona `36×36`/`34×34`** con tooltip). · **CI `v9.0.0`**: entrambe le pipeline verdi (`Release ATLAS` + `Verifica React + Tauri 2`, incluso `apple-check`).  
-> Test: **`135` unit test Rust** (`126` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v9.1.0`** · **Fase 55 (`v9.1.0`)**: **Voce 100% Offline guidata** (percorsi reali `voice_models_dir`/`voice_bin_dir`, pulsante `Apri cartella`, download 1-clic modelli Hugging Face in griglia 2 colonne, installazione 1-clic binari `whisper-cli`/`piper` via `tar.exe` + fallback PowerShell, configurazione `kokoro_voice`/`kokoro_speed` + script opzionali `integrations/kokoro/`, dropdown `Modello Piper (.onnx)`, toggle a sinistra per URL esterni `Kokoro`/`Whisper`); **nuova gerarchia menu** (`Chat` / `Strumenti` / `Sistema → Info, Configurazione, Impostazioni` a flyout cascata); **badge notifiche tema chiaro** ad alto contrasto (`#ffffff`); **stile etichette form uniformato** globalmente (`var(--font-body)`, `0.84rem`, `color: var(--text)`).  
+> Test: **`137` unit test Rust** (`128` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 

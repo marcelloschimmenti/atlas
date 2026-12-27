@@ -221,8 +221,10 @@ export const HudControls = memo(function HudControls({
 }: HudControlsProps) {
   // Menu principale attualmente aperto (`none` | `notif` | `widgets` | `models`).
   const [openMenu, setOpenMenu] = useState<OpenDropdown>("none");
-  // Sottomenu flyout aperto lateralmente rispetto al menu Widget (`none` | `chat` | `system`).
-  const [openSubmenu, setOpenSubmenu] = useState<"none" | "chat" | "system">("none");
+  // Sottomenu flyout aperto lateralmente rispetto al menu Widget (`none` | `chat` | `tools` | `system`).
+  const [openSubmenu, setOpenSubmenu] = useState<"none" | "chat" | "tools" | "system">("none");
+  // Stato di espansione del sotto-gruppo annidato "Impostazioni" dentro "Sistema".
+  const [settingsSubmenuOpen, setSettingsSubmenuOpen] = useState(false);
   // Stili inline calcolati dinamicamente per ancorare il dropdown modelli dentro la viewport.
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
   // Riflette lo stato massimizzato della finestra nativa Tauri per alternare icona massimizza/ripristina.
@@ -233,6 +235,7 @@ export const HudControls = memo(function HudControls({
   const rightCornerRef = useRef<HTMLDivElement | null>(null);
   const widgetsMenuRef = useRef<HTMLDivElement | null>(null);
   const submenuRef = useRef<HTMLDivElement | null>(null);
+  const settingsSubmenuRef = useRef<HTMLDivElement | null>(null);
 
   // Il selettore modelli si abilita solo se l'AI è configurata e almeno un modello è stato sincronizzato.
   const canEnablePicker = aiControlsEnabled && models.length > 0;
@@ -302,12 +305,14 @@ export const HudControls = memo(function HudControls({
       if (!inLeft && !inRight) {
         setOpenMenu("none");
         setOpenSubmenu("none");
+        setSettingsSubmenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOpenMenu("none");
         setOpenSubmenu("none");
+        setSettingsSubmenuOpen(false);
       }
     };
     const onViewportChange = () => {
@@ -338,13 +343,21 @@ export const HudControls = memo(function HudControls({
     const updateHeights = () => {
       fitToViewport(widgetsMenuRef.current);
       fitToViewport(submenuRef.current);
+      // Posiziona il flyout "Impostazioni" a cascata esattamente sotto il bordo di "Sistema".
+      if (settingsSubmenuRef.current && submenuRef.current) {
+        const topPx = submenuRef.current.offsetTop + submenuRef.current.offsetHeight - 4;
+        settingsSubmenuRef.current.style.top = `${topPx}px`;
+        const maxLeft = Math.max(12, window.innerWidth - settingsSubmenuRef.current.offsetWidth - 28);
+        settingsSubmenuRef.current.style.left = `${Math.min(88, maxLeft)}px`;
+        fitToViewport(settingsSubmenuRef.current);
+      }
     };
     updateHeights();
     window.addEventListener("resize", updateHeights);
     return () => {
       window.removeEventListener("resize", updateHeights);
     };
-  }, [openMenu, openSubmenu]);
+  }, [openMenu, openSubmenu, settingsSubmenuOpen]);
 
   // Sincronizza in tempo reale lo stato massimizzato della finestra borderless su Desktop nativo Tauri.
   useEffect(() => {
@@ -402,7 +415,10 @@ export const HudControls = memo(function HudControls({
     setOpenMenu((prev) => {
       const next = prev === target ? "none" : target;
       if (next === "notif") onRefreshNotifications();
-      if (next !== "widgets") setOpenSubmenu("none");
+      if (next !== "widgets") {
+        setOpenSubmenu("none");
+        setSettingsSubmenuOpen(false);
+      }
       return next;
     });
   };
@@ -444,7 +460,7 @@ export const HudControls = memo(function HudControls({
             <IconWidgetsGrid />
           </button>
 
-          {/* Pannello principale Widget e relativi flyout laterali (Chat / Sistema) */}
+          {/* Pannello principale Widget (3 voci: Chat, Strumenti, Sistema) e relativi flyout */}
           {openMenu === "widgets" && (
             <div className="top-menu-panels">
               <div
@@ -452,9 +468,9 @@ export const HudControls = memo(function HudControls({
                 id="widgets-menu-dropdown"
                 ref={widgetsMenuRef}
                 role="menu"
-                aria-label="Widget e impostazioni di sistema"
+                aria-label="Menu principale Widget, Strumenti e Sistema"
               >
-                {/* Trigger del sottomenu flyout "Chat" posizionato in alto (`--top`) */}
+                {/* 1. Trigger del sottomenu flyout "Chat" */}
                 <button
                   type="button"
                   className={`top-menu-item widget-submenu-trigger${openSubmenu === "chat" ? " is-open" : ""}`}
@@ -465,6 +481,7 @@ export const HudControls = memo(function HudControls({
                   aria-expanded={openSubmenu === "chat"}
                   onClick={(e) => {
                     e.stopPropagation();
+                    setSettingsSubmenuOpen(false);
                     setOpenSubmenu((prev) => (prev === "chat" ? "none" : "chat"));
                   }}
                 >
@@ -479,29 +496,33 @@ export const HudControls = memo(function HudControls({
                   </span>
                 </button>
 
-                <div className="top-menu-divider" />
+                {/* 2. Trigger del sottomenu flyout "Strumenti" (raggruppa tutti i plugin operativi) */}
+                <button
+                  type="button"
+                  className={`top-menu-item widget-submenu-trigger${openSubmenu === "tools" ? " is-open" : ""}`}
+                  id="btn-tools-submenu"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-controls="tools-submenu-dropdown"
+                  aria-expanded={openSubmenu === "tools"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSettingsSubmenuOpen(false);
+                    setOpenSubmenu((prev) => (prev === "tools" ? "none" : "tools"));
+                  }}
+                >
+                  <span className="menu-icon">
+                    <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+                    </svg>
+                  </span>
+                  <span className="menu-label">Strumenti</span>
+                  <span className="submenu-chevron" aria-hidden="true">
+                    <IconChevronRight />
+                  </span>
+                </button>
 
-                {/* Elenco dinamico dei plugin registrati nel `pluginRegistry` */}
-                {menuPlugins.map((plugin) => (
-                  <button
-                    key={plugin.id}
-                    type="button"
-                    className="top-menu-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenMenu("none");
-                      setOpenSubmenu("none");
-                      onOpenPlugin(plugin.id);
-                    }}
-                  >
-                    <span className="menu-icon">{plugin.icon}</span>
-                    <span className="menu-label">{plugin.title}</span>
-                  </button>
-                ))}
-
-                <div className="top-menu-divider" />
-
-                {/* Trigger del sottomenu flyout "Sistema" posizionato in basso */}
+                {/* 3. Trigger del sottomenu flyout "Sistema" */}
                 <button
                   type="button"
                   className={`top-menu-item widget-submenu-trigger${openSubmenu === "system" ? " is-open" : ""}`}
@@ -512,6 +533,7 @@ export const HudControls = memo(function HudControls({
                   aria-expanded={openSubmenu === "system"}
                   onClick={(e) => {
                     e.stopPropagation();
+                    setSettingsSubmenuOpen(false);
                     setOpenSubmenu((prev) => (prev === "system" ? "none" : "system"));
                   }}
                 >
@@ -614,7 +636,36 @@ export const HudControls = memo(function HudControls({
                 </div>
               )}
 
-              {/* Flyout laterale Sistema: sole voci multipiattaforma (opzioni Desktop spostate nel System Tray) */}
+              {/* Flyout laterale Strumenti: tutti i plugin operativi registrati (incluso Centro Ops) */}
+              {openSubmenu === "tools" && (
+                <div
+                  className="top-menu-dropdown widget-submenu-flyout widget-submenu-flyout--tools"
+                  id="tools-submenu-dropdown"
+                  ref={submenuRef}
+                  role="menu"
+                  aria-label="Sottomenu Strumenti"
+                >
+                  {menuPlugins.map((plugin) => (
+                    <button
+                      key={plugin.id}
+                      type="button"
+                      className="top-menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu("none");
+                        setOpenSubmenu("none");
+                        setSettingsSubmenuOpen(false);
+                        onOpenPlugin(plugin.id);
+                      }}
+                    >
+                      <span className="menu-icon">{plugin.icon}</span>
+                      <span className="menu-label">{plugin.title}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Flyout laterale Sistema: Info, Configurazione e sotto-gruppo annidato Impostazioni */}
               {openSubmenu === "system" && (
                 <div
                   className="top-menu-dropdown widget-submenu-flyout"
@@ -631,12 +682,73 @@ export const HudControls = memo(function HudControls({
                     onClick={() => {
                       setOpenMenu("none");
                       setOpenSubmenu("none");
+                      setSettingsSubmenuOpen(false);
                       onOpenPlugin("system");
                     }}
                   >
                     <span className="menu-icon"><IconInfo /></span>
                     <span className="menu-label">Info</span>
                   </button>
+                  {onOpenOnboarding && (
+                    <button
+                      type="button"
+                      className="top-menu-item"
+                      id="btn-open-onboarding"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu("none");
+                        setOpenSubmenu("none");
+                        setSettingsSubmenuOpen(false);
+                        onOpenOnboarding();
+                      }}
+                    >
+                      <span className="menu-icon"><IconSparkles /></span>
+                      <span className="menu-label">Configurazione</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`top-menu-item widget-submenu-trigger${settingsSubmenuOpen ? " is-open" : ""}`}
+                    id="btn-settings-submenu"
+                    role="menuitem"
+                    aria-haspopup="menu"
+                    aria-controls="settings-submenu-dropdown"
+                    aria-expanded={settingsSubmenuOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSettingsSubmenuOpen((prev) => !prev);
+                    }}
+                  >
+                    <span className="menu-icon">
+                      <svg className="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="4" y1="21" x2="4" y2="14" />
+                        <line x1="4" y1="10" x2="4" y2="3" />
+                        <line x1="12" y1="21" x2="12" y2="12" />
+                        <line x1="12" y1="8" x2="12" y2="3" />
+                        <line x1="20" y1="21" x2="20" y2="16" />
+                        <line x1="20" y1="12" x2="20" y2="3" />
+                        <line x1="1" y1="14" x2="7" y2="14" />
+                        <line x1="9" y1="8" x2="15" y2="8" />
+                        <line x1="17" y1="16" x2="23" y2="16" />
+                      </svg>
+                    </span>
+                    <span className="menu-label">Impostazioni</span>
+                    <span className="submenu-chevron" aria-hidden="true">
+                      <IconChevronRight />
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* Flyout a comparsa di 3° livello "Impostazioni" (sibling per evitare clipping overflow) */}
+              {openSubmenu === "system" && settingsSubmenuOpen && (
+                <div
+                  className="top-menu-dropdown widget-submenu-flyout widget-submenu-flyout--settings"
+                  id="settings-submenu-dropdown"
+                  ref={settingsSubmenuRef}
+                  role="menu"
+                  aria-label="Sottomenu Impostazioni"
+                >
                   <button
                     type="button"
                     className="top-menu-item"
@@ -645,6 +757,7 @@ export const HudControls = memo(function HudControls({
                     onClick={() => {
                       setOpenMenu("none");
                       setOpenSubmenu("none");
+                      setSettingsSubmenuOpen(false);
                       onOpenThemes();
                     }}
                   >
@@ -659,6 +772,7 @@ export const HudControls = memo(function HudControls({
                     onClick={() => {
                       setOpenMenu("none");
                       setOpenSubmenu("none");
+                      setSettingsSubmenuOpen(false);
                       onOpenVoices();
                     }}
                   >
@@ -673,6 +787,7 @@ export const HudControls = memo(function HudControls({
                     onClick={() => {
                       setOpenMenu("none");
                       setOpenSubmenu("none");
+                      setSettingsSubmenuOpen(false);
                       onOpenSettings();
                     }}
                   >
@@ -687,28 +802,13 @@ export const HudControls = memo(function HudControls({
                     onClick={() => {
                       setOpenMenu("none");
                       setOpenSubmenu("none");
+                      setSettingsSubmenuOpen(false);
                       onOpenStorage();
                     }}
                   >
                     <span className="menu-icon"><IconDatabase /></span>
                     <span className="menu-label">Backup</span>
                   </button>
-                  {onOpenOnboarding && (
-                    <button
-                      type="button"
-                      className="top-menu-item"
-                      id="btn-open-onboarding"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenMenu("none");
-                        setOpenSubmenu("none");
-                        onOpenOnboarding();
-                      }}
-                    >
-                      <span className="menu-icon"><IconSparkles /></span>
-                      <span className="menu-label">Guida iniziale</span>
-                    </button>
-                  )}
                 </div>
               )}
             </div>

@@ -615,6 +615,17 @@ body {
   top: 40px;
 }
 
+.top-menu-panels > .top-menu-dropdown.widget-submenu-flyout.widget-submenu-flyout--tools {
+  top: 76px;
+}
+
+/* Flyout di 3° livello "Impostazioni" a cascata sotto "Sistema" */
+.top-menu-panels > .top-menu-dropdown.widget-submenu-flyout.widget-submenu-flyout--settings {
+  left: 88px;
+  max-width: calc(100vw - 104px);
+  z-index: 98;
+}
+
 @keyframes submenuDropIn {
   from {
     opacity: 0;
@@ -672,6 +683,16 @@ body.mode-light .top-menu-dropdown {
 .notif-badge.info {
   background: var(--cyan);
   color: #04101c;
+}
+
+/* Sul tema chiaro `var(--cyan)` diventa scuro: testo bianco ad alto contrasto WCAG AA */
+body.mode-light .notif-badge {
+  box-shadow: 0 0 0 1.5px #ffffff, 0 2px 6px rgba(15, 23, 42, 0.18);
+}
+
+body.mode-light .notif-badge.info {
+  background: var(--cyan);
+  color: #ffffff;
 }
 
 .notif-badge.warn {

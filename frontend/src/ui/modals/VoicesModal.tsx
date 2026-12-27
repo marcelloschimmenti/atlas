@@ -109,9 +109,17 @@ export function VoicesModal({
     local_tts_engine: "auto",
     piper_model_path: "",
     kokoro_endpoint: "http://127.0.0.1:8880",
+    kokoro_voice: "auto",
+    kokoro_speed: 1.0,
   });
-  // Stato di busy e feedback testuale per le operazioni verifica/salvataggio offline
+  // Flag opzionale per abilitare un server Kokoro HTTP esterno (automaticamente ON solo se rilevato online).
+  const [kokoroHttpEnabled, setKokoroHttpEnabled] = useState(false);
+  // Stato del toggle opzionale per abilitare un server Whisper HTTP esterno (vuoto = usa whisper-cli locale).
+  const [whisperHttpEnabled, setWhisperHttpEnabled] = useState(false);
+  // Stato di busy, download/installazione in corso e feedback testuale per le operazioni offline
   const [lvBusy, setLvBusy] = useState(false);
+  const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
+  const [installingEngine, setInstallingEngine] = useState<"whisper" | "piper" | null>(null);
   const [lvMessage, setLvMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   /**
@@ -135,6 +143,8 @@ export function VoicesModal({
       const st = await t.getLocalVoiceStatus();
       setLvStatus(st);
       setLvDraft(st.config);
+      setKokoroHttpEnabled(Boolean(st.kokoro_online));
+      setWhisperHttpEnabled(Boolean(st.config.whisper_endpoint?.trim()));
       setLvMessage({
         kind: st.tts_ready || st.stt_ready ? "ok" : "err",
         text:
@@ -150,6 +160,103 @@ export function VoicesModal({
   };
 
   /**
+   * Scarica in streaming (1 clic, HTTP HTTPS-only da Hugging Face) un modello gratuito
+   * dal catalogo allowlisted (`whisper_*` / `piper_*`) dentro `voice_models/`.
+   */
+  const handleDownloadVoiceModel = async (modelId: string, label: string) => {
+    const t = getTransport();
+    if (!t.downloadLocalVoiceModel) {
+      setLvMessage({ kind: "err", text: "Download modelli disponibile solo su Desktop o Web Bridge." });
+      return;
+    }
+    setLvBusy(true);
+    setDownloadingModelId(modelId);
+    setLvMessage({ kind: "ok", text: `Download di "${label}" in corso... attendi il completamento.` });
+    try {
+      const st = await t.downloadLocalVoiceModel(modelId);
+      setLvStatus(st);
+      setLvDraft(st.config);
+      setLvMessage({
+        kind: "ok",
+        text: `✓ Modello "${label}" scaricato in ${st.voice_models_dir || "voice_models/"}.`,
+      });
+    } catch (e) {
+      setLvMessage({
+        kind: "err",
+        text: e instanceof Error ? e.message : `Errore download "${label}".`,
+      });
+    } finally {
+      setDownloadingModelId(null);
+      setLvBusy(false);
+    }
+  };
+
+  /**
+   * Scarica ed estrae l'eseguibile gratuito ufficiale (`whisper-cli` o `piper`)
+   * in `<data_dir>/voice_bin/` e riesegue automaticamente il controllo motori.
+   */
+  const handleInstallEngine = async (engine: "whisper" | "piper") => {
+    const t = getTransport();
+    if (!t.installLocalVoiceEngine) {
+      setLvMessage({ kind: "err", text: "Installazione automatica disponibile solo su Desktop." });
+      return;
+    }
+    const label = engine === "whisper" ? "whisper-cli" : "piper";
+    setLvBusy(true);
+    setInstallingEngine(engine);
+    setLvMessage({ kind: "ok", text: `Installazione di "${label}" in corso da GitHub Releases...` });
+    try {
+      const st = await t.installLocalVoiceEngine(engine);
+      setLvStatus(st);
+      setLvDraft(st.config);
+      const readyNow = engine === "whisper" ? st.stt_ready : Boolean(st.piper_binary && st.piper_models.length > 0);
+      setLvMessage({
+        kind: readyNow ? "ok" : "err",
+        text: readyNow
+          ? `✓ "${label}" installato e pronto! Ora puoi usare la voce offline.`
+          : st.notes[0] || `"${label}" installato: verifica che sia presente anche almeno un modello.`,
+      });
+    } catch (e) {
+      setLvMessage({
+        kind: "err",
+        text: e instanceof Error ? e.message : `Errore installazione "${label}".`,
+      });
+    } finally {
+      setInstallingEngine(null);
+      setLvBusy(false);
+    }
+  };
+
+  /**
+   * Apre la cartella reale `voice_models/` nel file manager OS (Desktop) o copia il percorso.
+   */
+  const handleOpenModelsDir = async () => {
+    const t = getTransport();
+    if (!t.openVoiceModelsDir) return;
+    try {
+      const dir = await t.openVoiceModelsDir();
+      setLvMessage({ kind: "ok", text: `Cartella aperta: ${dir}` });
+    } catch (e) {
+      setLvMessage({
+        kind: "err",
+        text: e instanceof Error ? e.message : "Impossibile aprire la cartella modelli.",
+      });
+    }
+  };
+
+  /** Copia negli appunti il percorso risolto di `voice_models/`. */
+  const handleCopyModelsDir = async () => {
+    const dir = lvStatus?.voice_models_dir;
+    if (!dir) return;
+    try {
+      await navigator.clipboard.writeText(dir);
+      setLvMessage({ kind: "ok", text: `✓ Percorso copiato: ${dir}` });
+    } catch {
+      setLvMessage({ kind: "err", text: "Copia manuale necessaria per il percorso." });
+    }
+  };
+
+  /**
    * Salva sul backend la configurazione `lvDraft` dei motori vocali offline e
    * aggiorna immediatamente lo stato diagnosticato restituito dal comando IPC.
    */
@@ -158,9 +265,16 @@ export function VoicesModal({
     if (!t.saveLocalVoiceConfig) return;
     setLvBusy(true);
     try {
-      const st = await t.saveLocalVoiceConfig(lvDraft);
+      const payload: LocalVoiceConfig = {
+        ...lvDraft,
+        kokoro_endpoint: kokoroHttpEnabled ? (lvDraft.kokoro_endpoint.trim() || "http://127.0.0.1:8880") : lvDraft.kokoro_endpoint,
+        whisper_endpoint: whisperHttpEnabled ? lvDraft.whisper_endpoint.trim() : "",
+      };
+      const st = await t.saveLocalVoiceConfig(payload);
       setLvStatus(st);
       setLvDraft(st.config);
+      setKokoroHttpEnabled(Boolean(st.kokoro_online));
+      setWhisperHttpEnabled(Boolean(st.config.whisper_endpoint?.trim()));
       setLvMessage({
         kind: "ok",
         text: `Configurazione salvata · TTS locale: ${st.active_tts_engine} · Whisper: ${st.stt_ready ? "pronto" : "non rilevato"}.`,
@@ -209,6 +323,8 @@ export function VoicesModal({
           if (!active) return;
           setLvStatus(st);
           setLvDraft(st.config);
+          setKokoroHttpEnabled(Boolean(st.kokoro_online));
+          setWhisperHttpEnabled(Boolean(st.config.whisper_endpoint?.trim()));
         })
         .catch(() => {});
     }
@@ -372,31 +488,133 @@ export function VoicesModal({
               <option value="off">Disattivato</option>
             </select>
           </label>
-          <label className="settings-field">
-            <span>Endpoint Kokoro HTTP</span>
+          <div className="settings-field">
+            <span
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "flex-start",
+                gap: 7,
+              }}
+            >
+              <input
+                id="toggle-kokoro-http-external"
+                type="checkbox"
+                checked={kokoroHttpEnabled}
+                aria-label="Abilita URL Kokoro HTTP esterno"
+                title="Attivo automaticamente se Kokoro-FastAPI è online in locale"
+                style={{ width: "auto", minWidth: 0, flex: "0 0 auto", margin: 0 }}
+                onChange={(e) => setKokoroHttpEnabled(e.target.checked)}
+              />
+              <span>URL Kokoro HTTP esterno</span>
+            </span>
             <input
+              id="input-kokoro-http-url"
               type="text"
-              value={lvDraft.kokoro_endpoint}
-              placeholder="http://127.0.0.1:8880"
+              disabled={!kokoroHttpEnabled}
+              value={kokoroHttpEnabled ? lvDraft.kokoro_endpoint : ""}
+              placeholder={
+                kokoroHttpEnabled
+                  ? "http://127.0.0.1:8880"
+                  : "Disattivo (Kokoro non rilevato in locale)"
+              }
               onChange={(e) => setLvDraft((p) => ({ ...p, kokoro_endpoint: e.target.value }))}
             />
-          </label>
+          </div>
           <label className="settings-field">
             <span>Modello Piper (.onnx)</span>
-            <input
-              type="text"
+            <select
+              id="select-piper-model"
               value={lvDraft.piper_model_path}
-              placeholder="Opzionale (auto da voice_models/)"
               onChange={(e) => setLvDraft((p) => ({ ...p, piper_model_path: e.target.value }))}
+            >
+              <option value="">
+                {(lvStatus?.piper_models.length || 0) > 0
+                  ? "Automatico (primo disponibile)"
+                  : "Nessun modello .onnx scaricato"}
+              </option>
+              {(lvStatus?.piper_models || []).map((fullPath) => {
+                // Estrae solo il nome file leggibile preservando il percorso assoluto nel value.
+                const fileName = fullPath.split(/[/\\]/).pop() || fullPath;
+                const label = fileName.replace(/\.onnx$/i, "");
+                return (
+                  <option key={fullPath} value={fullPath} title={fullPath}>
+                    {label}
+                  </option>
+                );
+              })}
+              {lvDraft.piper_model_path &&
+                !(lvStatus?.piper_models || []).includes(lvDraft.piper_model_path) && (
+                  <option value={lvDraft.piper_model_path}>
+                    Personalizzato: {lvDraft.piper_model_path.split(/[/\\]/).pop() || lvDraft.piper_model_path}
+                  </option>
+                )}
+            </select>
+          </label>
+          <div className="settings-field">
+            <span
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "flex-start",
+                gap: 7,
+              }}
+            >
+              <input
+                id="toggle-whisper-http-external"
+                type="checkbox"
+                checked={whisperHttpEnabled}
+                aria-label="Abilita URL Whisper HTTP esterno"
+                title="Attiva solo se usi un server Whisper su un altro PC/NAS in rete"
+                style={{ width: "auto", minWidth: 0, flex: "0 0 auto", margin: 0 }}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setWhisperHttpEnabled(checked);
+                  if (!checked) {
+                    setLvDraft((p) => ({ ...p, whisper_endpoint: "" }));
+                  }
+                }}
+              />
+              <span>URL Whisper HTTP esterno</span>
+            </span>
+            <input
+              id="input-whisper-http-url"
+              type="text"
+              disabled={!whisperHttpEnabled}
+              value={lvDraft.whisper_endpoint}
+              placeholder={
+                whisperHttpEnabled
+                  ? "es. http://192.168.1.10:8080"
+                  : "Disattivo (usa whisper-cli locale)"
+              }
+              onChange={(e) => setLvDraft((p) => ({ ...p, whisper_endpoint: e.target.value }))}
             />
+          </div>
+          <label className="settings-field">
+            <span>Voce Kokoro</span>
+            <select
+              value={lvDraft.kokoro_voice || "auto"}
+              onChange={(e) => setLvDraft((p) => ({ ...p, kokoro_voice: e.target.value }))}
+            >
+              <option value="auto">Automatica (if_sara / im_nicola)</option>
+              <option value="if_sara">if_sara — IT Donna</option>
+              <option value="im_nicola">im_nicola — IT Uomo</option>
+              <option value="af_heart">af_heart — EN Donna</option>
+              <option value="am_adam">am_adam — EN Uomo</option>
+            </select>
           </label>
           <label className="settings-field">
-            <span>Endpoint Whisper HTTP</span>
+            <span>Velocità Kokoro ({(lvDraft.kokoro_speed ?? 1.0).toFixed(2)}×)</span>
             <input
-              type="text"
-              value={lvDraft.whisper_endpoint}
-              placeholder="Opzionale (es. http://127.0.0.1:8080)"
-              onChange={(e) => setLvDraft((p) => ({ ...p, whisper_endpoint: e.target.value }))}
+              type="number"
+              min={0.5}
+              max={2.0}
+              step={0.05}
+              value={lvDraft.kokoro_speed ?? 1.0}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setLvDraft((p) => ({ ...p, kokoro_speed: Number.isFinite(v) ? v : 1.0 }));
+              }}
             />
           </label>
         </div>
@@ -434,6 +652,112 @@ export function VoicesModal({
             {lvMessage.text}
           </div>
         )}
+
+        {/* Percorso reale risolto della cartella `voice_models/` e installazione 1-clic dei binari */}
+        {lvStatus?.voice_models_dir && (
+          <div className="local-voice-dir-box" style={{ marginTop: 10 }}>
+            <small className="settings-hint" style={{ display: "block", wordBreak: "break-all" }}>
+              <strong>Cartella modelli:</strong> <code>{lvStatus.voice_models_dir}</code>
+            </small>
+            <div className="local-voice-actions" style={{ marginTop: 6 }}>
+              {getTransport().installLocalVoiceEngine && !lvStatus.whisper_binary && (
+                <button
+                  type="button"
+                  className="small-btn primary-mini"
+                  disabled={lvBusy}
+                  onClick={() => void handleInstallEngine("whisper")}
+                >
+                  {installingEngine === "whisper" ? "Installo whisper-cli..." : "Installa whisper-cli"}
+                </button>
+              )}
+              {getTransport().installLocalVoiceEngine && !lvStatus.piper_binary && (
+                <button
+                  type="button"
+                  className="small-btn primary-mini"
+                  disabled={lvBusy}
+                  onClick={() => void handleInstallEngine("piper")}
+                >
+                  {installingEngine === "piper" ? "Installo piper..." : "Installa piper"}
+                </button>
+              )}
+              {getTransport().openVoiceModelsDir && (
+                <button
+                  type="button"
+                  className="small-btn"
+                  disabled={lvBusy}
+                  onClick={() => void handleOpenModelsDir()}
+                >
+                  Apri cartella
+                </button>
+              )}
+              <button
+                type="button"
+                className="small-btn"
+                onClick={() => void handleCopyModelsDir()}
+              >
+                Copia percorso
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Catalogo gratuito 1-clic a caselle (griglia responsive 2 colonne) */}
+        {lvStatus?.model_catalog && lvStatus.model_catalog.length > 0 && (
+          <div id="local-voice-models-catalog" style={{ marginTop: 12 }}>
+            <div className="wakeword-settings-title" style={{ marginBottom: 8 }}>
+              DOWNLOAD MODELLI GRATUITI (1-CLIC DA HUGGING FACE)
+            </div>
+            <div className="local-voice-catalog-grid">
+              {lvStatus.model_catalog.map((item) => {
+                const isDl = downloadingModelId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className={`local-voice-card${item.downloaded ? " is-downloaded" : ""}`}
+                  >
+                    <div className="local-voice-card-head">
+                      <strong className="local-voice-card-title">{item.label}</strong>
+                      <span className={`local-voice-pill${item.downloaded ? " ok" : ""}`}>
+                        {item.engine === "whisper" ? "STT" : "TTS"} · {item.size_mb} MB
+                      </span>
+                    </div>
+                    <p className="local-voice-card-desc">{item.description}</p>
+                    <button
+                      type="button"
+                      className={`small-btn local-voice-card-btn${item.downloaded ? "" : " primary-mini"}`}
+                      disabled={lvBusy}
+                      onClick={() => void handleDownloadVoiceModel(item.id, item.label)}
+                    >
+                      {isDl ? "Download..." : item.downloaded ? "✓ Scaricato · Riscarica" : "Scarica"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Guida sintetica per i binari gratuiti (`whisper-cli`, `piper`) o `Kokoro-FastAPI` */}
+        <details style={{ marginTop: 10 }}>
+          <summary className="settings-hint" style={{ cursor: "pointer", fontWeight: 600 }}>
+            Come installare i motori gratuiti (whisper-cli, piper o Kokoro)
+          </summary>
+          <div className="settings-hint" style={{ marginTop: 6, lineHeight: 1.5, wordBreak: "break-word" }}>
+            <p style={{ margin: "0 0 6px" }}>
+              1. Scarica qui sopra un modello <strong>Whisper</strong> (<code>.bin</code>) e/o <strong>Piper</strong> (<code>.onnx</code>).
+            </p>
+            <p style={{ margin: "0 0 6px" }}>
+              2. Copia gli eseguibili gratuiti <code>whisper-cli</code> (da <code>ggml-org/whisper.cpp</code>) e/o{" "}
+              <code>piper</code> (da <code>rhasspy/piper</code>) in{" "}
+              <code>{lvStatus?.voice_bin_dir || "voice_bin/"}</code> (oppure nel <code>PATH</code> di sistema).
+            </p>
+            <p style={{ margin: 0 }}>
+              3. In alternativa per TTS naturale: avvia <strong>Kokoro-FastAPI</strong> tramite lo script{" "}
+              <code>integrations/kokoro/start.ps1</code> (o <code>start.sh</code>) su{" "}
+              <code>http://127.0.0.1:8880</code> e clicca <em>Verifica Motori</em>.
+            </p>
+          </div>
+        </details>
       </div>
       </div>
     </DraggableModal>

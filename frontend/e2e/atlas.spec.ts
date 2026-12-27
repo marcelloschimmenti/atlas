@@ -86,13 +86,16 @@ test.describe("ATLAS HUD E2E", () => {
     // Pulsante Modalità TV spostato in alto a sinistra accanto a Live; sottomenu Sistema snellito.
     await expect(page.locator(".hud-left-sub-row #btn-toggle-tv-mode")).toBeVisible();
 
-    // Apertura Aspetto da Menu Widget -> Sistema -> Aspetto.
+    // Apertura Aspetto da Menu Widget -> Sistema -> Impostazioni -> Aspetto.
     await page.click("#btn-widgets-menu");
     await page.click("#btn-system-submenu");
+    await expect(page.locator("#system-submenu-dropdown")).toContainText("Configurazione");
+    await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Guida iniziale");
     await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Modalità TV");
     await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Richiamo rapido");
     await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Avvio automatico PC");
     await expect(page.locator("#system-submenu-dropdown")).not.toContainText("Scorciatoia globale");
+    await page.click("#btn-settings-submenu");
     await page.click("#btn-open-themes");
     await expect(page.locator("#theme-modal")).toBeVisible();
     // Controllo accessibilità ARIA sul dialog modale.
@@ -115,6 +118,7 @@ test.describe("ATLAS HUD E2E", () => {
     // Commuta su Auto e poi torna su Scuro verificando la rimozione di `mode-light`.
     await page.click("#btn-widgets-menu");
     await page.click("#btn-system-submenu");
+    await page.click("#btn-settings-submenu");
     await page.click("#btn-open-themes");
     await page.locator("#mode-grid .mode-card").filter({ has: page.locator("strong", { hasText: /^Auto$/ }) }).click();
     await page.locator("#mode-grid .mode-card").filter({ has: page.locator("strong", { hasText: /^Scuro$/ }) }).click();
@@ -167,16 +171,18 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(page.locator("#chat-card")).toBeVisible();
     await page.click("#btn-close-chat");
 
-    // Verifica tab evolutivi principali (Hub Conoscenza -> RAG, Centro Ops -> Tool MCP, Workspace -> Standard Aperti).
+    // Verifica tab evolutivi principali dentro Strumenti (Hub Conoscenza -> RAG, Centro Ops -> Tool MCP, Workspace -> Standard Aperti).
     await page.click("#btn-widgets-menu");
-    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Hub Conoscenza" }).click();
+    await page.click("#btn-tools-submenu");
+    await page.locator("#tools-submenu-dropdown button").filter({ hasText: "Hub Conoscenza" }).click();
     await expect(page.locator("#knowledge-modal")).toBeVisible();
     await page.locator("#knowledge-modal button[role='tab']").filter({ hasText: "RAG Documenti" }).click();
     await expect(page.locator("#knowledge-modal")).toContainText("Indicizza Cartelle");
     await page.locator("#knowledge-modal button[aria-label='Chiudi']").click();
 
     await page.click("#btn-widgets-menu");
-    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Centro Ops" }).click();
+    await page.click("#btn-tools-submenu");
+    await page.locator("#tools-submenu-dropdown button").filter({ hasText: "Centro Ops" }).click();
     await expect(page.locator("#ops-modal")).toBeVisible();
     await expect(page.locator("#ops-tailscale-card")).toBeVisible();
     await page.locator("#ops-modal button[role='tab']").filter({ hasText: "Tool MCP" }).click();
@@ -184,7 +190,8 @@ test.describe("ATLAS HUD E2E", () => {
     await page.locator("#ops-modal button[aria-label='Chiudi']").click();
 
     await page.click("#btn-widgets-menu");
-    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Workspace" }).click();
+    await page.click("#btn-tools-submenu");
+    await page.locator("#tools-submenu-dropdown button").filter({ hasText: "Workspace" }).click();
     await expect(page.locator("#workspace-modal")).toBeVisible();
     await page.locator("#workspace-modal button:has-text('Standard Aperti')").click();
     await expect(page.locator("#workspace-modal")).toContainText("CalDAV");
@@ -228,26 +235,31 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(page.locator("#notif-dropdown")).toBeVisible();
     await page.click("#btn-notifications");
 
-    // 3. Modale Voci TTS (Sistema -> Voci) con verifica riquadro voce locale Whisper STT.
+    // 3. Modale Voci TTS (Sistema -> Impostazioni -> Voci) con verifica riquadro voce locale Whisper STT.
     await page.click("#btn-widgets-menu");
     await page.click("#btn-system-submenu");
+    await page.click("#btn-settings-submenu");
     await page.click("#btn-open-voices");
     await expect(page.locator("#voice-modal")).toBeVisible();
     await expect(page.locator("#voice-list")).toContainText("Attiva");
     await expect(page.locator("#local-voice-box")).toBeVisible();
     await expect(page.locator("#local-voice-box")).toContainText("Whisper STT");
+    await expect(page.locator("#local-voice-models-catalog")).toBeVisible();
+    await expect(page.locator("#local-voice-models-catalog")).toContainText("Whisper Base");
     await page.locator("#voice-modal button[aria-label='Chiudi']").click();
 
-    // 4. Modale Studio (Widget -> Studio).
+    // 4. Modale Studio (Widget -> Strumenti -> Studio).
     await page.click("#btn-widgets-menu");
-    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Studio" }).click();
+    await page.click("#btn-tools-submenu");
+    await page.locator("#tools-submenu-dropdown button").filter({ hasText: "Studio" }).click();
     await expect(page.locator("#studio-modal")).toBeVisible();
     await expect(page.locator("#studio-modal")).toContainText(/Visione/i);
     await page.locator("#studio-modal button[aria-label='Chiudi']").click();
 
-    // 5. Modale Backup (Sistema -> Backup).
+    // 5. Modale Backup (Sistema -> Impostazioni -> Backup).
     await page.click("#btn-widgets-menu");
     await page.click("#btn-system-submenu");
+    await page.click("#btn-settings-submenu");
     await page.click("#btn-open-storage");
     await expect(page.locator("#storage-modal")).toBeVisible();
     await expect(page.locator("#storage-modal")).toContainText("ARCHIVIO & SICUREZZA LOCALE");
@@ -267,7 +279,8 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(settingsModal).toHaveCount(0);
 
     await page.click("#btn-widgets-menu");
-    await page.locator("#widgets-menu-dropdown button").filter({ hasText: "Domotica" }).click();
+    await page.click("#btn-tools-submenu");
+    await page.locator("#tools-submenu-dropdown button").filter({ hasText: "Domotica" }).click();
     const modal = page.locator("#smarthomeModal");
     await expect(modal).toBeVisible();
 
@@ -349,13 +362,15 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(settingsModal).toHaveCount(0);
 
     await page.click("#btn-widgets-menu");
-    await page.locator("#widgets-menu-dropdown button").filter({ hasText: /Routine/i }).click();
+    await page.click("#btn-tools-submenu");
+    await page.locator("#tools-submenu-dropdown button").filter({ hasText: /Routine/i }).click();
     const routineModal = page.locator("#routines-modal");
     await expect(routineModal).toBeVisible();
     await routineModal.locator("button[aria-label='Chiudi']").click();
 
     await page.click("#btn-widgets-menu");
-    await page.locator("#widgets-menu-dropdown button").filter({ hasText: /Hub Conoscenza/i }).click();
+    await page.click("#btn-tools-submenu");
+    await page.locator("#tools-submenu-dropdown button").filter({ hasText: /Hub Conoscenza/i }).click();
     const hubModal = page.locator("#knowledge-modal");
     await expect(hubModal).toBeVisible();
     await expect(page.locator("#obsidian-vault-card")).toBeVisible();

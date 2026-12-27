@@ -1507,6 +1507,8 @@ export class BrowserPreviewTransport implements AtlasTransport {
       local_tts_engine: parsed.local_tts_engine || "auto",
       piper_model_path: parsed.piper_model_path || "",
       kokoro_endpoint: parsed.kokoro_endpoint || "http://127.0.0.1:8880",
+      kokoro_voice: parsed.kokoro_voice || "auto",
+      kokoro_speed: typeof parsed.kokoro_speed === "number" ? parsed.kokoro_speed : 1.0,
     };
     return {
       config,
@@ -1517,6 +1519,55 @@ export class BrowserPreviewTransport implements AtlasTransport {
       active_tts_engine: "none",
       stt_ready: false,
       tts_ready: false,
+      voice_models_dir: "Anteprima Browser (localStorage)",
+      voice_bin_dir: "Solo Desktop (voice_bin/)",
+      model_catalog: [
+        {
+          id: "whisper_tiny",
+          engine: "whisper",
+          label: "Whisper Tiny",
+          size_mb: 74,
+          filename: "ggml-tiny.bin",
+          description: "Ultra-leggero e rapido, multilingua (IT incluso).",
+          downloaded: false,
+        },
+        {
+          id: "whisper_base",
+          engine: "whisper",
+          label: "Whisper Base (Consigliato)",
+          size_mb: 141,
+          filename: "ggml-base.bin",
+          description: "Miglior equilibrio tra velocità e precisione in italiano.",
+          downloaded: false,
+        },
+        {
+          id: "whisper_small",
+          engine: "whisper",
+          label: "Whisper Small",
+          size_mb: 465,
+          filename: "ggml-small.bin",
+          description: "Alta accuratezza in italiano (richiede più spazio/CPU).",
+          downloaded: false,
+        },
+        {
+          id: "piper_it_paola",
+          engine: "piper",
+          label: "Piper Paola (IT Donna)",
+          size_mb: 60,
+          filename: "it_IT-paola-medium.onnx",
+          description: "Voce femminile italiana naturale (medium + config JSON).",
+          downloaded: false,
+        },
+        {
+          id: "piper_it_riccardo",
+          engine: "piper",
+          label: "Piper Riccardo (IT Uomo)",
+          size_mb: 27,
+          filename: "it_IT-riccardo-x_low.onnx",
+          description: "Voce maschile italiana ultra-leggera (+ config JSON).",
+          downloaded: false,
+        },
+      ],
       notes: [
         "Modalità Browser Preview: avvia ATLAS Desktop/Web Bridge per rilevare Whisper, Piper o Kokoro locali.",
       ],
@@ -1526,6 +1577,14 @@ export class BrowserPreviewTransport implements AtlasTransport {
   async saveLocalVoiceConfig(config: LocalVoiceConfig): Promise<LocalVoiceStatus> {
     localStorage.setItem("atlas_demo_local_voice_v1", JSON.stringify(config));
     return this.getLocalVoiceStatus();
+  }
+
+  async downloadLocalVoiceModel(): Promise<LocalVoiceStatus> {
+    throw new Error("Download modelli vocali disponibile su ATLAS Desktop o Web Bridge.");
+  }
+
+  async installLocalVoiceEngine(): Promise<LocalVoiceStatus> {
+    throw new Error("Installazione motori vocali disponibile su ATLAS Desktop o Web Bridge.");
   }
 
   async transcribeLocalAudio(): Promise<LocalSttResult> {

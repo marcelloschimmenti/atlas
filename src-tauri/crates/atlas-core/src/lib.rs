@@ -1432,6 +1432,21 @@ impl AtlasCore {
         Ok(self.local_voice.probe_status(&self.store).await)
     }
 
+    /// Scarica in streaming un modello vocale gratuito allowlisted (`whisper_*` / `piper_*`).
+    pub async fn download_local_voice_model(&self, model_id: &str) -> AtlasResult<LocalVoiceStatus> {
+        self.local_voice.download_model(&self.store, model_id).await
+    }
+
+    /// Scarica ed estrae in `voice_bin/` un motore vocale gratuito ufficiale (`whisper` / `piper`).
+    pub async fn install_local_voice_engine(&self, engine: &str) -> AtlasResult<LocalVoiceStatus> {
+        self.local_voice.install_engine(&self.store, engine).await
+    }
+
+    /// Crea (se mancanti) le cartelle `voice_models/` e `voice_bin/` e restituisce `voice_models/`.
+    pub fn ensure_voice_models_dir(&self) -> AtlasResult<std::path::PathBuf> {
+        crate::local_voice::ensure_voice_dirs(&self.store)
+    }
+
     /// Trascrive un file audio (base64 o data URL) tramite `Whisper` locale (HTTP o CLI).
     ///
     /// Se la stringa contiene il prefisso `data:audio/...;base64,`, isola la parte codificata

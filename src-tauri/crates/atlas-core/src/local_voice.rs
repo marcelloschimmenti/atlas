@@ -25,9 +25,14 @@
 //! - Catena di fallback TTS in modalità `auto`: `kokoro` → `piper`.
 
 use crate::storage::MemoriaStore;
-use crate::types::{AtlasError, AtlasResult, LocalSttResult, LocalVoiceConfig, LocalVoiceStatus};
+use crate::types::{
+    AtlasError, AtlasResult, LocalSttResult, LocalVoiceCatalogItem, LocalVoiceConfig,
+    LocalVoiceStatus,
+};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::process::{Command, Stdio};
@@ -48,6 +53,137 @@ const SYNTH_TIMEOUT_SECS: u64 = 25;
 const STT_TIMEOUT_SECS: u64 = 60;
 /// Limite massimo di sicurezza (25 MB) per i buffer audio inviati al motore STT locale.
 const MAX_STT_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+
+/// Limite massimo di sicurezza (700 MB) per il download di un singolo modello vocale locale.
+const MAX_VOICE_MODEL_DOWNLOAD_BYTES: u64 = 700 * 1024 * 1024;
+/// Timeout massimo (in secondi) per il download di un modello vocale da Hugging Face.
+const VOICE_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
+
+/// Specifica statica allowlisted di un modello vocale gratuito verificato (HTTP 200).
+struct VoiceModelSpec {
+    id: &'static str,
+    engine: &'static str,
+    label: &'static str,
+    size_mb: u32,
+    filename: &'static str,
+    url: &'static str,
+    /// Eventuale file compagno obbligatorio (es. `.onnx.json` per Piper TTS).
+    companion_filename: Option<&'static str>,
+    companion_url: Option<&'static str>,
+    description: &'static str,
+}
+
+/// Catalogo ufficiale di modelli gratuiti `whisper.cpp` e `Piper` italiano (v9.1.0).
+///
+/// Tutti i URL puntano ai repository ufficiali su Hugging Face e sono stati verificati
+/// con risposta `HTTP 200`. Nessun URL arbitrario viene accettato dal frontend.
+const VOICE_MODEL_CATALOG: &[VoiceModelSpec] = &[
+    VoiceModelSpec {
+        id: "whisper_tiny",
+        engine: "whisper",
+        label: "Whisper Tiny",
+        size_mb: 74,
+        filename: "ggml-tiny.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+        companion_filename: None,
+        companion_url: None,
+        description: "Ultra-leggero e rapido, multilingua (IT incluso).",
+    },
+    VoiceModelSpec {
+        id: "whisper_base",
+        engine: "whisper",
+        label: "Whisper Base (Consigliato)",
+        size_mb: 141,
+        filename: "ggml-base.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        companion_filename: None,
+        companion_url: None,
+        description: "Miglior equilibrio tra velocità e precisione in italiano.",
+    },
+    VoiceModelSpec {
+        id: "whisper_small",
+        engine: "whisper",
+        label: "Whisper Small",
+        size_mb: 465,
+        filename: "ggml-small.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+        companion_filename: None,
+        companion_url: None,
+        description: "Alta accuratezza in italiano (richiede più spazio/CPU).",
+    },
+    VoiceModelSpec {
+        id: "piper_it_paola",
+        engine: "piper",
+        label: "Piper Paola (IT Donna)",
+        size_mb: 60,
+        filename: "it_IT-paola-medium.onnx",
+        url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/paola/medium/it_IT-paola-medium.onnx",
+        companion_filename: Some("it_IT-paola-medium.onnx.json"),
+        companion_url: Some("https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/paola/medium/it_IT-paola-medium.onnx.json"),
+        description: "Voce femminile italiana naturale (medium + config JSON).",
+    },
+    VoiceModelSpec {
+        id: "piper_it_riccardo",
+        engine: "piper",
+        label: "Piper Riccardo (IT Uomo)",
+        size_mb: 27,
+        filename: "it_IT-riccardo-x_low.onnx",
+        url: "https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/riccardo/x_low/it_IT-riccardo-x_low.onnx",
+        companion_filename: Some("it_IT-riccardo-x_low.onnx.json"),
+        companion_url: Some("https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/riccardo/x_low/it_IT-riccardo-x_low.onnx.json"),
+        description: "Voce maschile italiana ultra-leggera (+ config JSON).",
+    },
+];
+
+/// Restituisce il percorso reale risolto della cartella `voice_models/`.
+pub fn voice_models_dir(store: &MemoriaStore) -> PathBuf {
+    data_dir_from_store(store).join("voice_models")
+}
+
+/// Restituisce il percorso reale risolto della cartella `voice_bin/`.
+pub fn voice_bin_dir(store: &MemoriaStore) -> PathBuf {
+    data_dir_from_store(store).join("voice_bin")
+}
+
+/// Crea (se mancanti) le cartelle `voice_models/` e `voice_bin/` e restituisce `voice_models/`.
+pub fn ensure_voice_dirs(store: &MemoriaStore) -> AtlasResult<PathBuf> {
+    let models = voice_models_dir(store);
+    let bins = voice_bin_dir(store);
+    fs::create_dir_all(&models)
+        .map_err(|e| AtlasError::Messaggio(format!("Impossibile creare {}: {e}", models.display())))?;
+    let _ = fs::create_dir_all(&bins);
+    Ok(models)
+}
+
+/// Costruisce il catalogo modelli marcando `downloaded` in base ai file presenti in `voice_models/`.
+pub fn build_voice_model_catalog(store: &MemoriaStore) -> Vec<LocalVoiceCatalogItem> {
+    let dir = voice_models_dir(store);
+    VOICE_MODEL_CATALOG
+        .iter()
+        .map(|spec| {
+            let main_ok = dir.join(spec.filename).is_file();
+            let comp_ok = spec
+                .companion_filename
+                .map(|name| dir.join(name).is_file())
+                .unwrap_or(true);
+            LocalVoiceCatalogItem {
+                id: spec.id.to_string(),
+                engine: spec.engine.to_string(),
+                label: spec.label.to_string(),
+                size_mb: spec.size_mb,
+                filename: spec.filename.to_string(),
+                description: spec.description.to_string(),
+                downloaded: main_ok && comp_ok,
+            }
+        })
+        .collect()
+}
+
+/// Cerca una voce allowlisted del catalogo per identificativo esatto.
+fn find_voice_model_spec(model_id: &str) -> Option<&'static VoiceModelSpec> {
+    let clean = model_id.trim();
+    VOICE_MODEL_CATALOG.iter().find(|s| s.id == clean)
+}
 
 /// Flag Win32 (`CREATE_NO_WINDOW`) usato su Windows per lanciare `piper`/`whisper-cli` senza console visibile.
 #[cfg(target_os = "windows")]
@@ -94,11 +230,45 @@ pub fn map_voice_id_to_kokoro(voice_id: &str) -> &'static str {
     }
 }
 
+/// Sanitizza la voce Kokoro consentendo solo identificativi alfanumerici con `_`/`-`.
+pub fn normalize_kokoro_voice(raw: &str) -> String {
+    let clean = raw.trim().to_ascii_lowercase();
+    if clean.is_empty()
+        || clean == "auto"
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        "auto".to_string()
+    } else {
+        clean
+    }
+}
+
+/// Normalizza la velocità Kokoro nell'intervallo sicuro `[0.5, 2.0]` (default `1.0`).
+pub fn normalize_kokoro_speed(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        1.0
+    } else {
+        raw.clamp(0.5, 2.0)
+    }
+}
+
+/// Risolve la voce effettiva inviata a Kokoro-FastAPI (esplicita oppure mappata da `voice_id`).
+pub fn resolve_kokoro_voice<'a>(cfg_voice: &'a str, fallback_voice_id: &str) -> &'a str {
+    let clean = cfg_voice.trim();
+    if clean.is_empty() || clean.eq_ignore_ascii_case("auto") {
+        map_voice_id_to_kokoro(fallback_voice_id)
+    } else {
+        clean
+    }
+}
+
 /// Sanitizza la configurazione ricevuta dalla UI prima del salvataggio o dell'uso.
 ///
 /// Applica trim agli endpoint/percorsi, normalizza il selettore motore TTS e
-/// imposta valori di default sicuri per modello Whisper (`"base"`) e porta
-/// locale standard di `Kokoro-FastAPI` (`http://127.0.0.1:8880`).
+/// imposta valori di default sicuri per modello Whisper (`"base"`), voce/velocità
+/// Kokoro e porta locale standard di `Kokoro-FastAPI` (`http://127.0.0.1:8880`).
 fn sanitize_config(mut cfg: LocalVoiceConfig) -> LocalVoiceConfig {
     cfg.whisper_endpoint = cfg.whisper_endpoint.trim().to_string();
     cfg.whisper_model = if cfg.whisper_model.trim().is_empty() {
@@ -113,6 +283,8 @@ fn sanitize_config(mut cfg: LocalVoiceConfig) -> LocalVoiceConfig {
     } else {
         normalize_voice_http_root(&cfg.kokoro_endpoint)
     };
+    cfg.kokoro_voice = normalize_kokoro_voice(&cfg.kokoro_voice);
+    cfg.kokoro_speed = normalize_kokoro_speed(cfg.kokoro_speed);
     cfg
 }
 
@@ -261,12 +433,34 @@ fn find_binary_in_path(bin_names: &[&str]) -> Option<PathBuf> {
     None
 }
 
-/// Cerca il primo eseguibile esistente tra `bin_names` in una cartella locale specifica.
-fn find_binary_in_dir(dir: &Path, bin_names: &[&str]) -> Option<PathBuf> {
+/// Cerca ricorsivamente (fino a `max_depth`) il primo eseguibile in `bin_names`.
+///
+/// Consente di trovare binari estratti da archivi ufficiali (`whisper/Release/whisper-cli.exe`,
+/// `piper/piper/piper.exe`) mantenendo intatte DLL e cartelle dati (`espeak-ng-data/`) accanto all'`.exe`.
+fn find_binary_recursive(dir: &Path, bin_names: &[&str], max_depth: usize) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
     for name in bin_names {
         let cand = dir.join(name);
         if cand.is_file() {
             return Some(cand);
+        }
+    }
+    if max_depth == 0 {
+        return None;
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut subdirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+        for sub in subdirs {
+            if let Some(found) = find_binary_recursive(&sub, bin_names, max_depth - 1) {
+                return Some(found);
+            }
         }
     }
     None
@@ -276,7 +470,7 @@ fn find_binary_in_dir(dir: &Path, bin_names: &[&str]) -> Option<PathBuf> {
 ///
 /// Ordine di risoluzione su Desktop:
 /// 1. Override esplicito tramite variabile d'ambiente `ATLAS_WHISPER_BIN`;
-/// 2. Cartella dedicata `<data_dir>/voice_bin/`;
+/// 2. Cartella dedicata `<data_dir>/voice_bin/` (anche sottocartelle archivi ufficiali);
 /// 3. Directory di sistema elencate in `PATH`.
 ///
 /// Su Android/iOS restituisce sempre `None`.
@@ -296,7 +490,7 @@ pub fn detect_whisper_binary(store: &MemoriaStore) -> Option<PathBuf> {
         &["whisper-cli", "whisper-cpp", "whisper"]
     };
     let bin_dir = data_dir_from_store(store).join("voice_bin");
-    find_binary_in_dir(&bin_dir, names).or_else(|| find_binary_in_path(names))
+    find_binary_recursive(&bin_dir, names, 3).or_else(|| find_binary_in_path(names))
 }
 
 /// Rileva l'eventuale eseguibile locale `piper` (con la stessa priorità di Whisper:
@@ -317,7 +511,7 @@ pub fn detect_piper_binary(store: &MemoriaStore) -> Option<PathBuf> {
         &["piper"]
     };
     let bin_dir = data_dir_from_store(store).join("voice_bin");
-    find_binary_in_dir(&bin_dir, names).or_else(|| find_binary_in_path(names))
+    find_binary_recursive(&bin_dir, names, 3).or_else(|| find_binary_in_path(names))
 }
 
 /// Scansiona `<data_dir>/voice_models/` separando modelli Whisper (`.bin`) e Piper (`.onnx`).
@@ -499,18 +693,37 @@ impl LocalVoiceService {
         };
         let tts_ready = config.local_tts_enabled && active_tts_engine != "none";
 
+        let models_dir_path = voice_models_dir(store);
+        let bin_dir_path = voice_bin_dir(store);
+        let models_dir_str = models_dir_path.to_string_lossy().to_string();
+        let bin_dir_str = bin_dir_path.to_string_lossy().to_string();
+        let model_catalog = build_voice_model_catalog(store);
+
         let mut notes = Vec::new();
         if !stt_ready {
-            notes.push(
-                "Whisper locale non pronto: installa `whisper-cli` + modello `.bin` in `<data_dir>/voice_models/` oppure indica un server Whisper HTTP."
-                    .to_string(),
-            );
+            if whisper_bin.is_none() && !whisper_models.is_empty() {
+                notes.push(format!(
+                    "Modelli Whisper presenti ({}), ma manca l'eseguibile `whisper-cli`. Premi \"Installa whisper-cli\" oppure copialo in `{bin_dir_str}`.",
+                    whisper_models.len()
+                ));
+            } else {
+                notes.push(format!(
+                    "Whisper locale non pronto: scarica un modello `.bin` qui sotto e premi \"Installa whisper-cli\" (oppure copialo in `{bin_dir_str}` / PATH, o indica un server Whisper HTTP)."
+                ));
+            }
         }
         if !tts_ready && config.local_tts_engine != "off" {
-            notes.push(
-                "TTS locale non pronto: avvia Kokoro-FastAPI su `:8880` oppure installa `piper` + modello italiano `.onnx`."
-                    .to_string(),
-            );
+            if piper_bin.is_none() && !piper_models.is_empty() {
+                notes.push(format!(
+                    "Modelli Piper presenti ({}), ma manca l'eseguibile `piper`. Premi \"Installa piper\" oppure copialo in `{bin_dir_str}`.",
+                    piper_models.len()
+                ));
+            } else {
+                notes.push(
+                    "TTS locale non pronto: avvia Kokoro-FastAPI su `:8880` oppure scarica una voce italiana `.onnx` qui sotto e premi \"Installa piper\"."
+                        .to_string(),
+                );
+            }
         }
 
         LocalVoiceStatus {
@@ -524,8 +737,248 @@ impl LocalVoiceService {
             active_tts_engine,
             stt_ready,
             tts_ready,
+            voice_models_dir: models_dir_str,
+            voice_bin_dir: bin_dir_str,
+            model_catalog,
             notes,
         }
+    }
+
+    /// Scarica in streaming (atomico `.part` → rename) un modello allowlisted da Hugging Face.
+    ///
+    /// - Rifiuta qualunque `model_id` non presente in `VOICE_MODEL_CATALOG`.
+    /// - Impone un tetto di sicurezza (`MAX_VOICE_MODEL_DOWNLOAD_BYTES`) e timeout di 300 s.
+    /// - Per i modelli Piper scarica anche il file obbligatorio `.onnx.json`.
+    pub async fn download_model(
+        &self,
+        store: &MemoriaStore,
+        model_id: &str,
+    ) -> AtlasResult<LocalVoiceStatus> {
+        let spec = find_voice_model_spec(model_id).ok_or_else(|| {
+            AtlasError::Messaggio(format!("Modello vocale non riconosciuto: '{model_id}'."))
+        })?;
+        let target_dir = ensure_voice_dirs(store)?;
+
+        self.stream_file_to_dir(spec.url, &target_dir, spec.filename)
+            .await?;
+        if let (Some(comp_url), Some(comp_name)) = (spec.companion_url, spec.companion_filename) {
+            self.stream_file_to_dir(comp_url, &target_dir, comp_name)
+                .await?;
+        }
+
+        Ok(self.probe_status(store).await)
+    }
+
+    /// Risolve l'archivio ufficiale allowlisted del motore binario (`whisper` o `piper`) per OS/arch.
+    fn resolve_engine_archive(engine: &str) -> AtlasResult<(&'static str, &'static str)> {
+        let clean = engine.trim().to_ascii_lowercase();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            match clean.as_str() {
+                "whisper" => Ok((
+                    "whisper-bin-x64.zip",
+                    "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+                )),
+                "piper" => Ok((
+                    "piper_windows_amd64.zip",
+                    "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip",
+                )),
+                _ => Err(AtlasError::Messaggio(format!("Motore vocale non valido: '{engine}'."))),
+            }
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            let _ = clean;
+            Err(AtlasError::Messaggio(
+                "Installazione automatica dei binari vocali disponibile al momento su Windows x64; su Linux/macOS installa `whisper-cli` o `piper` dal package manager o copiali in `voice_bin/`.".to_string(),
+            ))
+        }
+    }
+
+    /// Scarica ed estrae in `<data_dir>/voice_bin/<engine>/` l'eseguibile gratuito ufficiale.
+    ///
+    /// - Accetta solo `"whisper"` o `"piper"` tramite allowlist statica HTTPS-only.
+    /// - Su Windows estrae con `Expand-Archive` passando percorsi via variabili d'ambiente
+    ///   (zero interpolazione shell, `CREATE_NO_WINDOW`) e rimuove lo ZIP temporaneo al termine.
+    pub async fn install_engine(
+        &self,
+        store: &MemoriaStore,
+        engine: &str,
+    ) -> AtlasResult<LocalVoiceStatus> {
+        let clean = engine.trim().to_ascii_lowercase();
+        let (archive_name, url) = Self::resolve_engine_archive(&clean)?;
+        let _ = ensure_voice_dirs(store)?;
+        let dest_dir = voice_bin_dir(store).join(&clean);
+        fs::create_dir_all(&dest_dir)
+            .map_err(|e| AtlasError::Messaggio(format!("Creazione cartella {clean}: {e}")))?;
+
+        let tmp_dir = std::env::temp_dir();
+        self.stream_file_to_dir(url, &tmp_dir, archive_name).await?;
+        let zip_path = tmp_dir.join(archive_name);
+
+        #[cfg(target_os = "windows")]
+        let extract_res = {
+            let zip_clone = zip_path.to_string_lossy().to_string();
+            let dest_clone = dest_dir.to_string_lossy().to_string();
+            tokio::task::spawn_blocking(move || -> AtlasResult<()> {
+                use std::os::windows::process::CommandExt;
+                // 1) Preferisce `tar.exe` nativo (bsdtar Windows 10/11): rapido, affidabile
+                // anche in processi GUI senza console e privo di progress bar bloccanti.
+                let tar_out = Command::new("tar.exe")
+                    .args(["-xf", &zip_clone, "-C", &dest_clone])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                if let Ok(out) = tar_out {
+                    if out.status.success() {
+                        return Ok(());
+                    }
+                }
+                // 2) Fallback PowerShell con ProgressPreference disattivata e stderr esplicito.
+                let out = Command::new("powershell.exe")
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath $env:ATLAS_ZIP -DestinationPath $env:ATLAS_DEST -Force",
+                    ])
+                    .env("ATLAS_ZIP", &zip_clone)
+                    .env("ATLAS_DEST", &dest_clone)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .map_err(|e| AtlasError::Messaggio(format!("Estrazione ZIP fallita: {e}")))?;
+                if !out.status.success() {
+                    let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let detail = if err_txt.is_empty() {
+                        format!("codice {:?}", out.status.code())
+                    } else {
+                        err_txt
+                    };
+                    return Err(AtlasError::Messaggio(format!(
+                        "Estrazione archivio motore vocale non riuscita ({detail})."
+                    )));
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("Task estrazione interrotto: {e}")))?
+        };
+        #[cfg(not(target_os = "windows"))]
+        let extract_res: AtlasResult<()> = Ok(());
+
+        let _ = fs::remove_file(&zip_path);
+        extract_res?;
+
+        // Controllo esplicito post-estrazione: evita falsi successi se l'archivio non contiene l'eseguibile.
+        let found = if clean == "whisper" {
+            detect_whisper_binary(store)
+        } else {
+            detect_piper_binary(store)
+        };
+        if found.is_none() {
+            return Err(AtlasError::Messaggio(format!(
+                "Archivio estratto in {}, ma l'eseguibile '{clean}' non è stato trovato.",
+                dest_dir.display()
+            )));
+        }
+
+        Ok(self.probe_status(store).await)
+    }
+
+    /// Esegue il download HTTP streaming HTTPS-only su file `.part` con rename atomico finale.
+    async fn stream_file_to_dir(
+        &self,
+        url: &str,
+        target_dir: &Path,
+        filename: &str,
+    ) -> AtlasResult<()> {
+        if !url.starts_with("https://") {
+            return Err(AtlasError::Messaggio(
+                "Schema URL non consentito per il download dei modelli vocali.".to_string(),
+            ));
+        }
+        if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+            return Err(AtlasError::Messaggio(
+                "Nome file modello non valido.".to_string(),
+            ));
+        }
+
+        let resp = self
+            .client
+            .get(url)
+            .header("User-Agent", "ATLAS-Assistant/9.1")
+            .timeout(Duration::from_secs(VOICE_DOWNLOAD_TIMEOUT_SECS))
+            .send()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("Download '{filename}' fallito: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(AtlasError::Messaggio(format!(
+                "Server download '{filename}' ha risposto HTTP {}.",
+                resp.status()
+            )));
+        }
+        if let Some(len) = resp.content_length() {
+            if len > MAX_VOICE_MODEL_DOWNLOAD_BYTES {
+                return Err(AtlasError::Messaggio(format!(
+                    "File '{filename}' supera il limite di sicurezza consentito."
+                )));
+            }
+        }
+
+        let final_path = target_dir.join(filename);
+        let part_path = target_dir.join(format!("{filename}.part"));
+        let mut file = fs::File::create(&part_path)
+            .map_err(|e| AtlasError::Messaggio(format!("Creazione file temporaneo: {e}")))?;
+
+        let mut downloaded: u64 = 0;
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = match chunk_res {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = fs::remove_file(&part_path);
+                    return Err(AtlasError::Messaggio(format!(
+                        "Lettura stream '{filename}' interrotta: {e}"
+                    )));
+                }
+            };
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            if downloaded > MAX_VOICE_MODEL_DOWNLOAD_BYTES {
+                let _ = fs::remove_file(&part_path);
+                return Err(AtlasError::Messaggio(format!(
+                    "Download '{filename}' bloccato: dimensione oltre il limite massimo."
+                )));
+            }
+            if let Err(e) = file.write_all(&chunk) {
+                let _ = fs::remove_file(&part_path);
+                return Err(AtlasError::Messaggio(format!(
+                    "Scrittura '{filename}' fallita: {e}"
+                )));
+            }
+        }
+
+        if let Err(e) = file.flush() {
+            let _ = fs::remove_file(&part_path);
+            return Err(AtlasError::Messaggio(format!("Flush '{filename}' fallito: {e}")));
+        }
+        drop(file);
+
+        // Su Windows `fs::rename` può fallire se la destinazione esiste già: rimozione preventiva.
+        if final_path.exists() {
+            let _ = fs::remove_file(&final_path);
+        }
+        fs::rename(&part_path, &final_path).map_err(|e| {
+            let _ = fs::remove_file(&part_path);
+            AtlasError::Messaggio(format!("Salvataggio finale '{filename}' fallito: {e}"))
+        })?;
+        Ok(())
     }
 
     /// Sintetizza audio WAV usando `Kokoro` HTTP o `Piper` CLI in base alla configurazione.
@@ -560,7 +1013,7 @@ impl LocalVoiceService {
         let mut last_err = String::from("Nessun motore TTS locale disponibile.");
         for engine in order {
             match engine {
-                "kokoro" => match self.call_kokoro_tts(&cfg.kokoro_endpoint, clean_text, voice_id).await {
+                "kokoro" => match self.call_kokoro_tts(&cfg, clean_text, voice_id).await {
                     Ok(wav) => return Ok(wav),
                     Err(e) => last_err = e.to_string(),
                 },
@@ -576,25 +1029,27 @@ impl LocalVoiceService {
 
     /// Invoca l'endpoint OpenAI-compatibile `POST /v1/audio/speech` di `Kokoro-FastAPI`.
     ///
-    /// Mappa la voce ATLAS verso una voce italiana Kokoro (`if_sara` / `im_nicola`) e
-    /// richiede formato WAV; rifiuta risposte vuote o prive di payload oltre i 44 byte dell'header.
+    /// Usa la voce e la velocità configurate (con fallback automatico `if_sara`/`im_nicola`)
+    /// e richiede formato WAV; rifiuta risposte vuote o prive di payload oltre i 44 byte dell'header.
     async fn call_kokoro_tts(
         &self,
-        endpoint: &str,
+        cfg: &LocalVoiceConfig,
         text: &str,
         voice_id: &str,
     ) -> AtlasResult<Vec<u8>> {
-        let root = normalize_voice_http_root(endpoint);
+        let root = normalize_voice_http_root(&cfg.kokoro_endpoint);
         if root.is_empty() {
             return Err(AtlasError::Messaggio("Endpoint Kokoro non configurato.".to_string()));
         }
+        let selected_voice = resolve_kokoro_voice(&cfg.kokoro_voice, voice_id);
+        let speed = normalize_kokoro_speed(cfg.kokoro_speed);
         let url = format!("{root}/v1/audio/speech");
         let payload = json!({
             "model": "kokoro",
             "input": text,
-            "voice": map_voice_id_to_kokoro(voice_id),
+            "voice": selected_voice,
             "response_format": "wav",
-            "speed": 1.0
+            "speed": speed
         });
         let resp = self
             .client
@@ -981,12 +1436,20 @@ mod tests {
                     local_tts_engine: "KOKORO".to_string(),
                     piper_model_path: "C:/models/it_IT-paola.onnx".to_string(),
                     kokoro_endpoint: "http://127.0.0.1:8880/v1/".to_string(),
+                    kokoro_voice: "IM_NICOLA".to_string(),
+                    kokoro_speed: 3.5,
                 },
             )
             .expect("salvataggio config voce locale");
 
         assert_eq!(saved.local_tts_engine, "kokoro");
         assert_eq!(saved.kokoro_endpoint, "http://127.0.0.1:8880");
+        assert_eq!(saved.kokoro_voice, "im_nicola");
+        assert!((saved.kokoro_speed - 2.0).abs() < 1e-4);
+        assert_eq!(resolve_kokoro_voice("auto", "Kore"), "if_sara");
+        assert_eq!(resolve_kokoro_voice("im_nicola", "Kore"), "im_nicola");
+        assert_eq!(normalize_kokoro_voice("bad voice!"), "auto");
+        assert!((normalize_kokoro_speed(f32::NAN) - 1.0).abs() < 1e-4);
         assert_eq!(svc.get_config(&store).whisper_model, "small");
 
         assert_eq!(normalize_local_tts_engine("unknown"), "auto");
@@ -1037,6 +1500,45 @@ mod tests {
         let (wm, pm) = list_local_voice_models(&store);
         assert_eq!(wm.len(), 1);
         assert_eq!(pm.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Verifica catalogo modelli vocali allowlisted, rilevamento `downloaded` e rifiuto ID sconosciuti.
+    #[test]
+    fn test_voice_model_catalog_e_validazione_id() {
+        let dir = temp_voice_dir();
+        let store = MemoriaStore::new(&dir);
+        let models_dir = ensure_voice_dirs(&store).expect("mkdir voice_models");
+
+        let cat = build_voice_model_catalog(&store);
+        assert_eq!(cat.len(), 5);
+        assert!(cat.iter().all(|c| !c.downloaded));
+
+        // Un modello Piper è marcato `downloaded` solo se esistono sia `.onnx` sia `.onnx.json`.
+        fs::write(models_dir.join("it_IT-paola-medium.onnx"), b"onnx").expect("write onnx");
+        let cat_partial = build_voice_model_catalog(&store);
+        assert!(!cat_partial.iter().find(|c| c.id == "piper_it_paola").unwrap().downloaded);
+        fs::write(models_dir.join("it_IT-paola-medium.onnx.json"), b"{}").expect("write json");
+        let cat_ready = build_voice_model_catalog(&store);
+        assert!(cat_ready.iter().find(|c| c.id == "piper_it_paola").unwrap().downloaded);
+
+        assert!(find_voice_model_spec("whisper_base").is_some());
+        assert!(find_voice_model_spec("../evil").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Verifica rilevamento ricorsivo dei binari estratti in sottocartelle (`Release/`, `piper/`).
+    #[test]
+    fn test_find_binary_recursive_in_sottocartelle() {
+        let dir = temp_voice_dir();
+        let nested = dir.join("whisper").join("Release");
+        fs::create_dir_all(&nested).expect("mkdir nested");
+        let exe = nested.join("whisper-cli.exe");
+        fs::write(&exe, b"bin").expect("write exe");
+
+        let found = find_binary_recursive(&dir, &["whisper-cli.exe"], 3);
+        assert_eq!(found, Some(exe));
+        assert!(find_binary_recursive(&dir, &["piper.exe"], 3).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 }

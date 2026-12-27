@@ -2699,6 +2699,10 @@ pub struct LocalVoiceConfig {
     pub local_tts_engine: String,
     pub piper_model_path: String,
     pub kokoro_endpoint: String,
+    /// Voce Kokoro esplicita (`auto` | `if_sara` | `im_nicola` | `af_heart` | `am_adam`).
+    pub kokoro_voice: String,
+    /// Velocità di lettura Kokoro (`0.5`..=`2.0`, default `1.0`).
+    pub kokoro_speed: f32,
 }
 
 impl Default for LocalVoiceConfig {
@@ -2711,8 +2715,30 @@ impl Default for LocalVoiceConfig {
             local_tts_engine: "auto".to_string(),
             piper_model_path: String::new(),
             kokoro_endpoint: "http://127.0.0.1:8880".to_string(),
+            kokoro_voice: "auto".to_string(),
+            kokoro_speed: 1.0,
         }
     }
+}
+
+/// Singolo modello vocale gratuito scaricabile in 1 clic da Hugging Face (v9.1.0).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LocalVoiceCatalogItem {
+    /// Identificativo univoco allowlisted (es. `"whisper_base"`, `"piper_it_paola"`).
+    pub id: String,
+    /// Motore di destinazione: `"whisper"` (STT) o `"piper"` (TTS).
+    pub engine: String,
+    /// Etichetta leggibile mostrata nella UI.
+    pub label: String,
+    /// Dimensione approssimativa del download in MB.
+    pub size_mb: u32,
+    /// Nome file principale salvato dentro `<data_dir>/voice_models/`.
+    pub filename: String,
+    /// Descrizione sintetica (qualità, lingua, peso).
+    pub description: String,
+    /// Vero se il file principale (ed eventuale `.onnx.json`) è già presente su disco.
+    pub downloaded: bool,
 }
 
 /// Stato live dei runtime vocali locali rilevati su Desktop/LAN.
@@ -2734,6 +2760,15 @@ pub struct LocalVoiceStatus {
     pub active_tts_engine: String,
     pub stt_ready: bool,
     pub tts_ready: bool,
+    /// Percorso reale risolto della cartella modelli (`<data_dir>/voice_models`).
+    #[serde(default)]
+    pub voice_models_dir: String,
+    /// Percorso reale risolto della cartella binari locali (`<data_dir>/voice_bin`).
+    #[serde(default)]
+    pub voice_bin_dir: String,
+    /// Catalogo dei modelli gratuiti ufficiali scaricabili in 1 clic.
+    #[serde(default)]
+    pub model_catalog: Vec<LocalVoiceCatalogItem>,
     #[serde(default)]
     pub notes: Vec<String>,
 }

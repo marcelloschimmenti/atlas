@@ -569,6 +569,18 @@ export class TauriTransport implements AtlasTransport {
     return invoke("save_local_voice_config", { config });
   }
 
+  async downloadLocalVoiceModel(modelId: string): Promise<LocalVoiceStatus> {
+    return invoke("download_local_voice_model", { modelId });
+  }
+
+  async installLocalVoiceEngine(engine: "whisper" | "piper"): Promise<LocalVoiceStatus> {
+    return invoke("install_local_voice_engine", { engine });
+  }
+
+  async openVoiceModelsDir(): Promise<string> {
+    return invoke("open_voice_models_dir");
+  }
+
   async transcribeLocalAudio(
     audioBase64: string,
     filename = "recording.wav",

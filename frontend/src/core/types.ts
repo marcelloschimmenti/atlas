@@ -1993,6 +1993,21 @@ export interface LocalVoiceConfig {
   local_tts_engine: "auto" | "kokoro" | "piper" | "off" | string;
   piper_model_path: string;
   kokoro_endpoint: string;
+  /** Voce Kokoro esplicita (`auto` | `if_sara` | `im_nicola` | `af_heart` | `am_adam`). */
+  kokoro_voice?: string;
+  /** Velocità di lettura Kokoro (`0.5`–`2.0`, default `1.0`). */
+  kokoro_speed?: number;
+}
+
+/** Singolo modello vocale gratuito allowlisted scaricabile in 1 clic da Hugging Face (v9.1.0). */
+export interface LocalVoiceCatalogItem {
+  id: string;
+  engine: "whisper" | "piper" | string;
+  label: string;
+  size_mb: number;
+  filename: string;
+  description: string;
+  downloaded: boolean;
 }
 
 export interface LocalVoiceStatus {
@@ -2006,6 +2021,12 @@ export interface LocalVoiceStatus {
   active_tts_engine: "kokoro" | "piper" | "none" | string;
   stt_ready: boolean;
   tts_ready: boolean;
+  /** Percorso reale della cartella modelli (`<data_dir>/voice_models`). */
+  voice_models_dir?: string;
+  /** Percorso reale della cartella binari locali (`<data_dir>/voice_bin`). */
+  voice_bin_dir?: string;
+  /** Catalogo modelli gratuiti `whisper.cpp` e `Piper` italiano scaricabili in 1 clic. */
+  model_catalog?: LocalVoiceCatalogItem[];
   notes: string[];
 }
 

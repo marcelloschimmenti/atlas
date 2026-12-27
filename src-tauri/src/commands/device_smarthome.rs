@@ -55,6 +55,77 @@ pub async fn save_local_voice_config(
         .map_err(|e| e.to_string())
 }
 
+/// Scarica un modello vocale gratuito allowlisted (`whisper_*` / `piper_*`) in `voice_models/`.
+#[tauri::command]
+pub async fn download_local_voice_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<atlas_core::types::LocalVoiceStatus, String> {
+    state
+        .core
+        .download_local_voice_model(&model_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Scarica ed estrae un eseguibile gratuito ufficiale (`whisper-cli` o `piper`) in `voice_bin/`.
+#[tauri::command]
+pub async fn install_local_voice_engine(
+    state: State<'_, AppState>,
+    engine: String,
+) -> Result<atlas_core::types::LocalVoiceStatus, String> {
+    state
+        .core
+        .install_local_voice_engine(&engine)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Crea (se mancante) e apre la cartella `voice_models/` nel file manager OS (solo desktop).
+#[tauri::command]
+pub fn open_voice_models_dir(state: State<'_, AppState>) -> Result<String, String> {
+    let dir = state
+        .core
+        .ensure_voice_models_dir()
+        .map_err(|e| e.to_string())?;
+    let path_str = dir.to_string_lossy().to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(&path_str)
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire Esplora file: {e}"))?;
+        Ok(path_str)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg(&path_str)
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire Finder: {e}"))?;
+        Ok(path_str)
+    }
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
+    {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&path_str)
+            .spawn()
+            .map_err(|e| format!("Impossibile aprire gestore file: {e}"))?;
+        Ok(path_str)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = path_str;
+        Err("Apertura cartella locale disponibile solo su Desktop.".to_string())
+    }
+}
+
 /// Trascrive un buffer audio codificato in Base64 usando il motore STT locale configurato.
 #[tauri::command]
 pub async fn transcribe_local_audio(

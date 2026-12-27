@@ -1295,9 +1295,12 @@ body.mode-light .cloud-sync-summary {
 .proactive-select-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 0.75rem;
-  color: var(--text-dim);
+  gap: 5px;
+  font-family: var(--font-body);
+  font-size: 0.84rem;
+  font-weight: 500;
+  letter-spacing: normal;
+  color: var(--text);
 }
 
 body.mode-light .proactive-alert-item {

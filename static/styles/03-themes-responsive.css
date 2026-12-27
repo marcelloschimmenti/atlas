@@ -1085,9 +1085,11 @@ body.mode-light .storage-section select {
 .storage-check-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.78rem;
-  color: var(--text-dim);
+  gap: 7px;
+  font-family: var(--font-body);
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text);
   cursor: pointer;
 }
 

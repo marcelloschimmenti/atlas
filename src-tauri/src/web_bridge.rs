@@ -1923,6 +1923,22 @@ async fn handle_rpc(
                     .map_err(|e| RpcError::bad_request(e.to_string()))?,
             )?
         }
+        "download_local_voice_model" => {
+            let model_id = arg_str(&params, &["modelId", "model_id"])?;
+            to_val(
+                core.download_local_voice_model(&model_id)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "install_local_voice_engine" => {
+            let engine = arg_str(&params, &["engine"])?;
+            to_val(
+                core.install_local_voice_engine(&engine)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
         "transcribe_local_audio" => {
             let audio_base64 = arg_str(&params, &["audioBase64", "audio_base64"])?;
             let filename = arg_opt_str(&params, &["filename"]);
