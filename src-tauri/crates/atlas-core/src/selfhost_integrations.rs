@@ -354,4 +354,70 @@ mod tests {
         assert_eq!(EXTRA_AI_PROVIDERS.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn test_searxng_e_webdav_http_mock() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /search?") {
+                    let body = r#"{"results":[{"title":"MockHit","url":"https://example.org/ok","content":"Snippet"}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else if req.starts_with("PUT /atlas/b.atlasbak") {
+                    "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    let body = "{\"ok\":true}";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+        let hits = search_searxng(&client, &base, "atlas rust", 3).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "MockHit");
+
+        let dir: PathBuf = std::env::temp_dir().join(format!(
+            "atlas_webdav_mock_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = MemoriaStore::new(dir.clone());
+        save_webdav_config(
+            &store,
+            WebDavConfigInput {
+                enabled: true,
+                base_url: base,
+                remote_path: "atlas/b.atlasbak".into(),
+                username: "u".into(),
+                password: Some("p".into()),
+            },
+        )
+        .unwrap();
+        webdav_put_backup(&client, &store, b"{\"ok\":true}".to_vec()).await.unwrap();
+        let got = webdav_get_backup(&client, &store).await.unwrap();
+        assert_eq!(got, b"{\"ok\":true}");
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

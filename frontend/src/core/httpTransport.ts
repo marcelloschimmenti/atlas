@@ -868,6 +868,14 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("save_webdav_config", { input });
   }
 
+  async uploadBackupWebDav(passphrase?: string, includeKeys = false): Promise<boolean> {
+    return this.rpc("upload_backup_webdav", { passphrase: passphrase || null, includeKeys });
+  }
+
+  async restoreBackupWebDav(passphrase?: string, mode = "merge"): Promise<BackupImportResponse> {
+    return this.rpc("restore_backup_webdav", { passphrase: passphrase || null, mode });
+  }
+
   async getSearxngUrl(): Promise<string> {
     return this.rpc("get_searxng_url");
   }

@@ -72,3 +72,19 @@ Data verifica: **27 dicembre 2026**
 | Login OAuth Home Assistant (`smarthome.rs`) | `exchange_ha_oauth_code` verifica schema `http://`/`https://`, estrae in sicurezza `?code=...` e custodisce `access_token` nel Vault cifrato. |
 | Matter Multi-Admin (`matter.rs`, `MainActivity.kt`) | Validazione check digit crittografico **Verhoeff** sui codici `11`/`21` cifre, esclusione PIN vietati CSA (`00000000`, ripetuti, `12345678`, `87654321`), validazione Base38 per QR `MT:...`, mascheramento rigoroso (`code_masked`) in UI/storage e verifica `resolveActivity` anti-crash su Fire TV / device senza GMS. |
 | OpenRouter OAuth PKCE (`models.rs`, `ApiKeysModal.tsx`) | Flusso OAuth 2.0 **PKCE `S256`** puro (riusa `cloud_sync::generate_pkce_pair`), `code_verifier` custodito solo in RAM e consumato una sola volta, chiave personale salvata esclusivamente nel Vault AES-256-GCM (`openrouter_api_key`), esposta alla UI solo mascherata (`sk-or-••••XXXX`). |
+
+---
+
+## 7. Estensione Audit `v7.9.0 → v8.6.0` — Aria, Push Remoto, WebDAV, SearXNG, LAN & QR (Fasi 43–50)
+
+Data verifica: **27 dicembre 2026**
+
+| Area | Controlli di sicurezza verificati |
+| :--- | :--- |
+| Allowlist URL esterni (`commands/core_cloud.rs`) | Funzione pura `is_allowed_external_url()` coperta da unit test: consente solo domini ufficiali Google, Microsoft, OpenRouter, portali AI, WhatsApp/Telegram (`wa.me`, `web.whatsapp.com`, `t.me`) e Home Assistant `/auth/authorize?` privi di whitespace o caratteri di controllo. |
+| Qualità dell'Aria & Pollini (`weather.rs`) | Endpoint pubblico HTTPS `air-quality-api.open-meteo.com` in sola lettura senza credenziali, timeout breve `4 s` best-effort. |
+| Notifiche Push Remoto (`push_notify.rs`) | `validate_push_server_url()` accetta solo `http://`/`https://` privi di spazi/control char; topic ntfy privo di `?`/`#`; token Bearer / `X-Gotify-Key` custodito esclusivamente nel Vault AES-256-GCM (`push_notify_token_v1`). |
+| Backup Sync `WebDAV` / `Nextcloud` (`selfhost_integrations.rs`) | `build_webdav_file_url()` blocca esplicitamente `..` e `\\` (anti-path-traversal); password app custodita solo nel Vault (`webdav_sync_password_v1`); upload/download espliciti via `Carica ora` / `Ripristina`. |
+| `SearXNG`, `OSRM`, `Fronius`, `Shelly 3EM`, `Paperless-ngx`, `Kodi`, `Jellyfin` | Tutti gli URL base passano da `validate_http_url()`; `parse_searxng_results()` scarta qualsiasi risultato non `http://`/`https://`; eventuali token (`paperless_api_token_v1`, `jellyfin_api_key_v1`) restano nel Vault. |
+| Scanner QR (`qrScanner.ts`) | Usa esclusivamente l'API nativa browser `BarcodeDetector` a zero dipendenze esterne; decodifica passiva senza esecuzione automatica di URL (solo compilazione del campo Matter `MT:...` con validazione Verhoeff/Base38 lato Rust). |
+| Provider AI aggiuntivi (`Mistral`, `GitHub Models`) | Chiavi separate nel Vault (`mistral_api_key`, `github_models_api_key`) senza mai passare da file `.env`; failover automatico su `429`/quota confinato ai soli provider già configurati dall'utente. |

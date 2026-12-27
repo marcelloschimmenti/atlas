@@ -290,4 +290,45 @@ mod tests {
         assert_eq!(store.get_secret(PUSH_NOTIFY_VAULT_KEY).as_deref(), Some("tk_secret_123"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn test_push_http_mock() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let dir: PathBuf = std::env::temp_dir().join(format!(
+            "atlas_push_mock_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = MemoriaStore::new(dir.clone());
+        save_push_config(
+            &store,
+            PushNotifyConfigInput {
+                enabled: true,
+                provider: "ntfy".into(),
+                server_url: format!("http://127.0.0.1:{port}"),
+                topic: "atlas-mock".into(),
+                token: Some("tok".into()),
+            },
+        )
+        .unwrap();
+        let ok = send_push_notification(&Client::new(), &store, "Test", "Body", 4, false)
+            .await
+            .unwrap();
+        assert!(ok);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

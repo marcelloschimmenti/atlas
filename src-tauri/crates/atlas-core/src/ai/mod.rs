@@ -1057,6 +1057,39 @@ impl AiService {
         guard.insert(model.to_string());
     }
 
+    /// Esegue una ricerca web privilegiando un'eventuale istanza **SearXNG** self-hosted
+    /// configurata in `kv_meta`, con fallback trasparente a DuckDuckGo HTML e Wikipedia IT.
+    pub async fn cerca_online_con_store(
+        &self,
+        store: &MemoriaStore,
+        query: &str,
+        max_results: usize,
+    ) -> Vec<RisultatoRicercaWeb> {
+        let searx_base = crate::selfhost_integrations::get_searxng_url(store);
+        if !searx_base.trim().is_empty() {
+            if let Ok(hits) = crate::selfhost_integrations::search_searxng(
+                &self.client,
+                &searx_base,
+                query,
+                max_results,
+            )
+            .await
+            {
+                if !hits.is_empty() {
+                    return hits
+                        .into_iter()
+                        .map(|h| RisultatoRicercaWeb {
+                            title: h.title,
+                            snippet: h.snippet,
+                            url: h.url,
+                        })
+                        .collect();
+                }
+            }
+        }
+        self.cerca_online(query, max_results).await
+    }
+
     /// Esegue una ricerca web gratuita su DuckDuckGo HTML (`kl=it-it`) con fallback automatico a Wikipedia IT.
     ///
     /// # Parametri
@@ -2199,6 +2232,37 @@ impl AiService {
                         Err(AtlasError::Messaggio("Chiave OpenRouter non configurata.".to_string()))
                     }
                 }
+                "mistral" | "github_models" => {
+                    if let Some(def) = crate::selfhost_integrations::EXTRA_AI_PROVIDERS
+                        .iter()
+                        .find(|p| p.id == prov)
+                    {
+                        let key = store.get_secret(def.vault_key).unwrap_or_default();
+                        if chiave_valida(&key) {
+                            let target_mod = if mod_id.trim().is_empty() {
+                                def.default_free_model
+                            } else {
+                                mod_id.as_str()
+                            };
+                            self.stream_openai_compatible(
+                                def.api_base,
+                                key.trim(),
+                                target_mod,
+                                system_instruction,
+                                turns,
+                                &mut on_chunk,
+                            )
+                            .await
+                        } else {
+                            Err(AtlasError::Messaggio(format!(
+                                "Chiave {} non configurata nel Vault.",
+                                def.label
+                            )))
+                        }
+                    } else {
+                        Err(AtlasError::Messaggio("Provider OpenAI-compatible non trovato.".to_string()))
+                    }
+                }
                 "openai" if chiave_valida(&imp.openai_api_key) => {
                     self.stream_openai_compatible(
                         "https://api.openai.com/v1",
@@ -2835,7 +2899,7 @@ impl AiService {
             if allow_search_gate {
                 if let Some(cap) = re_ricerca().captures(&raw_buf) {
                     let query = cap.get(1).map(|m| m.as_str()).unwrap_or("").trim().to_string();
-                    let risultati_web = self.cerca_online(&query, 4).await;
+                    let risultati_web = self.cerca_online_con_store(store, &query, 4).await;
                     fonti = risultati_web
                         .iter()
                         .filter(|r| !r.url.is_empty())

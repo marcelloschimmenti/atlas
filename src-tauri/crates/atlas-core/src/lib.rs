@@ -1008,6 +1008,155 @@ impl AtlasCore {
         selfhost_integrations::save_webdav_config(&self.store, input)
     }
 
+    /** Esporta e carica subito un backup `.atlasbak` cifrato sul server `WebDAV` / `Nextcloud` configurato. */
+    pub async fn upload_backup_webdav(
+        &self,
+        passphrase: Option<&str>,
+        include_keys: bool,
+    ) -> AtlasResult<bool> {
+        let exported = self.store.export_backup(passphrase, include_keys)?;
+        let bytes = exported.content.into_bytes();
+        selfhost_integrations::webdav_put_backup(&self.http_client, &self.store, bytes).await?;
+        Ok(true)
+    }
+
+    /** Scarica e ripristina un backup `.atlasbak` dal server `WebDAV` / `Nextcloud` configurato. */
+    pub async fn restore_backup_webdav(
+        &self,
+        passphrase: Option<&str>,
+        mode: &str,
+    ) -> AtlasResult<BackupImportResponse> {
+        let bytes = selfhost_integrations::webdav_get_backup(&self.http_client, &self.store).await?;
+        let content = String::from_utf8(bytes)
+            .map_err(|_| AtlasError::Messaggio("Backup WebDAV non valido (UTF-8 atteso).".to_string()))?;
+        self.import_backup(&content, passphrase, mode).await
+    }
+
+    /** Stima tempo/distanza auto tra due coordinate tramite `OSRM` pubblico gratuito. */
+    pub async fn estimate_travel_time(
+        &self,
+        from_lat: f64,
+        from_lon: f64,
+        to_lat: f64,
+        to_lon: f64,
+    ) -> AtlasResult<ecosystem_connectors::TravelEstimate> {
+        ecosystem_connectors::estimate_travel_osrm(
+            &self.http_client,
+            from_lat,
+            from_lon,
+            to_lat,
+            to_lon,
+        )
+        .await
+    }
+
+    /** Interroga localmente un inverter fotovoltaico `Fronius Solar API v1`. */
+    pub async fn probe_solar_fronius(&self, base_url: &str) -> AtlasResult<energy_plus::SolarPowerFlow> {
+        let base = selfhost_integrations::validate_http_url(base_url)?;
+        let url = format!("{base}/solar_api/v1/GetPowerFlowRealtimeData.fcgi");
+        let resp = self
+            .http_client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("Errore rete Fronius: {e}")))?;
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("JSON Fronius non valido: {e}")))?;
+        energy_plus::parse_fronius_power_flow(&json)
+            .ok_or_else(|| AtlasError::Messaggio("Risposta Fronius priva di dati Site.".to_string()))
+    }
+
+    /** Interroga localmente un misuratore trifase `Shelly Pro 3EM / EM` (`EM.GetStatus`). */
+    pub async fn probe_shelly_3em(&self, base_url: &str) -> AtlasResult<energy_plus::ThreePhaseMeterReading> {
+        let base = selfhost_integrations::validate_http_url(base_url)?;
+        let url = format!("{base}/rpc/EM.GetStatus?id=0");
+        let resp = self
+            .http_client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("Errore rete Shelly 3EM: {e}")))?;
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("JSON Shelly 3EM non valido: {e}")))?;
+        energy_plus::parse_shelly_3em_status(&json)
+            .ok_or_else(|| AtlasError::Messaggio("Risposta Shelly 3EM priva di misure di fase.".to_string()))
+    }
+
+    /** Elenca i documenti recenti da un'istanza `Paperless-ngx` (token opzionale dal Vault). */
+    pub async fn list_paperless_docs(
+        &self,
+        base_url: &str,
+    ) -> AtlasResult<Vec<ecosystem_connectors::PaperlessDocSummary>> {
+        let base = selfhost_integrations::validate_http_url(base_url)?;
+        let mut req = self
+            .http_client
+            .get(format!("{base}/api/documents/?page_size=20"))
+            .timeout(std::time::Duration::from_secs(8));
+        if let Some(tok) = self.store.get_secret("paperless_api_token_v1") {
+            if !tok.trim().is_empty() {
+                req = req.header("Authorization", format!("Token {}", tok.trim()));
+            }
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("Errore rete Paperless-ngx: {e}")))?;
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("JSON Paperless-ngx non valido: {e}")))?;
+        Ok(ecosystem_connectors::parse_paperless_documents(&json, &base))
+    }
+
+    /** Invia un comando rapido (`play_pause`, `stop`, `mute`) a un player `Kodi` in LAN. */
+    pub async fn control_kodi_lan(&self, base_url: &str, action: &str) -> AtlasResult<bool> {
+        let base = selfhost_integrations::validate_http_url(base_url)?;
+        let payload = ecosystem_connectors::build_kodi_rpc_payload(action).ok_or_else(|| {
+            AtlasError::Messaggio(format!("Azione Kodi '{action}' non supportata."))
+        })?;
+        let resp = self
+            .http_client
+            .post(format!("{base}/jsonrpc"))
+            .timeout(std::time::Duration::from_secs(5))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("Errore rete Kodi: {e}")))?;
+        Ok(resp.status().is_success())
+    }
+
+    /** Legge le sessioni attive da un server `Jellyfin` in LAN (API key opzionale dal Vault). */
+    pub async fn list_jellyfin_sessions(
+        &self,
+        base_url: &str,
+    ) -> AtlasResult<Vec<ecosystem_connectors::JellyfinSessionSummary>> {
+        let base = selfhost_integrations::validate_http_url(base_url)?;
+        let mut req = self
+            .http_client
+            .get(format!("{base}/Sessions"))
+            .timeout(std::time::Duration::from_secs(5));
+        if let Some(tok) = self.store.get_secret("jellyfin_api_key_v1") {
+            if !tok.trim().is_empty() {
+                req = req.header("X-Emby-Token", tok.trim());
+            }
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("Errore rete Jellyfin: {e}")))?;
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| AtlasError::Messaggio(format!("JSON Jellyfin non valido: {e}")))?;
+        Ok(ecosystem_connectors::parse_jellyfin_sessions(&json))
+    }
+
     /** Restituisce l'URL base dell'istanza `SearXNG` configurata. */
     pub fn get_searxng_url(&self) -> String {
         selfhost_integrations::get_searxng_url(&self.store)

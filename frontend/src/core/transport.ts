@@ -426,6 +426,10 @@ export interface AtlasTransport {
   getWebDavConfig(): Promise<WebDavConfig>;
   /** Salva configurazione backup E2EE `WebDAV` / `Nextcloud` nel Vault. */
   saveWebDavConfig(input: WebDavConfigInput): Promise<WebDavConfig>;
+  /** Esporta e carica subito un backup `.atlasbak` su `WebDAV` / `Nextcloud`. */
+  uploadBackupWebDav(passphrase?: string, includeKeys?: boolean): Promise<boolean>;
+  /** Scarica e ripristina un backup `.atlasbak` da `WebDAV` / `Nextcloud`. */
+  restoreBackupWebDav(passphrase?: string, mode?: string): Promise<BackupImportResponse>;
   /** Restituisce URL base istanza `SearXNG` self-hosted. */
   getSearxngUrl(): Promise<string>;
   /** Salva o disattiva URL base istanza `SearXNG`. */

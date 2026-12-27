@@ -405,6 +405,116 @@ pub fn save_webdav_config(
     state.core.save_webdav_config(input).map_err(|e| e.to_string())
 }
 
+/// Esporta e carica subito un backup `.atlasbak` cifrato su `WebDAV` / `Nextcloud`.
+#[tauri::command]
+pub async fn upload_backup_webdav(
+    state: State<'_, AppState>,
+    passphrase: Option<String>,
+    include_keys: bool,
+) -> Result<bool, String> {
+    state
+        .core
+        .upload_backup_webdav(passphrase.as_deref(), include_keys)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Scarica e ripristina un backup `.atlasbak` dal server `WebDAV` / `Nextcloud`.
+#[tauri::command]
+pub async fn restore_backup_webdav(
+    state: State<'_, AppState>,
+    passphrase: Option<String>,
+    mode: String,
+) -> Result<BackupImportResponse, String> {
+    state
+        .core
+        .restore_backup_webdav(passphrase.as_deref(), &mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Stima tempo/distanza auto tra due coordinate tramite `OSRM`.
+#[tauri::command]
+pub async fn estimate_travel_time(
+    state: State<'_, AppState>,
+    from_lat: f64,
+    from_lon: f64,
+    to_lat: f64,
+    to_lon: f64,
+) -> Result<atlas_core::ecosystem_connectors::TravelEstimate, String> {
+    state
+        .core
+        .estimate_travel_time(from_lat, from_lon, to_lat, to_lon)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Interroga localmente un inverter fotovoltaico `Fronius Solar API v1`.
+#[tauri::command]
+pub async fn probe_solar_fronius(
+    state: State<'_, AppState>,
+    base_url: String,
+) -> Result<atlas_core::energy_plus::SolarPowerFlow, String> {
+    state
+        .core
+        .probe_solar_fronius(&base_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Interroga localmente un misuratore trifase `Shelly Pro 3EM / EM`.
+#[tauri::command]
+pub async fn probe_shelly_3em(
+    state: State<'_, AppState>,
+    base_url: String,
+) -> Result<atlas_core::energy_plus::ThreePhaseMeterReading, String> {
+    state
+        .core
+        .probe_shelly_3em(&base_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Elenca documenti recenti da `Paperless-ngx`.
+#[tauri::command]
+pub async fn list_paperless_docs(
+    state: State<'_, AppState>,
+    base_url: String,
+) -> Result<Vec<atlas_core::ecosystem_connectors::PaperlessDocSummary>, String> {
+    state
+        .core
+        .list_paperless_docs(&base_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Invia un comando rapido (`play_pause`, `stop`, `mute`) a `Kodi` in LAN.
+#[tauri::command]
+pub async fn control_kodi_lan(
+    state: State<'_, AppState>,
+    base_url: String,
+    action: String,
+) -> Result<bool, String> {
+    state
+        .core
+        .control_kodi_lan(&base_url, &action)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Elenca sessioni attive `Jellyfin` in LAN.
+#[tauri::command]
+pub async fn list_jellyfin_sessions(
+    state: State<'_, AppState>,
+    base_url: String,
+) -> Result<Vec<atlas_core::ecosystem_connectors::JellyfinSessionSummary>, String> {
+    state
+        .core
+        .list_jellyfin_sessions(&base_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Restituisce l'URL base `SearXNG` salvato.
 #[tauri::command]
 pub fn get_searxng_url(state: State<'_, AppState>) -> String {

@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v8.5.0`** · **Fase 49 (`v8.5.0`) completata**: **Pannelli UI dedicati** e bridge IPC/Web/Transport per **`ntfy.sh`/`Gotify`** (Centro Ops), **`WebDAV`/`Nextcloud`** (Backup), **`SearXNG`** (Accesso AI), **`Obsidian` vault locale** (Hub Conoscenza) e **Scanner QR Matter `BarcodeDetector`** (Domotica).  
-> Test: **`129` unit test Rust** (`120` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v8.6.0`** · **Fase 50 (`v8.6.0`) completata**: **Tutti i gap runtime chiusi** — `search_searxng` live in `ai/mod.rs`, `Carica ora` / `Ripristina` **WebDAV**, **`Mistral` / `GitHub Models`** live, endpoint **`OSRM` / `Fronius` / `Shelly 3EM` / `Paperless-ngx` / `Kodi` / `Jellyfin`**, **`SECURITY_AUDIT.md` §7**, CSS module `05` → `05` + `06`, log `console.debug` e **mock HTTP integration test**.  
+> Test: **`131` unit test Rust** (`122` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 
@@ -152,7 +152,15 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.5.0`)
+## 5. Changelog Recente (`v5.5.0 → v8.6.0`)
+
+### `v8.6.0` — Fase 50: Wiring Runtime Completo, Mock HTTP Test, `SECURITY_AUDIT §7` & Split CSS `05/06` (27/12/2026)
+
+- **Ricerca web `SearXNG` live (`ai/mod.rs`):** `cerca_online_con_store()` interroga prima l'istanza `SearXNG` configurata e ripiega automaticamente su DuckDuckGo HTML + Wikipedia IT.
+- **Backup `WebDAV` / `Nextcloud` live (`atlas-core/src/lib.rs`, `web_bridge.rs`, 4 transport, `ExtraIntegrationCards.tsx`):** esposti `upload_backup_webdav` / `restore_backup_webdav` e aggiunti i pulsanti **`Carica ora`** e **`Ripristina`** in `#storage-webdav-card`.
+- **Provider AI aggiuntivi (`ai/mod.rs`):** instradamento live OpenAI-compatible per **`mistral`** e **`github_models`** dal Vault locale.
+- **Nuovi endpoint live (`atlas-core/src/lib.rs`, `commands/device_smarthome.rs`):** `estimate_travel_time` (`OSRM`), `probe_solar_fronius`, `probe_shelly_3em`, `list_paperless_docs`, `control_kodi_lan`, `list_jellyfin_sessions`.
+- **Qualità, Sicurezza & CSS:** aggiornata Sezione 7 di [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md), aggiunti `console.debug` in `ExtraIntegrationCards.tsx`, diviso `05-smarthome-features-design.css` (`2.968` righe) in `05-smarthome-features-design.css` (`1.255`) + `06-ops-stage-design-system.css` (`1.714`) e aggiunti `2` mock HTTP TCP integration test (`test_searxng_e_webdav_http_mock`, `test_push_http_mock`).
 
 ### `v8.5.0` — Fase 49: Pannelli UI & Bridge IPC completi per `v8.1–v8.3` (27/12/2026)
 

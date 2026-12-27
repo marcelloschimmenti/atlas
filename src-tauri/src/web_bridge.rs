@@ -1542,6 +1542,24 @@ async fn handle_rpc(
             let input: atlas_core::selfhost_integrations::WebDavConfigInput = arg_json(&params, &["input"])?;
             to_val(core.save_webdav_config(input).map_err(|e| RpcError::bad_request(e.to_string()))?)?
         }
+        "upload_backup_webdav" => {
+            let pass = arg_opt_str(&params, &["passphrase"]);
+            let include_keys = arg_bool(&params, &["includeKeys", "include_keys"]).unwrap_or(false);
+            to_val(
+                core.upload_backup_webdav(pass.as_deref(), include_keys)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "restore_backup_webdav" => {
+            let pass = arg_opt_str(&params, &["passphrase"]);
+            let mode = arg_opt_str(&params, &["mode"]).unwrap_or_else(|| "merge".to_string());
+            to_val(
+                core.restore_backup_webdav(pass.as_deref(), &mode)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
         "get_searxng_url" => to_val(core.get_searxng_url())?,
         "save_searxng_url" => {
             let url = arg_opt_str(&params, &["url"]).unwrap_or_default();

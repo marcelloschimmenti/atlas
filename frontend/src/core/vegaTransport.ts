@@ -948,6 +948,14 @@ export class VegaTransport implements AtlasTransport {
     return { enabled: input.enabled, base_url: input.base_url, remote_path: input.remote_path, username: input.username, password_saved: Boolean(input.password) };
   }
 
+  async uploadBackupWebDav(): Promise<boolean> {
+    throw new Error("Backup WebDAV disponibile su Desktop, Mobile e Web.");
+  }
+
+  async restoreBackupWebDav(): Promise<BackupImportResponse> {
+    throw new Error("Ripristino WebDAV disponibile su Desktop, Mobile e Web.");
+  }
+
   async getSearxngUrl(): Promise<string> {
     return "";
   }

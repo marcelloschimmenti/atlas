@@ -37,7 +37,9 @@ export function PushNotifyCard() {
       .then((res) => {
         if (active) setCfg(res);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.debug("[ATLAS PushNotifyCard] Configurazione non caricata:", err);
+      });
     return () => {
       active = false;
     };
@@ -177,7 +179,9 @@ export function WebDavBackupCard() {
       .then((res) => {
         if (active) setCfg(res);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.debug("[ATLAS WebDavBackupCard] Configurazione non caricata:", err);
+      });
     return () => {
       active = false;
     };
@@ -199,6 +203,38 @@ export function WebDavBackupCard() {
       setCfg(saved);
       setPassword("");
       setMsg("✓ Configurazione WebDAV / Nextcloud salvata.");
+    } catch (err) {
+      setIsErr(true);
+      setMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Carica immediatamente un backup `.atlasbak` sul server WebDAV/Nextcloud configurato. */
+  const handleUploadWebDav = async () => {
+    setBusy(true);
+    setMsg("");
+    setIsErr(false);
+    try {
+      await getTransport().uploadBackupWebDav(undefined, false);
+      setMsg("✓ Backup caricato su WebDAV / Nextcloud!");
+    } catch (err) {
+      setIsErr(true);
+      setMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Scarica e unisce (`merge`) l'ultimo backup `.atlasbak` dal server WebDAV/Nextcloud. */
+  const handleRestoreWebDav = async () => {
+    setBusy(true);
+    setMsg("");
+    setIsErr(false);
+    try {
+      const res = await getTransport().restoreBackupWebDav(undefined, "merge");
+      setMsg(`✓ Ripristinato: ${res.facts_imported} fatti, ${res.chats_imported} chat.`);
     } catch (err) {
       setIsErr(true);
       setMsg(err instanceof Error ? err.message : String(err));
@@ -264,6 +300,12 @@ export function WebDavBackupCard() {
         <button type="button" className="small-btn primary-mini" disabled={busy} onClick={() => void handleSave()}>
           Salva WebDAV
         </button>
+        <button type="button" className="small-btn" disabled={busy || !cfg.base_url.trim()} onClick={() => void handleUploadWebDav()}>
+          Carica ora
+        </button>
+        <button type="button" className="small-btn" disabled={busy || !cfg.base_url.trim()} onClick={() => void handleRestoreWebDav()}>
+          Ripristina
+        </button>
       </div>
       {msg && <div className={`settings-status ${isErr ? "err" : "ok"}`} style={{ marginTop: 6 }}>{msg}</div>}
     </div>
@@ -288,7 +330,9 @@ export function SearxngConfigCard() {
       .then((res) => {
         if (active) setUrl(res || "");
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.debug("[ATLAS SearxngConfigCard] URL non caricato:", err);
+      });
     return () => {
       active = false;
     };

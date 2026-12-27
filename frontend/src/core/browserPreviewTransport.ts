@@ -1815,6 +1815,20 @@ export class BrowserPreviewTransport implements AtlasTransport {
     return out;
   }
 
+  async uploadBackupWebDav(): Promise<boolean> {
+    return true;
+  }
+
+  async restoreBackupWebDav(): Promise<BackupImportResponse> {
+    return {
+      ok: true,
+      mode: "merge",
+      facts_imported: 0,
+      chats_imported: 0,
+      keys_imported: 0,
+    };
+  }
+
   async getSearxngUrl(): Promise<string> {
     return localStorage.getItem("atlas_demo_searxng_url") || "";
   }

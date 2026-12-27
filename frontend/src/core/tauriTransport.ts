@@ -676,6 +676,14 @@ export class TauriTransport implements AtlasTransport {
     return invoke("save_webdav_config", { input });
   }
 
+  async uploadBackupWebDav(passphrase?: string, includeKeys = false): Promise<boolean> {
+    return invoke("upload_backup_webdav", { passphrase: passphrase || null, includeKeys });
+  }
+
+  async restoreBackupWebDav(passphrase?: string, mode = "merge"): Promise<BackupImportResponse> {
+    return invoke("restore_backup_webdav", { passphrase: passphrase || null, mode });
+  }
+
   async getSearxngUrl(): Promise<string> {
     return invoke("get_searxng_url");
   }
