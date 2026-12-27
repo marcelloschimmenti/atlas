@@ -2049,6 +2049,7 @@ fn normalize_protocol(raw: &str) -> String {
         "home_assistant" | "ha" => "home_assistant",
         "shelly" => "shelly",
         "shelly_cloud" => "shelly_cloud",
+        "matter" => "matter",
         "lg_thinq" => "lg_thinq",
         "tuya_smartlife" => "tuya_smartlife",
         "smartthings" => "smartthings",

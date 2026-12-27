@@ -1117,6 +1117,45 @@ class MainActivity : TauriActivity() {
         }
 
         /**
+         * Verifica se il dispositivo Android dispone di Google Play Services / handler nativo
+         * per la Commissioning API **Matter Multi-Admin** (false su Fire TV o device senza GMS).
+         */
+        @JavascriptInterface
+        fun isMatterCommissioningSupported(): Boolean {
+            return try {
+                val intent = Intent("com.google.android.gms.home.matter.ACTION_COMMISSION_DEVICE")
+                intent.resolveActivity(packageManager) != null
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /**
+         * Avvia il flusso nativo Android **Matter Multi-Admin** (Google Play Services) per
+         * condividere un dispositivo gia' abbinato in Google Home / Alexa / Apple Home.
+         * Restituisce `false` senza crash su Fire TV o dispositivi privi di supporto GMS.
+         */
+        @JavascriptInterface
+        fun startMatterCommissioning(payload: String, label: String): Boolean {
+            val clean = payload.trim()
+            if (clean.isEmpty()) return false
+            return try {
+                val intent = Intent("com.google.android.gms.home.matter.ACTION_COMMISSION_DEVICE").apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    putExtra("com.google.android.gms.home.matter.EXTRA_ONBOARDING_PAYLOAD", clean)
+                    if (label.isNotBlank()) {
+                        putExtra("com.google.android.gms.home.matter.EXTRA_DEVICE_NAME", label.trim().take(60))
+                    }
+                }
+                if (intent.resolveActivity(packageManager) == null) return false
+                startActivity(intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /**
          * Apre un URL esterno nel browser predefinito di sistema invece che nella WebView.
          *
          * Sicurezza: ammette esclusivamente gli schemi `https://` e `http://` per

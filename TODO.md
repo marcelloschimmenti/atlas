@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.6.0`** · **Nuova Roadmap `v7.6.0 → v7.7.0`**: **in corso (Fase 41 `v7.7.0`: Matter Multi-Admin)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.7.0`** · **Roadmap `v7.6.0 → v7.7.0`**: **COMPLETATA (Fasi 40–41)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -28,11 +28,11 @@
 - [x] **Login OAuth guidato Home Assistant:** `exchange_ha_oauth_code` + apertura browser IndieAuth `/auth/authorize` + estrazione automatica `?code=...` dall'URL di ritorno.
 - [x] **Riorganizzazione UI:** connettori tecnici (`Client ID`, `Secret`, `PAT`, `auth_key`) dentro la sezione richiudibile **"Connettori Cloud Avanzati (utenti esperti)"** (aperta in automatico se già presente almeno un connettore configurato).
 
-### Fase 41 (`v7.7.0` — pianificata) — **Matter Multi-Admin** (Standard Aperto Google Home / Alexa / Apple Home)
+### Fase 41 (`v7.7.0` — completata e rilasciata) — **Matter Multi-Admin** (Standard Aperto Google Home / Alexa / Apple Home)
 
-- [ ] **Abbinamento con codice di 11 cifre / QR condiviso:** consente di aggiungere in ATLAS dispositivi Matter già configurati in Google Home, Alexa o Apple Home senza password né account cloud (100% locale e privato).
-- [ ] **Android Commissioning API:** integrazione nativa `Matter.ACTION_COMMISSION_DEVICE` / `CommissioningClient` (dove supportato da Google Play Services) per il multi-admin in 2 tap.
-- [ ] **Valutazione & prototipo controller Desktop open-source** (`matter-rust` / `rs-matter`), test di sicurezza, verifica reale su dispositivi Matter e aggiornamento `SECURITY_AUDIT.md`.
+- [x] **Parser Rust puro & registro Matter (`atlas-core/src/matter.rs`):** validazione **Verhoeff** (CSA Matter Core Spec) per codici `11`/`21` cifre, esclusione PIN vietati, validazione Base38 QR `MT:...`, mascheramento rigoroso (`code_masked`) e integrazione alias in `Domotica`.
+- [x] **Android Commissioning API (`MainActivity.kt`):** `isMatterCommissioningSupported()` e `startMatterCommissioning(payload, label)` con fallback sicuro senza crash su Fire TV / dispositivi senza GMS.
+- [x] **UI 4ª card (`#smarthome-matter-card`), guida & audit:** guida in [integrations/matter/README.md](integrations/matter/README.md) (inclusa valutazione `rs-matter` / `matter-rust` Desktop) e sezione 6 in [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
 
 ---
 

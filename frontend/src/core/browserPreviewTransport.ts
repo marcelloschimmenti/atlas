@@ -115,6 +115,7 @@ import type {
   SmartHomeConfig,
   SmartHomeConfigPatch,
   SmartHomeDevice,
+  MatterCommissionEntry,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -1685,6 +1686,49 @@ export class BrowserPreviewTransport implements AtlasTransport {
       throw new Error("Inserisci indirizzo Home Assistant e codice OAuth.");
     }
     return this.saveSmartHomeConfig({ enabled: true, ha_url: haUrl.trim(), ha_token: "demo-ha-oauth" });
+  }
+
+  async saveMatterEntry(
+    label: string,
+    room: string,
+    payload: string,
+    statusOverride?: string,
+  ): Promise<MatterCommissionEntry> {
+    const clean = payload.trim();
+    if (!clean) {
+      throw new Error("Incolla un codice Matter valido.");
+    }
+    const tail = clean.slice(-4);
+    const entry: MatterCommissionEntry = {
+      id: `matter_demo_${Date.now()}`,
+      label: label.trim() || "Dispositivo Matter",
+      room: room.trim() || "Casa",
+      code_kind: clean.toUpperCase().startsWith("MT:") ? "qr_mt" : "manual_11",
+      code_masked: clean.toUpperCase().startsWith("MT:") ? `MT:••••••${tail}` : `••••-•••-${tail}`,
+      status: statusOverride || "queued_desktop",
+      created_at: new Date().toISOString(),
+    };
+    const key = "atlas_demo_matter_entries_v1";
+    const list: MatterCommissionEntry[] = JSON.parse(localStorage.getItem(key) || "[]");
+    list.push(entry);
+    localStorage.setItem(key, JSON.stringify(list));
+    return entry;
+  }
+
+  async listMatterEntries(): Promise<MatterCommissionEntry[]> {
+    try {
+      return JSON.parse(localStorage.getItem("atlas_demo_matter_entries_v1") || "[]");
+    } catch {
+      return [];
+    }
+  }
+
+  async removeMatterEntry(entryId: string): Promise<boolean> {
+    const key = "atlas_demo_matter_entries_v1";
+    const list: MatterCommissionEntry[] = JSON.parse(localStorage.getItem(key) || "[]");
+    const next = list.filter((e) => e.id !== entryId);
+    localStorage.setItem(key, JSON.stringify(next));
+    return next.length !== list.length;
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

@@ -1495,6 +1495,24 @@ async fn handle_rpc(
                     .map_err(|e| RpcError::bad_request(e.to_string()))?,
             )?
         }
+        "save_matter_entry" => {
+            let label = arg_opt_str(&params, &["label"]).unwrap_or_default();
+            let room = arg_opt_str(&params, &["room"]).unwrap_or_default();
+            let payload = arg_str(&params, &["payload"])?;
+            let status_override = arg_opt_str(&params, &["statusOverride", "status_override"]);
+            to_val(
+                core.save_matter_entry(&label, &room, &payload, status_override.as_deref())
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "list_matter_entries" => to_val(core.list_matter_entries())?,
+        "remove_matter_entry" => {
+            let entry_id = arg_str(&params, &["entryId", "entry_id", "id"])?;
+            to_val(
+                core.remove_matter_entry(&entry_id)
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
         "upsert_smarthome_device" => {
             let device: SmartHomeDevice = arg_json(&params, &["device"])?;
             to_val(

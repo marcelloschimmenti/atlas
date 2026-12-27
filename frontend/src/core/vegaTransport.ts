@@ -112,6 +112,7 @@ import type {
   SmartHomeConfig,
   SmartHomeConfigPatch,
   SmartHomeDevice,
+  MatterCommissionEntry,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -890,6 +891,18 @@ export class VegaTransport implements AtlasTransport {
 
   async exchangeHaOAuthCode(): Promise<SmartHomeConfig> {
     throw new Error("Login OAuth Home Assistant disponibile su Desktop, Mobile e Web.");
+  }
+
+  async saveMatterEntry(): Promise<MatterCommissionEntry> {
+    throw new Error("Matter Multi-Admin disponibile su Desktop, Mobile e Web.");
+  }
+
+  async listMatterEntries(): Promise<MatterCommissionEntry[]> {
+    return [];
+  }
+
+  async removeMatterEntry(): Promise<boolean> {
+    return false;
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

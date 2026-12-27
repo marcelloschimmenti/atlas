@@ -1449,6 +1449,38 @@ async fn exchange_ha_oauth_code(
         .map_err(|e| e.to_string())
 }
 
+/// Valida e salva un codice Matter Multi-Admin (11/21 cifre o QR `MT:`).
+#[tauri::command]
+fn save_matter_entry(
+    state: State<'_, AppState>,
+    label: String,
+    room: String,
+    payload: String,
+    status_override: Option<String>,
+) -> Result<atlas_core::matter::MatterCommissionEntry, String> {
+    state
+        .core
+        .save_matter_entry(&label, &room, &payload, status_override.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+/// Restituisce l'elenco dei dispositivi Matter Multi-Admin salvati localmente.
+#[tauri::command]
+fn list_matter_entries(
+    state: State<'_, AppState>,
+) -> Vec<atlas_core::matter::MatterCommissionEntry> {
+    state.core.list_matter_entries()
+}
+
+/// Rimuove un dispositivo Matter Multi-Admin salvato.
+#[tauri::command]
+fn remove_matter_entry(state: State<'_, AppState>, entry_id: String) -> Result<bool, String> {
+    state
+        .core
+        .remove_matter_entry(&entry_id)
+        .map_err(|e| e.to_string())
+}
+
 /// Inserisce o aggiorna un dispositivo domotico nella configurazione locale.
 #[tauri::command]
 fn upsert_smarthome_device(
@@ -3026,6 +3058,9 @@ pub fn run() {
             save_smarthome_config,
             pair_hue_bridge,
             exchange_ha_oauth_code,
+            save_matter_entry,
+            list_matter_entries,
+            remove_matter_entry,
             upsert_smarthome_device,
             remove_smarthome_device,
             upsert_smarthome_scene,

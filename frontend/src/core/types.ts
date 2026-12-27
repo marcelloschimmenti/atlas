@@ -919,6 +919,20 @@ export interface SmartHomeState {
   energy?: SmartHomeEnergySummary;
 }
 
+/** Voce persistita di abbinamento Matter Multi-Admin (Fase 41, codice sempre mascherato). */
+export interface MatterCommissionEntry {
+  id: string;
+  label: string;
+  room: string;
+  code_kind: "manual_11" | "manual_21" | "qr_mt" | string;
+  code_masked: string;
+  discriminator_hint?: number | null;
+  vendor_id?: number | null;
+  product_id?: number | null;
+  status: "ready" | "commissioned_android" | "queued_desktop" | string;
+  created_at: string;
+}
+
 export interface SmartHomeCommandResult {
   ok: boolean;
   message: string;

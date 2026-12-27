@@ -43,6 +43,7 @@ pub mod knowledge_comms;
 pub mod local_ai;
 pub mod local_voice;
 pub mod mcp;
+pub mod matter;
 pub mod mesh_plugins;
 pub mod models;
 pub mod notifications;
@@ -907,6 +908,27 @@ impl AtlasCore {
         self.smarthome
             .exchange_ha_oauth_code(&self.store, ha_url, client_id, code_or_url)
             .await
+    }
+
+    /** Valida e registra un dispositivo Matter Multi-Admin (codice 11/21 cifre o QR `MT:`). */
+    pub fn save_matter_entry(
+        &self,
+        label: &str,
+        room: &str,
+        payload: &str,
+        status_override: Option<&str>,
+    ) -> AtlasResult<matter::MatterCommissionEntry> {
+        matter::save_matter_entry(&self.store, label, room, payload, status_override)
+    }
+
+    /** Restituisce tutte le voci Matter Multi-Admin salvate localmente. */
+    pub fn list_matter_entries(&self) -> Vec<matter::MatterCommissionEntry> {
+        matter::list_matter_entries(&self.store)
+    }
+
+    /** Rimuove una voce Matter Multi-Admin e il relativo alias in Domotica. */
+    pub fn remove_matter_entry(&self, entry_id: &str) -> AtlasResult<bool> {
+        matter::remove_matter_entry(&self.store, entry_id)
     }
 
     /** Aggiunge o aggiorna un dispositivo domotico locale. */

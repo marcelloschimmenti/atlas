@@ -288,6 +288,8 @@ test.describe("ATLAS HUD E2E", () => {
     await expect(page.locator("#smarthome-easy-setup")).toBeVisible();
     await expect(page.locator("#smarthome-easy-setup")).toContainText("Collega Hue");
     await expect(page.locator("#smarthome-easy-setup")).toContainText("Apri Login HA");
+    await expect(page.locator("#smarthome-matter-card")).toBeVisible();
+    await expect(page.locator("#smarthome-matter-card")).toContainText("Collega Matter");
     await expect(modal).toContainText("Soglia contatore");
     await expect(modal).toContainText("Tariffa energia");
     await expect(modal).toContainText("Alert temp. chip");

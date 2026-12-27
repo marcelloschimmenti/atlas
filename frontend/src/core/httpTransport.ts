@@ -115,6 +115,7 @@ import type {
   SmartHomeConfig,
   SmartHomeConfigPatch,
   SmartHomeDevice,
+  MatterCommissionEntry,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -805,6 +806,23 @@ export class HttpTransport implements AtlasTransport {
     codeOrUrl: string,
   ): Promise<SmartHomeConfig> {
     return this.rpc("exchange_ha_oauth_code", { haUrl, clientId, codeOrUrl });
+  }
+
+  async saveMatterEntry(
+    label: string,
+    room: string,
+    payload: string,
+    statusOverride?: string,
+  ): Promise<MatterCommissionEntry> {
+    return this.rpc("save_matter_entry", { label, room, payload, statusOverride });
+  }
+
+  async listMatterEntries(): Promise<MatterCommissionEntry[]> {
+    return this.rpc("list_matter_entries");
+  }
+
+  async removeMatterEntry(entryId: string): Promise<boolean> {
+    return this.rpc("remove_matter_entry", { entryId });
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

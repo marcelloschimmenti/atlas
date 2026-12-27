@@ -118,6 +118,7 @@ import type {
   SmartHomeConfig,
   SmartHomeConfigPatch,
   SmartHomeDevice,
+  MatterCommissionEntry,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -390,6 +391,17 @@ export interface AtlasTransport {
     clientId: string,
     codeOrUrl: string,
   ): Promise<SmartHomeConfig>;
+  /** Valida e salva un codice Matter Multi-Admin (11/21 cifre o QR `MT:`). */
+  saveMatterEntry(
+    label: string,
+    room: string,
+    payload: string,
+    statusOverride?: string,
+  ): Promise<MatterCommissionEntry>;
+  /** Elenca i dispositivi Matter Multi-Admin salvati localmente. */
+  listMatterEntries(): Promise<MatterCommissionEntry[]>;
+  /** Rimuove un dispositivo Matter Multi-Admin salvato. */
+  removeMatterEntry(entryId: string): Promise<boolean>;
   /** Crea o aggiorna un dispositivo domotico locale. */
   upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice>;
   /** Rimuove un dispositivo domotico per ID. */

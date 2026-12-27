@@ -32,6 +32,7 @@ import type { AtlasPluginDefinition, PluginRenderProps } from "../../core/plugin
 import { getTransport } from "../../core/transport";
 import type {
   DiscoveredLanDevice,
+  MatterCommissionEntry,
   MqttConfig,
   SmartHomeConnectorInfo,
   SmartHomeDevice,
@@ -273,6 +274,11 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   // Sezione "Connettori Cloud Avanzati" (Fase 40): chiusa di default per utenti nuovi, aperta se già in uso.
   const [advancedConnectorsOpen, setAdvancedConnectorsOpen] = useState(false);
   const [haOAuthCode, setHaOAuthCode] = useState("");
+  // Matter Multi-Admin (Fase 41, v7.7.0): codice 11/21 cifre o QR `MT:` condiviso da Google/Alexa/Apple.
+  const [matterEntries, setMatterEntries] = useState<MatterCommissionEntry[]>([]);
+  const [matterLabel, setMatterLabel] = useState("");
+  const [matterRoom, setMatterRoom] = useState("Casa");
+  const [matterPayload, setMatterPayload] = useState("");
 
   // Stato editor inline per rinominare dispositivi, cambiare stanza e/o tipologia.
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
@@ -330,15 +336,17 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [data, mq, conns] = await Promise.all([
+        const [data, mq, conns, matters] = await Promise.all([
           getTransport().getSmartHomeState(),
           getTransport().getMqttConfig(),
           getTransport().listSmartHomeConnectors().catch(() => [] as SmartHomeConnectorInfo[]),
+          getTransport().listMatterEntries().catch(() => [] as MatterCommissionEntry[]),
         ]);
         setState(data);
         syncFormFromState(data);
         setMqttCfg(mq);
         setConnectors(conns);
+        setMatterEntries(matters);
         if (conns.some((c) => c.configured)) {
           setAdvancedConnectorsOpen(true);
         }
@@ -517,6 +525,70 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       window.setTimeout(() => {
         void loadState(true);
       }, 2500);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Valida e abbina un dispositivo **Matter Multi-Admin** condiviso da Google Home, Alexa o Apple Home.
+   * Su Android con Google Play Services avvia inoltre l'intent nativo Commissioning API.
+   */
+  const handleAddMatterDevice = async () => {
+    const raw = matterPayload.trim();
+    if (!raw) {
+      notify("Incolla un codice Matter di 11 o 21 cifre oppure un QR 'MT:...' condiviso da Google Home / Alexa.", "err");
+      return;
+    }
+    setBusyId("matter_add");
+    try {
+      const bridge = (
+        window as unknown as {
+          AtlasAndroid?: {
+            isMatterCommissioningSupported?: () => boolean;
+            startMatterCommissioning?: (payload: string, label: string) => boolean;
+          };
+        }
+      ).AtlasAndroid;
+      const androidLaunched =
+        bridge?.isMatterCommissioningSupported?.() &&
+        bridge?.startMatterCommissioning?.(raw, matterLabel.trim() || "Dispositivo Matter");
+
+      const entry = await getTransport().saveMatterEntry(
+        matterLabel.trim() || "Dispositivo Matter",
+        matterRoom.trim() || "Casa",
+        raw,
+        androidLaunched ? "commissioned_android" : "queued_desktop",
+      );
+      setMatterEntries((prev) => [...prev, entry]);
+      setMatterLabel("");
+      setMatterPayload("");
+      notify(
+        androidLaunched
+          ? `'${entry.label}' inviato alla schermata nativa Android Matter Multi-Admin (${entry.code_masked}).`
+          : `'${entry.label}' validato e salvato (${entry.code_masked}). Su Desktop/Fire TV è pronto per bridge HA Matter Server o controller nativo.`,
+        "ok",
+      );
+      await loadState(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Rimuove una voce Matter Multi-Admin salvata localmente.
+   */
+  const handleRemoveMatterEntry = async (entryId: string) => {
+    setBusyId(`matter_del_${entryId}`);
+    try {
+      await getTransport().removeMatterEntry(entryId);
+      setMatterEntries((prev) => prev.filter((e) => e.id !== entryId));
+      notify("Dispositivo Matter Multi-Admin rimosso.", "info");
+      await loadState(true);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "err");
     } finally {
@@ -1907,6 +1979,80 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                     </button>
                   </div>
                 </div>
+              </div>
+
+              {/* Card 4 (Fase 41, v7.7.0): Matter Multi-Admin (Google Home / Alexa / Apple Home) */}
+              <div className="smarthome-easy-card" id="smarthome-matter-card" style={{ marginTop: 8 }}>
+                <div className="device-profile-head">
+                  <div className="smarthome-dev-name">
+                    4. Matter Multi-Admin (Google Home / Alexa / Apple Home)
+                  </div>
+                  <span className="onboarding-pill is-ok">100% Locale · Zero password</span>
+                </div>
+                <div className="smarthome-dev-meta">
+                  Su Google Home, Alexa o Apple Home apri il dispositivo Matter →{" "}
+                  <strong>Condividi codice abbinamento</strong>, poi incolla qui il codice di 11/21
+                  cifre (o QR <code>MT:...</code>).
+                </div>
+                <div className="smarthome-form-row">
+                  <input
+                    type="text"
+                    className="storage-input"
+                    placeholder="Nome (es. Lampada Letto)"
+                    value={matterLabel}
+                    onChange={(e) => setMatterLabel(e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    className="storage-input"
+                    placeholder="Stanza"
+                    value={matterRoom}
+                    onChange={(e) => setMatterRoom(e.target.value)}
+                    style={{ maxWidth: 140 }}
+                  />
+                  <input
+                    type="text"
+                    className="storage-input"
+                    placeholder="Codice 11 cifre o MT:..."
+                    value={matterPayload}
+                    onChange={(e) => setMatterPayload(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="small-btn primary-mini"
+                    disabled={busyId === "matter_add"}
+                    onClick={() => void handleAddMatterDevice()}
+                  >
+                    {busyId === "matter_add" ? "Verifica..." : "Collega Matter"}
+                  </button>
+                </div>
+                {matterEntries.length > 0 && (
+                  <div className="smarthome-scene-list" style={{ marginTop: 4 }}>
+                    {matterEntries.map((me) => (
+                      <div key={me.id} className="smarthome-scene-card">
+                        <div>
+                          <div className="smarthome-dev-name">
+                            {me.label} · {me.room}
+                          </div>
+                          <div className="smarthome-dev-meta">
+                            {me.code_masked} · {me.code_kind} ·{" "}
+                            {me.status === "commissioned_android"
+                              ? "Avviato su Android GMS"
+                              : "Pronto (bridge locale / Matter Server)"}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="small-btn"
+                          disabled={busyId === `matter_del_${me.id}`}
+                          onClick={() => void handleRemoveMatterEntry(me.id)}
+                        >
+                          Rimuovi
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {discoveredLan.length > 0 && (

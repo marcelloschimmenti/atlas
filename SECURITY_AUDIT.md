@@ -59,3 +59,15 @@ Data verifica: **27 dicembre 2026**
 | Shelly LAN-First (`smarthome_connectors.rs`) | `record_shelly_lan_from_mdns` accetta solo identificativi esadecimali a 12 caratteri e schemi `http://`/`https://`; timeout rigido `1200ms` per ogni tentativo locale con fallback sicuro al Cloud. |
 | EZVIZ Snapshot (`smarthome_connectors.rs`, `smarthomePlugin.tsx`) | `parse_ezviz_snapshot_url` rifiuta qualsiasi schema diverso da `https://` (mitigazione SSRF / mixed-content) e la preview `<img>` applica `referrerPolicy="no-referrer"`. |
 | Wearables 2.0 (`MainActivity.kt`) | `showWearableSmartHomeAlert` tronca titolo/corpo (`40`/`160` char) per schermi compatti Amazfit/Zepp/Gadgetbridge e riusa esclusivamente `PendingIntent.FLAG_IMMUTABLE`. |
+
+---
+
+## 6. Estensione Audit `v7.7.0` — Modalità Semplice & Matter Multi-Admin (Fasi 40–41)
+
+Data verifica: **27 dicembre 2026**
+
+| Area | Controlli di sicurezza verificati |
+| :--- | :--- |
+| Pairing Philips Hue (`smarthome.rs`) | `pair_hue_bridge` salva la chiave generata esclusivamente nel Vault AES-256-GCM (`hue_api_key`), restituendo solo il booleano `hue_key_saved`; gestione pulita dell'errore fisico `101`. |
+| Login OAuth Home Assistant (`smarthome.rs`) | `exchange_ha_oauth_code` verifica schema `http://`/`https://`, estrae in sicurezza `?code=...` e custodisce `access_token` nel Vault cifrato. |
+| Matter Multi-Admin (`matter.rs`, `MainActivity.kt`) | Validazione check digit crittografico **Verhoeff** sui codici `11`/`21` cifre, esclusione PIN vietati CSA (`00000000`, ripetuti, `12345678`, `87654321`), validazione Base38 per QR `MT:...`, mascheramento rigoroso (`code_masked`) in UI/storage e verifica `resolveActivity` anti-crash su Fire TV / device senza GMS. |
