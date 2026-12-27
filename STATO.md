@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v7.7.0`** · **Roadmap `v7.6.0 → v7.7.0`**: **COMPLETATA (Fasi 40–41)** (Modalità Semplice 1-clic, pairing fisico **Philips Hue**, OAuth **Home Assistant**, **Matter Multi-Admin** Verhoeff + Android Commissioning API, *Connettori Cloud Avanzati* collassabili).  
-> Test: **`115` unit test Rust** (`107` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`10/10` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
+> Ultima release pubblicata: **`v7.8.0`** · **Fasi 40–42 completate**: Domotica 1-clic, **Matter Multi-Admin** e **Accesso AI 1-clic (OpenRouter OAuth PKCE `S256` + modelli `:free` + UX chiavi semplificata)**.  
+> Test: **`116` unit test Rust** (`108` `atlas-core` + `3` `atlas-ffi` + `5` `atlas-tauri-lib`) · **`10/10` Playwright E2E** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
 
 ## Indice
 

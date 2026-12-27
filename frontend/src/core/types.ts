@@ -933,6 +933,18 @@ export interface MatterCommissionEntry {
   created_at: string;
 }
 
+/** Avvio flusso OAuth 2.0 PKCE S256 OpenRouter (Fase 42, zero Client Secret). */
+export interface OpenRouterAuthStart {
+  auth_url: string;
+  callback_url: string;
+}
+
+/** Stato mascherato della connessione OpenRouter salvata nel Vault locale. */
+export interface OpenRouterStatus {
+  connected: boolean;
+  key_masked: string;
+}
+
 export interface SmartHomeCommandResult {
   ok: boolean;
   message: string;

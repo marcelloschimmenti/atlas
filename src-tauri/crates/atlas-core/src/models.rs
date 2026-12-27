@@ -173,6 +173,7 @@ pub fn provider_label(provider: &str) -> &'static str {
     match provider {
         "gemini" => "Google Gemini",
         "groq" => "Groq (Gratuito)",
+        "openrouter" => "OpenRouter (Free/Multi)",
         "openai" => "ChatGPT (OpenAI)",
         "anthropic" => "Claude (Anthropic)",
         "local" => "AI Locale (Ollama / LM Studio)",
@@ -763,6 +764,30 @@ impl ModelliService {
         (modelli, None)
     }
 
+    /// Recupera e ordina i modelli **OpenRouter** (`/api/v1/models`), dando priorità assoluta
+    /// ai modelli **gratuiti (`:free`)** così gli utenti non esperti possano iniziare a costo zero.
+    async fn fetch_openrouter(&self, api_key: &str) -> (Vec<ModelloAi>, Option<String>) {
+        let resp = match self
+            .client
+            .get("https://openrouter.ai/api/v1/models")
+            .bearer_auth(api_key)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return (Vec::new(), Some(e.to_string())),
+        };
+        let status = resp.status().as_u16();
+        let ok = resp.status().is_success();
+        let text = resp.text().await.unwrap_or_default();
+        let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if !ok {
+            return (Vec::new(), Some(estrai_errore_http(status, &data, &text)));
+        }
+        (parse_openrouter_models(&data), None)
+    }
+
     /// Recupera e filtra i modelli chat attivi da OpenAI (`/v1/models`) con autenticazione Bearer.
     ///
     /// Accetta solo le famiglie conversazionali `gpt-*`, `chatgpt-*` e serie ragionamento `o<N>`,
@@ -935,10 +960,15 @@ impl ModelliService {
         let gr_key = imp.groq_api_key.trim().to_string();
         let oa_key = imp.openai_api_key.trim().to_string();
         let an_key = imp.anthropic_api_key.trim().to_string();
+        let or_key = store
+            .get_secret("openrouter_api_key")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let local_enabled = imp.local_ai_enabled;
         let local_url = imp.local_ai_url.trim().to_string();
         // Firma univoca della configurazione: qualsiasi cambio di chiave o URL invalida la cache
-        let sig = format!("{g_key}|{gr_key}|{oa_key}|{an_key}|{local_enabled}|{local_url}");
+        let sig = format!("{g_key}|{gr_key}|{oa_key}|{an_key}|{or_key}|{local_enabled}|{local_url}");
 
         let mut guard = self.cache.lock().await;
         if guard.sig == sig {
@@ -961,7 +991,7 @@ impl ModelliService {
 
         // Interrogazione parallela di tutti i backend configurati per minimizzare la latenza totale
 
-        let (gem_res, groq_res, oa_res, an_res, local_res) = tokio::join!(
+        let (gem_res, groq_res, oa_res, an_res, or_res, local_res) = tokio::join!(
             async {
                 if chiave_valida(&g_key) {
                     Some(self.fetch_gemini(&g_key).await)
@@ -986,6 +1016,13 @@ impl ModelliService {
             async {
                 if chiave_valida(&an_key) {
                     Some(self.fetch_anthropic(&an_key).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if chiave_valida(&or_key) {
+                    Some(self.fetch_openrouter(&or_key).await)
                 } else {
                     None
                 }
@@ -1051,6 +1088,7 @@ impl ModelliService {
         integra("groq", groq_res);
         integra("openai", oa_res);
         integra("anthropic", an_res);
+        integra("openrouter", or_res);
         integra("local", local_res);
 
         let has_api_key = store.has_any_ai_backend();
@@ -1108,7 +1146,7 @@ impl ModelliService {
         // Normalizza eventuali valori obsoleti o non supportati sul provider predefinito Gemini
         if !matches!(
             provider.as_str(),
-            "gemini" | "groq" | "openai" | "anthropic" | "local" | "mesh_local"
+            "gemini" | "groq" | "openai" | "anthropic" | "openrouter" | "local" | "mesh_local"
         ) {
             provider = "gemini".to_string();
         }
@@ -1268,4 +1306,229 @@ mod tests {
         assert!(!is_embedding_only_model("qwen3:8b"));
         assert!(!is_embedding_only_model("llama3.2:3b"));
     }
+
+    #[test]
+    fn test_openrouter_oauth_url_e_model_parser() {
+        let start = openrouter_start_oauth(Some("http://127.0.0.1:47821/openrouter/callback"));
+        assert!(start.auth_url.starts_with("https://openrouter.ai/auth?"));
+        assert!(start.auth_url.contains("code_challenge_method=S256"));
+        assert_eq!(
+            extract_openrouter_code("http://127.0.0.1:47821/openrouter/callback?code=or_abc123&x=1")
+                .as_deref(),
+            Some("or_abc123")
+        );
+
+        let sample = serde_json::json!({
+            "data": [
+                { "id": "openai/gpt-4o-mini", "name": "GPT-4o mini" },
+                { "id": "deepseek/deepseek-r1:free", "name": "DeepSeek R1 (free)" },
+                { "id": "meta-llama/llama-3.3-70b-instruct:free", "name": "Llama 3.3 70B (free)" }
+            ]
+        });
+        let parsed = parse_openrouter_models(&sample);
+        assert_eq!(parsed.len(), 3);
+        assert!(parsed[0].id.ends_with(":free"), "i modelli gratuiti :free devono apparire per primi");
+        assert!(parsed[1].id.ends_with(":free"));
+        assert_eq!(parsed[0].provider, "openrouter");
+    }
+}
+
+// ============================================================================
+// 8. OpenRouter OAuth 2.0 PKCE S256 & Parser Modelli (Fase 42, v7.8.0)
+// ============================================================================
+
+/// Chiave nel Vault cifrato AES-256-GCM per la API key OpenRouter ottenuta via OAuth PKCE.
+pub const OPENROUTER_VAULT_KEY: &str = "openrouter_api_key";
+
+/// Verifier PKCE temporaneo custodito solo in RAM (nessuna scrittura su disco).
+static OPENROUTER_PKCE_VERIFIER: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+/// Risultato dell'avvio del login browser OAuth PKCE OpenRouter.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OpenRouterAuthStart {
+    pub auth_url: String,
+    pub callback_url: String,
+}
+
+/// Stato pubblico della connessione OpenRouter (la chiave completa non lascia mai il backend).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OpenRouterStatus {
+    pub connected: bool,
+    pub key_masked: String,
+}
+
+/// Genera la coppia PKCE `S256` (riutilizzando `cloud_sync::generate_pkce_pair`) e
+/// restituisce l'URL ufficiale OpenRouter da aprire nel browser di sistema.
+pub fn openrouter_start_oauth(callback_url: Option<&str>) -> OpenRouterAuthStart {
+    let (verifier, challenge) = crate::cloud_sync::generate_pkce_pair();
+    let lock = OPENROUTER_PKCE_VERIFIER.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(verifier);
+    }
+    let cb = callback_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:47821/")
+        .to_string();
+    let enc_cb: String = cb
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let auth_url = format!(
+        "https://openrouter.ai/auth?callback_url={enc_cb}&code_challenge={challenge}&code_challenge_method=S256"
+    );
+    OpenRouterAuthStart {
+        auth_url,
+        callback_url: cb,
+    }
+}
+
+/// Estrae il parametro `code` dall'URL di redirect OpenRouter oppure accetta il codice nudo.
+pub(crate) fn extract_openrouter_code(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(idx) = trimmed.find("code=") {
+        let rest = &trimmed[idx + 5..];
+        let val = rest.split('&').next().unwrap_or("").trim();
+        if !val.is_empty() {
+            return Some(val.to_string());
+        }
+        return None;
+    }
+    if !trimmed.contains(' ') && !trimmed.contains('/') && !trimmed.contains('?') {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Scambia il codice OAuth PKCE con una chiave personale OpenRouter (`POST /api/v1/auth/keys`)
+/// e la salva esclusivamente nel Vault cifrato AES-256-GCM.
+pub async fn openrouter_finish_oauth(
+    client: &reqwest::Client,
+    store: &MemoriaStore,
+    code_or_url: &str,
+) -> Result<OpenRouterStatus, String> {
+    let code = extract_openrouter_code(code_or_url)
+        .ok_or_else(|| "Codice OAuth OpenRouter non valido: incolla l'URL di ritorno o il parametro code.".to_string())?;
+    let verifier = OPENROUTER_PKCE_VERIFIER
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .ok_or_else(|| "Sessione di accesso OpenRouter scaduta: premi prima 'Accedi con OpenRouter'.".to_string())?;
+
+    let resp = client
+        .post("https://openrouter.ai/api/v1/auth/keys")
+        .timeout(Duration::from_secs(12))
+        .json(&serde_json::json!({
+            "code": code,
+            "code_verifier": verifier,
+            "code_challenge_method": "S256"
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Errore rete scambio chiave OpenRouter: {e}"))?;
+    let status = resp.status();
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Risposta JSON OpenRouter non valida: {e}"))?;
+    if !status.is_success() {
+        let msg = json
+            .pointer("/error/message")
+            .or_else(|| json.get("message"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("autorizzazione scaduta o rifiutata");
+        return Err(format!("OpenRouter ha rifiutato il login (HTTP {status}: {msg})."));
+    }
+    let key = json
+        .get("key")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Chiave API mancante nella risposta di OpenRouter.".to_string())?;
+
+    store
+        .save_secret(OPENROUTER_VAULT_KEY, key)
+        .map_err(|e| e.to_string())?;
+    Ok(openrouter_status(store))
+}
+
+/// Restituisce lo stato mascherato della connessione OpenRouter salvata nel Vault.
+pub fn openrouter_status(store: &MemoriaStore) -> OpenRouterStatus {
+    match store.get_secret(OPENROUTER_VAULT_KEY) {
+        Some(k) if chiave_valida(&k) => {
+            let tail: String = k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+            OpenRouterStatus {
+                connected: true,
+                key_masked: format!("sk-or-••••{tail}"),
+            }
+        }
+        _ => OpenRouterStatus {
+            connected: false,
+            key_masked: String::new(),
+        },
+    }
+}
+
+/// Disconnette OpenRouter eliminando la chiave dal Vault cifrato locale.
+pub fn openrouter_disconnect(store: &MemoriaStore) -> OpenRouterStatus {
+    let _ = store.delete_secret(OPENROUTER_VAULT_KEY);
+    OpenRouterStatus {
+        connected: false,
+        key_masked: String::new(),
+    }
+}
+
+/// Converte il catalogo JSON `/api/v1/models` di OpenRouter dando priorità ai modelli gratuiti (`:free`).
+pub(crate) fn parse_openrouter_models(data: &Value) -> Vec<ModelloAi> {
+    let Some(arr) = data.get("data").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut free = Vec::new();
+    let mut paid = Vec::new();
+    let mut seen = HashSet::new();
+    for m in arr {
+        let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if mid.is_empty() || !seen.insert(mid.to_string()) {
+            continue;
+        }
+        let raw_name = m
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(mid);
+        let is_free = mid.ends_with(":free");
+        let label = if is_free && !raw_name.to_ascii_lowercase().contains("free") {
+            format!("{raw_name} (Free)")
+        } else {
+            raw_name.to_string()
+        };
+        let item = ModelloAi {
+            uid: format!("openrouter::{mid}"),
+            provider: "openrouter".to_string(),
+            provider_label: provider_label("openrouter").to_string(),
+            id: mid.to_string(),
+            label,
+        };
+        if is_free {
+            if free.len() < 25 {
+                free.push(item);
+            }
+        } else if paid.len() < 15 {
+            paid.push(item);
+        }
+    }
+    free.extend(paid);
+    free
 }

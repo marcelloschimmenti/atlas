@@ -1513,6 +1513,20 @@ async fn handle_rpc(
                     .map_err(|e| RpcError::bad_request(e.to_string()))?,
             )?
         }
+        "openrouter_start_oauth" => {
+            let cb = arg_opt_str(&params, &["callbackUrl", "callback_url"]);
+            to_val(core.openrouter_start_oauth(cb.as_deref()))?
+        }
+        "openrouter_finish_oauth" => {
+            let code = arg_str(&params, &["codeOrUrl", "code_or_url", "code"])?;
+            to_val(
+                core.openrouter_finish_oauth(&code)
+                    .await
+                    .map_err(RpcError::bad_request)?,
+            )?
+        }
+        "openrouter_status" => to_val(core.openrouter_status())?,
+        "openrouter_disconnect" => to_val(core.openrouter_disconnect())?,
         "upsert_smarthome_device" => {
             let device: SmartHomeDevice = arg_json(&params, &["device"])?;
             to_val(

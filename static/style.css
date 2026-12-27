@@ -9194,6 +9194,7 @@ body.tv-mode .modal-card {
 .smarthome-rename-form .storage-input,
 .smarthome-connector-fields .storage-input,
 .smarthome-easy-card .storage-input,
+#openrouter-oauth-card .storage-input,
 .proactive-select-field .storage-input,
 .proactive-select-field select {
   flex: 0 0 auto !important;

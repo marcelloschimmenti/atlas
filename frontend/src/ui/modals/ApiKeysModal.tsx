@@ -40,6 +40,7 @@ import type {
   LocalAiGuide,
   LocalAiProbeResult,
   MeshLanDiscoveryCandidate,
+  OpenRouterStatus,
 } from "../../core/types";
 import { DraggableModal } from "../components/DraggableModal";
 import { IconKey } from "../icons";
@@ -154,6 +155,11 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
   const [statusMsg, setStatusMsg] = useState("");
   const [statusKind, setStatusKind] = useState<"none" | "info" | "ok" | "err">("none");
   const [saving, setSaving] = useState(false);
+  // Accesso semplificato OpenRouter OAuth PKCE (Fase 42, v7.8.0) & toggle chiavi manuali avanzate.
+  const [orStatus, setOrStatus] = useState<OpenRouterStatus>({ connected: false, key_masked: "" });
+  const [orCode, setOrCode] = useState("");
+  const [orBusy, setOrBusy] = useState(false);
+  const [manualKeysOpen, setManualKeysOpen] = useState(false);
 
   /**
    * Aggiorna in parallelo la diagnosi del runtime AI locale (backend) e lo
@@ -207,6 +213,10 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
         };
         setValues(next);
         setSavedValues(next);
+        // Apre automaticamente la sezione chiavi manuali se l'utente ne usa già almeno una.
+        if (Object.values(next).some((v) => v.length > 0)) {
+          setManualKeysOpen(true);
+        }
         setLocalEnabled(Boolean(imp.local_ai_enabled));
         setLocalUrl((imp.local_ai_url || "http://localhost:11434").trim());
       })
@@ -216,6 +226,12 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
           setStatusKind("err");
         }
       });
+    getTransport()
+      .openRouterStatus()
+      .then((st) => {
+        if (active) setOrStatus(st);
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -329,6 +345,95 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
     }
   };
 
+  // Link diretti alle console gratuite/ufficiali per la modalità manuale avanzata.
+  const portalUrls: Record<ApiKeyFieldId, string> = {
+    gemini_api_key: "https://aistudio.google.com/apikey",
+    groq_api_key: "https://console.groq.com/keys",
+    openai_api_key: "https://platform.openai.com/api-keys",
+    anthropic_api_key: "https://console.anthropic.com/settings/keys",
+  };
+
+  /** Apre un URL esterno nel browser di sistema (compatibile Desktop + Android). */
+  const openExternal = (url: string) => {
+    const ab = (window as unknown as { AtlasAndroid?: { openExternalUrl?: (u: string) => boolean } }).AtlasAndroid;
+    if (ab?.openExternalUrl) {
+      ab.openExternalUrl(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  /** Avvia il login OAuth 2.0 PKCE S256 su OpenRouter (1 clic, gratuito, zero Client Secret). */
+  const handleStartOpenRouter = async () => {
+    setOrBusy(true);
+    try {
+      const start = await getTransport().openRouterStartOAuth("http://127.0.0.1:47821/");
+      openExternal(start.auth_url);
+      setStatusMsg("Accedi nel browser a OpenRouter (anche con Google), autorizza e incolla qui sotto l'URL di ritorno o il codice.");
+      setStatusKind("info");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : String(err));
+      setStatusKind("err");
+    } finally {
+      setOrBusy(false);
+    }
+  };
+
+  /** Completa lo scambio OAuth PKCE OpenRouter salvando la chiave cifrata nel Vault. */
+  const handleFinishOpenRouter = async () => {
+    if (!orCode.trim()) {
+      setStatusMsg("Incolla prima l'URL di ritorno o il codice '?code=...' di OpenRouter.");
+      setStatusKind("err");
+      return;
+    }
+    setOrBusy(true);
+    try {
+      const st = await getTransport().openRouterFinishOAuth(orCode.trim());
+      setOrStatus(st);
+      setOrCode("");
+      const imp = await getTransport().getSettings(false);
+      await onSaved(imp);
+      setStatusMsg(`✓ OpenRouter collegato (${st.key_masked}): modelli gratuiti :free disponibili!`);
+      setStatusKind("ok");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : String(err));
+      setStatusKind("err");
+    } finally {
+      setOrBusy(false);
+    }
+  };
+
+  /** Disconnette OpenRouter rimuovendo la chiave dal Vault locale. */
+  const handleDisconnectOpenRouter = async () => {
+    setOrBusy(true);
+    try {
+      const st = await getTransport().openRouterDisconnect();
+      setOrStatus(st);
+      const imp = await getTransport().getSettings(false);
+      await onSaved(imp);
+      setStatusMsg("OpenRouter disconnesso dal Vault locale.");
+      setStatusKind("info");
+    } finally {
+      setOrBusy(false);
+    }
+  };
+
+  /** Incolla dagli appunti di sistema (con fallback Android) direttamente nel campo chiave. */
+  const handlePasteKey = async (keyId: ApiKeyFieldId) => {
+    try {
+      const ab = (window as unknown as { AtlasAndroid?: { readClipboard?: () => string } }).AtlasAndroid;
+      const text = ab?.readClipboard ? ab.readClipboard() : await navigator.clipboard.readText();
+      if (text?.trim()) {
+        setValues((prev) => ({ ...prev, [keyId]: text.trim() }));
+        setStatusMsg("Chiave incollata dagli appunti: premi Salva per confermare.");
+        setStatusKind("info");
+      }
+    } catch {
+      setStatusMsg("Consenti accesso agli appunti o incolla manualmente nel campo.");
+      setStatusKind("err");
+    }
+  };
+
   return (
     <DraggableModal
       id="settings-modal"
@@ -337,13 +442,85 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
       title={
         <span className="card-title-ico">
           <IconKey />
-          CHIAVI API ATLAS
+          ACCESSO AI &amp; CHIAVI ATLAS
         </span>
       }
     >
       <form className="settings-form" id="settings-form" autoComplete="off" onSubmit={handleSubmit}>
+        <small className="settings-hint" style={{ marginBottom: 4 }}>
+          Basta collegare <strong>1 solo servizio</strong> qui sotto (OpenRouter gratuito, AI locale oppure una chiave API manuale).
+        </small>
+
+        {/* Card 1 (Fase 42, v7.8.0): Accesso 1-clic OpenRouter OAuth PKCE S256 (modelli gratuiti :free) */}
+        <div className="settings-field local-ai-card" id="openrouter-oauth-card">
+          <label>
+            <span className="key-label-main">
+              <span className={`key-status-ico ${orStatus.connected ? "valid" : "empty"}`} aria-hidden="true">
+                <KeyStatusBox state={orStatus.connected ? "valid" : "empty"} />
+              </span>
+              <span>OpenRouter (Accedi in 1 clic)</span>
+            </span>
+            <span className="key-badge optional">Consigliata · Gratis</span>
+          </label>
+          <small className="settings-hint">
+            Accedi col browser (anche con Google) senza copiare chiavi API: sblocca decine di modelli gratuiti (<code>:free</code>) e multi-provider nel Vault locale.
+          </small>
+          {orStatus.connected ? (
+            <div className="smarthome-rename-actions" style={{ marginTop: 6 }}>
+              <span className="onboarding-pill is-ok">Connesso ({orStatus.key_masked})</span>
+              <button
+                type="button"
+                className="small-btn"
+                disabled={orBusy}
+                onClick={() => void handleDisconnectOpenRouter()}
+              >
+                Disconnetti
+              </button>
+            </div>
+          ) : (
+            <div className="smarthome-form-row" style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                className="small-btn primary-mini"
+                disabled={orBusy}
+                onClick={() => void handleStartOpenRouter()}
+              >
+                {orBusy ? "Apertura..." : "Accedi con OpenRouter ↗"}
+              </button>
+              <input
+                type="text"
+                className="storage-input"
+                placeholder="Incolla URL ritorno / codice"
+                value={orCode}
+                onChange={(e) => setOrCode(e.target.value)}
+                spellCheck={false}
+              />
+              <button
+                type="button"
+                className="small-btn"
+                disabled={orBusy || !orCode.trim()}
+                onClick={() => void handleFinishOpenRouter()}
+              >
+                Completa Accesso
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Sezione richiudibile chiavi API manuali (utenti esperti) */}
+        <div className="settings-field">
+          <button
+            type="button"
+            className="small-btn"
+            aria-expanded={manualKeysOpen}
+            onClick={() => setManualKeysOpen((v) => !v)}
+          >
+            {manualKeysOpen ? "▾" : "▸"} Chiavi API Manuali (utenti esperti · Gemini, Groq, OpenAI, Anthropic)
+          </button>
+        </div>
+
         {/* Elenco dinamico dei campi chiavi API cloud con validazione live */}
-        {states.map(({ meta, state }) => {
+        {manualKeysOpen && states.map(({ meta, state }) => {
           const val = values[meta.key] || "";
           const trimmed = val.trim();
           const isVis = visible[meta.key];
@@ -379,6 +556,22 @@ export function ApiKeysModal({ isOpen, initialMessage = "", onClose, onSaved }: 
                   autoComplete="new-password"
                   spellCheck={false}
                 />
+                <button
+                  type="button"
+                  className="small-btn key-toggle-btn"
+                  title="Incolla chiave dagli appunti"
+                  onClick={() => void handlePasteKey(meta.key)}
+                >
+                  Incolla
+                </button>
+                <button
+                  type="button"
+                  className="small-btn key-toggle-btn"
+                  title={`Apri portale ufficiale ${meta.label}`}
+                  onClick={() => openExternal(portalUrls[meta.key])}
+                >
+                  ↗
+                </button>
                 <button
                   type="button"
                   className={`small-btn key-toggle-btn${isVis ? " active" : ""}`}

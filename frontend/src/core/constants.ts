@@ -239,12 +239,12 @@ export const API_KEY_VALIDATORS: ApiKeyFieldMeta[] = [
   {
     key: "gemini_api_key",
     label: "Google Gemini",
-    badgeText: "Obbligatoria",
-    required: true,
+    badgeText: "Opzionale",
+    required: false,
     placeholder: "Incolla chiave API Google Gemini (AIza... o AQ...)",
     // Accetta sia chiavi standard Google AI Studio (`AIza`) sia formati recenti (`AQ`).
     pattern: /^(?:AIza[A-Za-z0-9_-]{31,60}|AQ[A-Za-z0-9_.-]{20,})$/,
-    defaultHint: "Richiesta — gratuita su aistudio.google.com",
+    defaultHint: "Consigliata se non usi OpenRouter o AI locale — gratuita su aistudio.google.com",
     invalidHint: "Formato non valido: attesa una chiave Google Gemini che inizia con AIza... o AQ...",
   },
   {

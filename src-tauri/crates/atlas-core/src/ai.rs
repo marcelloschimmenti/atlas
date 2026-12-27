@@ -2167,6 +2167,24 @@ impl AiService {
                     )
                     .await
                 }
+                "openrouter" => {
+                    let or_key = store
+                        .get_secret(crate::models::OPENROUTER_VAULT_KEY)
+                        .unwrap_or_default();
+                    if chiave_valida(&or_key) {
+                        self.stream_openai_compatible(
+                            "https://openrouter.ai/api/v1",
+                            or_key.trim(),
+                            &mod_id,
+                            system_instruction,
+                            turns,
+                            &mut on_chunk,
+                        )
+                        .await
+                    } else {
+                        Err(AtlasError::Messaggio("Chiave OpenRouter non configurata.".to_string()))
+                    }
+                }
                 "openai" if chiave_valida(&imp.openai_api_key) => {
                     self.stream_openai_compatible(
                         "https://api.openai.com/v1",

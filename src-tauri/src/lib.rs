@@ -1481,6 +1481,36 @@ fn remove_matter_entry(state: State<'_, AppState>, entry_id: String) -> Result<b
         .map_err(|e| e.to_string())
 }
 
+/// Avvia il login OAuth 2.0 PKCE S256 su OpenRouter (gratuito, zero Client Secret).
+#[tauri::command]
+fn openrouter_start_oauth(
+    state: State<'_, AppState>,
+    callback_url: Option<String>,
+) -> atlas_core::models::OpenRouterAuthStart {
+    state.core.openrouter_start_oauth(callback_url.as_deref())
+}
+
+/// Completa il login OAuth PKCE OpenRouter salvando la chiave cifrata nel Vault.
+#[tauri::command]
+async fn openrouter_finish_oauth(
+    state: State<'_, AppState>,
+    code_or_url: String,
+) -> Result<atlas_core::models::OpenRouterStatus, String> {
+    state.core.openrouter_finish_oauth(&code_or_url).await
+}
+
+/// Restituisce lo stato mascherato della connessione OpenRouter salvata nel Vault.
+#[tauri::command]
+fn openrouter_status(state: State<'_, AppState>) -> atlas_core::models::OpenRouterStatus {
+    state.core.openrouter_status()
+}
+
+/// Disconnette OpenRouter rimuovendo la chiave dal Vault locale.
+#[tauri::command]
+fn openrouter_disconnect(state: State<'_, AppState>) -> atlas_core::models::OpenRouterStatus {
+    state.core.openrouter_disconnect()
+}
+
 /// Inserisce o aggiorna un dispositivo domotico nella configurazione locale.
 #[tauri::command]
 fn upsert_smarthome_device(
@@ -3061,6 +3091,10 @@ pub fn run() {
             save_matter_entry,
             list_matter_entries,
             remove_matter_entry,
+            openrouter_start_oauth,
+            openrouter_finish_oauth,
+            openrouter_status,
+            openrouter_disconnect,
             upsert_smarthome_device,
             remove_smarthome_device,
             upsert_smarthome_scene,

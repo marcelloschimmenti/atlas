@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.7.0`** · **Roadmap `v7.6.0 → v7.7.0`**: **COMPLETATA (Fasi 40–41)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.8.0`** · **Fase 42 (`v7.8.0`) — Accesso AI 1-clic (OpenRouter OAuth PKCE)**: **COMPLETATA**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -17,7 +17,12 @@
 
 ---
 
-## 1. Nuova Roadmap `v7.6.0 → v7.7.0` (Fasi 40–41: Domotica Semplice & Matter Multi-Admin)
+## 1. Nuova Roadmap `v7.6.0 → v7.8.0` (Fasi 40–42: Domotica & Accesso AI Semplificati)
+
+### Fase 42 (`v7.8.0` — completata e rilasciata) — Accesso AI 1-clic (**OpenRouter OAuth PKCE** & Chiavi Semplificate)
+
+- [x] **Provider OpenRouter (OpenAI-compatible):** OAuth 2.0 **PKCE `S256`** (`openrouter_start_oauth`, `openrouter_finish_oauth`, `openrouter_status`, `openrouter_disconnect`) senza `Client Secret`, chiave salvata nel Vault AES-256-GCM (`openrouter_api_key`), discovery prioritaria dei modelli gratuiti (`:free`) e streaming SSE nativo.
+- [x] **UX `ApiKeysModal` semplificata:** rimosso il badge fuorviante `OBBLIGATORIA` da Google Gemini, aggiunta card 1-clic **`#openrouter-oauth-card`**, **AI Locale** sempre visibile senza account e sezione richiudibile **"Chiavi API Manuali (utenti esperti)"** con link diretti portali e pulsante **`Incolla`** dagli appunti.
 
 > **Obiettivo:** rendere l'abbinamento dei dispositivi accessibile anche agli utenti meno esperti senza server cloud centrali né accordi B2B a pagamento, separando la **Modalità Semplice** (1 clic, LAN locale, pairing fisico, OAuth Home Assistant e **Matter Multi-Admin**) dai moduli tecnici per sviluppatori.
 

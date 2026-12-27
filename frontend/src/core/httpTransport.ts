@@ -116,6 +116,8 @@ import type {
   SmartHomeConfigPatch,
   SmartHomeDevice,
   MatterCommissionEntry,
+  OpenRouterAuthStart,
+  OpenRouterStatus,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -823,6 +825,22 @@ export class HttpTransport implements AtlasTransport {
 
   async removeMatterEntry(entryId: string): Promise<boolean> {
     return this.rpc("remove_matter_entry", { entryId });
+  }
+
+  async openRouterStartOAuth(callbackUrl?: string): Promise<OpenRouterAuthStart> {
+    return this.rpc("openrouter_start_oauth", { callbackUrl });
+  }
+
+  async openRouterFinishOAuth(codeOrUrl: string): Promise<OpenRouterStatus> {
+    return this.rpc("openrouter_finish_oauth", { codeOrUrl });
+  }
+
+  async openRouterStatus(): Promise<OpenRouterStatus> {
+    return this.rpc("openrouter_status");
+  }
+
+  async openRouterDisconnect(): Promise<OpenRouterStatus> {
+    return this.rpc("openrouter_disconnect");
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

@@ -1024,10 +1024,14 @@ impl MemoriaStore {
     /// Restituisce `true` se almeno uno dei provider AI cloud ha una chiave API valida.
     pub fn has_any_provider_key(&self) -> bool {
         let imp = self.impostazioni();
+        let has_or = self
+            .get_secret("openrouter_api_key")
+            .is_some_and(|k| chiave_valida(&k));
         chiave_valida(&imp.gemini_api_key)
             || chiave_valida(&imp.groq_api_key)
             || chiave_valida(&imp.openai_api_key)
             || chiave_valida(&imp.anthropic_api_key)
+            || has_or
     }
 
     /// Risolve la città meteo predefinita dando precedenza alla posizione manuale validata.

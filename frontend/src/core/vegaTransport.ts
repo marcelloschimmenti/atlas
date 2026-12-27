@@ -113,6 +113,8 @@ import type {
   SmartHomeConfigPatch,
   SmartHomeDevice,
   MatterCommissionEntry,
+  OpenRouterAuthStart,
+  OpenRouterStatus,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -903,6 +905,22 @@ export class VegaTransport implements AtlasTransport {
 
   async removeMatterEntry(): Promise<boolean> {
     return false;
+  }
+
+  async openRouterStartOAuth(): Promise<OpenRouterAuthStart> {
+    throw new Error("Login OAuth OpenRouter disponibile su Desktop, Mobile e Web.");
+  }
+
+  async openRouterFinishOAuth(): Promise<OpenRouterStatus> {
+    throw new Error("Login OAuth OpenRouter disponibile su Desktop, Mobile e Web.");
+  }
+
+  async openRouterStatus(): Promise<OpenRouterStatus> {
+    return { connected: false, key_masked: "" };
+  }
+
+  async openRouterDisconnect(): Promise<OpenRouterStatus> {
+    return { connected: false, key_masked: "" };
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

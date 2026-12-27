@@ -119,6 +119,8 @@ import type {
   SmartHomeConfigPatch,
   SmartHomeDevice,
   MatterCommissionEntry,
+  OpenRouterAuthStart,
+  OpenRouterStatus,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -627,6 +629,22 @@ export class TauriTransport implements AtlasTransport {
 
   async removeMatterEntry(entryId: string): Promise<boolean> {
     return invoke("remove_matter_entry", { entryId });
+  }
+
+  async openRouterStartOAuth(callbackUrl?: string): Promise<OpenRouterAuthStart> {
+    return invoke("openrouter_start_oauth", { callbackUrl });
+  }
+
+  async openRouterFinishOAuth(codeOrUrl: string): Promise<OpenRouterStatus> {
+    return invoke("openrouter_finish_oauth", { codeOrUrl });
+  }
+
+  async openRouterStatus(): Promise<OpenRouterStatus> {
+    return invoke("openrouter_status");
+  }
+
+  async openRouterDisconnect(): Promise<OpenRouterStatus> {
+    return invoke("openrouter_disconnect");
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

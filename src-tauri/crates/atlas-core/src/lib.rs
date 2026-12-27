@@ -931,6 +931,29 @@ impl AtlasCore {
         matter::remove_matter_entry(&self.store, entry_id)
     }
 
+    /** Avvia il login OAuth 2.0 PKCE S256 su OpenRouter (zero Client Secret). */
+    pub fn openrouter_start_oauth(&self, callback_url: Option<&str>) -> models::OpenRouterAuthStart {
+        models::openrouter_start_oauth(callback_url)
+    }
+
+    /** Completa il login OAuth PKCE OpenRouter salvando la chiave cifrata nel Vault. */
+    pub async fn openrouter_finish_oauth(
+        &self,
+        code_or_url: &str,
+    ) -> Result<models::OpenRouterStatus, String> {
+        models::openrouter_finish_oauth(&self.http_client, &self.store, code_or_url).await
+    }
+
+    /** Restituisce lo stato mascherato della connessione OpenRouter nel Vault. */
+    pub fn openrouter_status(&self) -> models::OpenRouterStatus {
+        models::openrouter_status(&self.store)
+    }
+
+    /** Disconnette OpenRouter rimuovendo la chiave dal Vault locale. */
+    pub fn openrouter_disconnect(&self) -> models::OpenRouterStatus {
+        models::openrouter_disconnect(&self.store)
+    }
+
     /** Aggiunge o aggiorna un dispositivo domotico locale. */
     pub fn upsert_smarthome_device(&self, device: SmartHomeDevice) -> AtlasResult<SmartHomeDevice> {
         self.smarthome.upsert_device(&self.store, device)

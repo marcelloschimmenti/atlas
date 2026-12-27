@@ -116,6 +116,8 @@ import type {
   SmartHomeConfigPatch,
   SmartHomeDevice,
   MatterCommissionEntry,
+  OpenRouterAuthStart,
+  OpenRouterStatus,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -1729,6 +1731,39 @@ export class BrowserPreviewTransport implements AtlasTransport {
     const next = list.filter((e) => e.id !== entryId);
     localStorage.setItem(key, JSON.stringify(next));
     return next.length !== list.length;
+  }
+
+  async openRouterStartOAuth(callbackUrl?: string): Promise<OpenRouterAuthStart> {
+    const cb = callbackUrl || "http://127.0.0.1:47821/";
+    return {
+      auth_url: `https://openrouter.ai/auth?callback_url=${encodeURIComponent(cb)}&code_challenge=DEMO&code_challenge_method=S256`,
+      callback_url: cb,
+    };
+  }
+
+  async openRouterFinishOAuth(codeOrUrl: string): Promise<OpenRouterStatus> {
+    if (!codeOrUrl.trim()) throw new Error("Inserisci un codice OAuth OpenRouter valido.");
+    const st: OpenRouterStatus = { connected: true, key_masked: "sk-or-••••DEMO" };
+    localStorage.setItem("atlas_demo_openrouter_status", JSON.stringify(st));
+    return st;
+  }
+
+  async openRouterStatus(): Promise<OpenRouterStatus> {
+    try {
+      return (
+        JSON.parse(localStorage.getItem("atlas_demo_openrouter_status") || "null") || {
+          connected: false,
+          key_masked: "",
+        }
+      );
+    } catch {
+      return { connected: false, key_masked: "" };
+    }
+  }
+
+  async openRouterDisconnect(): Promise<OpenRouterStatus> {
+    localStorage.removeItem("atlas_demo_openrouter_status");
+    return { connected: false, key_masked: "" };
   }
 
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {

@@ -119,6 +119,8 @@ import type {
   SmartHomeConfigPatch,
   SmartHomeDevice,
   MatterCommissionEntry,
+  OpenRouterAuthStart,
+  OpenRouterStatus,
   SmartHomeScene,
   SmartHomeState,
   SnippetGenerateResult,
@@ -402,6 +404,14 @@ export interface AtlasTransport {
   listMatterEntries(): Promise<MatterCommissionEntry[]>;
   /** Rimuove un dispositivo Matter Multi-Admin salvato. */
   removeMatterEntry(entryId: string): Promise<boolean>;
+  /** Avvia il login OAuth 2.0 PKCE S256 su OpenRouter (gratuito, zero Client Secret). */
+  openRouterStartOAuth(callbackUrl?: string): Promise<OpenRouterAuthStart>;
+  /** Completa il login OAuth PKCE OpenRouter salvando la chiave cifrata nel Vault. */
+  openRouterFinishOAuth(codeOrUrl: string): Promise<OpenRouterStatus>;
+  /** Stato mascherato della connessione OpenRouter salvata nel Vault. */
+  openRouterStatus(): Promise<OpenRouterStatus>;
+  /** Disconnette OpenRouter rimuovendo la chiave dal Vault locale. */
+  openRouterDisconnect(): Promise<OpenRouterStatus>;
   /** Crea o aggiorna un dispositivo domotico locale. */
   upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice>;
   /** Rimuove un dispositivo domotico per ID. */
