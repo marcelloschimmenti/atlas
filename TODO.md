@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.5.1`** · **Nuova Roadmap `v7.6.0 → v7.7.0`**: **pianificata (Fasi 40–41)**.  
+> **Stato attuale:** ultima release pubblicata **`v7.6.0`** · **Nuova Roadmap `v7.6.0 → v7.7.0`**: **in corso (Fase 41 `v7.7.0`: Matter Multi-Admin)**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -21,12 +21,12 @@
 
 > **Obiettivo:** rendere l'abbinamento dei dispositivi accessibile anche agli utenti meno esperti senza server cloud centrali né accordi B2B a pagamento, separando la **Modalità Semplice** (1 clic, LAN locale, pairing fisico, OAuth Home Assistant e **Matter Multi-Admin**) dai moduli tecnici per sviluppatori.
 
-### Fase 40 (`v7.6.0` — pianificata) — Modalità Semplice: "Collega Casa in 1 clic"
+### Fase 40 (`v7.6.0` — completata e rilasciata) — Modalità Semplice: "Collega Casa in 1 clic"
 
-- [ ] **Vista Semplice predefinita** in `Domotica → Dispositivi & Hub` con auto-scansione LAN guidata e tasto **`Collega`** diretto (nessun IP/URL manuale per Shelly, Philips Hue, WLED, Tasmota e Home Assistant).
-- [ ] **Pairing automatico Philips Hue:** flusso guidato *"Premi il tasto fisico sul Bridge"* → acquisizione automatica della chiave locale (`POST /api`) e salvataggio nel Vault cifrato.
-- [ ] **Login OAuth guidato Home Assistant:** flusso browser + callback automatico al posto del copia-incolla manuale del *Long-Lived Access Token*.
-- [ ] **Riorganizzazione UI:** spostare i connettori basati su `Client ID`, `Secret`, `PAT` e `auth_key` dentro una sezione richiudibile **"Connettori Cloud Avanzati (utenti esperti)"**, mantenendo invariate tutte le integrazioni esistenti.
+- [x] **Vista Semplice predefinita** in `Domotica → Dispositivi & Hub` (`#smarthome-easy-setup`) con auto-scansione LAN guidata e tasto **`Collega`** diretto (nessun IP/URL manuale per Shelly, Philips Hue, WLED, Tasmota e Home Assistant).
+- [x] **Pairing automatico Philips Hue:** `pair_hue_bridge` (`POST /api`, gestione guidata errore `101` tasto fisico rotondo entro 30s) e salvataggio chiave nel Vault AES-256-GCM.
+- [x] **Login OAuth guidato Home Assistant:** `exchange_ha_oauth_code` + apertura browser IndieAuth `/auth/authorize` + estrazione automatica `?code=...` dall'URL di ritorno.
+- [x] **Riorganizzazione UI:** connettori tecnici (`Client ID`, `Secret`, `PAT`, `auth_key`) dentro la sezione richiudibile **"Connettori Cloud Avanzati (utenti esperti)"** (aperta in automatico se già presente almeno un connettore configurato).
 
 ### Fase 41 (`v7.7.0` — pianificata) — **Matter Multi-Admin** (Standard Aperto Google Home / Alexa / Apple Home)
 

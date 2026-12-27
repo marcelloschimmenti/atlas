@@ -1668,6 +1668,25 @@ export class BrowserPreviewTransport implements AtlasTransport {
     return state.smartHomeConfig;
   }
 
+  async pairHueBridge(bridgeIp: string): Promise<SmartHomeConfig> {
+    const clean = bridgeIp.trim();
+    if (!clean) {
+      throw new Error("Inserisci o rileva prima l'indirizzo IP del Philips Hue Bridge.");
+    }
+    return this.saveSmartHomeConfig({ enabled: true, hue_bridge_ip: clean, hue_api_key: "demo-hue-key" });
+  }
+
+  async exchangeHaOAuthCode(
+    haUrl: string,
+    _clientId: string,
+    codeOrUrl: string,
+  ): Promise<SmartHomeConfig> {
+    if (!haUrl.trim() || !codeOrUrl.trim()) {
+      throw new Error("Inserisci indirizzo Home Assistant e codice OAuth.");
+    }
+    return this.saveSmartHomeConfig({ enabled: true, ha_url: haUrl.trim(), ha_token: "demo-ha-oauth" });
+  }
+
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {
     const state = loadState();
     const idx = state.smartHomeDevices.findIndex((d) => d.id === device.id);

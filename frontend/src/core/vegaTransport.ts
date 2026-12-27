@@ -884,6 +884,14 @@ export class VegaTransport implements AtlasTransport {
     };
   }
 
+  async pairHueBridge(): Promise<SmartHomeConfig> {
+    throw new Error("Pairing Hue disponibile su Desktop, Mobile e Web.");
+  }
+
+  async exchangeHaOAuthCode(): Promise<SmartHomeConfig> {
+    throw new Error("Login OAuth Home Assistant disponibile su Desktop, Mobile e Web.");
+  }
+
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {
     return device;
   }

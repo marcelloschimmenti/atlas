@@ -283,11 +283,15 @@ test.describe("ATLAS HUD E2E", () => {
     await modal.locator(".smarthome-rename-form button[type='submit']").click();
     await expect(modal).toContainText("Sala Principale");
 
-    // Tab Dispositivi & Hub -> soglie energia & catalogo connettori
+    // Tab Dispositivi & Hub -> Modalità Semplice 1-clic, soglie energia & connettori avanzati collassabili
     await modal.locator("button").filter({ hasText: "Dispositivi & Hub" }).click();
+    await expect(page.locator("#smarthome-easy-setup")).toBeVisible();
+    await expect(page.locator("#smarthome-easy-setup")).toContainText("Collega Hue");
+    await expect(page.locator("#smarthome-easy-setup")).toContainText("Apri Login HA");
     await expect(modal).toContainText("Soglia contatore");
     await expect(modal).toContainText("Tariffa energia");
     await expect(modal).toContainText("Alert temp. chip");
+    await modal.locator("button").filter({ hasText: "Connettori Cloud Avanzati" }).click();
     await expect(page.locator("#smarthome-connectors-section")).toBeVisible();
 
     await page.locator("#smarthomeModal button[aria-label='Chiudi']").click();

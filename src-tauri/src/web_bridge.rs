@@ -1477,6 +1477,24 @@ async fn handle_rpc(
                     .map_err(|e| RpcError::bad_request(e.to_string()))?,
             )?
         }
+        "pair_hue_bridge" => {
+            let bridge_ip = arg_str(&params, &["bridgeIp", "bridge_ip"])?;
+            to_val(
+                core.pair_hue_bridge(&bridge_ip)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
+        "exchange_ha_oauth_code" => {
+            let ha_url = arg_str(&params, &["haUrl", "ha_url"])?;
+            let client_id = arg_opt_str(&params, &["clientId", "client_id"]).unwrap_or_default();
+            let code_or_url = arg_str(&params, &["codeOrUrl", "code_or_url", "code"])?;
+            to_val(
+                core.exchange_ha_oauth_code(&ha_url, &client_id, &code_or_url)
+                    .await
+                    .map_err(|e| RpcError::bad_request(e.to_string()))?,
+            )?
+        }
         "upsert_smarthome_device" => {
             let device: SmartHomeDevice = arg_json(&params, &["device"])?;
             to_val(

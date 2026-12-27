@@ -270,6 +270,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
   const [connectorDraft, setConnectorDraft] = useState<Record<string, string>>({});
   const [connectorDraftEnabled, setConnectorDraftEnabled] = useState(true);
   const [manualLanOpen, setManualLanOpen] = useState(false);
+  // Sezione "Connettori Cloud Avanzati" (Fase 40): chiusa di default per utenti nuovi, aperta se già in uso.
+  const [advancedConnectorsOpen, setAdvancedConnectorsOpen] = useState(false);
+  const [haOAuthCode, setHaOAuthCode] = useState("");
 
   // Stato editor inline per rinominare dispositivi, cambiare stanza e/o tipologia.
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
@@ -336,6 +339,9 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
         syncFormFromState(data);
         setMqttCfg(mq);
         setConnectors(conns);
+        if (conns.some((c) => c.configured)) {
+          setAdvancedConnectorsOpen(true);
+        }
         setMqttEnabled(mq.enabled);
         setMqttHost(mq.broker_host || "127.0.0.1");
         setMqttPort(mq.broker_port || 1883);
@@ -511,6 +517,121 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
       window.setTimeout(() => {
         void loadState(true);
       }, 2500);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Avvia il pairing automatico locale con un Philips Hue Bridge dopo la pressione del tasto fisico.
+   */
+  const handlePairHue = async () => {
+    const ip = cfgHueIp.trim();
+    if (!ip) {
+      notify("Premi prima 'Trova Dispositivi' oppure inserisci l'IP del Philips Hue Bridge.", "err");
+      return;
+    }
+    setBusyId("pair_hue");
+    try {
+      const updated = await getTransport().pairHueBridge(ip);
+      setState((prev) => (prev ? { ...prev, config: updated } : prev));
+      setCfgHueIp(updated.hue_bridge_ip);
+      notify("Philips Hue Bridge collegato automaticamente (chiave cifrata nel Vault).", "ok");
+      await loadState(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Apre la pagina di login ufficiale Home Assistant (IndieAuth OAuth 2.0) nel browser di sistema.
+   */
+  const handleOpenHaLogin = () => {
+    const base = cfgHaUrl.trim().replace(/\/+$/, "");
+    if (!base || (!base.startsWith("http://") && !base.startsWith("https://"))) {
+      notify("Inserisci prima l'indirizzo del tuo Home Assistant (es. http://homeassistant.local:8123).", "err");
+      return;
+    }
+    const clientId = "http://127.0.0.1:47821/";
+    const oauthUrl =
+      `${base}/auth/authorize?response_type=code` +
+      `&client_id=${encodeURIComponent(clientId)}` +
+      `&redirect_uri=${encodeURIComponent(clientId)}`;
+    const androidBridge = (window as unknown as { AtlasAndroid?: { openExternalUrl?: (u: string) => boolean } }).AtlasAndroid;
+    if (androidBridge?.openExternalUrl) {
+      androidBridge.openExternalUrl(oauthUrl);
+    } else {
+      window.open(oauthUrl, "_blank", "noopener,noreferrer");
+    }
+    notify(
+      "Accedi nel browser e incolla qui sotto l'URL di ritorno (o il codice '?code=...') per completare il collegamento.",
+      "info",
+    );
+  };
+
+  /**
+   * Scambia il codice OAuth di Home Assistant e salva il token nel Vault locale.
+   */
+  const handleExchangeHaOAuth = async () => {
+    const base = cfgHaUrl.trim();
+    const rawCode = haOAuthCode.trim();
+    if (!base || !rawCode) {
+      notify("Inserisci indirizzo Home Assistant e codice (o URL di ritorno) del login browser.", "err");
+      return;
+    }
+    setBusyId("ha_oauth");
+    try {
+      const updated = await getTransport().exchangeHaOAuthCode(
+        base,
+        "http://127.0.0.1:47821/",
+        rawCode,
+      );
+      setHaOAuthCode("");
+      setState((prev) => (prev ? { ...prev, config: updated } : prev));
+      notify("Home Assistant collegato tramite login OAuth (token cifrato nel Vault).", "ok");
+      await loadState(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "err");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  /**
+   * Aggiunge in 1 clic un dispositivo trovato dalla scansione Wi-Fi locale (Shelly, WLED, Tasmota).
+   */
+  const handleQuickConnectLan = async (d: DiscoveredLanDevice) => {
+    if (d.protocol === "home_assistant") {
+      setCfgHaUrl(d.endpoint_url);
+      notify(`Home Assistant rilevato (${d.endpoint_url}): usa 'Apri Login HA ↗' per collegarlo.`, "info");
+      return;
+    }
+    if (d.protocol === "hue") {
+      setCfgHueIp(d.ip);
+      notify(`Bridge Hue rilevato (${d.ip}): premi il tasto fisico sul Bridge e clicca 'Collega Hue'.`, "info");
+      return;
+    }
+    setBusyId(`quick_${d.endpoint_url}`);
+    try {
+      await getTransport().upsertSmartHomeDevice({
+        id: "",
+        name: d.name && d.name !== "Shelly mDNS" ? d.name : `${d.protocol.toUpperCase()} (${d.ip})`,
+        kind: d.protocol === "wled" ? "light" : "switch",
+        protocol: d.protocol,
+        room: "Casa",
+        state: "off",
+        online: true,
+        controllable: true,
+        is_critical: false,
+        endpoint_url: d.endpoint_url,
+        updated_at: new Date().toISOString(),
+      });
+      notify(`'${d.ip}' collegato in 1 clic! Lo trovi in Stanze & Controlli.`, "ok");
+      await loadState(true);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "err");
     } finally {
@@ -1691,9 +1812,127 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         )}
 
-        {/* --- Tab 3: Configurazione Hub, mDNS, MQTT Locale & Dispositivi LAN --- */}
+        {/* --- Tab 3: Modalità Semplice 1-clic, Configurazione Hub, mDNS, MQTT & Connettori Avanzati --- */}
         {tab === "setup" && (
           <div className="smarthome-section">
+            {/* Wizard guidato "Collega Casa in 1 clic" (Fase 40, v7.6.0) */}
+            <section className="storage-section" id="smarthome-easy-setup">
+              <div className="device-profile-head">
+                <span className="storage-section-title">
+                  COLLEGA CASA IN 1 CLIC (MODALITÀ SEMPLICE)
+                </span>
+                <span className="onboarding-pill is-ok">Zero chiavi · 100% Locale</span>
+              </div>
+              <p className="smarthome-dev-meta" style={{ margin: "2px 0 8px" }}>
+                Pensata per collegare luci, prese e hub in casa senza creare account sviluppatore né
+                copiare token tecnici.
+              </p>
+
+              <div className="smarthome-easy-grid">
+                <div className="smarthome-easy-card">
+                  <div className="smarthome-dev-name">1. Wi-Fi di casa</div>
+                  <div className="smarthome-dev-meta">
+                    Trova automaticamente Shelly, Hue, WLED, Tasmota e Home Assistant sulla tua rete.
+                  </div>
+                  <button
+                    type="button"
+                    className="small-btn primary-mini"
+                    disabled={busyId === "mdns"}
+                    onClick={() => void handleDiscoverLan()}
+                  >
+                    {busyId === "mdns" ? "Ricerca in corso..." : "Trova Dispositivi"}
+                  </button>
+                </div>
+
+                <div className="smarthome-easy-card">
+                  <div className="smarthome-dev-name">2. Philips Hue (tasto fisico)</div>
+                  <div className="smarthome-dev-meta">
+                    Premi il tasto rotondo sul Bridge Hue, poi clicca <strong>Collega Hue</strong> entro 30s.
+                  </div>
+                  <input
+                    type="text"
+                    className="storage-input"
+                    placeholder="IP Bridge Hue (es. 192.168.1.50)"
+                    value={cfgHueIp}
+                    onChange={(e) => setCfgHueIp(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="small-btn primary-mini"
+                    disabled={busyId === "pair_hue"}
+                    onClick={() => void handlePairHue()}
+                  >
+                    {busyId === "pair_hue"
+                      ? "Abbinamento..."
+                      : state?.config.hue_key_saved
+                        ? "Ricollega Hue"
+                        : "Collega Hue"}
+                  </button>
+                </div>
+
+                <div className="smarthome-easy-card">
+                  <div className="smarthome-dev-name">3. Home Assistant (login browser)</div>
+                  <div className="smarthome-dev-meta">
+                    Accedi col tuo account normale: nessun <em>Long-Lived Token</em> manuale.
+                  </div>
+                  <input
+                    type="text"
+                    className="storage-input"
+                    placeholder="http://homeassistant.local:8123"
+                    value={cfgHaUrl}
+                    onChange={(e) => setCfgHaUrl(e.target.value)}
+                  />
+                  <div className="smarthome-rename-actions">
+                    <button
+                      type="button"
+                      className="small-btn"
+                      onClick={handleOpenHaLogin}
+                    >
+                      Apri Login HA ↗
+                    </button>
+                    <input
+                      type="text"
+                      className="storage-input"
+                      placeholder="Incolla URL ritorno / codice"
+                      value={haOAuthCode}
+                      onChange={(e) => setHaOAuthCode(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="small-btn primary-mini"
+                      disabled={busyId === "ha_oauth"}
+                      onClick={() => void handleExchangeHaOAuth()}
+                    >
+                      {busyId === "ha_oauth" ? "Salvo..." : "Completa Login"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {discoveredLan.length > 0 && (
+                <div className="smarthome-scene-list" style={{ marginTop: 8 }}>
+                  {discoveredLan.map((d) => (
+                    <div key={`easy-${d.protocol}-${d.endpoint_url}`} className="smarthome-scene-card">
+                      <div>
+                        <div className="smarthome-dev-name">{d.name}</div>
+                        <div className="smarthome-dev-meta">
+                          {d.protocol.toUpperCase()} · {d.endpoint_url}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="small-btn primary-mini"
+                        disabled={busyId === `quick_${d.endpoint_url}`}
+                        onClick={() => void handleQuickConnectLan(d)}
+                      >
+                        {busyId === `quick_${d.endpoint_url}` ? "Collego..." : "Collega"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
             <form className="storage-section" onSubmit={(e) => void handleSaveConfig(e)}>
               <div className="device-profile-head">
                 <span className="storage-section-title">
@@ -1991,20 +2230,27 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
               </div>
             </form>
 
-            {/* Sezione 3 rinnovata (Fase 30): Catalogo Connettori & Integrazioni Domotica */}
-            <section className="storage-section" id="smarthome-connectors-section">
+            {/* Sezione richiudibile "Connettori Cloud Avanzati" (Fase 40, v7.6.0): preserva tutti i 10 connettori */}
+            <section className="storage-section">
               <div className="device-profile-head">
-                <span className="storage-section-title">
-                  CONNETTORI &amp; INTEGRAZIONI DOMOTICA (CLOUD / OAUTH / LAN)
-                </span>
+                <button
+                  type="button"
+                  className="small-btn"
+                  aria-expanded={advancedConnectorsOpen}
+                  onClick={() => setAdvancedConnectorsOpen((v) => !v)}
+                >
+                  {advancedConnectorsOpen ? "▾" : "▸"} Connettori Cloud Avanzati (utenti esperti · Client ID / PAT / Auth Key)
+                </button>
                 <span className="proactive-chip">
                   {connectors.filter((c) => c.configured && c.enabled).length} attivi ·{" "}
                   {connectors.length} disponibili
                 </span>
               </div>
+              {advancedConnectorsOpen && (
+                <div id="smarthome-connectors-section" style={{ marginTop: 8 }}>
               <p className="smarthome-dev-meta" style={{ margin: "2px 0 8px" }}>
-                Collega i tuoi ecosistemi smart home come Skill Alexa o Funziona con Google Nest:
-                le credenziali restano cifrate solo nel Vault AES-256-GCM locale.
+                Collega i tuoi ecosistemi smart home con credenziali API/PAT o token locali:
+                le chiavi restano cifrate solo nel Vault AES-256-GCM locale.
               </p>
 
               <div className="smarthome-connectors-grid">
@@ -2198,6 +2444,8 @@ function SmartHomeModalPlugin({ isOpen, onClose }: PluginRenderProps) {
                   );
                 })}
               </div>
+                </div>
+              )}
             </section>
 
             {/* Sezione avanzata collassabile: preserva l'aggiunta manuale LAN / Webhook / Alias */}

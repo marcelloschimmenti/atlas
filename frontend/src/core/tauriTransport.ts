@@ -599,6 +599,18 @@ export class TauriTransport implements AtlasTransport {
     return invoke("save_smarthome_config", { patch });
   }
 
+  async pairHueBridge(bridgeIp: string): Promise<SmartHomeConfig> {
+    return invoke("pair_hue_bridge", { bridgeIp });
+  }
+
+  async exchangeHaOAuthCode(
+    haUrl: string,
+    clientId: string,
+    codeOrUrl: string,
+  ): Promise<SmartHomeConfig> {
+    return invoke("exchange_ha_oauth_code", { haUrl, clientId, codeOrUrl });
+  }
+
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {
     return invoke("upsert_smarthome_device", { device });
   }

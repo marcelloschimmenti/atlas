@@ -795,6 +795,18 @@ export class HttpTransport implements AtlasTransport {
     return this.rpc("save_smarthome_config", { patch });
   }
 
+  async pairHueBridge(bridgeIp: string): Promise<SmartHomeConfig> {
+    return this.rpc("pair_hue_bridge", { bridgeIp });
+  }
+
+  async exchangeHaOAuthCode(
+    haUrl: string,
+    clientId: string,
+    codeOrUrl: string,
+  ): Promise<SmartHomeConfig> {
+    return this.rpc("exchange_ha_oauth_code", { haUrl, clientId, codeOrUrl });
+  }
+
   async upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice> {
     return this.rpc("upsert_smarthome_device", { device });
   }

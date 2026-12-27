@@ -1421,6 +1421,34 @@ fn save_smarthome_config(
         .map_err(|e| e.to_string())
 }
 
+/// Pairing automatico locale con Philips Hue Bridge (dopo pressione tasto fisico).
+#[tauri::command]
+async fn pair_hue_bridge(
+    state: State<'_, AppState>,
+    bridge_ip: String,
+) -> Result<SmartHomeConfig, String> {
+    state
+        .core
+        .pair_hue_bridge(&bridge_ip)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Scambia il codice OAuth di Home Assistant e salva il token nel Vault locale.
+#[tauri::command]
+async fn exchange_ha_oauth_code(
+    state: State<'_, AppState>,
+    ha_url: String,
+    client_id: String,
+    code_or_url: String,
+) -> Result<SmartHomeConfig, String> {
+    state
+        .core
+        .exchange_ha_oauth_code(&ha_url, &client_id, &code_or_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Inserisce o aggiorna un dispositivo domotico nella configurazione locale.
 #[tauri::command]
 fn upsert_smarthome_device(
@@ -2996,6 +3024,8 @@ pub fn run() {
             read_cloud_document,
             get_smarthome_state,
             save_smarthome_config,
+            pair_hue_bridge,
+            exchange_ha_oauth_code,
             upsert_smarthome_device,
             remove_smarthome_device,
             upsert_smarthome_scene,

@@ -9193,6 +9193,7 @@ body.tv-mode .modal-card {
 /* Impedisce che `flex: 1` ereditato da `.storage-input` o `stretch` nella griglia espanda in verticale i campi */
 .smarthome-rename-form .storage-input,
 .smarthome-connector-fields .storage-input,
+.smarthome-easy-card .storage-input,
 .proactive-select-field .storage-input,
 .proactive-select-field select {
   flex: 0 0 auto !important;
@@ -9202,6 +9203,27 @@ body.tv-mode .modal-card {
   padding: 6px 10px;
   font-size: 0.84rem;
   line-height: 1.2;
+}
+
+/* Griglia "Collega Casa in 1 clic" (Fase 40, v7.6.0) */
+.smarthome-easy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.smarthome-easy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(6, 16, 30, 0.45);
+}
+
+body.mode-light .smarthome-easy-card {
+  background: #f8fafc;
 }
 
 .smarthome-rename-form select.storage-input,

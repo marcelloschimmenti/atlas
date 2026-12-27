@@ -382,6 +382,14 @@ export interface AtlasTransport {
   getSmartHomeState(): Promise<SmartHomeState>;
   /** Aggiorna URL, token e opzioni di sicurezza Home Assistant / Philips Hue. */
   saveSmartHomeConfig(patch: SmartHomeConfigPatch): Promise<SmartHomeConfig>;
+  /** Esegue il pairing automatico locale con un Philips Hue Bridge (tasto fisico). */
+  pairHueBridge(bridgeIp: string): Promise<SmartHomeConfig>;
+  /** Scambia il codice OAuth di Home Assistant e salva il token nel Vault locale. */
+  exchangeHaOAuthCode(
+    haUrl: string,
+    clientId: string,
+    codeOrUrl: string,
+  ): Promise<SmartHomeConfig>;
   /** Crea o aggiorna un dispositivo domotico locale. */
   upsertSmartHomeDevice(device: SmartHomeDevice): Promise<SmartHomeDevice>;
   /** Rimuove un dispositivo domotico per ID. */

@@ -251,6 +251,137 @@ impl SmartHomeService {
         Ok(self.get_config(store))
     }
 
+    /// Esegue il **pairing automatico locale** con un Philips Hue Bridge (API v1 gratuita).
+    ///
+    /// Flusso guidato per utenti non esperti:
+    /// 1. l'utente preme il tasto fisico rotondo sul Philips Hue Bridge;
+    /// 2. entro 30 secondi ATLAS invia `POST {base}/api` con `{"devicetype":"atlas_assistant#local"}`;
+    /// 3. in caso di successo salva IP e chiave generata esclusivamente nel Vault AES-256-GCM
+    ///    (`hue_api_key`), senza mai restituire la chiave in chiaro al frontend.
+    pub async fn pair_hue_bridge(
+        &self,
+        store: &MemoriaStore,
+        bridge_ip: &str,
+    ) -> AtlasResult<SmartHomeConfig> {
+        let base = normalize_host_or_url(bridge_ip);
+        if base.is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Inserisci o rileva prima l'indirizzo IP del Philips Hue Bridge.".to_string(),
+            ));
+        }
+        let endpoint = format!("{base}/api");
+        let resp = self
+            .client
+            .post(&endpoint)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .json(&json!({ "devicetype": "atlas_assistant#local" }))
+            .send()
+            .await
+            .map_err(|e| {
+                AtlasError::Messaggio(format!(
+                    "Philips Hue Bridge non raggiungibile su {base} (verifica che PC/telefono siano sulla stessa Wi-Fi): {e}"
+                ))
+            })?;
+        let body: Value = resp.json().await.map_err(|e| {
+            AtlasError::Messaggio(format!("Risposta non valida dal Philips Hue Bridge: {e}"))
+        })?;
+        let key = parse_hue_pair_response(&body)?;
+        self.update_config(
+            store,
+            &SmartHomeConfigPatch {
+                enabled: Some(true),
+                hue_bridge_ip: Some(base),
+                hue_api_key: Some(key),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Scambia il codice OAuth 2.0 / IndieAuth restituito dal login browser di **Home Assistant**
+    /// (`POST {ha_url}/auth/token`) e salva il token nel Vault locale cifrato.
+    ///
+    /// Accetta sia il solo codice sia l'intero URL di redirect contenente `?code=...` così
+    /// l'utente non deve estrarlo manualmente.
+    pub async fn exchange_ha_oauth_code(
+        &self,
+        store: &MemoriaStore,
+        ha_url: &str,
+        client_id: &str,
+        raw_code_or_url: &str,
+    ) -> AtlasResult<SmartHomeConfig> {
+        let base = normalize_base_url(ha_url);
+        if base.is_empty() {
+            return Err(AtlasError::Messaggio(
+                "Inserisci prima l'indirizzo del tuo Home Assistant (es. http://homeassistant.local:8123)."
+                    .to_string(),
+            ));
+        }
+        if !base.starts_with("http://") && !base.starts_with("https://") {
+            return Err(AtlasError::Messaggio(
+                "L'indirizzo Home Assistant deve iniziare con http:// o https://.".to_string(),
+            ));
+        }
+        let code = extract_ha_oauth_code(raw_code_or_url).ok_or_else(|| {
+            AtlasError::Messaggio(
+                "Codice OAuth Home Assistant non valido: incolla l'URL completo di ritorno o il parametro code."
+                    .to_string(),
+            )
+        })?;
+        let cid = if client_id.trim().is_empty() {
+            "http://127.0.0.1:47821/"
+        } else {
+            client_id.trim()
+        };
+        let resp = self
+            .client
+            .post(format!("{base}/auth/token"))
+            .timeout(Duration::from_secs(10))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("client_id", cid),
+            ])
+            .send()
+            .await
+            .map_err(|e| {
+                AtlasError::Messaggio(format!("Errore rete scambio token Home Assistant: {e}"))
+            })?;
+        let status = resp.status();
+        let body: Value = resp.json().await.map_err(|e| {
+            AtlasError::Messaggio(format!("Risposta token Home Assistant non valida: {e}"))
+        })?;
+        if !status.is_success() {
+            let err_desc = body
+                .get("error_description")
+                .or_else(|| body.get("error"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("codice scaduto o client_id non corrispondente");
+            return Err(AtlasError::Messaggio(format!(
+                "Home Assistant ha rifiutato il login OAuth (HTTP {status}: {err_desc})."
+            )));
+        }
+        let access_token = body
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AtlasError::Messaggio(
+                    "access_token mancante nella risposta OAuth di Home Assistant.".to_string(),
+                )
+            })?;
+
+        self.update_config(
+            store,
+            &SmartHomeConfigPatch {
+                enabled: Some(true),
+                ha_url: Some(base),
+                ha_token: Some(access_token.to_string()),
+                ..Default::default()
+            },
+        )
+    }
+
     /// Carica tutti i dispositivi locali personalizzati salvati dall'utente in `MemoriaStore`.
     pub fn list_custom_devices(&self, store: &MemoriaStore) -> Vec<SmartHomeDevice> {
         load_custom_devices(store)
@@ -1562,6 +1693,62 @@ fn normalize_temp_warn(raw: f64) -> f64 {
     }
 }
 
+/// Interpreta la risposta JSON di `POST /api` restituita dal Philips Hue Bridge locale.
+///
+/// Riconosce esplicitamente l'errore Hue `101` ("link button not pressed") fornendo istruzioni
+/// chiare in italiano all'utente.
+pub(crate) fn parse_hue_pair_response(body: &Value) -> AtlasResult<String> {
+    let first = body
+        .as_array()
+        .and_then(|arr| arr.first())
+        .unwrap_or(body);
+    if let Some(username) = first
+        .pointer("/success/username")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(username.to_string());
+    }
+    let err_type = first.pointer("/error/type").and_then(|v| v.as_u64());
+    if err_type == Some(101) {
+        return Err(AtlasError::Messaggio(
+            "Premi il tasto fisico rotondo sul Philips Hue Bridge e riprova entro 30 secondi."
+                .to_string(),
+        ));
+    }
+    let desc = first
+        .pointer("/error/description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("pairing rifiutato dal Bridge");
+    Err(AtlasError::Messaggio(format!(
+        "Philips Hue Bridge: {desc}."
+    )))
+}
+
+/// Estrae il parametro `code` da una stringa che può essere sia il codice nudo sia
+/// l'intero URL di redirect restituito da Home Assistant (`http://.../?code=XYZ&state=...`).
+pub(crate) fn extract_ha_oauth_code(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(idx) = trimmed.find("code=") {
+        let rest = &trimmed[idx + 5..];
+        let val = rest.split('&').next().unwrap_or("").trim();
+        if !val.is_empty() {
+            return Some(val.to_string());
+        }
+        return None;
+    }
+    // Se non contiene spazi né caratteri URL sospetti, trattalo come codice puro.
+    if !trimmed.contains(' ') && !trimmed.contains('/') && !trimmed.contains('?') {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 /// Aggiorna il ledger energetico giornaliero (`Wh` e picco `W`), genera la serie ultimi 7 giorni
 /// e valuta eventuali alert di carico contatore o surriscaldamento chip (`device_temperature`).
 pub(crate) fn update_energy_ledger_and_evaluate_alerts(
@@ -2403,5 +2590,24 @@ mod tests {
         let prompt = format_smarthome_prompt_block(&st);
         assert!(prompt.contains("ALERT DOMOTICA ATTIVI"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_hue_pair_parser_e_ha_oauth_code_extractor() {
+        let ok_hue = json!([{ "success": { "username": "hue-generated-key-abc" } }]);
+        assert_eq!(
+            parse_hue_pair_response(&ok_hue).unwrap(),
+            "hue-generated-key-abc"
+        );
+        let btn_err = json!([{ "error": { "type": 101, "description": "link button not pressed" } }]);
+        let msg = parse_hue_pair_response(&btn_err).unwrap_err().to_string();
+        assert!(msg.contains("tasto fisico rotondo"), "messaggio guidato atteso: {msg}");
+
+        assert_eq!(
+            extract_ha_oauth_code("http://127.0.0.1:47821/?code=ha_code_99&state=xyz").as_deref(),
+            Some("ha_code_99")
+        );
+        assert_eq!(extract_ha_oauth_code("pure_code_123").as_deref(), Some("pure_code_123"));
+        assert_eq!(extract_ha_oauth_code("   "), None);
     }
 }

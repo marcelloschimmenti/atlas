@@ -892,6 +892,23 @@ impl AtlasCore {
         self.smarthome.update_config(&self.store, patch)
     }
 
+    /** Esegue il pairing locale automatico del Philips Hue Bridge (tasto fisico). */
+    pub async fn pair_hue_bridge(&self, bridge_ip: &str) -> AtlasResult<SmartHomeConfig> {
+        self.smarthome.pair_hue_bridge(&self.store, bridge_ip).await
+    }
+
+    /** Scambia il codice OAuth di Home Assistant e salva il token cifrato nel Vault. */
+    pub async fn exchange_ha_oauth_code(
+        &self,
+        ha_url: &str,
+        client_id: &str,
+        code_or_url: &str,
+    ) -> AtlasResult<SmartHomeConfig> {
+        self.smarthome
+            .exchange_ha_oauth_code(&self.store, ha_url, client_id, code_or_url)
+            .await
+    }
+
     /** Aggiunge o aggiorna un dispositivo domotico locale. */
     pub fn upsert_smarthome_device(&self, device: SmartHomeDevice) -> AtlasResult<SmartHomeDevice> {
         self.smarthome.upsert_device(&self.store, device)
