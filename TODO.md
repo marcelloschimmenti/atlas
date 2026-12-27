@@ -1,6 +1,6 @@
 # ATLAS — TODO & Roadmap
 
-> **Stato attuale:** ultima release pubblicata **`v7.8.2`** · **Fase 42 (`v7.8.0` + `v7.8.1` + ottimizzazioni `v7.8.2`)**: **COMPLETATA**.  
+> **Stato attuale:** ultima release pubblicata **`v7.9.0`** · **Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48)**: Fase 43 (`v7.9.0`) **COMPLETATA**.  
 > Per architettura, changelog dettagliato e ambienti di sviluppo consultare [`STATO.md`](STATO.md) e [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 ## Indice
@@ -17,7 +17,18 @@
 
 ---
 
-## 1. Nuova Roadmap `v7.6.0 → v7.8.0` (Fasi 40–42: Domotica & Accesso AI Semplificati)
+## 1. Nuova Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48: Ambiente, Energia 2.0, Self-Hosting & Modularizzazione)
+
+- [x] **Fase 43 (`v7.9.0`):** Qualità dell'Aria & Pollini (`Open-Meteo Air Quality`, zero chiavi) + Failover AI automatico cross-provider (`OpenRouter :free → Groq → Gemini → Ollama`).
+- [ ] **Fase 44 (`v8.0.0`):** Energia 2.0 — Fasce luce **ARERA F1/F2/F3** offline + consigli LG ThinQ + parser locale **Fronius Solar / Shelly Pro 3EM**.
+- [ ] **Fase 45 (`v8.1.0`):** Notifiche push remoto **`ntfy.sh` / `Gotify`** (alert critici domotica fuori LAN) + stato **`Tailscale` / `WireGuard`** nel Centro Ops.
+- [ ] **Fase 46 (`v8.2.0`):** Cloud Sync E2EE **`WebDAV` / `Nextcloud`**, ricerca **`SearXNG`** opzionale e provider AI gratuiti (**Mistral** / **GitHub Models**).
+- [ ] **Fase 47 (`v8.3.0`):** Mobilità (`Nominatim` + `OSRM`), connettore **`Obsidian` / `Paperless-ngx`** nel RAG locale, controlli Media LAN & Scanner QR (`BarcodeDetector`).
+- [ ] **Fase 48 (`v8.4.0`):** Modularizzazione finale (`ai.rs`, `storage.rs`, `cloud_sync.rs`, `smarthomePlugin.tsx`) & estensione test E2E.
+
+---
+
+## 1b. Roadmap `v7.6.0 → v7.8.0` (Fasi 40–42: Domotica & Accesso AI Semplificati)
 
 ### Fase 42 (`v7.8.0` — completata e rilasciata) — Accesso AI 1-clic (**OpenRouter OAuth PKCE** & Chiavi Semplificate)
 

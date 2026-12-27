@@ -182,6 +182,20 @@ export interface WeatherForecastDay {
 }
 
 /** Payload completo del meteo corrente, metadati cache e previsioni multi-giorno. */
+export interface AirQualityData {
+  european_aqi?: number;
+  label: string;
+  pm2_5?: number;
+  pm10?: number;
+  ozone?: number;
+  pollen_label: string;
+  alder_pollen?: number;
+  birch_pollen?: number;
+  grass_pollen?: number;
+  olive_pollen?: number;
+  ragweed_pollen?: number;
+}
+
 export interface WeatherData {
   citta: string;
   temp_c: number | string;
@@ -195,6 +209,7 @@ export interface WeatherData {
   sunrise?: string;
   sunset?: string;
   forecast: WeatherForecastDay[];
+  air_quality?: AirQualityData;
   ok: boolean;
   cached?: boolean;
   cached_at?: string;

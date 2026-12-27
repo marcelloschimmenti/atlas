@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v7.8.2`** · **Fasi 40–42 completate** + **Refactoring, Performance & Hardening CI (`v7.8.2`)**: bundle principale **`−50,5 kB` (`−23,6%` gzip)** con `browserPreviewTransport` lazy, `static/styles/` (5 moduli CSS), `smarthome_connectors/` (3 moduli), `src-tauri/src/commands/` (4 moduli, `lib.rs` `−66,7%`), `clippy --workspace -- -D warnings` a 0 warning.  
-> Test: **`117` unit test Rust** (`108` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning** · **`adb` verificato su `V2550` (Android 17) e Fire TV `AFTGAZL` (Fire OS 7 / `armeabi-v7a`)**.
+> Ultima release pubblicata: **`v7.9.0`** · **Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48) avviata**: completata **Fase 43 (`v7.9.0`)** — **Qualità dell'Aria & Pollini (`Open-Meteo Air Quality`)** + **Failover AI automatico cross-provider (`429`/quota)**.  
+> Test: **`119` unit test Rust** (`110` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 
@@ -152,7 +152,12 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v7.8.2`)
+## 5. Changelog Recente (`v5.5.0 → v7.9.0`)
+
+### `v7.9.0` — Fase 43: Qualità dell'Aria & Pollini (`Open-Meteo`) & Failover AI Automatico (27/12/2026)
+
+- **Qualità dell'Aria & Pollini (`types.rs`, `weather.rs`, `frontend/src/core/types.ts`, `weatherPlugin.tsx`):** integrazione gratuita zero-chiavi di `air-quality-api.open-meteo.com/v1/air-quality` (`european_aqi`, scala EEA, `pm2_5`, `pm10`, `ozone` e livello dominante pollini europei), arricchimento best-effort con timeout 4s in `ottieni_meteo`, nuova card `#weather-air-quality-box` in `Meteo` e unit test `test_parse_open_meteo_air_quality_json`.
+- **Failover AI automatico cross-provider (`ai.rs`):** introdotto `build_cloud_failover_candidates()` tra i provider cloud gratuiti configurati (`OpenRouter openrouter/free` + `:free` fallback → `Groq` → `Gemini` → `Ollama locale` → `ATLAS Mesh`) su errori `429`/quota/timeout, con unit test `test_build_cloud_failover_candidates`.
 
 ### `v7.8.2` — Ottimizzazioni, Modularizzazione, `clippy` Workspace Verde & Nuovi Test (27/12/2026)
 

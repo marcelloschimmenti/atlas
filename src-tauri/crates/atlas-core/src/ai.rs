@@ -2102,6 +2102,20 @@ impl AiService {
                 }
             }
         }
+        // Stadio 1b (Fase 43): failover cross-provider cloud gratuito su errori 429/quota/timeout.
+        let or_key_opt = store
+            .get_secret(crate::models::OPENROUTER_VAULT_KEY)
+            .filter(|k| chiave_valida(k));
+        for (fb_prov, fb_mod) in build_cloud_failover_candidates(
+            &provider,
+            or_key_opt.is_some(),
+            chiave_valida(&imp.groq_api_key),
+            chiave_valida(&imp.gemini_api_key),
+        ) {
+            if !tentativi.iter().any(|(p, m)| p == &fb_prov && m == &fb_mod) {
+                tentativi.push((fb_prov, fb_mod));
+            }
+        }
         // Stadio 2 (Livello 1): fallback automatico verso Ollama/LM Studio locale
         if provider != "local" && imp.local_ai_enabled && !imp.local_ai_url.trim().is_empty() {
             if let Ok((local_models, _, _)) = discover_local_models(&self.client, &imp.local_ai_url).await {
@@ -3322,6 +3336,34 @@ Completa ora la risposta verificata per l'utente in italiano (oppure emetti il t
     }
 }
 
+/// Costruisce la coda di failover cloud gratuito su errori `429`/quota/timeout:
+/// instrada verso gli altri provider gratuiti configurati (OpenRouter `:free`, Groq, Gemini)
+/// senza mai interrompere la conversazione dell'utente.
+pub(crate) fn build_cloud_failover_candidates(
+    active_provider: &str,
+    has_openrouter: bool,
+    has_groq: bool,
+    has_gemini: bool,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if has_openrouter {
+        out.push(("openrouter".to_string(), "openrouter/free".to_string()));
+        if active_provider == "openrouter" {
+            out.push((
+                "openrouter".to_string(),
+                "meta-llama/llama-3.3-70b-instruct:free".to_string(),
+            ));
+        }
+    }
+    if active_provider != "groq" && has_groq {
+        out.push(("groq".to_string(), "llama-3.3-70b-versatile".to_string()));
+    }
+    if active_provider != "gemini" && has_gemini {
+        out.push(("gemini".to_string(), "gemini-3.1-flash-lite".to_string()));
+    }
+    out
+}
+
 // ============================================================================
 // 5. Unit Test Streaming Safe Slice, WAV & Parsing
 // ============================================================================
@@ -3394,6 +3436,7 @@ mod tests {
             sunrise: None,
             sunset: None,
             forecast: Vec::new(),
+            air_quality: None,
             ok: true,
             cached: false,
             cached_at: None,
@@ -3595,6 +3638,7 @@ mod tests {
             sunrise: None,
             sunset: None,
             forecast: Vec::new(),
+            air_quality: None,
             ok: true,
             cached: false,
             cached_at: None,
@@ -3642,5 +3686,16 @@ mod tests {
         assert!(compact.contains("RAG_SNIPPET_DOC"));
         assert!(compact.contains("Palermo"));
         assert!(compact.contains("[RICERCA:"));
+    }
+
+    #[test]
+    fn test_build_cloud_failover_candidates() {
+        let cands = build_cloud_failover_candidates("openrouter", true, true, true);
+        assert!(cands.iter().any(|(p, _)| p == "groq"));
+        assert!(cands.iter().any(|(p, _)| p == "gemini"));
+        assert!(cands.iter().any(|(p, m)| p == "openrouter" && m == "openrouter/free"));
+
+        let only_or = build_cloud_failover_candidates("gemini", true, false, true);
+        assert_eq!(only_or, vec![("openrouter".to_string(), "openrouter/free".to_string())]);
     }
 }

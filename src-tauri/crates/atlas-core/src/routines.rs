@@ -1287,6 +1287,7 @@ mod tests {
             sunrise: None,
             sunset: None,
             forecast: vec![],
+            air_quality: None,
             ok: true,
             cached: false,
             cached_at: None,

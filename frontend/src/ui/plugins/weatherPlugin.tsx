@@ -346,6 +346,30 @@ function WeatherModalPlugin({ isOpen, onClose }: PluginRenderProps) {
           </div>
         </div>
 
+        {/* Qualità dell'aria e pollini (Open-Meteo Air Quality API, 100% gratuito, zero chiavi) */}
+        {weather?.air_quality && (
+          <div className="mini-metrics" id="weather-air-quality-box" style={{ marginTop: 8 }}>
+            <div className="mini-box">
+              <small className="mini-lbl-ico">ARIA (AQI EU)</small>
+              <strong>
+                {weather.air_quality.european_aqi != null
+                  ? `${weather.air_quality.european_aqi} · ${weather.air_quality.label}`
+                  : weather.air_quality.label}
+              </strong>
+            </div>
+            <div className="mini-box">
+              <small className="mini-lbl-ico">PM2.5 / PM10</small>
+              <strong>
+                {`${weather.air_quality.pm2_5?.toFixed(1) ?? "--"} / ${weather.air_quality.pm10?.toFixed(1) ?? "--"}`}
+              </strong>
+            </div>
+            <div className="mini-box">
+              <small className="mini-lbl-ico">POLLINI</small>
+              <strong>{weather.air_quality.pollen_label}</strong>
+            </div>
+          </div>
+        )}
+
         {/* Previsioni estese giornaliere integrate (usa sempre icona diurna `isNight={false}`) */}
         <div className="weather-forecast-section">
           <div className="weather-forecast-title">PREVISIONI PROSSIMI GIORNI</div>

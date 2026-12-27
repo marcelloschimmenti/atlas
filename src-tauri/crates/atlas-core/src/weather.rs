@@ -36,7 +36,7 @@
 
 use crate::notifications::RegistroNotifiche;
 use crate::storage::{valida_nodo_meteo, MemoriaStore};
-use crate::types::{ValoreMetrico, WeatherData, WeatherForecastDay, WeatherSuggestion};
+use crate::types::{AirQualityData, ValoreMetrico, WeatherData, WeatherForecastDay, WeatherSuggestion};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -49,6 +49,8 @@ use tokio::sync::Mutex as AsyncMutex;
 
 /// Endpoint base API previsioni meteo di Open-Meteo (provider primario gratuito).
 const OPEN_METEO_FORECAST_BASE: &str = "https://api.open-meteo.com";
+/// Endpoint base API qualità dell'aria e pollini di Open-Meteo (100% gratuito, senza API key).
+const OPEN_METEO_AIR_BASE: &str = "https://air-quality-api.open-meteo.com";
 /// Endpoint base API geocoding/autocompletamento di Open-Meteo.
 const OPEN_METEO_GEO_BASE: &str = "https://geocoding-api.open-meteo.com";
 /// Endpoint base di OpenStreetMap Nominatim (fallback geocoding diretto e reverse geocoding primario).
@@ -99,6 +101,74 @@ pub struct MeteoService {
 // ============================================================================
 // 2. Helper Puri: Codici Meteo, Query String, Orari e Parser JSON
 // ============================================================================
+
+/// Classifica l'indice europeo qualità dell'aria (`european_aqi`) secondo la scala EEA.
+fn classify_european_aqi(aqi: Option<i64>) -> &'static str {
+    match aqi {
+        Some(0..=20) => "Buona",
+        Some(21..=40) => "Discreta",
+        Some(41..=60) => "Moderata",
+        Some(61..=80) => "Scarsa",
+        Some(81..=100) => "Molto scarsa",
+        Some(_) => "Pessima",
+        None => "N/D",
+    }
+}
+
+/// Classifica il livello dominante di pollini (grani/m³) tra le specie europee monitorate.
+fn classify_pollen_level(values: &[Option<f64>]) -> &'static str {
+    let max_val = values.iter().flatten().copied().fold(0.0_f64, f64::max);
+    if max_val <= 0.5 {
+        "Assente"
+    } else if max_val < 15.0 {
+        "Basso"
+    } else if max_val < 80.0 {
+        "Medio"
+    } else {
+        "Alto"
+    }
+}
+
+/// Converte il JSON `/v1/air-quality` di Open-Meteo in `AirQualityData`.
+pub(crate) fn parse_open_meteo_air_quality_json(data: &Value) -> Option<AirQualityData> {
+    let cur = data.get("current")?;
+    let european_aqi = cur
+        .get("european_aqi")
+        .and_then(|v| v.as_f64().map(|x| x.round() as i64).or_else(|| v.as_i64()));
+    let pm2_5 = cur.get("pm2_5").and_then(|v| v.as_f64());
+    let pm10 = cur.get("pm10").and_then(|v| v.as_f64());
+    let ozone = cur.get("ozone").and_then(|v| v.as_f64());
+    let alder_pollen = cur.get("alder_pollen").and_then(|v| v.as_f64());
+    let birch_pollen = cur.get("birch_pollen").and_then(|v| v.as_f64());
+    let grass_pollen = cur.get("grass_pollen").and_then(|v| v.as_f64());
+    let olive_pollen = cur.get("olive_pollen").and_then(|v| v.as_f64());
+    let ragweed_pollen = cur.get("ragweed_pollen").and_then(|v| v.as_f64());
+
+    if european_aqi.is_none() && pm2_5.is_none() && pm10.is_none() && ozone.is_none() {
+        return None;
+    }
+    let pollen_label = classify_pollen_level(&[
+        alder_pollen,
+        birch_pollen,
+        grass_pollen,
+        olive_pollen,
+        ragweed_pollen,
+    ])
+    .to_string();
+    Some(AirQualityData {
+        european_aqi,
+        label: classify_european_aqi(european_aqi).to_string(),
+        pm2_5,
+        pm10,
+        ozone,
+        pollen_label,
+        alder_pollen,
+        birch_pollen,
+        grass_pollen,
+        olive_pollen,
+        ragweed_pollen,
+    })
+}
 
 /// Traduce un codice meteo standard WMO (restituito da Open-Meteo) nella coppia
 /// `(descrizione italiana, codice icona WWO compatibile con il frontend)`.
@@ -315,6 +385,7 @@ fn parse_open_meteo_forecast_json(
         sunrise,
         sunset,
         forecast,
+        air_quality: None,
         ok: true,
         cached: false,
         cached_at: None,
@@ -417,6 +488,7 @@ fn parse_wttr_json(data: &Value, nome_citta: String, is_gps: bool) -> Result<Wea
         sunrise,
         sunset,
         forecast,
+        air_quality: None,
         ok: true,
         cached: false,
         cached_at: None,
@@ -847,6 +919,20 @@ impl MeteoService {
         Some(out)
     }
 
+    /// Recupera qualità dell'aria e pollini in modalità best-effort (timeout breve 4 s).
+    async fn fetch_air_quality(&self, lat: f64, lon: f64) -> Option<AirQualityData> {
+        let url = format!(
+            "{OPEN_METEO_AIR_BASE}/v1/air-quality?latitude={lat:.4}&longitude={lon:.4}\
+             &current=european_aqi,pm2_5,pm10,ozone,alder_pollen,birch_pollen,grass_pollen,olive_pollen,ragweed_pollen\
+             &timezone=auto"
+        );
+        let json = self
+            .fetch_json_resiliente(&url, Duration::from_secs(4), None)
+            .await
+            .ok()?;
+        parse_open_meteo_air_quality_json(&json)
+    }
+
     /// Recupera il meteo corrente e le previsioni 3 giorni a partire da una query string
     /// (`lat`, `lon`, `citta`, `nome`).
     ///
@@ -991,7 +1077,9 @@ impl MeteoService {
             {
                 Ok(data) => {
                     match parse_open_meteo_forecast_json(&data, resolved_name.clone(), is_gps) {
-                        Ok(weather) => {
+                        Ok(mut weather) => {
+                            // Arricchimento best-effort con AQI e pollini (Open-Meteo Air Quality, zero chiavi).
+                            weather.air_quality = self.fetch_air_quality(lat, lon).await;
                             if has_coords && !resolved_name.is_empty() {
                                 *self.ultima_posizione_gps.lock().await =
                                     Some((lat, lon, resolved_name));
@@ -1092,6 +1180,7 @@ impl MeteoService {
             sunrise: None,
             sunset: None,
             forecast: Vec::new(),
+            air_quality: None,
             ok: false,
             cached: false,
             cached_at: None,
@@ -1249,5 +1338,24 @@ mod tests {
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_open_meteo_air_quality_json() {
+        let sample = serde_json::json!({
+            "current": {
+                "european_aqi": 32,
+                "pm2_5": 9.4,
+                "pm10": 18.2,
+                "ozone": 64.0,
+                "grass_pollen": 22.5,
+                "olive_pollen": 3.0
+            }
+        });
+        let aq = parse_open_meteo_air_quality_json(&sample).expect("air quality valida");
+        assert_eq!(aq.european_aqi, Some(32));
+        assert_eq!(aq.label, "Discreta");
+        assert_eq!(aq.pollen_label, "Medio");
+        assert_eq!(aq.pm2_5, Some(9.4));
     }
 }

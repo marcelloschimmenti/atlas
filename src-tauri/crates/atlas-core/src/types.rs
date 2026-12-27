@@ -436,6 +436,31 @@ pub struct WeatherForecastDay {
     pub wind_kmph: ValoreMetrico,
 }
 
+/// Dati di qualità dell'aria e pollini restituiti da Open-Meteo Air Quality API (100% gratuito, zero chiavi).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AirQualityData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub european_aqi: Option<i64>,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pm2_5: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pm10: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ozone: Option<f64>,
+    pub pollen_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alder_pollen: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub birch_pollen: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grass_pollen: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub olive_pollen: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ragweed_pollen: Option<f64>,
+}
+
 /// Snapshot meteo completo (condizioni attuali, astronomia giornaliera e 3 giorni di previsioni).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WeatherData {
@@ -456,6 +481,8 @@ pub struct WeatherData {
     pub sunset: Option<String>,
     #[serde(default)]
     pub forecast: Vec<WeatherForecastDay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_quality: Option<AirQualityData>,
     pub ok: bool,
     #[serde(default)]
     pub cached: bool,

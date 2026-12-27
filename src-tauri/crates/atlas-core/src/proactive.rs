@@ -1396,6 +1396,7 @@ mod tests {
                 rain_chance: 80,
                 wind_kmph: ValoreMetrico::Intero(20),
             }],
+            air_quality: None,
             ok: true,
             cached: false,
             cached_at: None,
