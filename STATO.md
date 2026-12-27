@@ -4,8 +4,8 @@
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
 > **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v8.1.0`** · **Fase 45 (`v8.1.0`) completata**: **Notifiche Push Remoto `ntfy.sh` / `Gotify`** (token nel Vault AES-256-GCM, inoltro alert domotica) + rilevamento esplicito **`Tailscale` / `WireGuard`**.  
-> Test: **`124` unit test Rust** (`115` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
+> Ultima release pubblicata: **`v8.2.0`** · **Fase 46 (`v8.2.0`) completata**: **Cloud Sync E2EE `WebDAV` / `Nextcloud`**, ricerca **`SearXNG`** opzionale e descrittori provider AI open/free (**Mistral**, **GitHub Models**).  
+> Test: **`126` unit test Rust** (`117` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`12/12` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
 
@@ -152,7 +152,15 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 
 ---
 
-## 5. Changelog Recente (`v5.5.0 → v8.1.0`)
+## 5. Changelog Recente (`v5.5.0 → v8.2.0`)
+
+### `v8.2.0` — Fase 46: `WebDAV` / `Nextcloud`, `SearXNG` & Provider AI Open/Free (27/12/2026)
+
+- **Nuovo modulo `atlas-core/src/selfhost_integrations.rs`:**
+  - **Backup Sync E2EE `WebDAV` / `Nextcloud`:** `PUT`/`GET` `.atlasbak` con controllo anti-traversal (`..`/`\\`) e password solo nel Vault AES-256-GCM (`webdav_sync_password_v1`).
+  - **Ricerca web `SearXNG` self-hosted:** URL opzionale configurabile, parser JSON `parse_searxng_results()` con filtro schema `http/https`.
+  - **Provider AI aggiuntivi gratuiti:** descrittori OpenAI-compatible `EXTRA_AI_PROVIDERS` (**Mistral AI Free Tier** e **GitHub Models**).
+  - Aggiunti `2` unit test (`126` test Rust totali).
 
 ### `v8.1.0` — Fase 45: Notifiche Push Remoto (`ntfy.sh` / `Gotify`) & `Tailscale` / `WireGuard` (27/12/2026)
 

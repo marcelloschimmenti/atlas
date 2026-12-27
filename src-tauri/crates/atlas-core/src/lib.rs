@@ -55,6 +55,7 @@ pub mod productivity;
 pub mod push_notify;
 pub mod rag;
 pub mod routines;
+pub mod selfhost_integrations;
 pub mod smarthome;
 pub mod smarthome_connectors;
 pub mod smarthome_realtime;
