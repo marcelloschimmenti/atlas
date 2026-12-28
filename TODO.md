@@ -5,19 +5,20 @@
 
 ## Indice
 
-1. [Nuova Roadmap `v7.6.0 → v7.7.0` (Fasi 40–41: Domotica Semplice & Matter Multi-Admin)](#1-nuova-roadmap-v760--v770-fasi-4041-domotica-semplice--matter-multi-admin)
-2. [Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)](#2-roadmap-v720--v750-fasi-3639-energia-automazioni--e2e)
-3. [Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)](#3-roadmap-v640--v700-fasi-3035-connettori-domotica--wearable)
-4. [Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)](#4-roadmap-v610--v630-fasi-2729)
-5. [Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)](#5-roadmap-v550--v600-fasi-2326)
-6. [AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)](#6-ai-locale-ffi--consolidamento-v510--v545-fasi-2022)
-7. [Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)](#7-piattaforma-avanzata-v440--v500-fasi-1519)
-8. [Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)](#8-funzionalità-core--restyling-v380--v43x-fasi-614)
-9. [Bugfix Risolti](#9-bugfix-risolti)
+1. [Roadmap `v7.9.0 → v9.1.1` (Fasi 43–55: Ambiente, Energia 2.0, Self-Hosting, Voce Offline & Sync E2EE)](#1-roadmap-v790--v911-fasi-4355-ambiente-energia-20-self-hosting-voce-offline--sync-e2e)
+2. [Roadmap `v7.6.0 → v7.8.0` (Fasi 40–42: Domotica & Accesso AI Semplificati)](#2-roadmap-v760--v780-fasi-4042-domotica--accesso-ai-semplificati)
+3. [Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)](#3-roadmap-v720--v750-fasi-3639-energia-automazioni--e2e)
+4. [Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)](#4-roadmap-v640--v700-fasi-3035-connettori-domotica--wearable)
+5. [Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)](#5-roadmap-v610--v630-fasi-2729)
+6. [Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)](#6-roadmap-v550--v600-fasi-2326)
+7. [AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)](#7-ai-locale-ffi--consolidamento-v510--v545-fasi-2022)
+8. [Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)](#8-piattaforma-avanzata-v440--v500-fasi-1519)
+9. [Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)](#9-funzionalità-core--restyling-v380--v43x-fasi-614)
+10. [Bugfix Risolti](#10-bugfix-risolti)
 
 ---
 
-## 1. Nuova Roadmap `v7.9.0 → v8.4.0` (Fasi 43–48: Ambiente, Energia 2.0, Self-Hosting & Modularizzazione)
+## 1. Roadmap `v7.9.0 → v9.1.1` (Fasi 43–55: Ambiente, Energia 2.0, Self-Hosting, Voce Offline & Sync E2EE)
 
 - [x] **Fase 43 (`v7.9.0`):** Qualità dell'Aria & Pollini (`Open-Meteo Air Quality`, zero chiavi) + Failover AI automatico cross-provider (`OpenRouter :free → Groq → Gemini → Ollama`).
 - [x] **Fase 44 (`v8.0.0`):** Energia 2.0 — Fasce luce **ARERA F1/F2/F3** offline + consigli LG ThinQ + parser locale **Fronius Solar / Shelly Pro 3EM**.
@@ -36,7 +37,7 @@
 
 ---
 
-## 1b. Roadmap `v7.6.0 → v7.8.0` (Fasi 40–42: Domotica & Accesso AI Semplificati)
+## 2. Roadmap `v7.6.0 → v7.8.0` (Fasi 40–42: Domotica & Accesso AI Semplificati)
 
 ### Fase 42 (`v7.8.0` — completata e rilasciata) — Accesso AI 1-clic (**OpenRouter OAuth PKCE** & Chiavi Semplificate)
 
@@ -60,7 +61,7 @@
 
 ---
 
-## 2. Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)
+## 3. Roadmap `v7.2.0 → v7.5.0` (Fasi 36–39: Energia, Automazioni & E2E)
 
 ### Fase 36 (`v7.2.0` — completata e rilasciata) — Energia `kWh`, Guardrail Contatore & Alert Termici
 
@@ -89,7 +90,7 @@
 
 ---
 
-## 2. Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)
+## 4. Roadmap `v6.4.0 → v7.0.0` (Fasi 30–35: Connettori Domotica & Wearable)
 
 > **Obiettivo in `Casa & Domotica → Dispositivi & Hub`:** mantenere invariate **`HUB HOME ASSISTANT, PHILIPS HUE & SCHEDULAZIONE`** e **`CLIENT MQTT LOCALE (v3.1.1 — LAN)`**, ed evolvere **`AGGIUNGI DISPOSITIVO LAN DIRETTO O ALIAS`** nel catalogo **`CONNETTORI & INTEGRAZIONI DOMOTICA`** (stile *Skill Alexa / Funziona con Google Nest*, credenziali nel Vault AES-256-GCM e badge trasparenti su API ufficiali, LAN locale o community opt-in), mantenendo l'inserimento manuale LAN/Webhook in una sezione avanzata collassabile.
 
@@ -159,7 +160,7 @@
 
 ---
 
-## 2. Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)
+## 5. Roadmap `v6.1.0 → v6.3.0` (Fasi 27–29)
 
 ### Fase 27 (`v6.1.0` — completata e rilasciata) — Cloud BYO Guidato, Filtri Documenti, Whisper Continuo & Diagnostica Unificata
 
@@ -182,7 +183,7 @@
 
 ---
 
-## 3. Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)
+## 6. Roadmap `v5.5.0 → v6.0.0` (Fasi 23–26)
 
 ### Fase 26 (`v6.0.0`) — Onboarding Guidato, Documentazione & Audit Sicurezza
 
@@ -208,7 +209,7 @@
 
 ---
 
-## 4. AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)
+## 7. AI Locale, FFI & Consolidamento `v5.1.0 → v5.4.5` (Fasi 20–22)
 
 ### Consolidamento & Patch Post-Release (`v5.4.1` – `v5.4.5`)
 
@@ -242,7 +243,7 @@
 
 ---
 
-## 5. Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)
+## 8. Piattaforma Avanzata `v4.4.0 → v5.0.0` (Fasi 15–19)
 
 ### Fase 19 (`v5.0.0`) — ATLAS Mesh (Sync P2P LAN), Plugin Utente & Test E2E UI
 
@@ -273,7 +274,7 @@
 
 ---
 
-## 6. Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)
+## 9. Funzionalità Core & Restyling `v3.8.0 → v4.3.x` (Fasi 6–14)
 
 ### Fase 14 — Centro Ops, Manutenzione PC & Rete
 
@@ -320,7 +321,7 @@
 
 ---
 
-## 7. Bugfix Risolti
+## 10. Bugfix Risolti
 
 - [x] (`v7.8.2`) **Ottimizzazioni, Modularizzazione & Hardening (`transport.ts`, `static/styles/`, `smarthome_connectors/`, `src-tauri/src/commands/`, `atlas-ffi`):** `browserPreviewTransport` reso lazy (`index-*.js` `−23,6%` gzip), `style.css` diviso in 5 moduli, `smarthome_connectors.rs` in 3 moduli, `src-tauri/src/lib.rs` ridotto da `3.413` a `1.137` righe (`175` comandi IPC), `cargo clippy --workspace --all-targets -- -D warnings` a `0` warning (sezioni `# Safety` su `atlas-ffi` + `std::slice::from_ref`), `is_allowed_external_url()` estratto + `UserPluginModal` unificato, `0` `.unwrap()` runtime, `117/117` test Rust, `12/12` Playwright E2E e `timeout-minutes` sui job macOS CI.
 - [x] (`v7.8.1`) **Fix OpenRouter OAuth PKCE & apertura browser esterna (`lib.rs`, `models.rs`, `ApiKeysModal.tsx`, `smarthomePlugin.tsx`):** aggiunti `openrouter.ai`, portali AI manuali e Home Assistant `/auth/authorize?` alla allowlist di `open_external_url` (con docstring aggiornata); instradati i link esterni tramite `getTransport().openExternalUrl` (evitando il blocco di `window.open` in WebView2); aggiunti link di fallback `openrouter.ai/auth ↗`, feedback inline dentro `#openrouter-oauth-card`, trim di `#frammenti` sul codice OAuth e consumo del verifier PKCE solo dopo salvataggio riuscito nel Vault.

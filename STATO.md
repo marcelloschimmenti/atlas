@@ -3,8 +3,8 @@
 > **Istruzione per Antigravity / collaboratori su un nuovo PC:**  
 > L'utente non è un programmatore e costruisce un assistente personale stile **ATLAS**, **100% gratuito** (solo API, SDK e strumenti senza costi), con indicazioni chiare passo passo. Leggi prima questo file insieme a [`TODO.md`](TODO.md).
 
-> **Stato rapido (27/12/2026):**  
-> Ultima release pubblicata: **`v9.1.1`** · **Patch `v9.1.1`**: **fix sincronizzazione Cloud Sync E2EE (Google Drive / OneDrive) di PAT e Client ID/Secret** — export/import protetto delle credenziali app OAuth BYO (`google_client_id`, `google_client_secret`, `microsoft_client_id`, mai `refresh_token`) e delle chiavi AI extra (`openrouter_api_key`, `mistral_api_key`, `github_models_api_key` PAT) con guardia anti-rottura sessioni built-in; timestamp `updated_at` e merge completo dei `values` in `connectors_meta`; persistenza immediata del toggle `set_cloud_include_keys` nel Vault; guardia anti-wipe su sync bidirezionale e conteggio reale `count_syncable_secrets()`.  
+> **Stato rapido (28/12/2026):**  
+> Ultima release pubblicata: **`v9.1.1`** · **Commit CI successivo (`e6b96eb`):** pubblicazione `release.yml` disaccoppiata da `build-apple`, backfill automatico [release-apple.yml](.github/workflows/release-apple.yml) e `apple-check` su PR / `workflow_dispatch` / notturno (`04:23 UTC`).  
 > Test: **`139` unit test Rust** (`130` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`) · **`14/14` Playwright E2E** · **`clippy --workspace --all-targets -- -D warnings`: 0 warning**.
 
 ## Indice
@@ -13,7 +13,7 @@
 2. [Funzionalità Attive per Dominio](#2-funzionalità-attive-per-dominio)
 3. [Ambiente, Comandi & Pipeline CI/CD](#3-ambiente-comandi--pipeline-cicd)
 4. [Riepilogo Roadmap & Prossimi Passi](#4-riepilogo-roadmap--prossimi-passi)
-5. [Changelog Recente (`v5.5.0 → v6.0.0`)](#5-changelog-recente-v550--v600)
+5. [Changelog Recente (`v5.5.0 → v9.1.1`)](#5-changelog-recente-v550--v911)
 6. [Archivio Release Precedenti (`v1.0.0 → v5.4.5`)](#6-archivio-release-precedenti-v100--v545)
 
 ---
@@ -22,34 +22,34 @@
 
 ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **React 19 + TypeScript + Vite**, con un solo backend condiviso privo di limiti CORS su Desktop (Windows/Linux/macOS), Android/Fire TV/Android Auto, iOS (sideloading `.ipa`), Amazon Vega OS e Web Companion browser.
 
-### 1.1 Backend Condiviso Rust — `src-tauri/crates/atlas-core/` (`108` test)
+### 1.1 Backend Condiviso Rust — `src-tauri/crates/atlas-core/` (`130` test)
 
 - **Facciata & Schema (`src/lib.rs`, `src/types.rs`):** facciata thread-safe `AtlasCore` (`quick_ask`, `get_car_cards`, `probe_local_ai`, `synthesize_tts`, RPC unificate).
-- **AI, Modelli & RAG (`src/ai.rs`, `src/models.rs`, `src/local_ai.rs`, `src/rag.rs`):**
-  - Discovery live multi-provider (**Gemini**, **Groq**, **OpenAI**, **Anthropic**, **Ollama / LM Studio** locale) senza liste hardcoded di fallback.
-  - Streaming SSE/NDJSON nativo (Ollama `/api/chat` con `keep_alive` e opzioni `Rapido`/`Profondo`), loop agentico `Pianifica → Esegui → Verifica`, ricerca web gratuita (DuckDuckGo HTML + Wikipedia IT), Vision AI (`analizza_immagine`).
+- **AI, Modelli & RAG (`src/ai/`, `src/models.rs`, `src/local_ai.rs`, `src/rag.rs`):**
+  - Discovery live multi-provider (**Gemini**, **Groq**, **OpenAI**, **Anthropic**, **OpenRouter OAuth PKCE**, **Mistral**, **GitHub Models**, **Ollama / LM Studio** locale) senza liste hardcoded di fallback e failover automatico cross-provider.
+  - Streaming SSE/NDJSON nativo (Ollama `/api/chat` con `keep_alive` e opzioni `Rapido`/`Profondo`), loop agentico `Pianifica → Esegui → Verifica`, ricerca web (`SearXNG` opzionale → DuckDuckGo HTML + Wikipedia IT in `ai/web_search.rs`), Vision AI (`analizza_immagine`).
   - Catena AI a 5 stadi: `Cloud → Localhost → Nodo Ollama Mesh/LAN → SLM On-Device → Offline deterministico`.
   - **RAG Locale** (`rag.rs`): indicizzazione incrementale di PDF, DOCX, Markdown e codice in SQLite FTS5 + embedding Ollama opzionali + fallback coseno TF.
-- **Voce Locale & TTS (`src/local_voice.rs`, `src/ai.rs`):**
+- **Voce Locale & TTS (`src/local_voice.rs`, `src/ai/`):**
   - **Whisper STT** (HTTP `/v1/audio/transcriptions` / `/inference` multipart RFC 7578 puro o `whisper-cli` `.bin`).
-  - **Kokoro** HTTP (`:8880`) e **Piper** CLI (`.onnx` via `stdin`), con catena TTS `Gemini TTS → Kokoro/Piper → Web Speech`.
-- **Persistenza, Sicurezza & Sync (`src/storage.rs`, `src/vault.rs`, `src/cloud_sync.rs`, `src/mesh_plugins.rs`):**
+  - **Kokoro** HTTP (`:8880`) e **Piper** CLI (`.onnx` via `stdin`), con catena TTS `Gemini TTS → Kokoro/Piper → Web Speech` e setup guidato 1-clic.
+- **Persistenza, Sicurezza & Sync (`src/storage/`, `src/vault.rs`, `src/cloud_sync/`, `src/mesh_plugins.rs`, `src/selfhost_integrations.rs`):**
   - **SQLite WAL + FTS5** (`atlas.db`) con tombstones (`deleted_chats` / `deleted_facts`), `device_id`, UUID sessione e cache meteo persistita.
-  - **Vault cifrato AES-256-GCM** (`vault.enc` + Portachiavi OS su Desktop) per chiavi API, token OAuth, MCP, Telegram, Home Assistant, Hue, MQTT e PIN peer Mesh.
-  - **Cloud Sync E2EE** Google Drive (`appDataFolder`) / Microsoft OneDrive (`special/approot`) con scheduler configurabile, continuità cross-device trasparente e **ATLAS Mesh** P2P LAN cifrata.
+  - **Vault cifrato AES-256-GCM** (`vault.enc` + Portachiavi OS su Desktop) per chiavi API, PAT, Client ID/Secret BYO, token OAuth, MCP, Telegram, Home Assistant, Hue, MQTT e PIN peer Mesh.
+  - **Cloud Sync E2EE** Google Drive (`appDataFolder`) / Microsoft OneDrive (`special/approot`) / **WebDAV / Nextcloud** con scheduler configurabile, guardia anti-wipe, continuità cross-device trasparente e **ATLAS Mesh** P2P LAN cifrata.
   - Loader sandbox di plugin utente dichiarativi JSON (`<data_dir>/plugins/*.json`).
-- **Workspace, Standard Aperti & MCP (`src/workspace.rs`, `src/open_standards.rs`, `src/mcp.rs`):**
+- **Workspace, Standard Aperti, Ecosistema & MCP (`src/workspace.rs`, `src/open_standards.rs`, `src/ecosystem_connectors.rs`, `src/mcp.rs`):**
   - **Google Workspace** (Calendar, Tasks, Gmail BYO, Drive) e **Microsoft Graph** (Outlook Calendar, To Do, Mail, OneDrive + estrazione `.docx`/`.pdf`).
-  - **Standard Aperti** puri (`CalDAV/.ics`, `CardDAV/.vcf`, `RSS/Atom`, `IMAP`/`SMTP`).
+  - **Standard Aperti** puri (`CalDAV/.ics`, `CardDAV/.vcf`, `RSS/Atom`, `IMAP`/`SMTP`), **Obsidian** vault locale, **Paperless-ngx**, **OSRM** mobilità e **Kodi / Jellyfin** LAN.
   - **Client MCP** JSON-RPC 2.0 (`http_sse` multipiattaforma, `stdio` Desktop) con permessi `read_only`, `ask_write`, `trusted`.
-- **Proattività, Routine, Produttività & Ops (`src/proactive.rs`, `src/routines.rs`, `src/productivity.rs`, `src/knowledge_comms.rs`, `src/ops_automation.rs`):**
+- **Proattività, Routine, Produttività & Ops (`src/proactive.rs`, `src/routines.rs`, `src/productivity.rs`, `src/knowledge_comms.rs`, `src/ops_automation.rs`, `src/push_notify.rs`):**
   - Abitudini locali, Briefing 2.0 vocale, email urgenti, incrocio meteo × agenda, ore silenziose.
-  - Routine multi-condizione AND/OR (`orario`, `geofence GPS`, `evento`, `meteo`, `frase vocale`), timer **Focus** con report 7gg e filtro notifiche (`Scudo Focus` / Digest).
-  - Visione webcam/schermo, clipboard intelligente, snippet/template, memoria semantica trasversale, verbali riunioni, Telegram Bot/WhatsApp, manutenzione PC, VPN/rete, Git/script e watch web.
-- **Dispositivo, Domotica & Sistema (`src/device_control.rs`, `src/smarthome.rs`, `src/smarthome_realtime.rs`, `src/weather.rs`, `src/system.rs`, `src/notifications.rs`):**
+  - Routine multi-condizione AND/OR (`orario`, `geofence GPS`, `evento`, `meteo`, `frase vocale`, trigger domotici/energia), timer **Focus** con report 7gg e filtro notifiche (`Scudo Focus` / Digest).
+  - Visione webcam/schermo, clipboard intelligente, snippet/template, memoria semantica trasversale, verbali riunioni, Telegram Bot/WhatsApp, manutenzione PC, VPN/**Tailscale**/**WireGuard**, push remoto **`ntfy.sh`/`Gotify`**, Git/script e watch web.
+- **Dispositivo, Domotica, Energia & Sistema (`src/device_control.rs`, `src/smarthome.rs`, `src/smarthome_connectors/`, `src/smarthome_realtime.rs`, `src/matter.rs`, `src/energy_plus.rs`, `src/weather.rs`, `src/system.rs`, `src/notifications.rs`):**
   - Controlli volume/media/luminosità, blocco/sospensione confermati, screenshot PNG, whitelist file locali anti-traversal (con blacklist estesa in `SECURITY_AUDIT.md`).
-  - **Home Assistant** REST + WebSocket, **Shelly**, **Philips Hue**, **WLED**, **Tasmota**, **Webhook HTTP**, **MQTT v3.1.1** e auto-discovery LAN **`mDNS`**.
-  - **Open-Meteo** (+ fallback `wttr.in`, alba/tramonto reali e cache offline), telemetria `sysinfo` e launcher app.
+  - **Home Assistant** REST + WebSocket (OAuth guidato), **10 connettori** (*Shelly Cloud*, *LG ThinQ*, *BTicino/Legrand*, *Tuya/SmartLife*, *SmartThings*, *Vimar*, *AVE*, *Tapo*, *SwitchBot*, *EZVIZ*), **Matter Multi-Admin** (Verhoeff/Base38), **Hue pairing**, **WLED**, **Tasmota**, **Webhook HTTP**, **MQTT v3.1.1**, **`mDNS`** e **LG webOS SSAP**.
+  - Energia **kWh** & soglie contatore, fasce **ARERA F1/F2/F3** offline, **Fronius Solar / Shelly Pro 3EM**, **Open-Meteo** (+ qualità aria/pollini, fallback `wttr.in`, alba/tramonto reali e cache offline), telemetria `sysinfo` e launcher app.
 
 ### 1.2 Bridge Nativo C-ABI — `src-tauri/crates/atlas-ffi/` (`3` test)
 
@@ -57,8 +57,7 @@ ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **Re
 
 ### 1.3 Shell Nativa — `src-tauri/` (`6` test)
 
-- **Comandi IPC Modulari (`src/commands/`):** i `175` comandi `#[tauri::command]` sono separati per dominio in `core_cloud.rs`, `device_smarthome.rs`, `proactive_shell.rs` e `automation_mesh.rs` (`src/lib.rs` ridotto da `3.413` a `1.137` righe).
-- **Connettori Domotica Modulari (`atlas-core/src/smarthome_connectors/`):** separati in `mod.rs`, `cloud_extra.rs` e `tests.rs`.
+- **Comandi IPC Modulari (`src/commands/`):** i **`204`** comandi `#[tauri::command]` sono separati per dominio in `core_cloud.rs` (`40`), `device_smarthome.rs` (`68`), `proactive_shell.rs` (`16`) e `automation_mesh.rs` (`80`); `src/lib.rs` è a `1.322` righe (ridotto dalle `3.413` originali).
 
 - **Desktop:** finestra borderless (`decorations: false`), fascia trascinabile, sync tema/DWM, **System Tray** (`Richiamo Rapido`, `Mostra / Nascondi`, `Riavvia / Reset cache`, `Esci da ATLAS`), autostart opzionale (`--autostart`), scorciatoia globale opzionale (`CommandOrControl+Shift+Space`), notifiche OS native Windows/macOS/Linux.
 - **Web Bridge HTTP/SSE (`src/web_bridge.rs`):** server locale `axum` (default `127.0.0.1:47821`) con modalità opt-in **Web Companion LAN** protetta da PIN/Token constant-time, route `/api/local-ai/*` protette da `X-Atlas-Mesh-Pin`, responder `mDNS`, header di sicurezza HTTP (`nosniff`, `DENY`, `no-referrer`) e limite body esplicito (`16 MiB` / `8 MiB` Mesh).
@@ -66,7 +65,7 @@ ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **Re
 
 ### 1.4 Frontend HUD — `frontend/` (`77` moduli Vite, `React.lazy`)
 
-- **Trasporti (`src/core/`):** auto-rilevamento `TauriTransport`, `VegaTransport`, `HttpTransport` e fallback `BrowserPreviewTransport` (`localStorage`); `PluginRegistry`, navigazione **TV 10-foot D-pad** (`tvNavigation.ts`), `streamingTts.ts` ("Barge-in"), `localVoice.ts`, `reportExport.ts` (PDF A4 anti-XSS), `nativeNotifications.ts` e `appearanceUtils.ts`.
+- **Trasporti (`src/core/`):** auto-rilevamento `TauriTransport`, `VegaTransport`, `HttpTransport` e fallback lazy `BrowserPreviewTransport` (`localStorage`); `PluginRegistry`, navigazione **TV 10-foot D-pad** (`tvNavigation.ts`), `streamingTts.ts` ("Barge-in"), `localVoice.ts`, `qrScanner.ts` (`BarcodeDetector`), `reportExport.ts` (PDF A4 anti-XSS), `nativeNotifications.ts` e `appearanceUtils.ts`.
 - **Interfaccia (`src/ui/`):**
   - `HudControls.tsx`: senza topbar né vecchio menu `☰` — angolo sinistro con Menu Widget (sottomenu `Chat`, plugin, sottomenu `Sistema` con `Guida iniziale`), Notifiche, pulsante vocale **Live** e pillola **Focus**; angolo destro con selettore modello, `Rapido`/`Profondo`, controlli finestra Desktop e pillola **Meteo** (stati `Cache`/`Offline`).
   - `HoloOrb.tsx` + `fluidOrbitRenderer.ts`: nucleo Canvas 2D **Fluid Orbit 3C** adattivo a temi Scuro/Chiaro e `prefers-reduced-motion`.
@@ -77,10 +76,11 @@ ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **Re
 
 ### 1.5 Integrazioni & Asset
 
-- `integrations/android-auto/`: `AtlasCarAppService`, `AtlasCarScreen`, `AtlasCoreBridge.kt` (`minCarApiLevel=1`, TTS italiano, Briefing, Domotica).
+- `integrations/android-auto/`: `AtlasCarAppService`, `AtlasCarScreen`, `AtlasCoreBridge.kt` (`minCarApiLevel=1`, TTS italiano, Briefing, Domotica, consumi `kWh`).
 - `integrations/vega-os/`: `AtlasVegaTurboModule.{h,cpp}`, `manifest.toml`, kit `libatlas_ffi.a` ARM64.
-- `integrations/ollama/`: script leggeri `install.ps1` e `install.sh` (senza clonare sorgenti).
-- `static/`: manifest `style.css` + 5 moduli ordinati in `static/styles/` (`01-base-hud.css` → `05-smarthome-features-design.css`, temi Scuro/Chiaro WCAG AA), icone trasparenti **Obsidian Orbit 3C Pro**, `manifest.json` e `sw.js`.
+- `integrations/ollama/` e `integrations/kokoro/`: script leggeri di bootstrap (`install.ps1` / `install.sh`) senza clonare sorgenti.
+- `integrations/matter/` e `integrations/wearables/`: guide **Matter Multi-Admin** e **Wear OS / Amazfit / Zepp / Gadgetbridge**.
+- `static/`: manifest `style.css` + **6 moduli** ordinati in `static/styles/` (`01-base-hud.css` → `06-ops-stage-design-system.css`, temi Scuro/Chiaro WCAG AA), icone trasparenti **Obsidian Orbit 3C Pro**, `manifest.json` e `sw.js`.
 
 ---
 
@@ -112,8 +112,8 @@ ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **Re
 - `npm run build:ui:tauri` — compila il bundle React in `frontend/dist/`.
 - `npm run check:android` / `npm run check:ios` — verifica dry-run Android/Fire TV/Auto e iOS.
 - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` — analisi statica Rust zero-warning.
-- `cargo test --manifest-path src-tauri/Cargo.toml --workspace` — esegue tutti i `102` unit test Rust.
-- `npm run test:e2e` — esegue gli `8` test Playwright E2E (Desktop + Mobile Chromium).
+- `cargo test --manifest-path src-tauri/Cargo.toml --workspace` — esegue tutti i **`139` unit test Rust** (`130` `atlas-core` + `3` `atlas-ffi` + `6` `atlas-tauri-lib`).
+- `npm run test:e2e` — esegue i **`14` test Playwright E2E** (`7` scenari × Desktop + Mobile Chromium).
 
 ### 3.3 Esclusioni Git Obbligatorie
 
@@ -146,10 +146,12 @@ Tutte le milestone pianificate sono state completate (dettaglio voci in [`TODO.m
 | Ollama Multipiattaforma, Vega/FFI, mDNS, SLM & Consolidamento | Livelli 1–3, Fasi 20–22 | `v5.1.0 → v5.4.5` | Completato e rilasciato |
 | WCAG AA, Voce Offline, Timeline/PDF, Onboarding & Audit Sicurezza | Fasi 23–26 | `v5.5.0 → v6.0.0` | Completato e rilasciato |
 | Cloud BYO, Filtri Docs, Whisper Continuo, Storico Routine, Backup NAS & Widget Android | Fasi 27–29 | `v6.1.0 → v6.3.0` | **Completato e rilasciato** |
-| **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo, SwitchBot), Wearable, Dashboard Consumi & Voce Casa 2.0** | **Fasi 30–35** | **`v6.4.0 → v7.0.0`** | **Completato e rilasciato** |
-| **Domotica 1-clic, Matter Multi-Admin & Accesso AI 1-clic (OpenRouter OAuth PKCE)** | **Fasi 40–42** | **`v7.6.0 → v7.8.1`** | **Completato e rilasciato** |
+| **Connettori Domotica ("Skill" Cloud/OAuth/LAN: Shelly, LG ThinQ, Tuya, SmartThings, BTicino/Legrand, Vimar, AVE, Tapo, SwitchBot, EZVIZ), Wearable, Dashboard Consumi kWh & Automazioni** | **Fasi 30–39** | **`v6.4.0 → v7.5.1`** | **Completato e rilasciato** |
+| **Domotica 1-clic, Matter Multi-Admin & Accesso AI 1-clic (OpenRouter OAuth PKCE)** | **Fasi 40–42** | **`v7.6.0 → v7.8.2`** | **Completato e rilasciato** |
+| **Aria/Pollini, Energia 2.0 (ARERA/Fronius/3EM), Push/Tailscale, WebDAV/SearXNG, OSRM/Obsidian/Paperless/Media LAN, Voce Offline 1-clic & Sync Cloud E2EE** | **Fasi 43–55 + Patch** | **`v7.9.0 → v9.1.1`** | **Completato e rilasciato** |
 
-- **Prossimo passo:** verificare `v7.8.2` (OpenRouter OAuth PKCE + avvio rapido Fire TV/Desktop grazie al bundle lazy); eventuale fase successiva di modularizzazione per `ai.rs` / `storage.rs` / `cloud_sync.rs`. Ultima release taggata: `v7.8.2`.
+- **Ultima release taggata:** **`v9.1.1`** (27/12/2026) · **Ultimo commit su `main`:** `e6b96eb` (28/12/2026 — pubblicazione disaccoppiata da `build-apple` + backfill `release-apple.yml`).
+- **Prossimo passo:** nessuna voce aperta in [`TODO.md`](TODO.md); monitorare il backfill automatico Apple (`release-apple.yml`) ed eventuali nuove funzionalità o verifiche su dispositivi reali.
 
 ---
 
