@@ -10,7 +10,7 @@ Assistente AI personale stile HUD costruito con **Tauri 2 (Rust)** e **React 19 
 
 ## Funzionalità principali
 
-- **Interfaccia HUD Olografica & Finestra Borderless:** nucleo animato *Fluid Orbit 3C* su Canvas 2D reattivo agli stati (`idle`, `active`, `thinking`) e ai temi Scuro/Chiaro, barra superiore borderless Desktop trascinabile con controlli finestra integrati, System Tray con *Richiamo Rapido (Overlay)* e *Riavvia / Reset cache*, tema **Chiaro / Scuro / Auto (Alba & Tramonto Open-Meteo)**, 5 palette colore e 5 preset tipografici.
+- **Interfaccia HUD Olografica & Finestra Borderless:** nucleo animato *Fluid Orbit 3C* su Canvas 2D reattivo agli stati (`idle`, `active`, `thinking`) e ai temi Scuro/Chiaro, menu a 3 livelli (`Chat`, `Strumenti`, `Sistema → Info, Configurazione, Impostazioni`), pulsanti solo-icona **`Live`** e **`TV`** con tooltip, barra superiore borderless Desktop trascinabile con controlli finestra integrati, System Tray con icone SDF (`Richiamo Rapido`, `Avvio automatico PC`, `Scorciatoia globale`, `Riavvia / Reset cache`), tema **Chiaro / Scuro / Auto (Alba & Tramonto Open-Meteo)**, 5 palette colore e 5 preset tipografici.
 - **AI Multi-Provider Live, AI Locale Offline & Streaming SSE/NDJSON:** discovery dinamica senza liste statiche su **Google Gemini**, **Groq**, **OpenAI**, **Anthropic**, **OpenRouter (OAuth PKCE 1-clic)**, **Mistral AI**, **GitHub Models** e runtime **AI Locale (`Ollama` / `LM Studio`)** su `localhost:11434` con failover automatico cross-provider e fallback offline, streaming nativo Ollama `/api/chat` (`keep_alive` e opzioni **Rapido / Profondo**), ricerca web (`SearXNG` opzionale → DuckDuckGo + Wikipedia IT) con citazione fonti, chat full-screen con esportazione Markdown/PDF e sintesi vocale **Gemini TTS**.
 - **Voce Live Hands-Free (`"Hey ATLAS"`), Voce 100% Offline & Quick Overlay:** attivazione vocale continua dal pulsante **Live** nell'HUD, **TTS progressivo per frasi** con *Barge-in*, trascrizione/sintesi locale guidata 1-clic (**Whisper STT** + **Kokoro / Piper TTS**), **Quick Overlay (`Ctrl+K`)** contestuale su clipboard/comandi recenti e supporto completo **Android Auto (TTS vivavoce, consumi `kWh`)** / **Fire TV 10-foot Cinema** / **Wearables** (Wear OS, Amazfit/Zepp, Gadgetbridge).
 - **Memoria Persistente, Vault Cifrato & Continuità E2EE:** database locale **SQLite WAL + indice FTS5** (`atlas.db`), **Vault AES-256-GCM** (`vault.enc` + Portachiavi OS su desktop), backup portatili `.atlasbak` (anche periodici su NAS/cartella locale) e sincronizzazione cloud cifrata End-to-End 1-click su **Google Drive**, **Microsoft OneDrive** e **WebDAV / Nextcloud** (con PAT e credenziali OAuth BYO protetti da passphrase, scheduler automatico, guardia anti-wipe, handoff cross-device e tombstones).
@@ -104,7 +104,7 @@ npm run test:e2e
 
 ### Configurazione chiavi API e segreti
 
-ATLAS non usa file `.env` per i dati utente: avvia l'app e apri **Widget → Sistema → Chiavi** per inserire la chiave gratuita **Google Gemini** (e le chiavi opzionali Groq, OpenAI, Anthropic). Tutti i segreti e i token OAuth vengono cifrati localmente nel **Vault AES-256-GCM** (`vault.enc`).
+ATLAS non usa file `.env` per i dati utente: avvia l'app e apri **Widget → Sistema → Impostazioni → Chiavi** per collegare **OpenRouter (OAuth PKCE 1-clic)** oppure inserire le chiavi gratuite/opzionali **Google Gemini**, Groq, OpenAI, Anthropic, Mistral AI e GitHub Models. Tutti i segreti, PAT e token OAuth vengono cifrati localmente nel **Vault AES-256-GCM** (`vault.enc`).
 
 ---
 
