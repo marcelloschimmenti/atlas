@@ -121,14 +121,15 @@ ATLAS usa un'unica codebase multipiattaforma basata su **Tauri 2 (Rust)** e **Re
 
 ### 3.4 Pipeline GitHub Actions
 
-- **CI continua ([`tauri-check.yml`](.github/workflows/tauri-check.yml)):** 6 job paralleli su `main` (`scripts-check`, `frontend-check`, `e2e-ui-check`, `tauri-check (ubuntu-latest)`, `tauri-check (windows-latest)`, `apple-check` su `macos-latest` con `aarch64-apple-ios`).
-- **Release multipiattaforma ([`release.yml`](.github/workflows/release.yml)):** gate `lint`, `test-rust` e 5 job di compilazione (incluso `build-apple` unificato) su tag `v*.*.*` o `workflow_dispatch`:
+- **CI continua ([`tauri-check.yml`](.github/workflows/tauri-check.yml)):** 6 job su `main`/PR (`scripts-check`, `frontend-check`, `e2e-ui-check`, `tauri-check (ubuntu-latest)`, `tauri-check (windows-latest)`, `apple-check` su `macos-latest` con `aarch64-apple-ios`). Per evitare contesa con le release taggate sullo stesso pool gratuito `macos-latest` arm64, `apple-check` gira su PR, `workflow_dispatch` e verifica notturna schedulata (`04:23 UTC`).
+- **Release multipiattaforma ([`release.yml`](.github/workflows/release.yml)):** gate `lint`, `test-rust` e 5 job di compilazione (incluso `build-apple` unificato) su tag `v*.*.*` o `workflow_dispatch`. La pubblicazione (`Pubblica GitHub Release`) è **disaccoppiata da `build-apple`**: pubblica subito Windows, Linux, Android/Fire TV/Auto e Vega OS appena i 6 job core sono verdi, aggiungendo una nota automatica se `.dmg`/`.ipa` non sono ancora pronti.
   - **Windows:** `Atlas-Windows-vX.Y.Z-Setup.exe` (NSIS), `Atlas-Windows-vX.Y.Z-Setup.msi` (WiX)
   - **Linux:** `Atlas-Linux-vX.Y.Z-amd64.deb`, `Atlas-Linux-vX.Y.Z-x86_64.rpm`, `Atlas-Linux-vX.Y.Z-x86_64.AppImage`
   - **macOS:** `Atlas-macOS-vX.Y.Z-arm64.dmg`
   - **Android / Fire TV / Android Auto:** `Atlas-Android-FireTV-Auto-vX.Y.Z.apk` (firmato con GitHub Secrets)
   - **Amazon Vega OS:** `Atlas-VegaOS-Kit-vX.Y.Z.tar.gz`
   - **iOS:** PWA integrata + `Atlas-iOS-unsigned-vX.Y.Z.ipa` (sideloading gratuito)
+- **Backfill automatico Apple ([`release-apple.yml`](.github/workflows/release-apple.yml)):** controlla ogni 3 ore (`17 */3 * * *`) o su `workflow_dispatch` se l'ultima release pubblicata è priva di `.dmg`/`.ipa`. Quando mancano, compila solo gli artefatti assenti (`--only-macos`/`--only-ios`), li allega con `upload-assets.sh` e rimuove la nota di attesa (`update-apple-note.sh`).
 
 ---
 

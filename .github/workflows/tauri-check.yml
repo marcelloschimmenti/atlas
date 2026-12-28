@@ -19,6 +19,10 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+  workflow_dispatch:
+  schedule:
+    # Verifica notturna macOS/iOS (04:23 UTC) per non competere con le release taggate.
+    - cron: "23 4 * * *"
 
 concurrency:
   group: "ci-${{ github.workflow }}-${{ github.ref }}"
@@ -27,6 +31,7 @@ concurrency:
 jobs:
   # === 0. Verifica Sintassi & Line Ending Script Multipiattaforma (Fase 29) ===
   scripts-check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -38,6 +43,7 @@ jobs:
 
   # === 1. Verifica Frontend React & Dry-Run Android / iOS ===
   frontend-check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -51,6 +57,7 @@ jobs:
 
   # === 2. Verifica Compilazione Workspace Rust (atlas-tauri + atlas-core + atlas-ffi) ===
   tauri-check:
+    if: github.event_name != 'schedule'
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -75,7 +82,11 @@ jobs:
         run: bash scripts/check/rust.sh --with-frontend
 
   # === 3. Verifica Cross-Platform Apple (macOS + iOS staticlib clippy) ===
+  # Disattivato sui push diretti su `main` per non competere con `build-apple` in
+  # `release.yml` sullo stesso pool gratuito `macos-latest` arm64: gira su PR,
+  # esecuzione manuale (`workflow_dispatch`) e verifica notturna schedulata.
   apple-check:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: macos-latest
     # Limite alzato da 30 a 45 minuti per evitare cancellazioni sui runner macOS condivisi.
     timeout-minutes: 45
@@ -99,6 +110,7 @@ jobs:
 
   # === 4. Suite Test End-to-End UI (Playwright Desktop + Mobile) ===
   e2e-ui-check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     needs: [frontend-check]
     steps:

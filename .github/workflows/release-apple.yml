@@ -1,0 +1,165 @@
+# ==============================================================================
+# ATLAS — Backfill Automatico Release Apple (macOS `.dmg` & iOS `.ipa`)
+#
+# ## Scopo
+# Compila e allega in modo asincrono gli artefatti macOS (`.dmg`) e iOS (`.ipa`
+# non firmato) a una GitHub Release già pubblicata quando il job `build-apple`
+# della pipeline principale è rimasto bloccato in coda sui runner GitHub
+# `macos-latest` (arm64).
+#
+# ## Flusso
+# 1. `detect` (ubuntu-latest, ~5s): controlla l'ultima release pubblicata (o il
+#    tag passato manualmente) e verifica se mancano `.dmg` e/o `.ipa`. Se sono
+#    già presenti, il job macOS viene saltato consumando 0 minuti Apple.
+# 2. `backfill-apple` (macos-latest): effettua il checkout del tag esatto della
+#    release, compila solo gli artefatti mancanti (`--only-macos` / `--only-ios`),
+#    li carica con `upload-assets.sh` e rimuove il banner di attesa dalle note.
+# ==============================================================================
+
+name: Backfill Apple Release
+
+on:
+  schedule:
+    # Controllo periodico ogni 3 ore (minuto 17 per evitare picchi sull'ora esatta).
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag release da completare (es. v9.1.1; vuoto = ultima release pubblicata)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  # Evita di lanciare due build macOS parallele sullo stesso pool gratuito saturo.
+  group: "release-apple-backfill"
+  cancel-in-progress: false
+
+jobs:
+  # === Job 1: Rilevamento rapido asset Apple mancanti (zero minuti macOS) ===
+  detect:
+    name: Verifica asset Apple mancanti
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      build_macos: ${{ steps.check.outputs.build_macos }}
+      build_ios: ${{ steps.check.outputs.build_ios }}
+    steps:
+      - name: Controlla asset .dmg e .ipa sulla release target
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          # Risolve il tag richiesto manualmente oppure l'ultima release pubblicata (non draft).
+          if [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="$(gh release list --repo "${GH_REPO}" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          fi
+
+          if [ -z "${TAG}" ]; then
+            echo "[ATLAS] Nessuna release pubblicata trovata."
+            echo "should_build=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          VER="${TAG#v}"
+          ASSETS_JSON="$(gh release view "${TAG}" --repo "${GH_REPO}" --json assets)"
+          HAS_MACOS="$(printf '%s' "${ASSETS_JSON}" | jq '[.assets[].name | endswith(".dmg")] | any')"
+          HAS_IOS="$(printf '%s' "${ASSETS_JSON}" | jq '[.assets[].name | endswith(".ipa")] | any')"
+
+          BUILD_MACOS=0
+          BUILD_IOS=0
+          [ "${HAS_MACOS}" != "true" ] && BUILD_MACOS=1
+          [ "${HAS_IOS}" != "true" ] && BUILD_IOS=1
+
+          if [ "${BUILD_MACOS}" = "0" ] && [ "${BUILD_IOS}" = "0" ]; then
+            echo "[ATLAS] Release ${TAG} già completa (macOS .dmg e iOS .ipa presenti): nessuno spreco macOS."
+            echo "should_build=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "[ATLAS] Backfill necessario su ${TAG} (build_macos=${BUILD_MACOS}, build_ios=${BUILD_IOS})."
+          {
+            echo "should_build=true"
+            echo "tag=${TAG}"
+            echo "version=${VER}"
+            echo "build_macos=${BUILD_MACOS}"
+            echo "build_ios=${BUILD_IOS}"
+          } >> "${GITHUB_OUTPUT}"
+
+  # === Job 2: Compilazione & Upload degli artefatti Apple mancanti ===
+  backfill-apple:
+    name: Compila e allega macOS/iOS
+    needs: [detect]
+    if: needs.detect.outputs.should_build == 'true'
+    runs-on: macos-latest
+    # Limite esplicito post-avvio (la coda GitHub resta comunque gestita esternamente).
+    timeout-minutes: 45
+    steps:
+      - name: Checkout sorgenti del tag target
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.detect.outputs.tag }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Rust con target iOS (aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: "atlas-rust-macos-apple"
+          save-if: "true"
+
+      - name: Compila solo gli artefatti Apple mancanti
+        env:
+          BUILD_MACOS: ${{ needs.detect.outputs.build_macos }}
+          BUILD_IOS: ${{ needs.detect.outputs.build_ios }}
+          VER: ${{ needs.detect.outputs.version }}
+          ATLAS_GOOGLE_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_CLIENT_ID }}
+          ATLAS_GOOGLE_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_CLIENT_SECRET }}
+          ATLAS_GOOGLE_TV_CLIENT_ID: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_ID }}
+          ATLAS_GOOGLE_TV_CLIENT_SECRET: ${{ secrets.ATLAS_GOOGLE_TV_CLIENT_SECRET }}
+          ATLAS_MICROSOFT_CLIENT_ID: ${{ secrets.ATLAS_MICROSOFT_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          FLAGS=()
+          if [ "${BUILD_MACOS}" = "1" ] && [ "${BUILD_IOS}" = "0" ]; then
+            FLAGS+=(--only-macos)
+          elif [ "${BUILD_MACOS}" = "0" ] && [ "${BUILD_IOS}" = "1" ]; then
+            FLAGS+=(--only-ios)
+          fi
+          bash scripts/build/apple.sh "${VER}" "${FLAGS[@]}"
+
+      - name: Carica artefatti Apple sulla release e rimuove nota di attesa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.detect.outputs.tag }}
+          VER: ${{ needs.detect.outputs.version }}
+          BUILD_MACOS: ${{ needs.detect.outputs.build_macos }}
+          BUILD_IOS: ${{ needs.detect.outputs.build_ios }}
+        run: |
+          set -euo pipefail
+          FILES=()
+          [ "${BUILD_MACOS}" = "1" ] && FILES+=("dists/macos/Atlas-macOS-v${VER}-arm64.dmg")
+          [ "${BUILD_IOS}" = "1" ] && FILES+=("dists/ios/Atlas-iOS-unsigned-v${VER}.ipa")
+          bash scripts/release/upload-assets.sh "${TAG}" "${FILES[@]}"
+          bash scripts/release/update-apple-note.sh "${TAG}" clear
